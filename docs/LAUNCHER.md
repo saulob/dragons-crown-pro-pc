@@ -987,39 +987,18 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
   the selected save's backups, newest first.
 - **Restore...** and **Import and replace...** ask through `Ui::ConfirmRow`, naming the backup or source and the save they
   replace. They validate the new bytes, back the current save up, write through a validated temporary file renamed over the
-  save, and read it back; any failure leaves the old save as it was. Afterwards the page reloads and the shared
+  save, and read it back. If the final read-back fails after replacement, the previous save is available in Backups. On success the page reloads and the shared
   `SaveSelection` generation changes, so the Editor reloads before it can write again.
 - **Export PS4 save...** chooses a folder (TRG has no Save File dialog) and writes `SAVE0.DAT` there byte for byte, then reads it
   back and validates it. A file already there is replaced only after a confirmation; the save's own folder and the
   launcher's `savedata` folder are refused, because a copy there would replace a save without its backup.
 - **Import PS4 save...** and **Import PS3 save...** are two entry points (`ImportMode::kPs4`, `ImportMode::kPs3`) into one
-  inspection and commit (`PlanImport`, `CommitImportPlan`). The PS4 mode takes a SAVE0.DAT, a folder (up to four levels
-  down) or a ZIP archive and refuses a PS3 source with "This is a PS3 save. Use Import PS3 save."; the PS3 mode takes a PS3
-  save folder or ZIP and refuses a native one with "This is a Dragon's Crown Pro save. Use Import PS4 save." The mode never
-  switches by itself. The preview (`InspectImport`) shows:
-  source and type, platform, region, Title ID, format, SAVE0.DAT status, whether a conversion is required, DATA slots,
-  characters, the save it replaces and that a backup is made first. The Title ID comes from PARAM.SFO (`SAVEDATA_DIRECTORY`
-  on PS3, `PARENT_DIRECTORY` on Vita), else from the folder names. A file is accepted only when it passes `ValidateSave`
-  (size, magic, CRC); its name alone is not enough, and several different SAVE0.DAT files in one folder or archive are
-  refused as ambiguous. A source that cannot be imported still gets its preview, with the exact reason.
-  - **PS3**: imported after an in-memory conversion. `save_ps3.cpp` reads PARAM.PFD (version 4; a 64-byte-aligned entry table whose
-    entry holds the file's logical size, an encrypted file key and an HMAC-SHA-1 of the stored bytes), checks the entry hash,
-    unwraps `SAVE0.DAT` in memory with Dragon's Crown's per-game key (the eight save-directory IDs it knows: `BLUS30767`,
-    `BLES01950`, `NPEB01836`, `NPUB31235`, `BLJM61041`, `BCAS20298`, `BCAS20290`, `BCAS20288`) and checks the result: 2,157,336
-    bytes, `DCSD` at offset 4, and a big-endian CRC-32 at offset 0. No console ID is needed. A save somebody already decrypted is
-    converted the same way. A `SAVE0.DAT` alone cannot be read (`kPs3NeedsPfd`); a PFD that is truncated, unsupported or
-    inconsistent (`kPs3PfdInvalid`), a mismatching hash (`kPs3HashMismatch`), another game's save (`kPs3UnknownTitle`) and a result
-    that is not a save (`kPs3Undecryptable`) are each reported.
-    `ConvertPs3ToPro` (`save_ps3_layout.cpp`) accepts layout version 36 only (header counts 490 and 532); any other version is
-    refused as `kPs3UnsupportedLayout`. The PS3 file is a big-endian image of the same structures the Pro game keeps, so the
-    conversion rebuilds the Pro file field by field instead of reversing the whole file: a 127-node program of leaves and
-    nested repeats describes one DATA slot (264,641 fields of one, two or four bytes), applied to the three slots; the 59 trailer
-    bytes, the six-byte struct and the play-time dword after the slots are converted by a small table; the header is the Pro
-    header (version 38, counts 660 and 979); the CRC-32 is the Pro one, little-endian. An item record's packed 32-bit word
-    (25, 4, 1, 1 and 1 bits) is re-packed because the PS3 compiler allocates bitfields from the most significant bit and Pro from
-    the least. Padding is zero: every byte the program does not name is alignment padding or a constant `0xCC` fill, and the
-    original game's own cross-save does the same. The result must pass `ValidateSave` before it is kept; the PS3 plaintext
-    and the converted save live in memory only until the import commit writes the Pro save, after the usual backup, atomically.
+  inspection and commit (`PlanImport`, `CommitImportPlan`). Both modes accept a `SAVE0.DAT`, a folder (up to four levels deep)
+  or a ZIP archive. The selected mode decides which platform is eligible. The preview shows the source and type, save status,
+  DATA slots and characters when available, and the destination. For a supported PS3 save it also shows whether the source was
+  already decrypted or required `PARAM.PFD`. A refusal shows its reason in place of the import action. The Title ID comes from
+  `PARAM.SFO` (`SAVEDATA_DIRECTORY` on PS3, `PARENT_DIRECTORY` on Vita) or the folder name. Several different `SAVE0.DAT` files
+  in one folder or archive are refused as ambiguous.
   - **Vita**: accepted only when SAVE0.DAT is decrypted and passes `ValidateSave`; the preview warns that no Dragon's
     Crown Vita save has been verified. An encrypted one is refused.
   - **ZIP** (`save_zip.cpp`): read in memory, nothing is extracted to disk. Absolute paths, `..`, drive letters, control
@@ -1033,6 +1012,43 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
 - Restore and Import replace only `SAVE0.DAT`. The Editor's own files, `user/character_appearance.dat` and
   `user/character_overrides.dat`, are left in place; an override is applied only while its character's identity is still
   found in the save.
+
+### PS3 save import
+
+- **Encrypted console save.** Use the original Dragon's Crown save folder name and keep the matching `PARAM.PFD` beside
+  `SAVE0.DAT`. Keep `PARAM.SFO` if available. In `save_ps3.cpp`, the launcher reads PFD version 4, checks the protected file's
+  size and HMAC-SHA-1, and decrypts it in memory with Dragon's Crown's per-game key. A PFD entry holds the logical file size,
+  the encrypted file key and the HMAC-SHA-1 of the stored bytes. The supported directory prefixes are `BLUS30767`, `BLES01950`, `NPEB01836`,
+  `NPUB31235`, `BLJM61041`, `BCAS20298`, `BCAS20290` and `BCAS20288`. No console ID is needed.
+- **Already decrypted save.** A valid PS3 `SAVE0.DAT` can be identified by its contents. `InspectPs3Plaintext` checks for
+  2,157,336 bytes, `DCSD` at offset 4 and the big-endian CRC-32 at offset 0. Valid plaintext bypasses PFD validation and
+  decryption, even when a PFD is present. `PARAM.SFO` is optional.
+- **RPCS3 save.** Use the emulator's save folder or its decrypted `SAVE0.DAT`. The same size, header, checksum and layout
+  requirements apply. Automated tests use synthetic fixtures. Validation of the reported RPCS3 save is pending receipt of the
+  original folder. [Issue #94](https://github.com/saulob/dragons-crown-pro-pc/issues/94)
+
+In **Saves → Import PS3 save...**, choose **Folder containing SAVE0.DAT...** to select a folder. Choose **SAVE0.DAT or ZIP
+archive...** to select a decrypted file directly or a ZIP with a single save. In a ZIP, keep companion files beside
+`SAVE0.DAT` and preserve the original folder name for encrypted saves. The built-in picker handles folders. On Linux,
+use `zenity` or `kdialog` to pick a ZIP or file directly.
+
+The importer checks plaintext first. If a PS3 source has the expected encrypted size and fails that check, the launcher
+uses the PFD when available. A missing PFD produces conditional guidance for encrypted saves. The importer distinguishes
+invalid size, header and checksum from PFD read errors, hash mismatches and failed decryption. An unidentifiable file can
+receive a generic validation error.
+
+`ConvertPs3ToPro` in `save_ps3_layout.cpp` accepts PS3 layout version 36 with header counts 490 and 532. A 127-node program
+describes the 264,641 fields of one, two or four bytes in each DATA slot. A separate table covers the 59 trailer bytes, six-byte
+struct and play-time dword after the slots. The converter repacks the item's packed 32-bit word (25, 4, 1, 1 and 1 bits) for
+the Pro order and zeroes alignment padding and `0xCC` fill. It writes the Pro header (version 38, counts 660 and 979) and
+little-endian CRC-32. `ValidateSave` checks the converted bytes before the launcher offers confirmation. The conversion runs
+in memory and the source stays untouched. Confirmation backs up the current Pro save before replacement.
+
+The session log records `Launcher: save import:` entries for the preview and confirmed write. Preview entries include the
+source type, platform, Title ID, source file size, companion file presence, plaintext and CRC results, layout version,
+decryption and PFD hash results when available, conversion result and refusal reason. These entries omit save contents,
+source and destination paths, and cryptographic keys. Run `tools/test.ps1 -SavePage` on Windows or
+`bash tools/build.sh --save-page` on Linux to validate the import, launcher language and parity without building the game.
 
 ## Trophies
 

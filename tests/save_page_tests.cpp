@@ -21,6 +21,7 @@
 #include "editor_model.h"
 #include "game_profile.h"
 #include "crypto.h"
+#include "localization/ui_text.h"
 #include "options.h"
 #include "page_icons.h"
 #include "save_backup.h"
@@ -916,7 +917,8 @@ void TestPageSource() {
     const std::string launcher = Source("launcher/launcher.cpp");
     for (const char* text : {"Saves", "Your SAVE0.DAT files: overview, backups, export, import and restore.", "Characters, appearance and inventory.",
                              "Choose the folder to export SAVE0.DAT to", "Choose a SAVE0.DAT or an archive of a PS4 save",
-                             "Choose an archive of a PS3 save", "Choose the PS3 save folder (SAVE0.DAT and PARAM.PFD)",
+                             "Choose a PS3 save ZIP or decrypted SAVE0.DAT", "Choose the PS3 save folder containing SAVE0.DAT",
+                             "For an encrypted save, keep the matching PARAM.PFD in the same folder as SAVE0.DAT.",
                              "Choose the folder holding SAVE0.DAT", "Dragon's Crown save (SAVE0.DAT)",
                              "Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel."}) {
         CHECK(rows.count(text) == 1 && (launcher.find(text) != std::string::npos || std::string(text) == "Saves"));
@@ -1191,9 +1193,9 @@ void TestImportSources(const fs::path& base) {
     const Bytes encrypted = RandomBytes(kSaveFileSize + 8, 11);
     WritePs3Folder(root / "ps3" / "BLUS30767-AUTO_0-", "BLUS30767", encrypted);
     const ImportResult ps3 = InspectImport(root / "ps3");
-    CHECK(!ps3.valid && ps3.block == ImportBlock::kPs3PfdInvalid && ps3.platform == "PS3" && ps3.region == "USA" && ps3.encrypted);
+    CHECK(!ps3.valid && ps3.block == ImportBlock::kPs3PfdInvalid && ps3.platform == "PS3" && ps3.region == "USA" && !ps3.encrypted);
     CHECK(ps3.title_id == "BLUS30767" && ps3.has_param_sfo && ps3.has_param_pfd && ps3.conversion_required);
-    CHECK(ps3.format == "PS3 container, encrypted" && ps3.pfd_state == "Invalid" && ps3.bytes.empty());
+    CHECK(ps3.ps3_decryption == Ps3Status::kTruncated && ps3.bytes.empty());
     WritePs3Folder(root / "ps3_nosfo" / "BLJM61041-AUTO_0-", "BLJM61041", encrypted, false);
     const ImportResult japan = InspectImport(root / "ps3_nosfo");
     CHECK(japan.block == ImportBlock::kPs3PfdInvalid && japan.platform == "PS3" && japan.region == "Japan" && !japan.has_param_sfo);
@@ -1355,14 +1357,12 @@ void TestPlatformDiagnostics() {
                                     ImportBlock::kRarArchive, ImportBlock::kArchiveInvalid, ImportBlock::kArchiveUnsafe,
                                     ImportBlock::kArchiveLimits, ImportBlock::kArchiveEncrypted, ImportBlock::kPs3NeedsPfd,
                                     ImportBlock::kPs3PfdInvalid, ImportBlock::kPs3UnknownTitle, ImportBlock::kPs3HashMismatch,
-                                    ImportBlock::kPs3Undecryptable, ImportBlock::kPs3UnsupportedLayout, ImportBlock::kEncryptedVita,
+                                    ImportBlock::kPs3Undecryptable, ImportBlock::kPs3BadSize, ImportBlock::kPs3BadChecksum,
+                                    ImportBlock::kPs3BadHeader, ImportBlock::kPs3UnsupportedLayout, ImportBlock::kPs3InvalidProOutput, ImportBlock::kEncryptedVita,
                                     ImportBlock::kInvalidSave}) {
         CHECK(*ImportBlockText(block) != '\0');
     }
     CHECK(*ImportBlockText(ImportBlock::kNone) == '\0');
-    const std::string header = Source("launcher/save_import.h");
-    CHECK(header.find("share one") == std::string::npos && header.find("no conversion to the Pro layout is") != std::string::npos);
-
     const std::string portuguese = Source("launcher/localization/pt_br_ui_text.cpp");
     std::set<std::string> rows;
     for (size_t at = 0; at < portuguese.size();) {
@@ -1372,7 +1372,7 @@ void TestPlatformDiagnostics() {
         if (tab != std::string::npos) rows.insert(line.substr(0, tab));
         at = end + 1;
     }
-    for (const char* text : {"PS3 container, encrypted", "PS3 layout, big-endian", "PS3 layout, big-endian (decrypted)", "PS Vita container, encrypted",
+    for (const char* text : {"PS3 layout, big-endian", "PS3 layout, big-endian (decrypted)", "PS Vita container, encrypted",
                              "Not a Dragon's Crown Pro save", "Dragon's Crown Pro layout"}) {
         CHECK(rows.count(text) == 1);
     }
@@ -1830,7 +1830,7 @@ void TestPs3Decryption() {
     // A damaged entry key still passes the hash, and decrypts to something that is not a save: the plaintext check catches it.
     Bytes bad_key = fixture.pfd;
     bad_key[0x78 + 57 * 8 + 0x110 + 0x50] ^= 0x01;
-    CHECK(DecryptPs3Save0(bad_key, fixture.cipher, "BLUS30767-AUTO_0-", out) == Ps3Status::kOk && !InspectPs3Plaintext(out).valid);
+    CHECK(DecryptPs3Save0(bad_key, fixture.cipher, "BLUS30767-AUTO_0-", out) == Ps3Status::kOk && !InspectPs3Plaintext(out).valid());
 
     // Sizes: shorter, longer, or not what the entry records.
     for (const size_t size : {fixture.cipher.size() - 16, fixture.cipher.size() + 16, size_t(0), size_t(1)}) {
@@ -1850,23 +1850,24 @@ void TestPs3Decryption() {
 void TestPs3Plaintext() {
     const Bytes plain = MakePs3Plain();
     const Ps3Plaintext info = InspectPs3Plaintext(plain);
-    CHECK(info.valid && info.slots == 3 && info.characters == 3);
+    CHECK(info.valid() && info.layout_version == 36 && info.slots == 3 && info.characters == 3);
     CHECK(info.gold[0] == 1234567 && info.gold[1] == 7757 && info.gold[2] == 42); // big-endian values
     CHECK(!ValidateSave(plain, *std::make_unique<std::vector<std::string>>())); // not a Pro save: its CRC is stored big-endian
 
     Bytes bad_crc = plain;
     bad_crc[0x500] ^= 1;
-    CHECK(!InspectPs3Plaintext(bad_crc).valid);
+    CHECK(InspectPs3Plaintext(bad_crc).status == Ps3PlaintextStatus::kBadChecksum);
     Bytes bad_magic = plain;
     bad_magic[4] = 'X';
     PutBe32(bad_magic, 0, SaveCrc32(bad_magic));
-    CHECK(!InspectPs3Plaintext(bad_magic).valid);
+    CHECK(InspectPs3Plaintext(bad_magic).status == Ps3PlaintextStatus::kBadMagic);
     Bytes little = plain;
     for (int i = 0; i < 4; ++i) little[size_t(i)] = plain[size_t(3 - i)];
-    CHECK(!InspectPs3Plaintext(little).valid); // a little-endian CRC is the Pro's, not the PS3's
-    CHECK(!InspectPs3Plaintext(Bytes(plain.begin(), plain.end() - 1)).valid && !InspectPs3Plaintext({}).valid);
-    CHECK(!InspectPs3Plaintext(Bytes(kSaveFileSize + 8, 0)).valid);
-    CHECK(!InspectPs3Plaintext(MakeSave()).valid); // a real Pro layout is not read as PS3
+    CHECK(InspectPs3Plaintext(little).status == Ps3PlaintextStatus::kBadChecksum);
+    CHECK(InspectPs3Plaintext(Bytes(plain.begin(), plain.end() - 1)).status == Ps3PlaintextStatus::kBadSize);
+    CHECK(InspectPs3Plaintext({}).status == Ps3PlaintextStatus::kBadSize);
+    CHECK(!InspectPs3Plaintext(Bytes(kSaveFileSize + 8, 0)).valid());
+    CHECK(!InspectPs3Plaintext(MakeSave()).valid()); // a Pro layout is not read as PS3
 }
 
 Bytes ConvertedPs3(const Bytes& plain) {
@@ -1893,7 +1894,7 @@ void TestPs3Import(const fs::path& base) {
     const ImportResult result = InspectImport(root / "set");
     CHECK(result.valid && result.block == ImportBlock::kNone && result.source == ImportSource::kFolder);
     CHECK(result.platform == "PS3" && result.region == "USA" && result.title_id == "BLUS30767");
-    CHECK(result.encrypted && result.pfd_state == "Valid" && result.decryption == "Supported" && result.conversion_required);
+    CHECK(result.encrypted && result.ps3_decryption == Ps3Status::kOk && result.conversion_required);
     CHECK(result.data_slots == 3 && result.characters == 3 && result.has_param_pfd && result.has_param_sfo);
     CHECK(result.format == "PS3 layout, big-endian (decrypted)" && result.bytes == converted && result.detected == "PS3 Dragon's Crown (USA)");
     std::vector<std::string> problems;
@@ -1904,6 +1905,12 @@ void TestPs3Import(const fs::path& base) {
     // Importing writes the converted Pro save, after a backup of the save it replaces, and nothing else.
     const ImportPlan plan = PlanImport(root / "set", destination, ImportMode::kPs3);
     CHECK(plan.refused.empty() && !plan.unverified_platform && plan.destination == file);
+    const std::string encrypted_log = DescribeImportAttempt(plan);
+    CHECK(encrypted_log.find("source=folder") != std::string::npos && encrypted_log.find("title_id=BLUS30767") != std::string::npos);
+    CHECK(encrypted_log.find("save0_size=" + std::to_string(fixture.cipher.size())) != std::string::npos);
+    CHECK(encrypted_log.find("param_sfo=present param_pfd=present") != std::string::npos);
+    CHECK(encrypted_log.find("plaintext=bad-size decrypted_plaintext=valid ps3_crc=passed layout_version=36") != std::string::npos);
+    CHECK(encrypted_log.find("decryption=succeeded conversion=pro-validated pfd_hash=passed result=ready") != std::string::npos);
     const SaveOpResult imported = CommitImportPlan(plan, destination, BackupFolder(user));
     CHECK(imported.ok && ReadBytes(file) == converted && !fs::exists(file.string() + ".tmp"));
     CHECK(ListBackups(BackupFolder(user)).size() == 1 && ReadBytes(ListBackups(BackupFolder(user))[0].file) == MakeSave(1));
@@ -1925,7 +1932,7 @@ void TestPs3Import(const fs::path& base) {
     WritePs3SaveFolder(root / "v38" / "BLUS30767-AUTO_0-", MakePs3Fixture(other_version, 9));
     const ImportResult unsupported = InspectImport(root / "v38");
     CHECK(!unsupported.valid && unsupported.block == ImportBlock::kPs3UnsupportedLayout && unsupported.bytes.empty());
-    CHECK(unsupported.characters == 3 && unsupported.decryption == "Supported" && !PlanImport(root / "v38", destination, ImportMode::kPs3).refused.empty());
+    CHECK(unsupported.characters == 3 && unsupported.ps3_decryption == Ps3Status::kOk && !PlanImport(root / "v38", destination, ImportMode::kPs3).refused.empty());
     CHECK(!CommitImportPlan(PlanImport(root / "v38", destination, ImportMode::kPs3), destination, BackupFolder(user)).ok && ReadBytes(file) == MakeSave(1));
 
     // The same through a ZIP of the save folder.
@@ -1933,15 +1940,15 @@ void TestPs3Import(const fs::path& base) {
                                 {"BLUS30767-AUTO_0-/PARAM.PFD", fixture.pfd, 8},
                                 {"BLUS30767-AUTO_0-/PARAM.SFO", SyntheticSfo({{"SAVEDATA_DIRECTORY", "BLUS30767-AUTO_0-"}}), 0}});
     const ImportResult zipped = InspectZip(zip, "ps3.zip");
-    CHECK(zipped.valid && zipped.block == ImportBlock::kNone && zipped.encrypted && zipped.pfd_state == "Valid" && zipped.decryption == "Supported");
+    CHECK(zipped.valid && zipped.block == ImportBlock::kNone && zipped.encrypted && zipped.ps3_decryption == Ps3Status::kOk);
     CHECK(zipped.data_slots == 3 && zipped.characters == 3 && zipped.entry == "BLUS30767-AUTO_0-/SAVE0.DAT");
     // The save directory is the entry's folder, whatever the ZIP's outer folders are called.
     const Bytes nested = BuildZip({{"Set 4 - x/BLJM61041-AUTO_0-/SAVE0.DAT", fixture.cipher, 0}, {"Set 4 - x/BLJM61041-AUTO_0-/PARAM.PFD", fixture.pfd, 0}});
     const ImportResult nested_result = InspectZip(nested, "set.zip");
-    CHECK(nested_result.valid && nested_result.region == "Japan" && nested_result.pfd_state == "Valid" && nested_result.bytes == converted);
+    CHECK(nested_result.valid && nested_result.region == "Japan" && nested_result.ps3_decryption == Ps3Status::kOk && nested_result.bytes == converted);
     const Bytes missing_pfd = BuildZip({{"BLUS30767-AUTO_0-/SAVE0.DAT", fixture.cipher, 0}});
     const ImportResult no_pfd = InspectZip(missing_pfd, "ps3.zip");
-    CHECK(no_pfd.block == ImportBlock::kPs3NeedsPfd && no_pfd.pfd_state == "Missing" && !no_pfd.valid);
+    CHECK(no_pfd.block == ImportBlock::kPs3NeedsPfd && !no_pfd.has_param_pfd && !no_pfd.valid);
     CHECK(std::string(ImportBlockText(no_pfd.block)).find("PARAM.PFD") != std::string::npos);
     CHECK(InspectZip(BuildZip({{"a/SAVE0.DAT", fixture.cipher, 0}, {"b/SAVE0.DAT", MakePs3Fixture(MakePs3Plain(5), 4).cipher, 0}}), "x.zip").block ==
           ImportBlock::kAmbiguous);
@@ -1953,11 +1960,13 @@ void TestPs3Import(const fs::path& base) {
     // A raw encrypted SAVE0.DAT says what is missing; each defect in a complete save has its own reason.
     WriteBytes(root / "raw" / "SAVE0.DAT", fixture.cipher);
     const ImportResult raw = InspectImport(root / "raw" / "SAVE0.DAT");
-    CHECK(raw.block == ImportBlock::kPs3NeedsPfd && raw.encrypted && !raw.has_param_pfd);
+    CHECK(raw.block == ImportBlock::kPs3NeedsPfd && !raw.encrypted && !raw.has_param_pfd && !raw.ps3_decryption);
     Ps3Fixture tampered = fixture;
     tampered.cipher[100] ^= 1;
     WritePs3SaveFolder(root / "tampered" / "BLUS30767-AUTO_0-", tampered);
-    CHECK(InspectImport(root / "tampered").block == ImportBlock::kPs3HashMismatch);
+    const ImportPlan mismatched = PlanImport(root / "tampered", destination, ImportMode::kPs3);
+    CHECK(mismatched.inspected.block == ImportBlock::kPs3HashMismatch);
+    CHECK(DescribeImportAttempt(mismatched).find("pfd_hash=failed result=refused") != std::string::npos);
     WritePs3SaveFolder(root / "other_game" / "BLUS30768-AUTO_0-", fixture, "BLUS30768");
     const ImportResult other_game = InspectImport(root / "other_game");
     CHECK(other_game.block == ImportBlock::kPs3PfdInvalid || other_game.block == ImportBlock::kPs3UnknownTitle);
@@ -1967,7 +1976,11 @@ void TestPs3Import(const fs::path& base) {
     short_pfd.pfd.resize(0x240);
     WritePs3SaveFolder(root / "short" / "BLUS30767-AUTO_0-", short_pfd);
     const ImportResult short_result = InspectImport(root / "short");
-    CHECK(short_result.block == ImportBlock::kPs3PfdInvalid && short_result.pfd_state == "Invalid" && !short_result.errors.empty());
+    CHECK(short_result.block == ImportBlock::kPs3PfdInvalid && short_result.ps3_decryption == Ps3Status::kTruncated && !short_result.errors.empty());
+    const ImportPlan invalid_pfd = PlanImport(root / "short", destination, ImportMode::kPs3);
+    CHECK(invalid_pfd.refused == ImportBlockText(ImportBlock::kPs3PfdInvalid));
+    CHECK(invalid_pfd.refusal_detail == Ps3StatusText(Ps3Status::kTruncated));
+    CHECK(DescribeImportAttempt(invalid_pfd).ends_with("decryption_detail=PARAM.PFD is truncated"));
     const Ps3Fixture version3 = MakePs3Fixture(MakePs3Plain(), 9, 3);
     WritePs3SaveFolder(root / "v3" / "BLUS30767-AUTO_0-", version3);
     CHECK(InspectImport(root / "v3").block == ImportBlock::kPs3PfdInvalid);
@@ -1975,8 +1988,8 @@ void TestPs3Import(const fs::path& base) {
     broken_key.pfd[0x78 + 57 * 8 + 0x110 + 0x50] ^= 1;
     WritePs3SaveFolder(root / "broken" / "BLUS30767-AUTO_0-", broken_key);
     const ImportResult broken = InspectImport(root / "broken");
-    CHECK(broken.block == ImportBlock::kPs3Undecryptable && !broken.errors.empty());
-    CHECK(PlanImport(root / "broken", destination, ImportMode::kPs3).refused.find("decrypted") != std::string::npos);
+    CHECK(broken.block == ImportBlock::kPs3BadHeader && broken.ps3_decryption == Ps3Status::kOk);
+    CHECK(PlanImport(root / "broken", destination, ImportMode::kPs3).refused.find("plaintext header") != std::string::npos);
 
     // A save somebody already decrypted is converted too.
     WriteBytes(root / "plain" / "SAVE0.DAT", MakePs3Plain());
@@ -1993,6 +2006,125 @@ void TestPs3Import(const fs::path& base) {
           describe.find("WriteSaveAtomically") == std::string::npos && describe.find("ValidateSave(pro") != std::string::npos);
     CHECK(Source("launcher/save_ps3_layout.cpp").find("ofstream") == std::string::npos && Source("launcher/save_ps3_layout.cpp").find("filesystem") == std::string::npos);
     CHECK(ReadBytes(file) == MakeSave(1));
+}
+
+void TestPs3PlaintextImport(const fs::path& base) {
+    // Synthetic Dragon's Crown bytes exercise the plaintext route independently of the emulator.
+    const fs::path root = base / "plaintext_sources";
+    const fs::path user = base / "plaintext_user";
+    const fs::path file = SaveFile(user, "CUSA10454", "SAVEDATA00");
+    const Bytes original = MakeSave(1), plain = MakePs3Plain(), converted = ConvertedPs3(plain);
+    WriteBytes(file, original);
+    const DiscoveredSave destination = Only(user);
+    const fs::path bare = root / "private-source-name" / "SAVE0.DAT";
+    const fs::path folder = root / "BLJM61041-AUTO_0-";
+    const fs::path with_pfd = root / "BLES01950-AUTO_0-";
+    const fs::path zip = root / "plaintext.zip";
+    WriteBytes(bare, plain);
+    WriteBytes(folder / "SAVE0.DAT", plain);
+    WriteBytes(with_pfd / "SAVE0.DAT", plain);
+    WriteBytes(with_pfd / "PARAM.PFD", MakePs3Fixture(plain, 9).pfd);
+    WriteBytes(zip, BuildZip({{"custom/SAVE0.DAT", plain, 8},
+                              {"custom/PARAM.SFO", SyntheticSfo({{"SAVEDATA_DIRECTORY", "NPUB31235-AUTO_0-"}}), 0}}));
+    const struct {
+        fs::path source;
+        ImportSource type;
+        const char* title_id;
+        bool pfd;
+        bool sfo;
+    } inputs[] = {{bare, ImportSource::kSaveFile, "", false, false},
+                  {folder, ImportSource::kFolder, "BLJM61041", false, false},
+                  {with_pfd, ImportSource::kFolder, "BLES01950", true, false},
+                  {zip, ImportSource::kZip, "NPUB31235", false, true}};
+    for (const auto& input : inputs) {
+        const ImportPlan plan = PlanImport(input.source, destination, ImportMode::kPs3);
+        const ImportResult& found = plan.inspected;
+        CHECK(plan.refused.empty() && found.valid && found.source == input.type);
+        CHECK(found.platform == "PS3" && found.title_id == input.title_id);
+        CHECK(found.has_param_pfd == input.pfd && found.has_param_sfo == input.sfo);
+        CHECK(found.ps3_input == Ps3PlaintextStatus::kValid && !found.ps3_decryption && !found.encrypted);
+        CHECK(found.ps3_layout_version == 36 && found.ps3_conversion == Ps3Conversion::kConverted && found.bytes == converted);
+        std::vector<std::string> problems;
+        CHECK(ValidateSave(found.bytes, problems));
+    }
+    WriteBytes(with_pfd / "PARAM.PFD", Bytes{1, 2, 3});
+    const ImportResult ignored_pfd = InspectImport(with_pfd);
+    CHECK(ignored_pfd.valid && ignored_pfd.has_param_pfd && !ignored_pfd.ps3_decryption);
+
+    const ImportPlan direct = PlanImport(bare, destination, ImportMode::kPs3);
+    const std::string log = DescribeImportAttempt(direct);
+    CHECK(log.find("source=file") != std::string::npos && log.find("platform=PS3 title_id=unknown") != std::string::npos);
+    CHECK(log.find("param_sfo=absent param_pfd=absent plaintext=valid") != std::string::npos);
+    CHECK(log.find("decryption=not-needed conversion=pro-validated result=ready") != std::string::npos);
+    CHECK(log.find("private-source-name") == std::string::npos);
+    CHECK(DescribeImportAttempt(PlanImport(zip, destination, ImportMode::kPs3)).find("source=zip") != std::string::npos);
+
+    Bytes bad_checksum = plain, invalid_size = plain, bad_header = plain, other_version = plain, other_counts = plain;
+    bad_checksum[0x500] ^= 1;
+    invalid_size.pop_back();
+    bad_header[4] = 'X';
+    PutBe32(other_version, 8, 38);
+    PutBe32(other_version, 0, SaveCrc32(other_version));
+    PutBe32(other_counts, 12, 660);
+    PutBe32(other_counts, 0, SaveCrc32(other_counts));
+    const struct {
+        const Bytes& bytes;
+        ImportBlock block;
+        const char* log_value;
+    } invalid[] = {{bad_checksum, ImportBlock::kPs3BadChecksum, "ps3_crc=failed layout_version=36"},
+                   {invalid_size, ImportBlock::kPs3BadSize, "plaintext=bad-size"},
+                   {bad_header, ImportBlock::kPs3BadHeader, "plaintext=bad-header"},
+                   {other_version, ImportBlock::kPs3UnsupportedLayout, "layout_version=38"},
+                   {other_counts, ImportBlock::kPs3UnsupportedLayout, "conversion=unsupported-layout"}};
+    for (const auto& input : invalid) {
+        WriteBytes(folder / "SAVE0.DAT", input.bytes);
+        const ImportPlan plan = PlanImport(folder, destination, ImportMode::kPs3);
+        CHECK(!plan.inspected.valid && plan.inspected.block == input.block && plan.inspected.bytes.empty());
+        CHECK(!plan.inspected.encrypted && !plan.inspected.ps3_decryption && plan.refused == ImportBlockText(input.block));
+        CHECK(!CommitImportPlan(plan, destination, BackupFolder(user)).ok && ReadBytes(file) == original);
+        CHECK(DescribeImportAttempt(plan).find(input.log_value) != std::string::npos);
+    }
+    WriteBytes(bare, bad_checksum);
+    const ImportPlan unidentified = PlanImport(bare, destination, ImportMode::kPs3);
+    CHECK(unidentified.inspected.block == ImportBlock::kInvalidSave && unidentified.inspected.platform.empty());
+    CHECK(unidentified.refused.find("could not be identified") != std::string::npos && unidentified.refusal_detail.empty());
+    WritePs3SaveFolder(folder, MakePs3Fixture(bad_checksum, 9), "BLJM61041");
+    const ImportResult bad_decrypted = InspectImport(folder);
+    CHECK(bad_decrypted.block == ImportBlock::kPs3BadChecksum && bad_decrypted.ps3_decryption == Ps3Status::kOk);
+    CHECK(bad_decrypted.ps3_decrypted == Ps3PlaintextStatus::kBadChecksum && bad_decrypted.ps3_conversion == Ps3Conversion::kNotAttempted);
+    CHECK(ListBackups(BackupFolder(user)).empty());
+
+    WriteBytes(bare, plain);
+    const fs::path blocked_backup = root / "backup-blocked";
+    WriteBytes(blocked_backup, Bytes{1});
+    const SaveOpResult blocked = CommitImportPlan(direct, destination, blocked_backup);
+    CHECK(!blocked.ok && blocked.error.find("back up") != std::string::npos && ReadBytes(file) == original);
+    CHECK(CommitImportPlan(direct, destination, BackupFolder(user)).ok && ReadBytes(file) == converted);
+    const auto backups = ListBackups(BackupFolder(user));
+    CHECK(backups.size() == 1 && ReadBytes(backups[0].file) == original && ReadBytes(bare) == plain);
+}
+
+void TestPs3ImportLocalization() {
+    const auto& table = localization::PortugueseBrazilUiText();
+    CHECK(table.errors.empty());
+    const std::string missing_pfd = ImportBlockText(ImportBlock::kPs3NeedsPfd);
+    const std::string bad_checksum = ImportBlockText(ImportBlock::kPs3BadChecksum);
+    localization::SetActiveLanguage(kEnglishKey);
+    CHECK(Tr(missing_pfd) == missing_pfd && missing_pfd.find("If it is encrypted") != std::string::npos);
+    CHECK(Tr(bad_checksum) == bad_checksum && bad_checksum.find("checksum") != std::string::npos);
+    localization::SetActiveLanguage(kPortugueseBrazilKey);
+    CHECK(Tr(missing_pfd).find("Se estiver criptografado") != std::string::npos);
+    CHECK(Tr(bad_checksum).find("checksum") != std::string::npos && Tr(bad_checksum) != bad_checksum);
+    for (const Ps3Status status : {Ps3Status::kTruncated, Ps3Status::kNotPfd, Ps3Status::kUnsupportedVersion,
+                                   Ps3Status::kNoEntry, Ps3Status::kBadEntry, Ps3Status::kBadSize}) {
+        const std::string detail = Ps3StatusText(status);
+        CHECK(Tr(detail) != detail);
+    }
+    CHECK(std::none_of(table.rows.begin(), table.rows.end(), [](const auto& row) {
+        return row.english.find("A PS3 save needs its PARAM.PFD") != std::string::npos ||
+               row.english.find("SAVE0.DAT and PARAM.PFD)") != std::string::npos;
+    }));
+    localization::SetActiveLanguage(kEnglishKey);
 }
 
 // The Saves page manages saves; characters are edited on the Editor page.
@@ -2032,7 +2164,7 @@ void TestSavePageUx() {
 
     const std::string menu = Body(page, "void SavePage::DrawImportMenu(");
     for (const char* pick : {"kImportPs4File", "kImportPs4Folder", "kImportPs3File", "kImportPs3Folder"}) CHECK(menu.find(pick) != std::string::npos);
-    CHECK(menu.find("ZIP archive of a PS3 save...") != std::string::npos && menu.find("PS3 save folder (SAVE0.DAT and PARAM.PFD)...") != std::string::npos);
+    CHECK(menu.find("SAVE0.DAT or ZIP archive...") != std::string::npos && menu.find("Folder containing SAVE0.DAT...") != std::string::npos);
     const std::string confirm = Body(page, "void SavePage::DrawImportConfirm(");
     CHECK(confirm.find("ui.Heading(ps3 ? \"Import PS3 save\" : \"Import PS4 save\");") != std::string::npos);
     for (const char* hidden : {"\"Platform\"", "\"Region\"", "\"Title ID\"", "\"Encrypted save\"", "\"PARAM.PFD\"", "\"PS3 decryption\"",
@@ -2041,7 +2173,8 @@ void TestSavePageUx() {
         CHECK(confirm.find(hidden) == std::string::npos);
     }
     for (const char* shown : {"{\"Source\", source}", "\"Source type\"", "{\"Save status\", Tr(\"Supported\")}", "\"DATA slots\"", "\"Characters\"",
-                              "\"Destination\"", "Your current save will be backed up before it is replaced"}) {
+                              "\"Destination\"", "Your current save will be backed up before it is replaced", "Source encryption",
+                              "Decrypted using PARAM.PFD", "Already decrypted. PARAM.PFD is optional.", "The selected save was left unchanged."}) {
         CHECK(confirm.find(shown) != std::string::npos);
     }
     CHECK(confirm.find("if (!blocked) rows.push_back({\"Save status\"") != std::string::npos);
@@ -2049,6 +2182,8 @@ void TestSavePageUx() {
     CHECK(source_name.find("kZip") != std::string::npos && source_name.find("parent_path().filename()") != std::string::npos &&
           source_name.find("absolute") == std::string::npos);
     CHECK(confirm.find("if (blocked) {") < confirm.find("\"Import and replace...\""));
+    CHECK(confirm.find("if (ps3 && !blocked) {") < confirm.find("Source encryption"));
+    CHECK(Body(page, "void SavePage::Picked(").find("DescribeImportAttempt(*pending_import_)") != std::string::npos);
 
     // The outline is the rect of one group around the whole preview, taken after the row table is closed; the last item's
     // rect or the cursor inside a row would give only the right-hand column.
@@ -2067,7 +2202,8 @@ void TestSavePageUx() {
     CHECK(launcher.find("save_page_->dirty()") == std::string::npos && launcher.find("save_page_->DirtyReason()") == std::string::npos);
     const std::string choose = Body(launcher, "    void ChooseForSavePage(SavePick pick) {");
     for (const char* pick : {"kImportPs4File", "kImportPs3File", "kImportPs3Folder", "kImportPs4Folder", "kExportFolder"}) CHECK(choose.find(pick) != std::string::npos);
-    CHECK(choose.find("PS3 save archive") == std::string::npos || choose.find("\"Save archive (ZIP, RAR)\"") != std::string::npos);
+    CHECK(choose.find("Choose a PS3 save ZIP or decrypted SAVE0.DAT") != std::string::npos);
+    CHECK(choose.find("Dragon's Crown save (SAVE0.DAT)", choose.find("Choose a PS3 save ZIP or decrypted SAVE0.DAT")) != std::string::npos);
 
     // The Editor keeps editing the characters.
     const std::string editor = Source("launcher/editor_page.cpp");
@@ -2106,7 +2242,7 @@ void TestImportModes(const fs::path& base) {
     for (const fs::path& source : {root / "pro_file" / "SAVE0.DAT", root / "pro_folder", root / "pro.zip"}) {
         const ImportPlan plan = PlanImport(source, destination, ImportMode::kPs4);
         CHECK(plan.refused.empty() && plan.mode == ImportMode::kPs4 && plan.inspected.valid && plan.inspected.bytes == pro);
-        CHECK(!plan.inspected.encrypted && !plan.inspected.conversion_required && plan.inspected.ps3_layout_version == 0);
+        CHECK(!plan.inspected.encrypted && !plan.inspected.conversion_required && !plan.inspected.ps3_layout_version);
     }
     const ImportPlan folder_plan = PlanImport(root / "pro_folder", destination, ImportMode::kPs4);
     CHECK(folder_plan.inspected.platform == "PS4" && folder_plan.inspected.title_id == "CUSA10454" && folder_plan.inspected.region == "USA");
@@ -2122,7 +2258,7 @@ void TestImportModes(const fs::path& base) {
         const ImportPlan plan = PlanImport(source, destination, ImportMode::kPs3);
         CHECK(plan.refused.empty() && plan.mode == ImportMode::kPs3 && plan.inspected.valid && plan.inspected.bytes == converted);
         CHECK(plan.inspected.platform == "PS3" && plan.inspected.region == "USA" && plan.inspected.title_id == "BLUS30767");
-        CHECK(plan.inspected.encrypted && plan.inspected.pfd_state == "Valid" && plan.inspected.decryption == "Supported");
+        CHECK(plan.inspected.encrypted && plan.inspected.ps3_decryption == Ps3Status::kOk && plan.inspected.ps3_decrypted == Ps3PlaintextStatus::kValid);
         CHECK(plan.inspected.ps3_layout_version == 36 && plan.inspected.data_slots == 3 && plan.inspected.characters == 3);
     }
     for (const fs::path& source : {root / "pro_file" / "SAVE0.DAT", root / "pro_folder", root / "pro.zip"}) {
@@ -2474,7 +2610,7 @@ int RunPs3Corpus(const fs::path& root) {
         Bytes plain;
         const Ps3Status status = DecryptPs3Save0(pfd, save, folder.filename().string(), plain);
         const Ps3Plaintext info = InspectPs3Plaintext(plain);
-        decrypted += status == Ps3Status::kOk && info.valid;
+        decrypted += status == Ps3Status::kOk && info.valid();
         std::string sha;
         uint8_t digest[32];
         if (!plain.empty() && crypto::Sha256(plain.data(), plain.size(), digest)) {
@@ -2487,7 +2623,7 @@ int RunPs3Corpus(const fs::path& root) {
         std::printf("%s\t%s\t%u\t%zu\t%llu\t%s\t%s\t%d\t%d\t%u/%u/%u\t%s\n", fs::relative(folder, root, ec).generic_string().c_str(),
                     folder.filename().string().c_str(), parsed == Ps3Status::kOk ? header.version : 0u, save.size(),
                     has_entry ? (unsigned long long)entry.size : 0ull, status == Ps3Status::kOk ? "yes" : Ps3StatusText(status),
-                    info.valid ? "valid" : "invalid", info.slots, info.characters, info.gold[0], info.gold[1], info.gold[2], sha.c_str());
+                    info.valid() ? "valid" : "invalid", info.slots, info.characters, info.gold[0], info.gold[1], info.gold[2], sha.c_str());
     }
     std::printf("PS3 corpus: %zu save folders, %d decrypted and valid\n", folders.size(), decrypted);
     return 0;
@@ -2517,6 +2653,7 @@ int main(int argc, char** argv) {
         {"save-page-archives", [&] { TestArchives(base); TestPlatformDiagnostics(); }},
         {"save-page-edit", [&] { TestEditSaveFields(base); TestEditSaveSafety(base); }},
         {"save-page-ps3", [&] { TestPs3Crypto(); TestPfdParsing(); TestPs3Decryption(); TestPs3Plaintext(); TestPs3Import(base); TestImportModes(base); }},
+        {"save-page-ps3-plaintext", [&] { TestPs3PlaintextImport(base); TestPs3ImportLocalization(); }},
         {"save-page-ps3-layout", [] { TestPs3Layout(); TestPs3Conversion(); }},
         {"save-page-restore", [&] { TestRestore(base); TestInstalledDestination(base); }},
         {"save-page-editor-contract", [&] { TestEditorInvalidation(base); }},

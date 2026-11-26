@@ -31,6 +31,7 @@ struct SavePageHooks {
     std::function<bool()> editor_dirty;
     std::function<bool()> game_active;
     std::function<const GameBuild*()> installed_build;
+    std::function<void(const std::string&)> log_import;
 };
 
 class SavePage {

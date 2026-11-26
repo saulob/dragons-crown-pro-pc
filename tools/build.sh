@@ -7,6 +7,7 @@
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
 #   tools/build.sh --image    only update the boot image with the loader that was just built
 #   tools/build.sh --editor   build and run only the Character Editor release tests (no game build)
+#   tools/build.sh --save-page build and run the Save page, launcher language and parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
@@ -20,7 +21,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 image=0 keep_image=0 editor=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
+clean=0 test=0 image=0 keep_image=0 editor=0 save_page=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -29,6 +30,7 @@ while (($#)); do
         --image) image=1 ;;
         --keep-image) keep_image=1 ;;
         --editor) editor=1 ;;
+        --save-page) save_page=1 ;;
         --launcher) launcher=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
@@ -36,7 +38,7 @@ while (($#)); do
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -74,7 +76,7 @@ run_test() {
     shift
     [[ -n $title ]] && step "Running the $title"
     begin=$(now_ms)
-    "$@"
+    "$@" || return $?
     printf 'LINUX-STEP|%s|ms=%s\n' "$(basename "$1")" "$(($(now_ms) - begin))"
 }
 
@@ -209,6 +211,16 @@ if ((editor)); then
     step 'Running the F3K8S character stat override tests'
     "$build_dir/bin/dcp-character-override-tests"
     exit 0
+fi
+if ((save_page)); then
+    step 'Building the Save page test targets'
+    ninja -C "$build_dir" dcp-save-page-tests dcp-save-editor-tests dcp-launcher-tests dcp-build-parity-tests
+    failed=0
+    run_test 'Save page tests' "$build_dir/bin/dcp-save-page-tests" || failed=1
+    run_test 'Character Editor quick groups' "$build_dir/bin/dcp-save-editor-tests" quick || failed=1
+    run_test 'Launcher UI language tests' "$build_dir/bin/dcp-launcher-tests" launcher-language || failed=1
+    run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
 fi
 if ((launcher)); then
     step 'Building the launcher tests'

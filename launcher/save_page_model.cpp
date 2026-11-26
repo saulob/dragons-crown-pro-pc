@@ -302,13 +302,17 @@ ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave&
     if (const std::string wrong = WrongModeReason(plan.inspected, mode); !wrong.empty()) {
         plan.refused = wrong;
     } else if (plan.inspected.block != ImportBlock::kNone || !plan.inspected.valid) {
-        plan.refused = ImportBlockText(plan.inspected.block);
-        if (plan.refused.empty()) plan.refused = "This is not a valid Dragon's Crown Pro SAVE0.DAT.";
         const ImportBlock block = plan.inspected.block;
+        if (mode == ImportMode::kPs3 && block == ImportBlock::kInvalidSave && plan.inspected.platform.empty()) {
+            plan.refused = "SAVE0.DAT could not be identified as a supported Dragon's Crown PS3 save.";
+            return plan;
+        }
+        plan.refused = ImportBlockText(block);
+        if (plan.refused.empty()) plan.refused = "This is not a valid Dragon's Crown Pro SAVE0.DAT.";
         const bool detailed = block == ImportBlock::kInvalidSave || block == ImportBlock::kPs3PfdInvalid ||
-                              block == ImportBlock::kPs3Undecryptable;
+                              block == ImportBlock::kPs3BadSize;
         if (detailed && !plan.inspected.errors.empty()) {
-            plan.refused += " (" + plan.inspected.errors.front() + ")";
+            plan.refusal_detail = plan.inspected.errors.front();
         }
     } else if (SameFile(plan.inspected.file, destination.save0_path)) {
         plan.refused = "the source is the selected save itself";
@@ -316,6 +320,73 @@ ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave&
         plan.refused = "the source is identical to the selected save";
     }
     return plan;
+}
+
+namespace {
+
+const char* ImportSourceKey(ImportSource source) {
+    switch (source) {
+    case ImportSource::kSaveFile: return "file";
+    case ImportSource::kFolder: return "folder";
+    case ImportSource::kZip: return "zip";
+    case ImportSource::kRar: return "rar";
+    }
+    return "unknown";
+}
+
+const char* PlaintextStatusKey(Ps3PlaintextStatus status) {
+    switch (status) {
+    case Ps3PlaintextStatus::kNotChecked: return "not-checked";
+    case Ps3PlaintextStatus::kBadSize: return "bad-size";
+    case Ps3PlaintextStatus::kBadMagic: return "bad-header";
+    case Ps3PlaintextStatus::kBadChecksum: return "bad-checksum";
+    case Ps3PlaintextStatus::kValid: return "valid";
+    }
+    return "unknown";
+}
+
+const char* ConversionKey(Ps3Conversion status) {
+    switch (status) {
+    case Ps3Conversion::kNotAttempted: return "not-attempted";
+    case Ps3Conversion::kUnsupportedLayout: return "unsupported-layout";
+    case Ps3Conversion::kInvalidProOutput: return "invalid-pro-output";
+    case Ps3Conversion::kConverted: return "pro-validated";
+    }
+    return "unknown";
+}
+
+} // namespace
+
+std::string DescribeImportAttempt(const ImportPlan& plan) {
+    const ImportResult& found = plan.inspected;
+    const char* decryption = "not-attempted";
+    if (found.ps3_input == Ps3PlaintextStatus::kValid) decryption = "not-needed";
+    else if (found.block == ImportBlock::kPs3NeedsPfd) decryption = "missing-pfd-if-encrypted";
+    else if (found.ps3_decryption) decryption = *found.ps3_decryption == Ps3Status::kOk ? "succeeded" : "failed";
+    const Ps3PlaintextStatus plain = found.ps3_decrypted != Ps3PlaintextStatus::kNotChecked ? found.ps3_decrypted : found.ps3_input;
+    const char* crc = plain == Ps3PlaintextStatus::kValid ? "passed" : plain == Ps3PlaintextStatus::kBadChecksum ? "failed" : "not-checked";
+    const auto presence = [&](bool present) { return found.source_save_size ? (present ? "present" : "absent") : "unknown"; };
+    std::string line = "preview mode=";
+    line += plan.mode == ImportMode::kPs3 ? "ps3" : "ps4";
+    line += std::string(" source=") + ImportSourceKey(found.source) + " candidates=" + std::to_string(found.candidates);
+    line += " platform=" + (found.platform.empty() ? "unknown" : found.platform);
+    line += " title_id=" + (found.title_id.empty() ? "unknown" : found.title_id);
+    line += " save0_size=" + (found.source_save_size ? std::to_string(*found.source_save_size) : "unknown");
+    line += std::string(" param_sfo=") + presence(found.has_param_sfo) + " param_pfd=" + presence(found.has_param_pfd);
+    line += std::string(" plaintext=") + PlaintextStatusKey(found.ps3_input) + " decrypted_plaintext=" + PlaintextStatusKey(found.ps3_decrypted);
+    line += std::string(" ps3_crc=") + crc + " layout_version=" + (found.ps3_layout_version ? std::to_string(*found.ps3_layout_version) : "unknown");
+    line += std::string(" decryption=") + decryption + " conversion=" + ConversionKey(found.ps3_conversion);
+    if (found.ps3_decryption == Ps3Status::kOk) line += " pfd_hash=passed";
+    if (found.ps3_decryption == Ps3Status::kHashMismatch) line += " pfd_hash=failed";
+    line += plan.refused.empty() ? " result=ready" : " result=refused";
+    if (!plan.refused.empty()) line += " reason=" + plan.refused;
+    if (found.block != ImportBlock::kNone && plan.refused != ImportBlockText(found.block)) {
+        line += std::string(" validation_reason=") + ImportBlockText(found.block);
+    }
+    if (found.ps3_decryption && *found.ps3_decryption != Ps3Status::kOk) {
+        line += std::string(" decryption_detail=") + Ps3StatusText(*found.ps3_decryption);
+    }
+    return line;
 }
 
 SaveOpResult CommitImportPlan(const ImportPlan& plan, const DiscoveredSave& destination,

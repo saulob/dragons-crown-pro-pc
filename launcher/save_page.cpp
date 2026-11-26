@@ -292,8 +292,9 @@ void SavePage::DrawManagement(trg::Ui& ui, const DiscoveredSave* save) {
     DrawImportMenu(ui, import_ps4, ImportMode::kPs4);
     const bool import_ps3 =
         ui.ButtonRow("Import PS3 save",
-                     "Replaces this save with a Dragon's Crown PS3 save: its folder, or a ZIP of it, with SAVE0.DAT and PARAM.PFD. "
-                     "It is decrypted and converted, and this save is backed up first.",
+                     "Converts a valid Dragon's Crown PS3 save with a supported layout, including decrypted saves from RPCS3. "
+                     "Encrypted saves require their matching PARAM.PFD. A valid decrypted SAVE0.DAT can be imported on its own. "
+                     "Your current save is backed up before replacement.",
                      "Import PS3 save...");
     DrawImportMenu(ui, import_ps3, ImportMode::kPs3);
     ImGui::EndDisabled();
@@ -327,11 +328,11 @@ void SavePage::DrawImportMenu(trg::Ui& ui, bool open, ImportMode mode) {
     ImGui::SetNextWindowSizeConstraints(ImVec2(button_max.x - button_min.x, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::BeginPopup(popup)) return;
     std::optional<SavePick> chosen;
-    if (ImGui::Selectable(Tr(ps3 ? "ZIP archive of a PS3 save..." : "SAVE0.DAT or ZIP archive..."))) {
+    if (ImGui::Selectable(Tr("SAVE0.DAT or ZIP archive..."))) {
         chosen = ps3 ? SavePick::kImportPs3File : SavePick::kImportPs4File;
     }
     ImGui::SetItemDefaultFocus();
-    if (ImGui::Selectable(Tr(ps3 ? "PS3 save folder (SAVE0.DAT and PARAM.PFD)..." : "Folder containing SAVE0.DAT..."))) {
+    if (ImGui::Selectable(Tr("Folder containing SAVE0.DAT..."))) {
         chosen = ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder;
     }
     ImGui::EndPopup();
@@ -357,6 +358,7 @@ void SavePage::Picked(SavePick pick, const std::filesystem::path& path) {
     if (!ActionStateFor(SaveAction::kImport, save, Guards()).enabled) return;
     const bool ps3 = pick == SavePick::kImportPs3File || pick == SavePick::kImportPs3Folder;
     pending_import_ = PlanImport(path, *save, ps3 ? ImportMode::kPs3 : ImportMode::kPs4);
+    if (hooks_.log_import) hooks_.log_import(DescribeImportAttempt(*pending_import_));
 }
 
 void SavePage::DrawExportConfirm(trg::Ui& ui) {
@@ -386,6 +388,9 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
     const std::string source = ImportSourceName(found);
     std::vector<std::pair<std::string, std::string>> rows = {{"Source", source}, {"Source type", Tr(SourceTypeText(found.source))}};
     if (!blocked) rows.push_back({"Save status", Tr("Supported")});
+    if (ps3 && !blocked) {
+        rows.push_back({"Source encryption", Tr(found.encrypted ? "Decrypted using PARAM.PFD" : "Already decrypted. PARAM.PFD is optional.")});
+    }
     if (found.data_slots > 0) {
         rows.push_back({"DATA slots", std::to_string(found.data_slots)});
         rows.push_back({"Characters", std::to_string(found.characters)});
@@ -393,7 +398,9 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
     rows.push_back({"Destination", pending_import_->destination_identity});
     ui.InfoGrid(rows);
     if (blocked) {
-        WarnText(ui, Tr(pending_import_->refused));
+        const std::string detail = TrValue(pending_import_->refusal_detail);
+        WarnText(ui, WithDetail(pending_import_->refused.c_str(), detail));
+        if (ps3) ui.Help("The selected save was left unchanged.");
         if (ui.ButtonRow("Dismiss", nullptr, "Dismiss")) pending_import_.reset();
         return;
     }
@@ -411,12 +418,16 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
     ImGui::EndDisabled();
     if (confirmed && ActionStateFor(SaveAction::kImport, save, Guards()).enabled) {
         const SaveOpResult result = CommitImportPlan(*pending_import_, *save, BackupFolder(user_dir_));
+        if (hooks_.log_import) {
+            // The suffix of a write error can contain system or validation details.
+            hooks_.log_import(result.ok ? "commit result=imported" : "commit result=failed reason=" + result.error.substr(0, result.error.find(':')));
+        }
         if (result.ok) {
             Replaced(ui, "Save imported. The previous save was backed up.");
         } else {
             pending_import_.reset();
             reload_ = result.stale;
-            ui.SetStatus(WithDetail("Import failed; the selected save was not changed.", result.error), 8.0);
+            ui.SetStatus(WithDetail("Import failed.", TrValue(result.error)), 8.0);
         }
         return;
     }

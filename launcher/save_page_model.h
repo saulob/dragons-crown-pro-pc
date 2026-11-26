@@ -122,10 +122,13 @@ struct ImportPlan {
     std::string destination_identity;
     bool unverified_platform = false; // a Vita save: never verified against a real Dragon's Crown Vita file
     std::string refused;
+    std::string refusal_detail;
 };
 // Inspects a source and refuses one that belongs to the other mode; nothing is written.
 ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave& destination, ImportMode mode);
-// Backs up the destination, replaces it atomically and reads it back; on any failure the destination is left as it was.
+// Safe for the launcher log. Includes only inspection outcomes and fixed refusal text, never paths or save data.
+std::string DescribeImportAttempt(const ImportPlan& plan);
+// Backs up the destination before replacing it atomically and reading it back.
 SaveOpResult CommitImportPlan(const ImportPlan& plan, const DiscoveredSave& destination,
                               const std::filesystem::path& backup_folder);
 

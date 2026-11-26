@@ -1126,7 +1126,23 @@ Replace the selected save	Substituir o save selecionado
 Import and replace...	Importar e substituir...
 Import	Importar
 Save imported. The previous save was backed up.	Save importado. O save anterior recebeu um backup.
-Import failed; the selected save was not changed.	A importação falhou; o save selecionado não foi alterado.
+Import failed.	A importação falhou.
+the source is the selected save itself	a origem é o próprio save selecionado
+the source is identical to the selected save	a origem é idêntica ao save selecionado
+the selected save is no longer valid	o save selecionado não é mais válido
+the selected save changed on disk since it was loaded	o save selecionado foi alterado no disco desde que foi carregado
+the import was planned for another save	a importação foi preparada para outro save
+the import was not inspected successfully	a importação não passou pela validação
+could not back up the destination save before importing	não foi possível fazer backup do save de destino antes da importação
+the imported save did not read back identically	a leitura do save importado retornou dados diferentes
+could not write the temporary copy	não foi possível gravar a cópia temporária
+temporary copy did not reopen identically	a reabertura da cópia temporária retornou dados diferentes
+write refused: %s	gravação recusada (%s)
+could not replace the save: %s	não foi possível substituir o save (%s)
+reopened save failed validation: %s	o save reaberto não passou na validação (%s)
+unexpected size %s	tamanho inesperado %s
+missing DCSD magic	assinatura DCSD ausente
+CRC mismatch: %s	CRC divergente (%s)
 Cancel import	Cancelar importação
 No backups of this save yet. The launcher also makes one before every change it writes.	Ainda não há backups deste save. O launcher também faz um antes de cada alteração que grava.
 Replace the selected save with this backup?	Substituir o save selecionado por este backup?
@@ -1169,20 +1185,30 @@ The archive is too large, or holds too many files, to be a single save.	O arquiv
 The archive is password protected.	O arquivo é protegido por senha.
 This PS Vita save is still encrypted. Export a decrypted SAVE0.DAT first.	Este save de PS Vita ainda está criptografado. Exporte antes um SAVE0.DAT descriptografado.
 This is not a valid Dragon's Crown Pro SAVE0.DAT.	Este não é um SAVE0.DAT válido de Dragon's Crown Pro.
-PS3 container, encrypted	Contêiner de PS3, criptografado
 PS3 layout, big-endian	Layout de PS3, big-endian
 PS Vita container, encrypted	Contêiner de PS Vita, criptografado
 Not a Dragon's Crown Pro save	Não é um save de Dragon's Crown Pro
 Dragon's Crown Pro layout	Layout de Dragon's Crown Pro
 Supported	Suportada
 Not supported	Não suportada
-A PS3 save needs its PARAM.PFD beside SAVE0.DAT. Choose the save folder or a ZIP of it, not SAVE0.DAT alone.	Um save de PS3 precisa do PARAM.PFD ao lado do SAVE0.DAT. Escolha a pasta do save ou um ZIP dela, não só o SAVE0.DAT.
+SAVE0.DAT did not pass PS3 plaintext validation. If it is encrypted, include its matching PARAM.PFD. A valid decrypted save can be imported without it.	O SAVE0.DAT não passou na validação como save de PS3 descriptografado. Se estiver criptografado, inclua o PARAM.PFD correspondente. Um save descriptografado válido pode ser importado sem esse arquivo.
 PARAM.PFD could not be read as the description of a Dragon's Crown PS3 save.	Não foi possível ler o PARAM.PFD como a descrição de um save de Dragon's Crown de PS3.
-This PS3 save is not from Dragon's Crown, so it is not supported.	Este save de PS3 não é de Dragon's Crown, então não é suportado.
-SAVE0.DAT does not match its PARAM.PFD: the save is damaged or was modified.	O SAVE0.DAT não confere com o PARAM.PFD: o save está danificado ou foi modificado.
-SAVE0.DAT could not be decrypted into a Dragon's Crown save.	Não foi possível descriptografar o SAVE0.DAT em um save de Dragon's Crown.
+Decryption requires a supported Dragon's Crown PS3 save directory name.	A descriptografia requer um nome de pasta de save de PS3 compatível com Dragon's Crown.
+SAVE0.DAT failed the integrity check against PARAM.PFD. Check that the two files come from the same unmodified save.	O SAVE0.DAT falhou na verificação de integridade com o PARAM.PFD. Confira se os dois arquivos vêm do mesmo save e se ele está intacto.
+SAVE0.DAT decryption could not be completed.	Não foi possível concluir a descriptografia do SAVE0.DAT.
+SAVE0.DAT has an unexpected size for a Dragon's Crown PS3 save.	O tamanho do SAVE0.DAT é incompatível com um save de PS3 de Dragon's Crown.
+The PS3 plaintext checksum in SAVE0.DAT is invalid.	O checksum do save de PS3 descriptografado no SAVE0.DAT é inválido.
+SAVE0.DAT is missing the expected Dragon's Crown PS3 plaintext header.	O SAVE0.DAT não contém o cabeçalho esperado de um save de PS3 descriptografado de Dragon's Crown.
+SAVE0.DAT could not be identified as a supported Dragon's Crown PS3 save.	Não foi possível identificar o SAVE0.DAT como um save de PS3 compatível de Dragon's Crown.
+PARAM.PFD is not a PS3 protected-file database	O PARAM.PFD não é um banco de dados de arquivos protegidos do PS3
+PARAM.PFD has a version this launcher does not read	A versão do PARAM.PFD é incompatível com este launcher
+PARAM.PFD is truncated	O PARAM.PFD está incompleto
+PARAM.PFD does not list SAVE0.DAT	O PARAM.PFD não contém uma entrada para o SAVE0.DAT
+PARAM.PFD has an invalid entry for SAVE0.DAT	O PARAM.PFD contém uma entrada inválida para o SAVE0.DAT
+SAVE0.DAT does not have the size PARAM.PFD records	O tamanho do SAVE0.DAT difere do tamanho registrado no PARAM.PFD
 PS3 layout, big-endian (decrypted)	Layout de PS3, big-endian (descriptografado)
-Unsupported PS3 save layout: only PS3 saves of layout version 36 can be converted, and this save uses a different one.	Layout de save de PS3 não suportado: só saves de PS3 com layout de versão 36 podem ser convertidos, e este save usa outro.
+Unsupported PS3 save layout. Conversion requires layout version 36 with the expected header.	Layout de save de PS3 incompatível. A conversão requer layout versão 36 com o cabeçalho esperado.
+The converted save failed Dragon's Crown Pro validation.	O save convertido não passou na validação de Dragon's Crown Pro.
 Export PS4 save	Exportar save de PS4
 Export PS4 save...	Exportar save de PS4...
 Copies this Dragon's Crown Pro SAVE0.DAT, byte for byte, into a folder you choose.	Copia este SAVE0.DAT do Dragon's Crown Pro, byte a byte, para uma pasta que você escolher.
@@ -1191,18 +1217,21 @@ Import PS4 save...	Importar save de PS4...
 Replaces this save with a Dragon's Crown Pro SAVE0.DAT, a folder holding one, or a ZIP of it, after a confirmation. This save is backed up first.	Substitui este save por um SAVE0.DAT do Dragon's Crown Pro, uma pasta que contenha um, ou um ZIP dele, após uma confirmação. Este save recebe um backup antes.
 Import PS3 save	Importar save de PS3
 Import PS3 save...	Importar save de PS3...
-Replaces this save with a Dragon's Crown PS3 save: its folder, or a ZIP of it, with SAVE0.DAT and PARAM.PFD. It is decrypted and converted, and this save is backed up first.	Substitui este save por um save de PS3 do Dragon's Crown: a pasta dele, ou um ZIP dela, com SAVE0.DAT e PARAM.PFD. Ele é descriptografado e convertido, e este save recebe um backup antes.
-ZIP archive of a PS3 save...	Arquivo ZIP de um save de PS3...
-PS3 save folder (SAVE0.DAT and PARAM.PFD)...	Pasta do save de PS3 (SAVE0.DAT e PARAM.PFD)...
+Converts a valid Dragon's Crown PS3 save with a supported layout, including decrypted saves from RPCS3. Encrypted saves require their matching PARAM.PFD. A valid decrypted SAVE0.DAT can be imported on its own. Your current save is backed up before replacement.	Converte um save de PS3 válido de Dragon's Crown com layout compatível, incluindo saves descriptografados do RPCS3. Saves criptografados precisam do PARAM.PFD correspondente. Um SAVE0.DAT descriptografado válido pode ser importado sozinho. Seu save atual recebe um backup antes da substituição.
+Source encryption	Criptografia da origem
+Decrypted using PARAM.PFD	Descriptografado usando o PARAM.PFD
+Already decrypted. PARAM.PFD is optional.	Já estava descriptografado. O PARAM.PFD é opcional.
+The selected save was left unchanged.	O save selecionado permaneceu intacto.
 Replace the selected save with the converted PS3 save?	Substituir o save selecionado pelo save de PS3 convertido?
 This is a PS3 save. Use Import PS3 save.	Este é um save de PS3. Use Importar save de PS3.
 This is a Dragon's Crown Pro save. Use Import PS4 save.	Este é um save do Dragon's Crown Pro. Use Importar save de PS4.
 This is a PS Vita save, not a PS3 save. Use Import PS4 save.	Este é um save de PS Vita, não de PS3. Use Importar save de PS4.
 Open Editor	Abrir Editor
 Names, levels, skill points, HP and appearance are edited on the Editor page.	Nomes, níveis, pontos de habilidade, HP e aparência são editados na página Editor.
-Choose the PS3 save folder (SAVE0.DAT and PARAM.PFD)	Escolha a pasta do save de PS3 (SAVE0.DAT e PARAM.PFD)
+Choose the PS3 save folder containing SAVE0.DAT	Escolha a pasta do save de PS3 que contém o SAVE0.DAT
+For an encrypted save, keep the matching PARAM.PFD in the same folder as SAVE0.DAT.	Se o save estiver criptografado, mantenha o PARAM.PFD correspondente na mesma pasta do SAVE0.DAT.
 Choose a SAVE0.DAT or an archive of a PS4 save	Escolha um SAVE0.DAT ou um arquivo de um save de PS4
-Choose an archive of a PS3 save	Escolha um arquivo de um save de PS3
+Choose a PS3 save ZIP or decrypted SAVE0.DAT	Escolha um ZIP de save de PS3 ou um SAVE0.DAT descriptografado
 Save status	Status do save
 Your current save will be backed up before it is replaced	Seu save atual receberá um backup antes de ser substituído
 Showing latest {shown} of {total}	Mostrando os {shown} mais recentes de {total}

@@ -1,6 +1,5 @@
-// Import of a SAVE0.DAT into a Pro savedata folder, byte for byte after the Pro validation; nothing is converted. A PS3
-// save is unwrapped in memory and checked for the preview, but it is big-endian and no conversion to the Pro layout is
-// proven, so it is refused with that reason. A Vita save is accepted only when it passes the Pro checks.
+// Import of a SAVE0.DAT into a Pro savedata folder. Supported PS3 saves are converted and validated in memory, with
+// PARAM.PFD used only for decryption. PS4 and Vita saves that pass the Pro checks are copied byte for byte.
 #pragma once
 
 #include <filesystem>
@@ -10,11 +9,13 @@
 #include <string_view>
 #include <vector>
 
+#include "save_ps3.h"
 #include "save_zip.h"
 
 namespace dcp {
 
 enum class ImportSource { kSaveFile, kFolder, kZip, kRar };
+enum class Ps3Conversion { kNotAttempted, kUnsupportedLayout, kInvalidProOutput, kConverted };
 
 enum class ImportBlock {
     kNone,
@@ -32,7 +33,11 @@ enum class ImportBlock {
     kPs3UnknownTitle,
     kPs3HashMismatch,
     kPs3Undecryptable,
+    kPs3BadSize,
+    kPs3BadChecksum,
+    kPs3BadHeader,
     kPs3UnsupportedLayout,
+    kPs3InvalidProOutput,
     kEncryptedVita,
     kInvalidSave,
 };
@@ -53,12 +58,15 @@ struct ImportResult {
     std::string detected;       // one-line description for the confirmation dialog
     std::string format;         // what the SAVE0.DAT is, in English
     bool conversion_required = false;
-    bool encrypted = false;
-    std::string pfd_state;      // "Valid", "Invalid" or "Missing"; empty when no PFD is involved
-    std::string decryption;     // "Supported" or "Not supported"; empty when nothing is encrypted
+    bool encrypted = false;    // for PS3, set only after successful decryption
     bool has_param_sfo = false;
     bool has_param_pfd = false;
-    uint32_t ps3_layout_version = 0; // of a PS3 save whose plaintext was read; 0 otherwise
+    std::optional<size_t> source_save_size;
+    Ps3PlaintextStatus ps3_input = Ps3PlaintextStatus::kNotChecked;
+    std::optional<Ps3Status> ps3_decryption;
+    Ps3PlaintextStatus ps3_decrypted = Ps3PlaintextStatus::kNotChecked;
+    std::optional<uint32_t> ps3_layout_version;
+    Ps3Conversion ps3_conversion = Ps3Conversion::kNotAttempted;
     int candidates = 0;         // SAVE0.DAT files found in a folder or archive
     int data_slots = 0;
     int characters = 0;
@@ -72,8 +80,7 @@ ImportResult InspectImport(const std::filesystem::path& source);
 ImportResult InspectZip(std::span<const uint8_t> zip, const std::filesystem::path& name, const ZipLimits& limits = {});
 
 // Writes a previously inspected import over `dest_save0_path`: the destination is backed up first (under `title_id` and
-// `dir_name`), then replaced atomically and read back. Returns an error string, empty on success; on failure the
-// destination is left as it was.
+// `dir_name`), then replaced atomically and read back. Returns an error string, empty on success.
 std::optional<std::string> CommitImport(const ImportResult& import, const std::filesystem::path& dest_save0_path,
                                         const std::filesystem::path& backup_folder, std::string_view title_id,
                                         std::string_view dir_name);

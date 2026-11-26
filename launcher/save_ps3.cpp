@@ -78,7 +78,6 @@ const char* Ps3StatusText(Ps3Status status) {
     case Ps3Status::kUnknownTitle: return "This is not a Dragon's Crown PS3 save directory";
     case Ps3Status::kHashMismatch: return "SAVE0.DAT does not match the hash PARAM.PFD records";
     case Ps3Status::kCryptoFailed: return "The decryption failed";
-    case Ps3Status::kBadPlaintext: return "SAVE0.DAT decrypted, but it is not a Dragon's Crown save";
     }
     return "";
 }
@@ -175,10 +174,20 @@ Ps3Status DecryptPs3Save0(std::span<const uint8_t> pfd, std::span<const uint8_t>
 
 Ps3Plaintext InspectPs3Plaintext(std::span<const uint8_t> plain) {
     Ps3Plaintext info;
-    if (plain.size() != kSaveFileSize) return info;
-    if (std::memcmp(plain.data() + kSaveMagicOffset, "DCSD", 4) != 0) return info;
-    if (ReadU64Be(plain, 0) >> 32 != SaveCrc32(plain)) return info;
-    info.valid = true;
+    if (plain.size() != kSaveFileSize) {
+        info.status = Ps3PlaintextStatus::kBadSize;
+        return info;
+    }
+    if (std::memcmp(plain.data() + kSaveMagicOffset, "DCSD", 4) != 0) {
+        info.status = Ps3PlaintextStatus::kBadMagic;
+        return info;
+    }
+    info.layout_version = uint32_t(ReadU64Be(plain, 8) >> 32);
+    if (ReadU64Be(plain, 0) >> 32 != SaveCrc32(plain)) {
+        info.status = Ps3PlaintextStatus::kBadChecksum;
+        return info;
+    }
+    info.status = Ps3PlaintextStatus::kValid;
     info.slots = int(kDataSlotCount);
     for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
         const size_t gold = slot * kDataSlotStride + kDataSlotGoldOffset;

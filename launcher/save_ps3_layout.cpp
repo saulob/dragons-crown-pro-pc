@@ -236,7 +236,7 @@ void ForEachPs3SlotField(const std::function<void(size_t, Ps3Kind)>& visit) {
 bool ConvertPs3ToPro(std::span<const uint8_t> ps3, std::vector<uint8_t>& out, Ps3ConvertReport& report) {
     report = {};
     out.clear();
-    if (!InspectPs3Plaintext(ps3).valid) return false;
+    if (!InspectPs3Plaintext(ps3).valid()) return false;
     report.source_version = ReadBe32(ps3, kHeaderTableOffset);
     if (report.source_version != kPs3SaveVersion || ReadBe32(ps3, kHeaderTableOffset + 4) != kPs3FirstCount ||
         ReadBe32(ps3, kHeaderTableOffset + 8) != kPs3SecondCount) {

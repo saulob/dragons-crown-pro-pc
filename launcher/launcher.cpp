@@ -441,6 +441,10 @@ public:
             [this] { return editor_page_ && editor_page_->dirty(); },
             [this] { return play_.starting(); },
             [this] { return build_; },
+            [](const std::string& diagnostic) {
+                Log("save import: %s", diagnostic.c_str());
+                std::fflush(stdout);
+            },
         });
         incident_page_ = std::make_unique<IncidentPage>(IncidentPlaces());
         {
@@ -1031,8 +1035,7 @@ private:
         StartInstall(ChooseInstallSource(source, choosers));
     }
 
-    // The PS4 import takes a SAVE0.DAT, a folder or an archive, the PS3 import a save folder or an archive, and the export a
-    // folder; the launcher's own chooser picks folders only.
+    // Both import modes accept a SAVE0.DAT, a folder or an archive. The built-in chooser picks folders only.
     void ChooseForSavePage(SavePick pick) {
         if (browser_.active() || install_.running() || !save_page_) {
             return;
@@ -1040,12 +1043,13 @@ private:
         const bool exporting = pick == SavePick::kExportFolder;
         const bool ps3 = pick == SavePick::kImportPs3File || pick == SavePick::kImportPs3Folder;
         const char* folder_title = exporting ? "Choose the folder to export SAVE0.DAT to"
-                                   : ps3     ? "Choose the PS3 save folder (SAVE0.DAT and PARAM.PFD)"
+                                   : ps3     ? "Choose the PS3 save folder containing SAVE0.DAT"
                                              : "Choose the folder holding SAVE0.DAT";
         if (UseBuiltInChooser()) {
             browser_save_pick_ = exporting ? SavePick::kExportFolder : ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder;
             browser_.Open(UserDir(), InstallSource::kFolder, folder_title,
-                          "Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel.");
+                          ps3 ? "For an encrypted save, keep the matching PARAM.PFD in the same folder as SAVE0.DAT."
+                              : "Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel.");
             return;
         }
         std::string picked;
@@ -1053,7 +1057,8 @@ private:
             picked = trg::BrowseForFile(Tr("Choose a SAVE0.DAT or an archive of a PS4 save"),
                                         {{Tr("Dragon's Crown save (SAVE0.DAT)"), "SAVE0.DAT"}, {Tr("Save archive (ZIP, RAR)"), "*.zip;*.rar"}});
         } else if (pick == SavePick::kImportPs3File) {
-            picked = trg::BrowseForFile(Tr("Choose an archive of a PS3 save"), {{Tr("Save archive (ZIP, RAR)"), "*.zip;*.rar"}});
+            picked = trg::BrowseForFile(Tr("Choose a PS3 save ZIP or decrypted SAVE0.DAT"),
+                                        {{Tr("Dragon's Crown save (SAVE0.DAT)"), "SAVE0.DAT"}, {Tr("Save archive (ZIP, RAR)"), "*.zip;*.rar"}});
         } else {
             picked = trg::BrowseForFolder(Tr(folder_title));
         }

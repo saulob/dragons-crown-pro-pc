@@ -24,7 +24,6 @@ enum class Ps3Status {
     kUnknownTitle,
     kHashMismatch,
     kCryptoFailed,
-    kBadPlaintext,
 };
 
 const char* Ps3StatusText(Ps3Status status);
@@ -53,8 +52,12 @@ bool IsDragonsCrownPs3Directory(std::string_view save_directory);
 Ps3Status DecryptPs3Save0(std::span<const uint8_t> pfd, std::span<const uint8_t> ciphertext, std::string_view save_directory,
                           std::vector<uint8_t>& plain);
 
+enum class Ps3PlaintextStatus { kNotChecked, kBadSize, kBadMagic, kBadChecksum, kValid };
+
 struct Ps3Plaintext {
-    bool valid = false;
+    Ps3PlaintextStatus status = Ps3PlaintextStatus::kNotChecked;
+    bool valid() const { return status == Ps3PlaintextStatus::kValid; }
+    uint32_t layout_version = 0;
     int slots = 0;
     int characters = 0;
     std::array<uint32_t, 3> gold{};

@@ -36,9 +36,9 @@
   builds only those test targets, never the game), then prints the Windows/Linux Editor parity. The normal run includes the
   same groups on both platforms.
 .PARAMETER SavePage
-  Builds and runs only the Save page tests (dcp-save-page-tests: discovery and overview, DATA slots, backups, export, import,
-  restore, the Editor invalidation contract and the page's source routing, on synthetic saves) and the quick groups of
-  dcp-save-editor-tests, and reports their result alone. No game, no window, no file chooser. The normal run includes both.
+  Builds and runs the Save page tests (including PS3 plaintext, encrypted imports, ZIPs, backup safety and UI text), the
+  Character Editor quick groups, the launcher language tests and the supported-build parity contract on Windows and through
+  WSL (tools/build.sh --save-page). No game build, no window, no file chooser. The full run includes the same coverage.
 .PARAMETER SaveIntegrity
   Builds and runs only the K7M4Q online save integrity tests (dcp-save-integrity-tests: online_integrity.dat, bits, save keys,
   Editor Apply classification, character_overrides.dat backfill, hello field), the save-data tests (the campaign save a cheat
@@ -532,7 +532,7 @@ $launcherRendererSuites = @('dcp-launcher-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
 $editorTranslationSuites = @('dcp-save-editor-tests')
 $editorReleaseSuites = @('dcp-save-editor-tests', 'dcp-runtime-overlay-tests', 'dcp-appearance-online-tests')
-$savePageSuites = @('dcp-save-page-tests', 'dcp-save-editor-tests')
+$savePageSuites = @('dcp-save-page-tests', 'dcp-save-editor-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests')
 $inventoryEditorSuites = @('dcp-inventory-editor-tests', 'dcp-save-editor-tests')
 $saveIntegritySuites = @('dcp-save-integrity-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests')
 $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
@@ -590,9 +590,15 @@ if ($VoiceLanguage) {
     $requiredSuites = $editorTranslationSuites
 } elseif ($SavePage) {
     $tests = @(
-        (Test-Step 'Save page tests (overview, DATA slots, backups, export, import, restore, PS3/Vita detection, Editor invalidation, page routing)' 'dcp-save-page-tests'),
+        (Test-Step 'Save page tests (plaintext and encrypted PS3 imports, PS4/Vita, archives, backup and localization)' 'dcp-save-page-tests'),
         (Test-Step 'Character Editor quick groups (save parse and write, isolation, apply and discard, identity, looks, art, UI model)' 'dcp-save-editor-tests' `
-            -Key 'dcp-save-editor-tests quick' -Arguments @('quick'))
+            -Key 'dcp-save-editor-tests quick' -Arguments @('quick')),
+        (Test-Step 'Launcher UI language (English and Portuguese (Brazil))' 'dcp-launcher-tests' `
+            -Key 'dcp-launcher-tests launcher-language' -Arguments @('launcher-language')),
+        (Test-Step 'Supported-build parity contract (eight builds, synthetic executables)' 'dcp-build-parity-tests' -Capture -Quiet `
+            -Key 'dcp-build-parity-tests contract' -Arguments @('contract')),
+        (Test-Step 'Linux Save page tests (WSL: tools/build.sh --save-page)' -Command { Get-LinuxBuildCommand '--save-page' } `
+            -Key 'Linux Save page tests (WSL)' -Lane 'linux' -Nominal 180)
     )
     $requiredSuites = $savePageSuites
 } elseif ($SaveIntegrity) {
@@ -800,11 +806,12 @@ if ($HeadlessCli) {
 }
 if ($SavePage) {
     Write-Host ''
+    Write-Host ('Save page: {0} PASS, {1} FAIL, {2} SKIPPED' -f ($tests.Count - $failed.Count - $skipped.Count), $failed.Count, $skipped.Count) -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
     }
-    Write-Host 'Save page tests passed.' -ForegroundColor Green
+    if ($skipped.Count -eq 0) { Write-Host 'Save page tests passed on Windows and Linux.' -ForegroundColor Green }
     exit 0
 }
 if ($SaveIntegrity) {

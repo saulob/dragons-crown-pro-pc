@@ -104,7 +104,8 @@ void ReadSiblings(const std::filesystem::path& dir, Candidate& candidate) {
         for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = Lower(it->path().filename().string());
             if (name == "param.sfo" && sfo.empty()) {
-                candidate.has_sfo = ReadLimited(it->path(), kMaxSfoBytes, sfo) == Read::kOk;
+                candidate.has_sfo = true;
+                ReadLimited(it->path(), kMaxSfoBytes, sfo);
             } else if (name == "param.pfd") {
                 candidate.has_pfd = true;
                 if (ReadLimited(it->path(), kMaxPfdBytes, candidate.pfd) != Read::kOk) candidate.pfd.clear();
@@ -156,63 +157,78 @@ ImportBlock CollectFolder(const std::filesystem::path& folder, std::vector<Candi
 
 ImportBlock BlockOfPs3(Ps3Status status) {
     switch (status) {
+    case Ps3Status::kBadSize: return ImportBlock::kPs3BadSize;
     case Ps3Status::kUnknownTitle: return ImportBlock::kPs3UnknownTitle;
     case Ps3Status::kHashMismatch: return ImportBlock::kPs3HashMismatch;
-    case Ps3Status::kCryptoFailed:
-    case Ps3Status::kBadPlaintext: return ImportBlock::kPs3Undecryptable;
+    case Ps3Status::kCryptoFailed: return ImportBlock::kPs3Undecryptable;
     default: return ImportBlock::kPs3PfdInvalid;
     }
 }
 
-void FillFromPs3(ImportResult& result, const Ps3Plaintext& plain) {
-    result.data_slots = plain.slots;
-    result.characters = plain.characters;
+ImportBlock BlockOfPlaintext(Ps3PlaintextStatus status) {
+    switch (status) {
+    case Ps3PlaintextStatus::kBadSize: return ImportBlock::kPs3BadSize;
+    case Ps3PlaintextStatus::kBadChecksum: return ImportBlock::kPs3BadChecksum;
+    default: return ImportBlock::kPs3BadHeader;
+    }
 }
 
 // A PS3 source is unwrapped and converted in memory; only a converted save that passes the Pro checks is kept.
-void DescribePs3(ImportResult& result, const Candidate& candidate) {
+void DescribePs3(ImportResult& result, const Candidate& candidate, Ps3Plaintext info) {
     result.platform = "PS3";
     result.conversion_required = true;
-    const std::string directory = !candidate.save_directory.empty() ? candidate.save_directory : result.title_id;
+    result.ps3_input = info.status;
+    const auto refuse = [&](ImportBlock block) {
+        result.block = block;
+        result.bytes.clear();
+    };
     std::vector<uint8_t> plain;
-    if (InspectPs3Plaintext(result.bytes).valid) {
+    if (info.valid()) {
         result.format = "PS3 layout, big-endian";
         plain = std::move(result.bytes);
+    } else if (result.bytes.size() != kPs3EncryptedSize) {
+        if (info.status == Ps3PlaintextStatus::kBadChecksum) result.ps3_layout_version = info.layout_version;
+        refuse(BlockOfPlaintext(info.status));
+        return;
     } else if (!candidate.has_pfd) {
-        result.encrypted = true;
-        result.pfd_state = "Missing";
-        result.format = "PS3 container, encrypted";
-        result.block = ImportBlock::kPs3NeedsPfd;
-        result.bytes.clear();
+        refuse(ImportBlock::kPs3NeedsPfd);
         return;
     } else {
-        result.encrypted = true;
-        result.format = "PS3 container, encrypted";
-        Ps3Pfd header;
-        result.pfd_state = ParsePfd(candidate.pfd, header) == Ps3Status::kOk ? "Valid" : "Invalid";
-        Ps3Status status = DecryptPs3Save0(candidate.pfd, result.bytes, directory, plain);
-        if (status == Ps3Status::kOk && !InspectPs3Plaintext(plain).valid) status = Ps3Status::kBadPlaintext;
+        const std::string& directory = !candidate.save_directory.empty() ? candidate.save_directory : result.title_id;
+        const Ps3Status status = DecryptPs3Save0(candidate.pfd, result.bytes, directory, plain);
+        result.ps3_decryption = status;
         if (status != Ps3Status::kOk) {
-            result.decryption = status == Ps3Status::kUnknownTitle ? "Not supported" : "";
             result.errors.push_back(Ps3StatusText(status));
-            result.block = BlockOfPs3(status);
-            result.bytes.clear();
+            refuse(BlockOfPs3(status));
             return;
         }
-        result.decryption = "Supported";
+        result.encrypted = true;
+        info = InspectPs3Plaintext(plain);
+        result.ps3_decrypted = info.status;
+        if (!info.valid()) {
+            if (info.status == Ps3PlaintextStatus::kBadChecksum) result.ps3_layout_version = info.layout_version;
+            refuse(BlockOfPlaintext(info.status));
+            return;
+        }
         result.format = "PS3 layout, big-endian (decrypted)";
     }
 
-    result.ps3_layout_version = uint32_t(plain[8]) << 24 | uint32_t(plain[9]) << 16 | uint32_t(plain[10]) << 8 | plain[11];
+    result.ps3_layout_version = info.layout_version;
     std::vector<uint8_t> pro;
-    std::vector<std::string> problems;
     Ps3ConvertReport report;
-    if (!ConvertPs3ToPro(plain, pro, report) || !ValidateSave(pro, problems)) {
-        FillFromPs3(result, InspectPs3Plaintext(plain));
-        result.block = ImportBlock::kPs3UnsupportedLayout;
-        result.bytes.clear();
+    if (!ConvertPs3ToPro(plain, pro, report)) {
+        result.data_slots = info.slots;
+        result.characters = info.characters;
+        result.ps3_conversion = Ps3Conversion::kUnsupportedLayout;
+        refuse(ImportBlock::kPs3UnsupportedLayout);
         return;
     }
+    if (!ValidateSave(pro, result.errors)) {
+        result.ps3_conversion = Ps3Conversion::kInvalidProOutput;
+        refuse(ImportBlock::kPs3InvalidProOutput);
+        return;
+    }
+    result.ps3_conversion = Ps3Conversion::kConverted;
     result.bytes = std::move(pro);
 }
 
@@ -221,6 +237,7 @@ void Describe(ImportResult& result, const Candidate& candidate) {
     result.entry = candidate.entry;
     result.has_param_sfo = candidate.has_sfo;
     result.has_param_pfd = candidate.has_pfd;
+    result.source_save_size = candidate.bytes.size();
     result.bytes = candidate.bytes;
     result.title_id = !candidate.title_from_sfo.empty() ? candidate.title_from_sfo : candidate.title_from_path;
     if (const TitleEntry* known = FindTitle(result.title_id)) {
@@ -239,7 +256,8 @@ void Describe(ImportResult& result, const Candidate& candidate) {
     const bool pro_layout = ValidateSave(result.bytes, problems);
     const bool encrypted = !pro_layout && ByteEntropy(result.bytes) > kEncryptedEntropy;
     const bool ps3_shaped = !pro_layout && (result.bytes.size() == kPs3EncryptedSize && encrypted);
-    if (result.platform == "PS3" || ps3_shaped || InspectPs3Plaintext(result.bytes).valid) {
+    const Ps3Plaintext ps3_plain = InspectPs3Plaintext(result.bytes);
+    if (result.platform == "PS3" || ps3_shaped || ps3_plain.valid()) {
         if (pro_layout) {
             result.block = ImportBlock::kPs3UnsupportedLayout;
             result.conversion_required = true;
@@ -247,7 +265,7 @@ void Describe(ImportResult& result, const Candidate& candidate) {
             result.bytes.clear();
             return;
         }
-        DescribePs3(result, candidate);
+        DescribePs3(result, candidate, ps3_plain);
     } else {
         const auto refuse = [&](ImportBlock block, const char* format) {
             result.block = block;
@@ -357,13 +375,17 @@ const char* ImportBlockText(ImportBlock block) {
     case ImportBlock::kArchiveLimits: return "The archive is too large, or holds too many files, to be a single save.";
     case ImportBlock::kArchiveEncrypted: return "The archive is password protected.";
     case ImportBlock::kPs3NeedsPfd:
-        return "A PS3 save needs its PARAM.PFD beside SAVE0.DAT. Choose the save folder or a ZIP of it, not SAVE0.DAT alone.";
+        return "SAVE0.DAT did not pass PS3 plaintext validation. If it is encrypted, include its matching PARAM.PFD. A valid decrypted save can be imported without it.";
     case ImportBlock::kPs3PfdInvalid: return "PARAM.PFD could not be read as the description of a Dragon's Crown PS3 save.";
-    case ImportBlock::kPs3UnknownTitle: return "This PS3 save is not from Dragon's Crown, so it is not supported.";
-    case ImportBlock::kPs3HashMismatch: return "SAVE0.DAT does not match its PARAM.PFD: the save is damaged or was modified.";
-    case ImportBlock::kPs3Undecryptable: return "SAVE0.DAT could not be decrypted into a Dragon's Crown save.";
+    case ImportBlock::kPs3UnknownTitle: return "Decryption requires a supported Dragon's Crown PS3 save directory name.";
+    case ImportBlock::kPs3HashMismatch: return "SAVE0.DAT failed the integrity check against PARAM.PFD. Check that the two files come from the same unmodified save.";
+    case ImportBlock::kPs3Undecryptable: return "SAVE0.DAT decryption could not be completed.";
+    case ImportBlock::kPs3BadSize: return "SAVE0.DAT has an unexpected size for a Dragon's Crown PS3 save.";
+    case ImportBlock::kPs3BadChecksum: return "The PS3 plaintext checksum in SAVE0.DAT is invalid.";
+    case ImportBlock::kPs3BadHeader: return "SAVE0.DAT is missing the expected Dragon's Crown PS3 plaintext header.";
     case ImportBlock::kPs3UnsupportedLayout:
-        return "Unsupported PS3 save layout: only PS3 saves of layout version 36 can be converted, and this save uses a different one.";
+        return "Unsupported PS3 save layout. Conversion requires layout version 36 with the expected header.";
+    case ImportBlock::kPs3InvalidProOutput: return "The converted save failed Dragon's Crown Pro validation.";
     case ImportBlock::kEncryptedVita: return "This PS Vita save is still encrypted. Export a decrypted SAVE0.DAT first.";
     case ImportBlock::kInvalidSave: return "This is not a valid Dragon's Crown Pro SAVE0.DAT.";
     }
@@ -408,16 +430,16 @@ ImportResult InspectZip(std::span<const uint8_t> zip, const std::filesystem::pat
     for (const char* part : {"", "sce_sys/"}) {
         for (size_t i = 0; i < entries.size(); ++i) {
             if (entries[i].directory || Lower(entries[i].name) != Lower(directory + part + "param.sfo")) continue;
+            candidate.has_sfo = true;
             std::vector<uint8_t> sfo;
             if (entries[i].size <= kMaxSfoBytes && reader.Extract(i, sfo) == ZipError::kNone) {
-                candidate.has_sfo = true;
                 if (const std::optional<SfoInfo> info = ParseParamSfo(sfo)) candidate.title_from_sfo = TitleIdOfSfo(*info);
             }
         }
     }
     for (size_t i = 0; i < entries.size(); ++i) {
         const std::string lower = Lower(entries[i].name);
-        if (lower == Lower(directory + "param.pfd")) {
+        if (!entries[i].directory && lower == Lower(directory + "param.pfd")) {
             candidate.has_pfd = true;
             if (entries[i].size > kMaxPfdBytes || reader.Extract(i, candidate.pfd) != ZipError::kNone) candidate.pfd.clear();
         }
@@ -436,6 +458,9 @@ ImportResult InspectZip(std::span<const uint8_t> zip, const std::filesystem::pat
     if (candidate.title_from_path.empty()) candidate.title_from_path = TitleOfName(name.stem().string());
 
     if (const ZipError error = reader.Extract(saves.front(), candidate.bytes); error != ZipError::kNone) {
+        result.source_save_size = chosen.size;
+        result.has_param_sfo = candidate.has_sfo;
+        result.has_param_pfd = candidate.has_pfd;
         result.block = BlockOfZip(error);
         return result;
     }
@@ -486,9 +511,9 @@ ImportResult InspectImport(const std::filesystem::path& source) {
     }
     if (HasPrefix(head, std::string_view(kZipMagic, sizeof(kZipMagic))) ||
         HasPrefix(head, std::string_view(kEmptyZipMagic, sizeof(kEmptyZipMagic)))) {
+        result.source = ImportSource::kZip;
         std::vector<uint8_t> archive;
         if (size > kMaxArchiveBytes) {
-            result.source = ImportSource::kZip;
             result.block = ImportBlock::kArchiveLimits;
             return result;
         }
