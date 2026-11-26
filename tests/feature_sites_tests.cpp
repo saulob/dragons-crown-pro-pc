@@ -296,6 +296,9 @@ void CheckVoiceOnLoadedImage(const GameBuild& build, const Image& image, const L
           sites.resource_acquire == r.resource_acquire && sites.narrator_bank_select == r.narrator_bank_select &&
           sites.narrator_cue_base == r.narrator_cue_base && sites.narrator_cue_helper == r.narrator_cue_helper &&
           sites.narrator_banks == r.narrator_banks && sites.narrator_bases == r.narrator_bases);
+    CHECK(sites.actor_voice_banks && sites.camp_voice_cue && sites.resource_release && sites.cue_result);
+    CHECK(sites.actor_voice_banks == r.actor_voice_banks && sites.camp_voice_cue == r.camp_voice_cue &&
+          sites.resource_release == r.resource_release && sites.cue_result == r.cue_result);
     DcpGameBuild profile = ProfileOf(build);
     char failure[192];
     DcpVoiceSites resolved{};
@@ -1356,7 +1359,7 @@ void TestKnownBuildsOnly() {
 
 
 // Voice Language on a synthetic executable laid out unlike any build: the seven mapper callers, the narrator tables and
-// the five signatures planted where no build has them. CUSA10209 1.02 and CUSA10487 1.03 have no local image; this is
+// the signatures planted where no build has them. CUSA10209 1.02 and CUSA10487 1.03 have no local image; this is
 // what their locator is checked against.
 struct VoiceMap {
     std::vector<uint8_t> bytes;
@@ -1365,6 +1368,7 @@ struct VoiceMap {
 
 constexpr uint64_t kVoiceMapper = 0x10000, kVoiceAcquire = 0x30000, kVoiceBank = 0x31000, kVoiceBase = 0x32000,
                    kVoiceHelper = 0x33000, kVoiceTable = 0x60000, kVoiceBases = 0x61000, kVoiceNames = 0x62000,
+                   kVoiceActor = 0x34000, kVoiceCamp = 0x35000, kVoiceRelease = 0x36000, kVoiceLookup = 0x37000,
                    kVoiceSize = 0x70000;
 
 const char* VoicePattern(const char* name) {
@@ -1393,6 +1397,10 @@ VoiceMap BuildVoiceMap(const uint32_t numbers[DCP_NARRATOR_BANKS]) {
         PutBranch(map.bytes, map.calls[i], i == DCP_VOICE_CUE_TAIL_JUMP ? 0xe9 : 0xe8, kVoiceMapper);
     }
     Plant(map.bytes, VoicePattern("resource acquire"), kVoiceAcquire);
+    Plant(map.bytes, VoicePattern("actor voice banks"), kVoiceActor);
+    Plant(map.bytes, VoicePattern("camp voice cue"), kVoiceCamp - 20);
+    Plant(map.bytes, VoicePattern("resource pointer release"), kVoiceRelease);
+    Plant(map.bytes, VoicePattern("cue lookup result"), kVoiceLookup - 12);
     Plant(map.bytes, VoicePattern("narrator bank select"), kVoiceBank - 11);
     PutRip(map.bytes, kVoiceBank - 4, kVoiceBank, kVoiceTable);
     Plant(map.bytes, VoicePattern("narrator cue base"), kVoiceBase - 30);
@@ -1432,6 +1440,8 @@ void TestVoiceLocatorSynthetic() {
               sites.narrator_bank_select == kVoiceBank && sites.narrator_cue_base == kVoiceBase &&
               sites.narrator_cue_helper == kVoiceHelper && sites.narrator_banks == kVoiceTable &&
               sites.narrator_bases == kVoiceBases);
+        CHECK(sites.actor_voice_banks == kVoiceActor && sites.camp_voice_cue == kVoiceCamp &&
+              sites.resource_release == kVoiceRelease && sites.cue_result == kVoiceLookup);
         for (int i = 0; i < DCP_VOICE_CUE_CALLS; ++i) CHECK(sites.cue_calls[i] == map.calls[i]);
 
         std::vector<uint8_t> memory(map.bytes);
@@ -1439,6 +1449,23 @@ void TestVoiceLocatorSynthetic() {
         memory.resize(kVoiceSize + room);
         CHECK(voice_hooks_install(memory.data(), kVoiceSize, 0x1000, &sites, memory.data() + kVoiceSize, room) == 1);
         for (const uint64_t call : map.calls) CHECK(memory[call] == 0xe9);
+        CHECK(memory[kVoiceActor] == 0xe9 && memory[kVoiceCamp] == 0xe9 &&
+              memory[kVoiceRelease] == 0xe9 && memory[kVoiceLookup] == 0xe9);
+
+        // DCP-EBJ9GG: do not route combat cues by themselves when the cooking or bank shape is unfamiliar.
+        for (const uint64_t site : {kVoiceActor, kVoiceCamp}) {
+            memory.assign(map.bytes.begin(), map.bytes.end());
+            memory[site] ^= 1;
+            memory.resize(kVoiceSize + room);
+            DcpVoiceSites partial{};
+            CHECK(LocateVoices(memory, partial, report) && !partial.actor_voice_banks && !partial.camp_voice_cue &&
+                  partial.party_failure[0]);
+            voice_hooks_configure(DCP_VOICE_JAPANESE, DCP_VOICE_ALL_CATEGORIES);
+            CHECK(voice_hooks_install(memory.data(), kVoiceSize, 0x1000, &partial, memory.data() + kVoiceSize, room) == 1);
+            CHECK(voice_hooks_routed() == (DCP_VOICE_ALL_CATEGORIES & ~DCP_VOICE_CATEGORY_BIT(DCP_VOICE_PLAYER)) &&
+                  memory[kVoiceActor] != 0xe9 && memory[kVoiceCamp] != 0xe9);
+            voice_hooks_configure(DCP_VOICE_DEFAULT, 0);
+        }
 
         // Every supported profile resolves through the same gate; none without a profile or with the feature off.
         const DcpExecRange range{0, kVoiceTable};

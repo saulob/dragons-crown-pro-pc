@@ -10,10 +10,16 @@ const uint8_t voice_narrator_base_site[VOICE_NARRATOR_BASE_SITE_LENGTH] = {0x44,
                                                                            0xe0, 0xb1, 0xff, 0xff};
 const uint8_t voice_narrator_helper_site[VOICE_NARRATOR_HELPER_SITE_LENGTH] = {0x8d, 0x84, 0x08, 0xe0,
                                                                                0xb1, 0xff, 0xff};
+const uint8_t voice_actor_bank_site[DCP_VOICE_ACTOR_BANK_LENGTH] = {0x89, 0x45, 0xc8, 0x83, 0xf8, 0xff};
+const uint8_t voice_camp_cue_site[DCP_VOICE_CAMP_CUE_LENGTH] = {0x8d, 0x04, 0x40, 0x8d, 0x0c, 0x8a};
+static const uint8_t resource_release_site[DCP_VOICE_RESOURCE_RELEASE_LENGTH] = {0x48, 0x83, 0xbe, 0xf0, 0, 0, 0, 0x10};
+static const uint8_t cue_result_site[DCP_VOICE_CUE_RESULT_LENGTH] = {0x4c, 0x89, 0xe0, 0x48, 0x83, 0xc4, 0x08};
 
 static int language = DCP_VOICE_DEFAULT;
 static unsigned available;
 static int installed;
+static int party_installed;
+static char party_failure[96];
 static const uint8_t *image_base;
 static uint32_t resource_acquire_offset;
 
@@ -29,6 +35,9 @@ void voice_hooks_configure(int requested, unsigned categories) {
     language = requested == DCP_VOICE_ENGLISH || requested == DCP_VOICE_JAPANESE ? requested : DCP_VOICE_DEFAULT;
     available = language == DCP_VOICE_DEFAULT ? 0 : categories & DCP_VOICE_ALL_CATEGORIES;
     installed = 0;
+    party_installed = 0;
+    party_failure[0] = 0;
+    image_base = NULL;
     narrator_reason = DCP_NARRATOR_ROUTE_OK;
 }
 
@@ -38,6 +47,7 @@ int voice_hooks_language(void) {
 
 unsigned voice_hooks_routed(void) {
     unsigned routed = available;
+    if (installed && !party_installed) routed &= ~DCP_VOICE_CATEGORY_BIT(DCP_VOICE_PLAYER);
     if (!narrator_prepared) routed &= ~DCP_VOICE_CATEGORY_BIT(DCP_VOICE_NARRATOR);
     return routed;
 }
@@ -52,6 +62,8 @@ enum { kFamilySlots = DCP_PLAYER_VOICE_FAMILY_COUNT + DCP_CAMP_VOICE_FAMILY_COUN
                       DCP_NPC_ENEMY_BANK_FAMILY_COUNT + DCP_ENEMY_VOICE_FAMILY_COUNT + DCP_NARRATOR_COUNT };
 static uint32_t route_counts[DCP_VOICE_CATEGORY_COUNT];
 static uint8_t family_switched[kFamilySlots];
+enum { kActorBank, kCampCue, kBankAcquire, kBankRelease, kCueMissing, kPartyEvents };
+static uint32_t party_counts[kPartyEvents][2][DCP_PLAYER_VOICE_FAMILY_COUNT + DCP_CAMP_VOICE_FAMILY_COUNT][5];
 
 static int slot_in(const uint32_t *families, int count, uint32_t family, int first) {
     for (int i = 0; i < count; ++i) {
@@ -79,14 +91,36 @@ static int family_slot(uint32_t family) {
     return -1;
 }
 
-static void note_route(int category) {
-    const uint32_t count = __atomic_add_fetch(&route_counts[category], 1, __ATOMIC_RELAXED);
+static uint32_t sample_count(uint32_t *counter) {
+    const uint32_t count = __atomic_add_fetch(counter, 1, __ATOMIC_RELAXED);
     uint32_t mark = 1;
     while (mark < count && mark <= UINT32_MAX / 10) mark *= 10;
-    if (mark == count) {
+    return mark == count ? count : 0;
+}
+
+static void note_route(int category) {
+    const uint32_t count = sample_count(&route_counts[category]);
+    if (count) {
         printf("Voice telemetry: event=route_used category=%s language=%s count=%u\n", dcp_voice_category_name(category),
                dcp_voice_language_key(language), count);
     }
+}
+
+static void note_party(int event, uint32_t family, int mode, int player_slot, uint32_t cue) {
+    static const char *const events[] = {"actor_bank", "camp_cue", "bank_acquire", "bank_release", "cue_missing"};
+    static const char *const classes[] = {"fighter", "amazon", "elf", "dwarf", "sorceress", "wizard"};
+    const int combat = slot_in(kDcpPlayerVoiceFamilies, DCP_PLAYER_VOICE_FAMILY_COUNT, family, 0);
+    const int camp = slot_in(kDcpCampVoiceFamilies, DCP_CAMP_VOICE_FAMILY_COUNT, family, 0);
+    if (combat < 0 && camp < 0) return;
+    const unsigned slot = combat >= 0 ? (unsigned)combat : DCP_PLAYER_VOICE_FAMILY_COUNT + (unsigned)camp;
+    const uint32_t count = sample_count(&party_counts[event][mode == DCP_VOICE_MODE_ENGLISH][slot][player_slot + 1]);
+    if (!count) return;
+    const char *bank_language = mode_language(mode);
+    printf("Voice telemetry: event=%s category=player path=%s class=%s slot=%d family=%u cue=%u "
+           "requested=%s effective=%s bank_language=%s count=%u\n",
+           events[event], combat >= 0 ? "combat" : "cooking", classes[combat >= 0 ? combat : camp], player_slot,
+           family, cue, dcp_voice_language_key(language), event == kCueMissing ? "unavailable" : bank_language,
+           bank_language, count);
 }
 
 static void note_switch(int category, uint32_t family, const char *from) {
@@ -104,6 +138,7 @@ uint32_t voice_telemetry_count(int category) {
 void voice_telemetry_reset(void) {
     memset(route_counts, 0, sizeof(route_counts));
     memset(family_switched, 0, sizeof(family_switched));
+    memset(party_counts, 0, sizeof(party_counts));
 }
 
 void voice_hooks_log_ready(const char *build_key, int requested) {
@@ -116,20 +151,53 @@ void voice_hooks_log_ready(const char *build_key, int requested) {
            yes[(routed & DCP_VOICE_CATEGORY_BIT(DCP_VOICE_NPC)) != 0],
            yes[(routed & DCP_VOICE_CATEGORY_BIT(DCP_VOICE_ENEMY)) != 0],
            yes[(routed & DCP_VOICE_CATEGORY_BIT(DCP_VOICE_NARRATOR)) != 0]);
-    if (!installed) return;
+    if (requested != DCP_VOICE_ENGLISH && requested != DCP_VOICE_JAPANESE) return;
     for (int category = DCP_VOICE_PLAYER; category < DCP_VOICE_CATEGORY_COUNT; ++category) {
         if (routed & DCP_VOICE_CATEGORY_BIT(category)) continue;
-        const char *reason = !(available & DCP_VOICE_CATEGORY_BIT(category)) ? "banks"
-                             : category == DCP_VOICE_NARRATOR            ? dcp_narrator_route_reason(narrator_reason)
-                                                                         : "hooks";
+        const char *reason = "hooks";
+        if (!build_key || !*build_key) reason = "unsupported_build";
+        else if (language != DCP_VOICE_DEFAULT && !(available & DCP_VOICE_CATEGORY_BIT(category))) reason = "banks";
+        else if (installed && category == DCP_VOICE_NARRATOR) reason = dcp_narrator_route_reason(narrator_reason);
+        else if (installed && category == DCP_VOICE_PLAYER) reason = "party_sites";
         printf("Voice telemetry: capability_unavailable category=%s reason=%s count=1\n", dcp_voice_category_name(category),
                reason);
     }
+    if (party_failure[0]) printf("Voice Language: party route unavailable: %s\n", party_failure);
+}
+
+/* The ACBs also have late class cues beyond the native mapper's 0..18 span. Their headers identify Amazon's
+ * English cue 101127 as 101123. Canonicalize that alias before applying the verified class-specific bounds. */
+static uint32_t extra_player_cue(uint32_t cue, int mode) {
+    static const uint8_t last[] = {25, 26, 26, 24, 27, 28};
+    if (mode == DCP_VOICE_MODE_ENGLISH) {
+        if (cue == 101123) return 0;
+        if (cue == 101127) return 1123;
+        cue -= DCP_VOICE_ENGLISH_OFFSET;
+    }
+    if (cue < 1020 || cue > 1528) return 0;
+    const uint32_t index = (cue - 1000) / 100, line = cue % 100;
+    return line >= 20 && line <= last[index] ? cue : 0;
 }
 
 /* At a call or tail jump to the cue mapper (edi = cue, esi = mode): the voice's own cue in the chosen language. */
 void GUEST_HOOK_ABI voice_cue_call_hook(GuestRegs *regs) {
     const uint32_t cue = (uint32_t)regs->rdi;
+    if (routes(DCP_VOICE_PLAYER) && (cue <= 1528 || (cue >= 101000 && cue <= 101528))) {
+        const int cue_mode = cue >= DCP_VOICE_ENGLISH_OFFSET ? DCP_VOICE_MODE_ENGLISH : DCP_VOICE_MODE_JAPANESE;
+        uint32_t base = extra_player_cue(cue, cue_mode);
+        if (!base && cue_mode == DCP_VOICE_MODE_ENGLISH && dcp_voice_cue_category(cue - DCP_VOICE_ENGLISH_OFFSET) == DCP_VOICE_PLAYER)
+            base = cue - DCP_VOICE_ENGLISH_OFFSET;
+        if (base) {
+            const int wanted = dcp_voice_mode_of(language);
+            const uint32_t target = wanted == DCP_VOICE_MODE_JAPANESE ? base
+                                    : base == 1123 ? 101127 : base + DCP_VOICE_ENGLISH_OFFSET;
+            regs->rdi = target;
+            regs->rsi = DCP_VOICE_MODE_JAPANESE; /* pass the already resolved ID through the native mapper */
+            note_route(DCP_VOICE_PLAYER);
+            if (target != cue) note_switch(DCP_VOICE_PLAYER, base / 100 * 100, mode_language(cue_mode));
+            return;
+        }
+    }
     const int category = dcp_voice_cue_category(cue);
     if (!routes(category)) return;
     const int native = (uint32_t)regs->rsi == DCP_VOICE_MODE_ENGLISH ? DCP_VOICE_MODE_ENGLISH : DCP_VOICE_MODE_JAPANESE;
@@ -227,6 +295,80 @@ static int ci_prefix(const char *text, const char *prefix) {
     return 1;
 }
 
+/* Resource names are either the archive path or the manager's basename. The ordinary SFX ACB lacks _v. */
+static uint32_t party_bank_family(const char *name, int *mode) {
+    if (!name) return 0;
+    if (ci_prefix(name, "snd/") || ci_prefix(name, "snd\\")) name += 4;
+    const int camp = ci_prefix(name, "se_voice");
+    if (!camp && !ci_prefix(name, "se_player")) return 0;
+    name += camp ? sizeof("se_voice") - 1 : sizeof("se_player") - 1;
+    if (*name < '1' || *name > '9') return 0;
+    uint32_t number = 0;
+    for (int digits = 0; *name >= '0' && *name <= '9'; ++digits, ++name) {
+        if (digits == 6) return 0;
+        number = number * 10 + (uint32_t)(*name - '0');
+    }
+    const char *suffix = camp ? ".acb" : "_v.acb";
+    if (!ci_prefix(name, suffix) || name[strlen(suffix)]) return 0;
+    *mode = number >= DCP_VOICE_ENGLISH_OFFSET ? DCP_VOICE_MODE_ENGLISH : DCP_VOICE_MODE_JAPANESE;
+    const uint32_t family = number - (*mode == DCP_VOICE_MODE_ENGLISH ? DCP_VOICE_ENGLISH_OFFSET : 0);
+    if (camp) return slot_in(kDcpCampVoiceFamilies, DCP_CAMP_VOICE_FAMILY_COUNT, family, 0) >= 0 ? family : 0;
+    return slot_in(kDcpPlayerVoiceFamilies, DCP_PLAYER_VOICE_FAMILY_COUNT, family, 0) >= 0 ? family : 0;
+}
+
+/* DCP-EBJ9GG: r13/r15 are the actor's Japanese/English bank names. The original loader selects one and stores
+ * its resource handle on the actor for the normal release path. Other types of actors use this loader too. */
+void GUEST_HOOK_ABI voice_actor_bank_hook(GuestRegs *regs) {
+    if (!routes(DCP_VOICE_PLAYER)) return;
+    int jp = 0, en = 0;
+    const uint32_t family = party_bank_family((const char *)(uintptr_t)regs->r13, &jp);
+    if (!family || jp != DCP_VOICE_MODE_JAPANESE || family >= kDcpCampVoiceFamilies[0] ||
+        party_bank_family((const char *)(uintptr_t)regs->r15, &en) != family || en != DCP_VOICE_MODE_ENGLISH) return;
+    const int mode = dcp_voice_mode_of(language);
+    regs->rax = (uint32_t)mode;
+    note_party(kActorBank, family, mode, -1, 0);
+}
+
+/* The cooking actor computes 145 + class * 4 + reaction + language * 24 and plays that table entry directly.
+ * edx is the reaction, ecx the speaker's class, eax the recorded voice mode and r13d the selected seat. */
+void GUEST_HOOK_ABI voice_camp_cue_hook(GuestRegs *regs) {
+    const uint32_t class_index = (uint32_t)regs->rcx;
+    if (!routes(DCP_VOICE_PLAYER) || class_index >= DCP_CAMP_VOICE_FAMILY_COUNT || (uint32_t)regs->rdx >= 4) return;
+    const int mode = dcp_voice_mode_of(language);
+    regs->rax = (uint32_t)mode;
+    const uint32_t slot = (uint32_t)regs->r13;
+    const uint32_t family = kDcpCampVoiceFamilies[class_index];
+    const uint32_t cue = family + (uint32_t)regs->rdx + (mode == DCP_VOICE_MODE_ENGLISH ? DCP_VOICE_ENGLISH_OFFSET : 0);
+    note_party(kCampCue, family, mode, slot < 4 ? (int)slot : -1, cue);
+    note_route(DCP_VOICE_PLAYER);
+}
+
+/* A live resource's normalized name uses the game's inline string layout. This observes the release request. */
+static void GUEST_HOOK_ABI voice_resource_release_hook(GuestRegs *regs) {
+    if (!routes(DCP_VOICE_PLAYER) || !regs->rsi) return;
+    const uint8_t *resource = (const uint8_t *)(uintptr_t)regs->rsi;
+    uint64_t capacity;
+    memcpy(&capacity, resource + 0xf0, sizeof(capacity));
+    const char *name = (const char *)resource + 0xd8;
+    if (capacity >= 16) memcpy(&name, resource + 0xd8, sizeof(name));
+    int mode = 0;
+    const uint32_t family = party_bank_family(name, &mode);
+    if (family) note_party(kBankRelease, family, mode, -1, 0);
+}
+
+/* At the sound system's loaded-ACB cue lookup return: r14d is the cue ID and r12 the resolved ACB handle. */
+static void GUEST_HOOK_ABI voice_cue_result_hook(GuestRegs *regs) {
+    if (regs->r12 || !routes(DCP_VOICE_PLAYER)) return;
+    const uint32_t cue = (uint32_t)regs->r14;
+    const int mode = cue >= DCP_VOICE_ENGLISH_OFFSET ? DCP_VOICE_MODE_ENGLISH : DCP_VOICE_MODE_JAPANESE;
+    const uint32_t base = cue - (mode == DCP_VOICE_MODE_ENGLISH ? DCP_VOICE_ENGLISH_OFFSET : 0);
+    const uint32_t extra = extra_player_cue(cue, mode);
+    if (extra)
+        note_party(kCueMissing, extra / 100 * 100, mode, -1, cue);
+    else if (base >= 1000 && base <= 2953 && dcp_voice_cue_category(base) == DCP_VOICE_PLAYER)
+        note_party(kCueMissing, dcp_voice_cue_family(base), mode, -1, cue);
+}
+
 /* Matches a bank name against either language's name of a pinned family, case-insensitively; -1 when it is neither. */
 int voice_pin_target_index(const char *name, int *english) {
     static const char tail[] = "_v.acb";
@@ -292,9 +434,13 @@ int voice_pin_bank(int index, void *manager, ResourceAcquire acquire) {
 /* At the entry of the resource acquire (rdi = manager, rsi = name): a request for either language's bank of a pinned
  * family also takes a reference on the chosen language's bank, through the same acquire. */
 void GUEST_HOOK_ABI voice_res_acquire_hook(GuestRegs *regs) {
-    if (pinning) return;
     const char *name = (const char *)(uintptr_t)regs->rsi;
-    if (!name) return;
+    if (!name || pinning) return;
+    if (routes(DCP_VOICE_PLAYER)) {
+        int mode = 0;
+        const uint32_t family = party_bank_family(name, &mode);
+        if (family) note_party(kBankAcquire, family, mode, -1, 0);
+    }
     const int index = voice_pin_target_index(name, NULL);
     if (index < 0) return;
     const ResourceAcquire acquire =
@@ -328,6 +474,7 @@ static int read_narrator_numbers(const uint8_t *image, uint64_t size, uint32_t t
 int voice_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const DcpVoiceSites *sites, uint8_t *stubs,
                         size_t stubs_size) {
     installed = 0;
+    party_installed = 0;
     narrator_prepared = 0;
     if (!image || !sites) return 0;
     narrator_reason = sites->narrator_route;
@@ -337,7 +484,7 @@ int voice_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const Dcp
             narrator_reason = DCP_NARRATOR_ROUTE_NAMES;
     }
     const int narrator = narrator_reason == DCP_NARRATOR_ROUTE_OK;
-    const size_t hook_count = narrator ? VOICE_HOOK_COUNT : DCP_VOICE_CUE_CALLS + 1;
+    size_t hook_count = DCP_VOICE_CUE_CALLS + 1;
     GuestHook hooks[VOICE_HOOK_COUNT];
     memset(hooks, 0, sizeof(hooks));
     for (int i = 0; i < DCP_VOICE_CUE_CALLS; ++i) {
@@ -362,6 +509,30 @@ int voice_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const Dcp
     more[3] = (GuestHook){"voice language narrator preview cue", sites->narrator_cue_helper,
                           VOICE_NARRATOR_HELPER_SITE_LENGTH, {0}, voice_narrator_base_hook};
     memcpy(more[3].original, voice_narrator_helper_site, sizeof(voice_narrator_helper_site));
+    if (narrator) hook_count += 3;
+
+    const int party = sites->actor_voice_banks && sites->camp_voice_cue;
+    const struct {
+        const char *name;
+        uint32_t at;
+        uint8_t length;
+        const uint8_t *original;
+        GuestHookHandler handler;
+    } extra[] = {
+        {"actor voice banks", party ? sites->actor_voice_banks : 0, sizeof(voice_actor_bank_site), voice_actor_bank_site,
+         voice_actor_bank_hook},
+        {"camp voice cue", party ? sites->camp_voice_cue : 0, sizeof(voice_camp_cue_site), voice_camp_cue_site,
+         voice_camp_cue_hook},
+        {"voice bank release", party ? sites->resource_release : 0, sizeof(resource_release_site), resource_release_site,
+         voice_resource_release_hook},
+        {"voice cue lookup", party ? sites->cue_result : 0, sizeof(cue_result_site), cue_result_site, voice_cue_result_hook},
+    };
+    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); ++i) {
+        if (!extra[i].at) continue;
+        GuestHook *hook = &hooks[hook_count++];
+        *hook = (GuestHook){extra[i].name, extra[i].at, extra[i].length, {0}, extra[i].handler};
+        memcpy(hook->original, extra[i].original, extra[i].length);
+    }
 
     const GuestImageId id = {size, entry};
     size_t bad = 0;
@@ -374,6 +545,8 @@ int voice_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const Dcp
     }
     image_base = image;
     resource_acquire_offset = sites->resource_acquire;
+    party_installed = party;
+    snprintf(party_failure, sizeof(party_failure), "%s", sites->party_failure);
     installed = 1;
     if (narrator)
         printf("Voice Language: hooks installed at %d cue mapper callers (mapper 0x%x), bank pin 0x%x, narrator 0x%x, 0x%x, 0x%x\n",
@@ -383,5 +556,8 @@ int voice_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const Dcp
         printf("Voice Language: hooks installed at %d cue mapper callers (mapper 0x%x), bank pin 0x%x; narrator off: %s\n",
                DCP_VOICE_CUE_CALLS, sites->cue_mapper, sites->resource_acquire,
                sites->narrator_failure[0] ? sites->narrator_failure : dcp_narrator_route_reason(narrator_reason));
+    if (party)
+        printf("Voice Language: actor banks 0x%x, cooking cue 0x%x, pointer release 0x%x, cue lookup 0x%x\n",
+               sites->actor_voice_banks, sites->camp_voice_cue, sites->resource_release, sites->cue_result);
     return 1;
 }

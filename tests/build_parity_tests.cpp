@@ -1321,7 +1321,76 @@ bool VoiceSitesOf(const GameBuild& build, const BootImage& image, DcpVoiceSites&
     if (!found) std::printf("  %s: Voice Language: %s\n", build.label, failure);
     else if (sites.narrator_route != DCP_NARRATOR_ROUTE_OK)
         std::printf("  %s: Voice Language narrator: %s\n", build.label, sites.narrator_failure);
-    return found && sites.narrator_route == DCP_NARRATOR_ROUTE_OK && !image.relative.empty();
+    else if (!sites.actor_voice_banks || !sites.camp_voice_cue)
+        std::printf("  %s: DCP-EBJ9GG actor/cooking: %s\n", build.label, sites.party_failure);
+    return found && sites.actor_voice_banks && sites.camp_voice_cue && sites.narrator_route == DCP_NARRATOR_ROUTE_OK &&
+           !image.relative.empty();
+}
+
+// DCP-EBJ9GG: check the actual table the cooking actor indexes, including the direct call with mapper mode disabled.
+void CheckCookingCueTable(const BootImage& image, uint32_t selector) {
+    const auto& bytes = image.bytes;
+    const auto disp = [&](uint64_t pos) {
+        int32_t value = 0;
+        std::memcpy(&value, &bytes[pos], 4);
+        return value;
+    };
+    const int64_t call = selector + 29;
+    CHECK(call + 5 <= int64_t(bytes.size()) && bytes[call] == 0xe8);
+    if (call + 5 > int64_t(bytes.size()) || bytes[call] != 0xe8) return;
+    const int64_t play = call + 5 + disp(call + 1);
+    const uint8_t lookup[] = {0x48, 0x8d, 0x0d};
+    const bool callable = play >= 0 && play + 19 <= int64_t(bytes.size()) && !std::memcmp(&bytes[play + 12], lookup, 3);
+    CHECK(callable);
+    if (!callable) return;
+    const int64_t table = play + 19 + disp(play + 15);
+    const bool has_cues = table >= 0 && table + 193 * 16 <= int64_t(bytes.size());
+    CHECK(has_cues);
+    if (!has_cues) return;
+    for (int lang = 0; lang < 2; ++lang) {
+        for (int family = 0; family < 6; ++family) {
+            for (int reaction = 0; reaction < 4; ++reaction) {
+                const uint32_t cue = uint32_t(disp(table + 16 * (145 + lang * 24 + family * 4 + reaction) + 8));
+                CHECK(cue == 2900u + 10u * family + reaction + 100000u * lang);
+            }
+        }
+    }
+}
+
+void TestVoiceImages() {
+    for (const GameBuild& build : SupportedBuilds()) {
+        g_scope = build.label;
+        BootImage image;
+        if (!LoadBootImage(build, image)) {
+            std::printf("VOICE-REAL|%s|NO_FIXTURE\n", build.label);
+            continue;
+        }
+        const int before = g_failures;
+        DcpVoiceSites sites{};
+        const bool found = VoiceSitesOf(build, image, sites);
+        CHECK(found && sites.resource_release && sites.cue_result);
+        if (found) {
+            CheckCookingCueTable(image, sites.camp_voice_cue);
+            const size_t size = image.bytes.size();
+            const size_t stub_start = (size + 0xfff) & ~size_t(0xfff);
+            const size_t room = voice_hooks_stub_bytes();
+            std::vector<uint8_t> memory(stub_start + room);
+            for (const int language : {DCP_VOICE_ENGLISH, DCP_VOICE_JAPANESE}) {
+                std::memcpy(memory.data(), image.bytes.data(), size);
+                voice_hooks_configure(language, DCP_VOICE_ALL_CATEGORIES);
+                CHECK(voice_hooks_install(memory.data(), size, image.entry, &sites, memory.data() + stub_start, room));
+                CHECK(voice_hooks_routed() == DCP_VOICE_ALL_CATEGORIES &&
+                      memory[sites.actor_voice_banks] == 0xe9 && memory[sites.camp_voice_cue] == 0xe9);
+            }
+            voice_hooks_configure(DCP_VOICE_DEFAULT, 0);
+        }
+        const fs::path prepared = fs::path(DCP_SOURCE_DIR) / "game" / "prepared" / build.folder;
+        if (fs::is_directory(prepared)) {
+            for (const int language : {DCP_VOICE_ENGLISH, DCP_VOICE_JAPANESE})
+                CHECK(VoiceLanguageCategories(prepared, language) == DCP_VOICE_ALL_CATEGORIES);
+        }
+        std::printf("VOICE-REAL|%s|%s\n", build.label, g_failures == before ? "PASS" : "FAIL");
+    }
 }
 
 std::vector<Patched> PatchedRanges(const GameBuild& build, const BootImage& image, const DcpFeatureSites& located) {
@@ -1414,6 +1483,10 @@ std::vector<Patched> PatchedRanges(const GameBuild& build, const BootImage& imag
         add(voice.narrator_bank_select, VOICE_NARRATOR_BANK_SITE_LENGTH, "voice language narrator bank");
         add(voice.narrator_cue_base, VOICE_NARRATOR_BASE_SITE_LENGTH, "voice language narrator cue");
         add(voice.narrator_cue_helper, VOICE_NARRATOR_HELPER_SITE_LENGTH, "voice language narrator preview cue");
+        add(voice.actor_voice_banks, DCP_VOICE_ACTOR_BANK_LENGTH, "actor voice banks");
+        add(voice.camp_voice_cue, DCP_VOICE_CAMP_CUE_LENGTH, "camp voice cue");
+        if (voice.resource_release) add(voice.resource_release, DCP_VOICE_RESOURCE_RELEASE_LENGTH, "voice bank release");
+        if (voice.cue_result) add(voice.cue_result, DCP_VOICE_CUE_RESULT_LENGTH, "voice cue lookup");
     }
     const auto add_ultrawide = [&](const UltrawideRecord& record, const uint32_t* loads) {
         GuestHook hooks[ULTRAWIDE_HOOK_COUNT];
@@ -2324,6 +2397,11 @@ void PrintContract(const parity::ContractResult& contract) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "voice") {
+        TestVoiceImages();
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
     // dcp-build-parity-tests korean: the Korean profile contract and the real Korean corpus of every prepared folder.
     if (argc == 2 && std::string_view(argv[1]) == "korean") {
         TestContract();

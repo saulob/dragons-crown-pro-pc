@@ -272,7 +272,10 @@ bool Voice(Run& run) {
     DcpVoiceSites sites{};
     char failure[192];
     if (!dcp_resolve_voice_language(run.game, &view, &sites, failure, sizeof(failure))) return false;
-    if (sites.narrator_route != DCP_NARRATOR_ROUTE_OK) return false;
+    // The full parity contract includes the DCP-EBJ9GG routes and their diagnostics. The loader can still install
+    // other categories when a party or narrator site is missing, as tested by dcp-feature-sites-tests.
+    if (sites.narrator_route != DCP_NARRATOR_ROUTE_OK || !sites.actor_voice_banks || !sites.camp_voice_cue ||
+        !sites.resource_release || !sites.cue_result) return false;
     return voice_hooks_install(run.image, run.size, run.entry, &sites, run.stubs, voice_hooks_stub_bytes()) == 1;
 }
 

@@ -901,7 +901,7 @@ int dcp_locate_voice_sites(const DcpImageView* image, DcpVoiceSites* out, DcpLoc
         sites.cue_calls[i] = uint32_t(calls[i].first);
     }
 
-    DcpExecRange ranges[DCP_VOICE_CUE_CALLS + 4];
+    DcpExecRange ranges[DCP_VOICE_CUE_CALLS + 8];
     size_t count = 0;
     for (const uint32_t call : sites.cue_calls) {
         ranges[count++] = {call, call + 5u};
@@ -910,6 +910,42 @@ int dcp_locate_voice_sites(const DcpImageView* image, DcpVoiceSites* out, DcpLoc
     if (dcp_ranges_overlap(ranges, count)) {
         return locator.Fail("patch", "ranges", "two patches overlap");
     }
+
+    // DCP-EBJ9GG: route party voices only when both the bank and the cooking cue selectors match.
+    DcpLocateReport party_report{};
+    Locator party(*image, party_report);
+    const auto find = [&](Locator& scan, const char* name) -> uint32_t {
+        const SiteSpec* spec = SpecNamed(kFeature, name);
+        std::vector<uint64_t> matches;
+        return spec && scan.Site(*spec, matches) ? uint32_t(matches.front()) : 0;
+    };
+    const uint32_t actor = find(party, "actor voice banks");
+    const uint32_t camp = find(party, "camp voice cue");
+    if (actor && camp) {
+        ranges[count] = {actor, actor + DCP_VOICE_ACTOR_BANK_LENGTH};
+        ranges[count + 1] = {camp, camp + DCP_VOICE_CAMP_CUE_LENGTH};
+        if (!dcp_ranges_overlap(ranges, count + 2)) {
+            sites.actor_voice_banks = actor;
+            sites.camp_voice_cue = camp;
+            count += 2;
+        } else {
+            party.Fail("patch", "party voice ranges", "two patches overlap");
+        }
+    }
+    std::snprintf(sites.party_failure, sizeof(sites.party_failure), "%.95s", party_report.failure);
+
+    DcpLocateReport telemetry_report{};
+    Locator telemetry(*image, telemetry_report);
+    const auto optional = [&](const char* name, uint32_t length) -> uint32_t {
+        const uint32_t at = find(telemetry, name);
+        if (!at) return 0;
+        ranges[count] = {at, at + length};
+        if (dcp_ranges_overlap(ranges, count + 1)) return 0;
+        ++count;
+        return at;
+    };
+    sites.resource_release = optional("resource pointer release", DCP_VOICE_RESOURCE_RELEASE_LENGTH);
+    sites.cue_result = optional("cue lookup result", DCP_VOICE_CUE_RESULT_LENGTH);
     sites.narrator_route = LocateNarrator(*image, sites, ranges, count);
     if (sites.narrator_route != DCP_NARRATOR_ROUTE_OK) {
         sites.narrator_bank_select = sites.narrator_cue_base = sites.narrator_cue_helper = 0;

@@ -1197,6 +1197,10 @@ Expected ProductionTables(const Fixture& fixture) {
         }
         expected[{"Voice language", "cue mapper"}] = 0x68bc0;
         expected[{"Voice language", "resource acquire"}] = 0x57cbb0;
+        expected[{"Voice language", "actor voice banks"}] = 0x2861d5;
+        expected[{"Voice language", "camp voice cue"}] = 0x378862;
+        expected[{"Voice language", "resource pointer release"}] = 0x57d1ac;
+        expected[{"Voice language", "cue lookup result"}] = 0x583b4c;
         expected[{"Voice language", "narrator bank select"}] = 0x5bc14;
         expected[{"Voice language", "narrator cue base"}] = 0x5c09e;
         expected[{"Voice language", "narrator cue helper"}] = 0x5c5ea;

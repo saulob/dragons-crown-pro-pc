@@ -1,6 +1,5 @@
-/* Voice Language: every spoken voice of the game reaches its cue mapper with a mode that picks the Japanese cue or its
- * English twin, and the narrator manager loads one narrator bank chosen from a table. The hooks set that mode at each
- * of the mapper's callers and point the narrator at the same narrator's bank in the chosen language. An extra
+/* Voice Language sets the cue mapper mode, the actor's bank selection, the cooking cue index and the narrator's
+ * bank and cue base. Combat and cooking banks follow the native owners' lifetimes. An extra
  * reference on the chosen language's NPC and enemy banks, taken through the game's own resource acquire, keeps them
  * from being evicted. The banks are the user's own; no game file and no save is changed. */
 #ifndef DCP_VOICE_HOOKS_H
@@ -17,7 +16,7 @@
 extern "C" {
 #endif
 
-#define VOICE_HOOK_COUNT (DCP_VOICE_CUE_CALLS + 4)
+#define VOICE_HOOK_COUNT (DCP_VOICE_CUE_CALLS + 8)
 #define VOICE_RES_ACQUIRE_SITE_LENGTH 6
 #define VOICE_NARRATOR_BANK_SITE_LENGTH 9
 #define VOICE_NARRATOR_BASE_SITE_LENGTH 8
@@ -26,6 +25,8 @@ extern const uint8_t voice_res_acquire_site[VOICE_RES_ACQUIRE_SITE_LENGTH];
 extern const uint8_t voice_narrator_bank_site[VOICE_NARRATOR_BANK_SITE_LENGTH];
 extern const uint8_t voice_narrator_base_site[VOICE_NARRATOR_BASE_SITE_LENGTH];
 extern const uint8_t voice_narrator_helper_site[VOICE_NARRATOR_HELPER_SITE_LENGTH];
+extern const uint8_t voice_actor_bank_site[DCP_VOICE_ACTOR_BANK_LENGTH];
+extern const uint8_t voice_camp_cue_site[DCP_VOICE_CAMP_CUE_LENGTH];
 
 /* `language` is a DcpVoiceLanguage; `available` the DCP_VOICE_CATEGORY_BIT categories whose banks in that language the
  * installed archive holds. Game Default routes nothing. */
@@ -36,6 +37,8 @@ unsigned voice_hooks_routed(void);
 
 void GUEST_HOOK_ABI voice_cue_call_hook(GuestRegs *regs);
 void GUEST_HOOK_ABI voice_res_acquire_hook(GuestRegs *regs);
+void GUEST_HOOK_ABI voice_actor_bank_hook(GuestRegs *regs);
+void GUEST_HOOK_ABI voice_camp_cue_hook(GuestRegs *regs);
 void GUEST_HOOK_ABI voice_narrator_bank_hook(GuestRegs *regs);
 void GUEST_HOOK_ABI voice_narrator_base_hook(GuestRegs *regs);
 

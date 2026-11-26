@@ -159,6 +159,22 @@ constexpr SiteSpec kSiteTable[] = {
         "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec "
         "58 48 8b 05 ?? ?? ?? ?? 49 89 f4 31 db 49 89 fe",
         0, 1, {0x57cbb0, 0x57ac50, 0x57ab80, 0x57ac40, 0x57acb0}},
+    {"Voice language", "actor voice banks", SiteKind::kHook,
+        "89 45 c8 83 f8 ff 75 1e 49 8b 86 98 09 00 00 48 8d 75 c8 48 8b 40 20 "
+        "48 8b b8 30 01 00 00 e8 ?? ?? ?? ?? 8b 45 c8 83 f8 01 0f 84 ?? ?? ?? ?? "
+        "85 c0 75 03 45 31 ff 4d 85 ed",
+        0, 1, {0x2861d5, 0x285745, 0x285aa5, 0x285af5, 0x2858d5}},
+    {"Voice language", "camp voice cue", SiteKind::kHook,
+        "0f be 48 27 83 f9 05 77 ?? 0f b6 40 29 48 8b 55 98 4c 89 ff "
+        "8d 04 40 8d 0c 8a 8d 9c c1 91 00 00 00 e8 ?? ?? ?? ?? 48 8b b8 30 01 00 00 "
+        "31 d2 89 de e8 ?? ?? ?? ?? 45 84 e4 75 ?? 41 89 9f 1c 44 00 00",
+        20, 1, {0x378862, 0x377df2, 0x378152, 0x3781a2, 0x377f62}},
+    {"Voice language", "resource pointer release", SiteKind::kHook,
+        "48 83 be f0 00 00 00 10 4c 8d 86 d8 00 00 00 72 03 4d 8b 00 31 d2 4d 85 c0",
+        0, 1, {0x57d1ac, 0x57b24c, 0x57b17c, 0x57b23c, 0x57b2ac}},
+    {"Voice language", "cue lookup result", SiteKind::kHook,
+        "4d 85 ed 74 07 4d 8b a5 58 01 00 00 4c 89 e0 48 83 c4 08 5b 41 5c 41 5d 41 5e 41 5f 5d c3",
+        12, 1, {0x583b4c, 0x581bec, 0x581b1c, 0x581bdc, 0x581c4c}},
     {"Voice language", "narrator bank select", SiteKind::kHook,
         "48 c1 e3 04 48 8d 05 ?? ?? ?? ?? 48 8b 34 03 4c "
         "8b 74 03 08 e8",

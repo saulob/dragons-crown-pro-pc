@@ -1,4 +1,4 @@
-/* Focused tests of Voice Language (issue #69): the setting and its legacy rule, the cue families, the cue mapper caller
+/* Focused tests of Voice Language (issue #69 and DCP-EBJ9GG): the setting and its legacy rule, the cue families, the cue mapper caller
  * hook for player, resurrected and AI party members, NPCs and enemies, the narrator remap, the bank pin, telemetry and
  * an install on a synthetic image. The real images are checked by dcp-feature-sites-tests and dcp-build-parity-tests. */
 #include <stdint.h>
@@ -22,8 +22,7 @@ typedef struct {
 
 static const unsigned kAll = DCP_VOICE_ALL_CATEGORIES;
 
-/* The game's cue mapper as the disassembly shows it: mode 1 gives a family cue its English twin, any other mode keeps
- * the Japanese cue. */
+/* The relevant behavior of the native cue mapper. The late class cues are outside its remap ranges. */
 static uint32_t GameMapper(uint32_t cue, uint32_t mode) {
     return mode == DCP_VOICE_MODE_ENGLISH && dcp_voice_cue_family(cue) ? cue + DCP_VOICE_ENGLISH_OFFSET : cue;
 }
@@ -174,7 +173,7 @@ static void TestNpcEnemyAllyRoutes(void) {
 }
 
 static void TestOtherCuesUntouched(void) {
-    const uint32_t cues[] = {108, 1051, 10055, 2000, 20000, 120000, 101000, 0};
+    const uint32_t cues[] = {108, 1051, 10055, 2000, 20000, 120000, 101019, 0};
     for (int language = DCP_VOICE_DEFAULT; language < DCP_VOICE_LANGUAGE_COUNT; ++language) {
         voice_hooks_configure(language, kAll);
         for (size_t i = 0; i < sizeof(cues) / sizeof(cues[0]); ++i) {
@@ -375,6 +374,162 @@ static void TestBankLifetime(void) {
     voice_hooks_configure(DCP_VOICE_DEFAULT, kAll);
 }
 
+/* DCP-EBJ9GG: model the actor's acquire-by-name/release-by-handle and CampObj's twelve scene-owned ACBs.
+ * The family numbers and cue counts are from the archive headers. Keep the fixture independent of the router. */
+enum { kClasses = 6, kSeats = 4, kLocalBankCount = kClasses * 2 };
+typedef struct {
+    char name[32];
+    uint32_t first, cues;
+    int refs, missing;
+} PartyBank;
+
+static PartyBank *AcquirePartyBank(PartyBank banks[kLocalBankCount], const char *name) {
+    for (int i = 0; i < kLocalBankCount; ++i) {
+        if (strcmp(banks[i].name, name)) continue;
+        if (banks[i].missing) return NULL;
+        ++banks[i].refs;
+        return &banks[i];
+    }
+    return NULL;
+}
+
+static const PartyBank *ResolvePartyCue(const PartyBank banks[kLocalBankCount], uint32_t cue) {
+    for (int i = 0; i < kLocalBankCount; ++i) {
+        const uint32_t line = cue - banks[i].first;
+        if (banks[i].refs && line < 32 && (banks[i].cues & (1u << line))) return &banks[i];
+    }
+    return NULL;
+}
+
+static PartyBank *LoadActor(PartyBank banks[kLocalBankCount], int class_index, uint32_t native_mode) {
+    const char *jp = banks[class_index].name;
+    const char *en = banks[kClasses + class_index].name;
+    GuestRegs regs = {0};
+    regs.r13 = (uintptr_t)jp;
+    regs.r15 = (uintptr_t)en;
+    regs.rax = native_mode;
+    voice_actor_bank_hook(&regs);
+    /* These are the original branches after mov [rbp-0x38],eax. Native -1 looks up the slot's default. */
+    const uint32_t mode = (uint32_t)regs.rax;
+    return AcquirePartyBank(banks, mode == 0 ? jp : en);
+}
+
+static uint32_t CookingCue(int class_index, int seat, int reaction, uint32_t native_mode) {
+    GuestRegs regs = {0};
+    regs.rcx = (uint32_t)class_index;
+    regs.rdx = (uint32_t)reaction;
+    regs.r13 = (uint32_t)seat;
+    regs.rax = native_mode;
+    voice_camp_cue_hook(&regs);
+    /* The guest computes an index, then reads the already localized table entry with the mapper disabled. */
+    const uint32_t index = 145 + 24 * (uint32_t)regs.rax + 4 * (uint32_t)regs.rcx + (uint32_t)regs.rdx;
+    CHECK(index >= 145 && index <= 192);
+    if (index < 145 || index > 192) return UINT32_MAX;
+    const uint32_t entry = index - 145;
+    return 2900 + ((entry % 24) / 4) * 10 + entry % 4 + (entry >= 24 ? 100000 : 0);
+}
+
+static void TestPartyVoiceDcpEbj9gg(void) {
+    const int start_checks = checks, start_failures = failures;
+    PartyBank combat[kLocalBankCount] = {0}, camp[kLocalBankCount] = {0};
+    const uint32_t cue_masks[kClasses] = {0x03f73c3f, 0x07f73e3f, 0x07f73c3b, 0x01f7fc3f, 0x0ff73ccf, 0x1ff73dcf};
+    for (int i = 0; i < kLocalBankCount; ++i) {
+        const uint32_t language_offset = i >= kClasses ? 100000 : 0;
+        combat[i].first = 1000 + 100 * (i % kClasses) + language_offset;
+        combat[i].cues = cue_masks[i % kClasses];
+        if (i == kClasses + 1) combat[i].cues ^= (1u << 23) | (1u << 27);
+        snprintf(combat[i].name, sizeof(combat[i].name), "SND/SE_PLAYER%u_V.ACB", combat[i].first);
+        camp[i].first = 2900 + 10 * (i % kClasses) + language_offset;
+        camp[i].cues = 0xf;
+        snprintf(camp[i].name, sizeof(camp[i].name), "snd/se_voice%u.acb", camp[i].first);
+        CHECK(voice_pin_target_index(combat[i].name, NULL) == -1 && voice_pin_target_index(camp[i].name, NULL) == -1);
+    }
+    const uint32_t native[kSeats] = {1, UINT32_MAX, 0, 1};
+    for (int lang = DCP_VOICE_ENGLISH; lang <= DCP_VOICE_JAPANESE; ++lang) {
+        const int offset = lang == DCP_VOICE_ENGLISH ? kClasses : 0;
+        const int other = offset ? 0 : kClasses;
+        voice_hooks_configure(lang, kAll);
+        for (int lead = 0; lead < kClasses; ++lead) {
+            for (int ally = 0; ally < kClasses; ++ally) {
+                const int classes[kSeats] = {lead, ally, lead, ally};
+                PartyBank *held[kSeats] = {0};
+                for (int phase = 0; phase < 2; ++phase) {
+                    for (int seat = 0; seat < kSeats; ++seat) {
+                        const int actor = classes[(seat + phase) % kSeats];
+                        held[seat] = LoadActor(combat, actor, native[seat]);
+                        CHECK(held[seat] == &combat[offset + actor]);
+                        const uint32_t base = combat[actor].first;
+                        const uint32_t cue = Spoken(base + 18, native[seat]);
+                        CHECK(cue == combat[offset + actor].first + 18);
+                        CHECK(Spoken(base + 100018, native[seat]) == cue);
+                        CHECK(ResolvePartyCue(combat, cue) == &combat[offset + actor]);
+                        CHECK(!ResolvePartyCue(combat, combat[other + actor].first + 18));
+                        const uint32_t late = actor == 1 ? 1123 : base + 20;
+                        const uint32_t late_target = offset ? (actor == 1 ? 101127 : late + 100000) : late;
+                        CHECK(Spoken(late, native[seat]) == late_target);
+                        CHECK(ResolvePartyCue(combat, late_target) == &combat[offset + actor]);
+                    }
+                    // Remove an owner and keep the other reference alive for the same class.
+                    if (held[0]) --held[0]->refs;
+                    CHECK(held[2] && ResolvePartyCue(combat, held[2]->first) == held[2]);
+                    for (int seat = 1; seat < kSeats; ++seat) if (held[seat]) --held[seat]->refs;
+                    for (int i = 0; i < kLocalBankCount; ++i) CHECK(combat[i].refs == 0);
+                }
+                for (int i = 0; i < kLocalBankCount; ++i) CHECK(AcquirePartyBank(camp, camp[i].name) == &camp[i]);
+                for (int seat = 0; seat < kSeats; ++seat) {
+                    const int actor = classes[seat];
+                    for (int reaction = 0; reaction < 4; ++reaction) {
+                        const uint32_t cue = CookingCue(actor, seat, reaction, (uint32_t)((seat + 1) % 2));
+                        CHECK(cue == camp[offset + actor].first + (uint32_t)reaction);
+                        CHECK(ResolvePartyCue(camp, cue) == &camp[offset + actor]);
+                    }
+                }
+                for (int i = 0; i < kLocalBankCount; ++i) {
+                    --camp[i].refs;
+                    CHECK(!ResolvePartyCue(camp, camp[i].first));
+                }
+            }
+        }
+
+        for (int actor = 0; actor < kClasses; ++actor) {
+            combat[offset + actor].missing = 1;
+            CHECK(AcquirePartyBank(combat, combat[other + actor].name) == &combat[other + actor]);
+            CHECK(!LoadActor(combat, actor, native[0]));
+            const uint32_t cue = Spoken(combat[actor].first, native[0]);
+            CHECK(!ResolvePartyCue(combat, cue));
+            combat[offset + actor].missing = 0;
+            PartyBank *retry = LoadActor(combat, actor, native[0]);
+            CHECK(retry == &combat[offset + actor] && ResolvePartyCue(combat, cue) == retry);
+            if (retry) --retry->refs;
+            --combat[other + actor].refs;
+            CHECK(AcquirePartyBank(camp, camp[other + actor].name) == &camp[other + actor]);
+            CHECK(!ResolvePartyCue(camp, CookingCue(actor, 1, 3, (uint32_t)(other != 0))));
+            --camp[other + actor].refs;
+        }
+        CHECK(Spoken(101127, 0) == (offset ? 101127 : 1123));
+        CHECK(Spoken(101128, 1) == 101128 && Spoken(1051, 1) == 1051);
+        CHECK(voice_pinned_mask() == 0);
+        voice_hooks_configure(DCP_VOICE_DEFAULT, 0);
+    }
+
+    voice_hooks_configure(DCP_VOICE_JAPANESE, kAll);
+    GuestRegs bad = {0};
+    bad.r13 = (uintptr_t)combat[0].name;
+    bad.r15 = (uintptr_t)combat[kClasses + 1].name;
+    bad.rax = 1;
+    voice_actor_bank_hook(&bad);
+    CHECK(bad.rax == 1);
+    bad.rcx = kClasses;
+    voice_camp_cue_hook(&bad);
+    CHECK(bad.rax == 1);
+    voice_hooks_configure(DCP_VOICE_DEFAULT, 0);
+    PartyBank *vanilla = LoadActor(combat, 0, 1);
+    CHECK(vanilla == &combat[kClasses]);
+    if (vanilla) --vanilla->refs;
+    CHECK(CookingCue(0, 0, 0, 1) == 102900);
+    printf("DCP-EBJ9GG party and cooking: %d checks, %d failed\n", checks - start_checks, failures - start_failures);
+}
+
 static void TestTelemetryCounts(void) {
     voice_telemetry_reset();
     voice_hooks_configure(DCP_VOICE_JAPANESE, kAll);
@@ -400,6 +555,10 @@ enum {
     kBank = 0x4000,
     kBase = 0x5000,
     kHelper = 0x6000,
+    kActor = 0x7000,
+    kCamp = 0x8000,
+    kRelease = 0x9000,
+    kLookup = 0xa000,
     kTable = 0x20000,
     kNames = 0x21000,
 };
@@ -416,6 +575,10 @@ static void BuildImage(uint8_t *image, const uint32_t numbers[DCP_NARRATOR_BANKS
     memcpy(image + kBank, voice_narrator_bank_site, sizeof(voice_narrator_bank_site));
     memcpy(image + kBase, voice_narrator_base_site, sizeof(voice_narrator_base_site));
     memcpy(image + kHelper, voice_narrator_helper_site, sizeof(voice_narrator_helper_site));
+    memcpy(image + kActor, voice_actor_bank_site, sizeof(voice_actor_bank_site));
+    memcpy(image + kCamp, voice_camp_cue_site, sizeof(voice_camp_cue_site));
+    memcpy(image + kRelease, (const uint8_t[]){0x48, 0x83, 0xbe, 0xf0, 0, 0, 0, 0x10}, DCP_VOICE_RESOURCE_RELEASE_LENGTH);
+    memcpy(image + kLookup, (const uint8_t[]){0x4c, 0x89, 0xe0, 0x48, 0x83, 0xc4, 0x08}, DCP_VOICE_CUE_RESULT_LENGTH);
     for (int i = 0; i < DCP_NARRATOR_BANKS; ++i) {
         const uint64_t acb = kNames + 64 * (uint64_t)i, awb = acb + 32;
         snprintf((char *)image + acb, 32, "SND/NARRATION_GM%u.ACB", (unsigned)numbers[i]);
@@ -430,6 +593,10 @@ static DcpVoiceSites Sites(void) {
     sites.cue_mapper = kMapper;
     memcpy(sites.cue_calls, kCalls, sizeof(kCalls));
     sites.resource_acquire = kAcquire;
+    sites.actor_voice_banks = kActor;
+    sites.camp_voice_cue = kCamp;
+    sites.resource_release = kRelease;
+    sites.cue_result = kLookup;
     sites.narrator_bank_select = kBank;
     sites.narrator_cue_base = kBase;
     sites.narrator_cue_helper = kHelper;
@@ -446,7 +613,7 @@ static int JumpsTo(const uint8_t *image, uint32_t at, const uint8_t *stub) {
 static void TestInstall(void) {
     const size_t stub = voice_hooks_stub_bytes();
     const size_t stride = guest_hook_stub_size();
-    CHECK(VOICE_HOOK_COUNT == DCP_VOICE_CUE_CALLS + 4 && stub == VOICE_HOOK_COUNT * stride);
+    CHECK(VOICE_HOOK_COUNT == DCP_VOICE_CUE_CALLS + 8 && stub == VOICE_HOOK_COUNT * stride);
     uint8_t *image = malloc(kSize + stub);
     uint8_t *copy = malloc(kSize + stub);
     CHECK(image != NULL && copy != NULL);
@@ -465,6 +632,10 @@ static void TestInstall(void) {
     CHECK(JumpsTo(image, kBank, image + kSize + (DCP_VOICE_CUE_CALLS + 1) * stride));
     CHECK(JumpsTo(image, kBase, image + kSize + (DCP_VOICE_CUE_CALLS + 2) * stride));
     CHECK(JumpsTo(image, kHelper, image + kSize + (DCP_VOICE_CUE_CALLS + 3) * stride));
+    CHECK(JumpsTo(image, kActor, image + kSize + (DCP_VOICE_CUE_CALLS + 4) * stride));
+    CHECK(JumpsTo(image, kCamp, image + kSize + (DCP_VOICE_CUE_CALLS + 5) * stride));
+    CHECK(JumpsTo(image, kRelease, image + kSize + (DCP_VOICE_CUE_CALLS + 6) * stride));
+    CHECK(JumpsTo(image, kLookup, image + kSize + (DCP_VOICE_CUE_CALLS + 7) * stride));
     CHECK(voice_hooks_routed() == kAll && voice_narrator_target(0) == 1);
     voice_hooks_log_ready("CUSA10454-1.00", DCP_VOICE_JAPANESE);
 
@@ -520,6 +691,11 @@ static void TestInstall(void) {
     CHECK(voice_hooks_install(copy, kSize, 0x1000, &sites, copy + kSize, stub) == 0 && !memcmp(copy, image, kSize));
 
     BuildImage(copy, kUsNarrators);
+    copy[kCamp + 1] ^= 0xff;
+    memcpy(image, copy, kSize);
+    CHECK(voice_hooks_install(copy, kSize, 0x1000, &sites, copy + kSize, stub) == 0 && !memcmp(copy, image, kSize));
+
+    BuildImage(copy, kUsNarrators);
     copy[kBase + 3] ^= 0xff;
     memcpy(image, copy, kSize);
     CHECK(voice_hooks_install(copy, kSize, 0x1000, &sites, copy + kSize, stub) == 0 && !memcmp(copy, image, kSize));
@@ -549,6 +725,7 @@ int main(void) {
     TestNarrator();
     TestPinNames();
     TestBankLifetime();
+    TestPartyVoiceDcpEbj9gg();
     TestTelemetryCounts();
     TestInstall();
     printf("%d checks, %d failed\n", checks, failures);

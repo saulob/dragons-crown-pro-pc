@@ -124,6 +124,10 @@ typedef struct {
 #define DCP_VOICE_CUE_CALLS 7
 #define DCP_VOICE_CUE_TAIL_JUMP 5 /* the one tail jump among the mapper's callers, in image order */
 #define DCP_NARRATOR_BANKS 14
+#define DCP_VOICE_ACTOR_BANK_LENGTH 6
+#define DCP_VOICE_CAMP_CUE_LENGTH 6
+#define DCP_VOICE_RESOURCE_RELEASE_LENGTH 8
+#define DCP_VOICE_CUE_RESULT_LENGTH 7
 
 /* Why the narrator route of a located Voice Language is off; the other routes do not depend on it. */
 typedef enum {
@@ -142,14 +146,17 @@ static inline const char *dcp_narrator_route_reason(int route) {
     return route >= 0 && route < DCP_NARRATOR_ROUTE_COUNT ? names[route] : "unknown";
 }
 
-/* Voice Language sites. Every voice reaches the cue mapper through one of its seven callers, each a call or jump rel32
- * that a hook replaces. The narrator's bank and cue base come from two tables the narrator manager indexes by its
- * narrator choice: `narrator_banks` holds ACB/AWB name pointer pairs, `narrator_bases` the first eight cue bases.
+/* Voice Language hooks the mapper's seven callers and the resource acquire. The party route also needs the actor's
+ * bank selector and the cooking table selector, whose cue bypasses the mapper. The narrator manager indexes two
+ * tables: `narrator_banks` holds ACB/AWB name pointer pairs and `narrator_bases` the first eight cue bases.
  * The narrator sites are valid only when `narrator_route` is DCP_NARRATOR_ROUTE_OK. */
 typedef struct {
     uint32_t cue_mapper;
     uint32_t cue_calls[DCP_VOICE_CUE_CALLS];
     uint32_t resource_acquire;
+    uint32_t actor_voice_banks, camp_voice_cue;
+    uint32_t resource_release, cue_result;
+    char party_failure[96];
     uint32_t narrator_bank_select; /* mov rsi,[rbx+rax]; mov r14,[rbx+rax+8] */
     uint32_t narrator_cue_base;    /* lea r14d,[rax+rcx-0x4e20] */
     uint32_t narrator_cue_helper;  /* lea eax,[rax+rcx-0x4e20] */
