@@ -7,11 +7,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "appearance_custom.h"
+#include "game_profile.h"
 #include "hp_override.h"
 #include "net/json.h"
 #include "net/lobby_link.h"
@@ -433,7 +435,7 @@ void TestOverrideBackfill(const fs::path& root) {
     CHECK(HelloIntegrityFlags(unreadable, "CUSA10454", "SAVEDATA00") == int(kEditor));
 }
 
-void TestHello() {
+void TestHello(const fs::path& root) {
     net::Json hello = net::Json::Object();
     net::set_integrity_flags(hello, -1);
     CHECK(!hello.has("integrity_flags"));
@@ -451,6 +453,29 @@ void TestHello() {
     CHECK(old && !net::save_integrity_capability(*old) && !net::clean_online_required(*old));
     CHECK(net::save_integrity_refusal("save_integrity_marked") && net::save_integrity_refusal("save_integrity_unknown"));
     CHECK(!net::save_integrity_refusal("unauthorized") && !net::save_integrity_refusal("proto"));
+
+    // Use distinct flags for each title. Base and update builds of the same title use one set of saves.
+    const fs::path user = root / "hello";
+    const std::map<std::string, uint32_t> title_flags{
+        {"CUSA07001", kCheat},
+        {"CUSA10209", kCheat | kEditor},
+        {"CUSA10454", kEditor},
+        {"CUSA10487", 0},
+    };
+    for (const auto& [title, flags] : title_flags) {
+        const SaveKey key{title, "SAVEDATA00"};
+        WriteFile(SaveFile(user, key), MakeSave());
+        if (flags) CHECK(MarkSaveIntegrity(user, key, flags) == MarkResult::kMarked);
+    }
+    for (const GameBuild& build : SupportedBuilds()) {
+        net::Json body = net::Json::Object();
+        net::set_integrity_flags(body, HelloIntegrityFlags(user, build.title_id, ""));
+        const auto expected = title_flags.find(build.title_id);
+        CHECK(expected != title_flags.end() && body.has("integrity_flags") && body["integrity_flags"].as_int() == int(expected->second));
+    }
+    net::Json no_title = net::Json::Object();
+    net::set_integrity_flags(no_title, HelloIntegrityFlags(user, "", ""));
+    CHECK(!no_title.has("integrity_flags"));
 }
 
 } // namespace
@@ -468,7 +493,7 @@ int main() {
         {"integrity-bits", [](const fs::path& r) { TestAccumulationAndIsolation(r); TestReplacedSaveKeepsMark(r); }},
         {"integrity-editor", [](const fs::path& r) { TestClassification(); TestEditorApply(r); }},
         {"integrity-backfill", [](const fs::path& r) { TestOverrideBackfill(r); }},
-        {"integrity-hello", [](const fs::path&) { TestHello(); }},
+        {"integrity-hello", TestHello},
     };
     for (const Group& group : groups) {
         const int before = g_failures;

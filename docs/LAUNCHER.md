@@ -204,6 +204,13 @@ only read, and a failed step leaves the active build as it was.
 "yes" here is automated parity support: `tools\test.ps1` runs the production locators and installers of every build-dependent
 feature for each of the eight builds on synthetic executables (the parity contract, `tests/parity`), with no game file. Every
 feature must install, refuse wrong, missing, duplicated and cut-off code, refuse an unknown build and overlap no other feature.
+
+The same contract audits every explicit reference to the active build in `launcher.cpp`, including when run as
+`dcp-build-parity-tests contract`. Launcher controls use registered capability checks. Page inputs and metadata have
+their own registered expressions. The Online page receives the active title ID to look up save integrity for its lobby
+sign-in. Online Play uses the same controls and lobby game for every build. An unregistered reference fails the
+`unknown == 0` check even when it shares a line with a registered expression.
+
 Two more levels of evidence exist where the data does, and their absence limits no feature:
 
 - **Real executable**: the same gate also checks a build whose own executable is on the machine. Asia and Hong Kong 1.02 and
@@ -1185,6 +1192,7 @@ pixel by pixel. Its "Launcher UI" summary has one row per group:
 | Sidebar EN/PT-BR | `TestSidebarProportions`, `TestSidebarLabels` | labels (longest: Jogabilidade), clamp, nine rows without a scrollbar, width handed to the page |
 | Sidebar scrolling | `TestSidebarScrollRange`, `TestSidebarScrollFrames` | scroll range and clamps, reveal of the current page, then real headless frames at 100, 150 and 225 percent: wheel ownership, clicks on scrolled rows, arrows, Tab and D-pad keeping focus in view, badge on its row, clipping, no scrollbar when every page fits |
 | Navigation coherence | `TestPageNavigation` | one commit per frame, no mixed frames under rapid requests, one scroll window per page |
+| Online page | `dcp-launcher-tests online-page` | tabs and controls headlessly, plus the active save title passed to the lobby client before it updates |
 | TRG patch chain | `tests\launcher_gate_tests.ps1` | the series applies to the pinned revision in a scratch clone, and equals the checkout the tests read |
 | Compiler warnings | `tests\launcher_gate_tests.ps1` | the launcher sources and `launcher_tests.cpp`, syntax-only with the build's own `-Wall -Wextra`: zero warnings |
 | Windows/Linux parity | `TestSharedLauncherSource`, the same script, `tools/test-linux-launcher.sh` | shared sources free of Windows-only code; the portable ones compile with g++ in WSL (skipped only without WSL) |

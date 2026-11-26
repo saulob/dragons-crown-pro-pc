@@ -10,6 +10,7 @@
 #include <memory>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <string_view>
 
 #include "appearance_hooks.h"
@@ -698,6 +699,105 @@ std::string ReadSource(const std::filesystem::path& file) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+constexpr std::string_view kOnlinePageBuildUse =
+    R"(online_page_ = std::make_unique<OnlinePage>(UserDir(), [this] { return std::string(build_ ? build_->title_id : ""); });)";
+
+struct LauncherBuildUse {
+    std::string_view source;
+    bool required = false;
+    bool whole_line = false;
+};
+
+constexpr LauncherBuildUse kLauncherBuildUses[] = {
+    // Feature gates covered by the capability and runtime checks.
+    {"RestrictedToNativeResolution(build_)", true},
+    {"TrueUltrawideAvailable(build_)", true},
+    {"VoiceLanguagesOffered(paths_.app0, build_)", true},
+    {"CheatsAvailable(build_)", true},
+    {"UnlockGalleryAvailable(build_)", true},
+    {"BossBattleAvailable(build_)", true},
+    {"xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());", true},
+    {"if (build_ && !xbox_available_) {"},
+    {"const bool xbox_allowed = !build_ || xbox_available_;"},
+    // Page inputs, build selection and display metadata.
+    {kOnlinePageBuildUse, false, true},
+    {"EditorGame{RootsOf(paths_), build_}"},
+    {"LauncherDisplayLanguage(build_, LauncherLanguage())"},
+    {"[this] { return build_; },", false, true}, // SavePageHooks
+    {"ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr)"},
+    {"InstalledTextLanguages(paths_.app0, build_)"},
+    {"build_ = check.build;"},
+    {"build_(check.build)"},
+    {"const GameBuild* build_ = nullptr;"},
+    {"ready && build_ ? std::string(StatusTitle(files_))"},
+    {"\" \\xC2\\xB7 \" + build_->label"},
+    {"ready && build_ ? BuildMetadataText(*build_)"},
+    {R"(ui.Help((std::string(Tr("Cheats are not available for ")) + build_->label + ".").c_str());)"},
+    {"const bool known = build_ && files_ == GameFileState::kValid;"},
+    {R"(known ? build_->label : "Not installed", known ? build_->version : "")"},
+    {R"(known ? build_->title_id : "", operating_system})"},
+    {"InstalledGameName(files_, build_)"},
+    // Saved patch application and prompt selection.
+    {"return build_ ? InstalledPromptStyle(paths_.app0, *build_, XboxPromptsPatch()) : PromptStyle::kPlayStation;"},
+    {"if (files_ != GameFileState::kValid || !build_) {"},
+    {"PlanSavedPatches(settings_, paths_.app0, *build_, XboxPromptsPatch())"},
+    {"if (prompts_.running() || install_.running() || !build_) {"},
+    {"app0 = paths_.app0, build = *build_](trg::Task& task)"},
+};
+
+struct LauncherBuildUses {
+    std::map<std::string_view, size_t> seen;
+    std::vector<std::string> unknown_lines;
+};
+
+LauncherBuildUses ScanLauncherBuildUses(const std::string& source) {
+    LauncherBuildUses result;
+    const std::regex build_word(R"(\bbuild_\b)");
+    std::istringstream lines(source);
+    for (std::string line; std::getline(lines, line);) {
+        if (!std::regex_search(line, build_word)) continue;
+        const size_t first = line.find_first_not_of(" \t\r");
+        const std::string_view trimmed = std::string_view(line).substr(first, line.find_last_not_of(" \t\r") - first + 1);
+        std::string unclassified = line;
+        for (const LauncherBuildUse& use : kLauncherBuildUses) {
+            if (use.whole_line && use.source != trimmed) continue;
+            for (size_t at = line.find(use.source); at != std::string::npos; at = line.find(use.source, at + use.source.size())) {
+                ++result.seen[use.source];
+                // Mask only the registered expression so another build use on the same line is still audited.
+                unclassified.replace(at, use.source.size(), use.source.size(), ' ');
+            }
+        }
+        if (std::regex_search(unclassified, build_word)) result.unknown_lines.push_back(line);
+    }
+    return result;
+}
+
+void CheckLauncherBuildUses() {
+    g_scope = "contract";
+    const auto source = std::filesystem::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp";
+    LauncherBuildUses uses = ScanLauncherBuildUses(ReadSource(source));
+    for (const std::string& line : uses.unknown_lines) {
+        std::printf("  launcher.cpp uses the active build outside the contract: %s\n", line.c_str());
+    }
+    const size_t unknown = uses.unknown_lines.size();
+    Check(unknown == 0, "unknown == 0 (launcher build uses)");
+    for (const LauncherBuildUse& use : kLauncherBuildUses) {
+        if (use.required) Check(uses.seen[use.source] > 0, "launcher uses " + std::string(use.source));
+    }
+    Check(uses.seen[kOnlinePageBuildUse] == 1, "one OnlinePage receives the current save title");
+
+    const std::string online_use(kOnlinePageBuildUse);
+    const auto known = ScanLauncherBuildUses("  " + online_use + "\r\n");
+    Check(known.unknown_lines.empty() && known.seen.count(kOnlinePageBuildUse) == 1, "OnlinePage save title is classified");
+    const std::string new_page = "auto other = std::make_unique<OtherPage>(build_);";
+    const std::string same_line = "if (CheatsAvailable(build_)) " + new_page;
+    const std::string online_gate = "if (build_->cheats) " + online_use;
+    const std::string title_gate = R"(if (build_->title_id == "CUSA10454") ShowOnlinePage();)";
+    const auto unexpected = ScanLauncherBuildUses(new_page + "\n" + same_line + "\n" + online_gate + "\n" + title_gate);
+    Check(unexpected.unknown_lines == std::vector{new_page, same_line, online_gate, title_gate},
+          "detect unregistered pages and gates, including on a line with a known expression");
+}
+
 // The installers the loader calls and the contract feature that runs each; nullptr is no game feature.
 struct Installer {
     const char* name;
@@ -854,6 +954,7 @@ ContractResult RunBuildContract() {
     g_feature.clear();
     CheckMetadata();
     CheckRegistration();
+    CheckLauncherBuildUses();
     CheckBuildTables();
     ListDifferences();
     for (const Feature& feature : Features()) g_result.features.push_back(feature.name);

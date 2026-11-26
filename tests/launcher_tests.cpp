@@ -1623,6 +1623,7 @@ void TestOnlinePage() {
     const std::string page_header = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_page.h");
     CHECK(page_header.find("OnlineTab tab_ = OnlineTab::kSettings;") != std::string::npos);
     CHECK(page_header.find("tab_ = OnlineTab::kSettings;\n        pointed_ = true;") != std::string::npos);
+    CHECK(page_header.find("save_title_(std::move(save_title))") != std::string::npos);
 
     const auto set_env = [](const char* name, const char* value) {
 #ifdef _WIN32
@@ -1650,6 +1651,11 @@ void TestOnlinePage() {
 
     const std::string page = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_page.cpp");
     CHECK(!page.empty() && page.find("StatusCard") == std::string::npos);
+    const size_t tick = page.find("void OnlinePage::Tick(");
+    const size_t save_title = page.find("client_.SetSaveTitle(save_title_());", tick);
+    const size_t update = page.find("client_.Update(on, config, net::kOnlineGame, now);", tick);
+    const size_t next_method = page.find("bool OnlinePage::PlayNeedsTest(", tick);
+    CHECK(tick < save_title && save_title < update && update < next_method && next_method != std::string::npos);
     for (const char* hidden : {"Lobby server", "UPnP", "online_lobby", "online_upnp", "workers.dev", "Cloudflare",
                                "WebSocket", "\"Refresh\"", "\"Friend code\""}) {
         CHECK(page.find(hidden) == std::string::npos);
@@ -12530,6 +12536,12 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-language|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "online-page") {
+        TestOnlinePage();
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "build-profiles") {
         const fs::path base = fs::temp_directory_path() / ("dcp_launcher_profiles_" + std::to_string(getpid()));
         fs::remove_all(base);
@@ -12626,7 +12638,7 @@ int main(int argc, char** argv) {
     TestOnlineCheatLockout(base);
     TestVoiceLanguageSetting(base);
     TestOnlineSettings(base);
-    TestOnlinePage();
+    InGroup("online-page", TestOnlinePage);
     TestConnectionTestGate(base);
     TestConnectionTestPanel(base);
     TestOverlayPanel();

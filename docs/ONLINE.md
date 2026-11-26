@@ -517,7 +517,8 @@ restores, exports, imports (PS4, PS3), restarts and turning cheats Off keep it, 
   past Inventory Editor changes cannot be told from values the game makes and are not guessed.
 - **Hello.** The game sends `integrity_flags` for the campaign save it last mounted. Before one is mounted, and from the
   launcher, it is the union of every container of the installed title. A state that cannot be read is left out. A hello
-  without the field is unknown, never clean.
+  without the field is unknown, never clean. The Online page reads the current title ID on each tick before updating the
+  lobby client. All supported builds still use the shared `DragonsCrownPro` lobby game key.
 - **Lobby.** It accepts only an integer 0 to 3 (`bad_request`, `integrity_flags` otherwise), keeps it on the connection
   and tells no other player. Its hello answer carries `capabilities.save_integrity: true` and
   `capabilities.clean_online_required`. With clean online required, a `presence: true` hello is refused with

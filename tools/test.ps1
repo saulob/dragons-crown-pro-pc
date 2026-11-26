@@ -66,11 +66,13 @@
   Builds and runs only the supported-build parity gate. dcp-build-parity-tests runs the automated contract: every build-dependent
   feature of all eight builds, through the production locators and installers, on synthetic executables planted from the
   production tables and shapes (installs, refuses wrong, missing, duplicated and cut-off code and unknown builds, overlaps
-  nothing, offline and online), then the capability contract and, where one is present, the build's real executable and
-  prepared folder. The other suites add every locator, the site maps of the reported CUSA10209 1.02 and CUSA10487 1.03
+  nothing, offline and online) and the audit of the launcher's active-build references. The gate also checks the capability
+  contract and uses the build's real executable and prepared folder when available. The other suites add every locator, the
+  site maps of the reported CUSA10209 1.02 and CUSA10487 1.03
   executables, the feature suites, the build identities, packages, languages, resolutions and archive patches (the
-  build-profiles group of dcp-launcher-tests), the Editor's English and Portuguese sheets, a compile of the changed production
-  sources and the online-instance build table. No game file is needed; no game, no window, no link of the game.
+  build-profiles group of dcp-launcher-tests), the headless Online page and save-integrity hello, the Editor's English and
+  Portuguese sheets, a compile of the changed production sources and the online-instance build table. No game file is
+  needed. No game, no window, no link of the game.
 .PARAMETER VoiceLanguage
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
@@ -391,7 +393,7 @@ $supportedBuilds = 'CUSA10454 1.00 USA', 'CUSA10454 1.01 USA', 'CUSA07001 1.00 J
 
 $tests = @(
     (Test-Step 'Windows memory tests (sparse backing, commitment, aliases, release)' 'dcp-memory-windows-tests'),
-    (Test-Step 'launcher tests (profiles, install, update archives, languages, prompts, settings, and the launcher UI groups: icons, licenses, header art, DPI layout, scrollbar gutter, separators, sidebar, navigation, renderer)' 'dcp-launcher-tests' -Parity -Capture),
+    (Test-Step 'launcher tests (profiles, install, update archives, languages, prompts, settings, and the launcher UI groups: icons, licenses, header art, DPI layout, scrollbar gutter, separators, sidebar, navigation, renderer, Online page)' 'dcp-launcher-tests' -Parity -Capture),
     (Test-Step 'launcher startup without Vulkan (G8K2W: renderer fallback, recovery option, Vulkan probe scenarios, graphics card list)' 'dcp-launcher-startup-tests'),
     (Test-Step 'launcher static gate (source hygiene, TRG patch chain, compiler warnings, Windows and Linux syntax-only compiles)' -Script 'tests\launcher_gate_tests.ps1' -Capture `
         -Arguments (@('-BuildDir', $buildDir) + @(if ($SkipLinux) { '-SkipLinux' }))),
@@ -445,7 +447,7 @@ $tests = @(
     (Test-Step 'Save page tests (overview, DATA slots, backups, export, import, restore, PS3/Vita detection, Editor invalidation, page routing)' 'dcp-save-page-tests'),
     (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
     (Test-Step 'F3K8S Character stat override tests (per-field Apply semantics, STR/CON/DEX/INT/MGR/LUC live and status overrides, native fallback for untouched stats, Max HP and anti-Infinite-Health regressions, identity/multiplayer isolation, sidecar compatibility, native CUSA10454 1.00 and CUSA10209 1.00 paths)' 'dcp-character-override-tests'),
-    (Test-Step 'K7M4Q online save integrity tests (online_integrity.dat format, versions, corruption, atomic write, bits never cleared, save key isolation, Editor gameplay vs cosmetic Apply, failed and discarded Apply, character_overrides.dat backfill, hello field)' 'dcp-save-integrity-tests'),
+    (Test-Step 'K7M4Q online save integrity tests (online_integrity.dat format, versions, corruption, atomic write, bits never cleared, save key isolation, Editor gameplay vs cosmetic Apply, failed and discarded Apply, character_overrides.dat backfill, hello field for every build)' 'dcp-save-integrity-tests' -Capture),
     (Test-Step 'test progress reporter tests (percentage, bar, ETA, check counts, timing table, redirected output, injected clock)' 'dcp-test-progress-tests'),
     (Test-Step 'test progress runner tests (tools\_progress.ps1 on synthetic time: bar, percentage, ETA, spinner line, redirected output, timing)' -Script 'tests\progress_script_tests.ps1' -Capture),
     (Test-Step 'test runner tests (tools\_test_runner.ps1 and tools\_test_history.ps1: lanes, buffered output, failures, interrupted groups, history file)' -Script 'tests\test_runner_tests.ps1' -Capture -Timing),
@@ -539,10 +541,12 @@ $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-
 $buildParitySuites = @('dcp-build-parity-tests', 'dcp-feature-sites-tests', 'dcp-boss-battle-tests', 'dcp-item-attack-cap-tests', 'dcp-kraken-fix-tests',
                        'dcp-skip-intro-tests', 'dcp-skip-offers-tests', 'dcp-gallery-unlock-tests', 'dcp-endgame-unlocks-tests', 'dcp-menu-buttons-tests',
                        'dcp-exit-game-tests', 'dcp-system-type-tests', 'dcp-build-diagnostics-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests',
-                       'dcp-inventory-editor-tests', 'dcp-save-editor-tests')
+                       'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-save-integrity-tests')
 $buildParityGroups = [ordered]@{
     'dcp-build-parity-tests' = 'GROUP|parity-contract|PASS'
     'dcp-launcher-tests build-profiles' = 'GROUP|launcher-build-profiles|PASS'
+    'dcp-launcher-tests online-page' = 'GROUP|launcher-online-page|PASS'
+    'dcp-save-integrity-tests' = 'GROUP|integrity-hello|PASS'
     'dcp-inventory-editor-tests localization' = 'GROUP|inventory-localization|PASS'
     'dcp-save-editor-tests localization' = 'GROUP|editor-localization|PASS'
     'build parity production compile' = 'GROUP|build-parity-compile|PASS'
@@ -623,6 +627,8 @@ if ($VoiceLanguage) {
     $tests = @(
         (Test-Step 'build identities, packages, languages, resolutions and Boss Battle availability (dcp-launcher-tests build-profiles)' 'dcp-launcher-tests' -Capture `
             -Key 'dcp-launcher-tests build-profiles' -Arguments @('build-profiles'))
+        (Test-Step 'Online page structure and save-title routing (dcp-launcher-tests online-page)' 'dcp-launcher-tests' -Capture `
+            -Key 'dcp-launcher-tests online-page' -Arguments @('online-page'))
         (Test-Step 'Inventory Editor names and modifiers in the launcher language (dcp-inventory-editor-tests localization)' 'dcp-inventory-editor-tests' -Capture `
             -Key 'dcp-inventory-editor-tests localization' -Arguments @('localization'))
         (Test-Step 'Appearance Editor colour names in the launcher language (dcp-save-editor-tests localization)' 'dcp-save-editor-tests' -Capture `
@@ -1226,6 +1232,7 @@ $launcherSummary = [ordered]@{
     'Separators/row spacing' = Get-LauncherRow @('launcher-separators')
     'Sidebar EN/PT-BR' = Get-LauncherRow @('launcher-sidebar')
     'Navigation coherence' = Get-LauncherRow @('launcher-navigation')
+    'Online page' = Get-LauncherRow @('launcher-online-page')
     'DCP-RFWKVY renderer' = Get-LauncherRow @('launcher-renderer')
     'G8K2W startup' = Get-LauncherRow @('launcher-startup')
     'Headless CLI' = Get-LauncherRow @('launcher-headless-cli')

@@ -16,7 +16,6 @@
 #include <fstream>
 #include <map>
 #include <optional>
-#include <regex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -834,54 +833,6 @@ void TestGateConsistency() {
             CHECK(lzcnt_builds[i].image.size != lzcnt_builds[j].image.size ||
                   lzcnt_builds[i].image.entry != lzcnt_builds[j].image.entry);
         }
-    }
-
-    // The launcher gates a feature by build only through these helpers; any other use of the active build is a new gate
-    // the contract does not know.
-    const std::string launcher = ReadText("launcher/launcher.cpp");
-    const char* const allowed[] = {"RestrictedToNativeResolution(build_)", "TrueUltrawideAvailable(build_)",
-                                   "VoiceLanguagesOffered(paths_.app0, build_)", "CheatsAvailable(build_)",
-                                   "UnlockGalleryAvailable(build_)",       "BossBattleAvailable(build_)",
-                                   "xbox_available_",                      "XboxPromptsAvailable",
-                                   "build_->xbox_prompts",                 "InstalledTextLanguages(paths_.app0, build_)",
-                                   "InstalledPromptStyle(paths_.app0, *build_", "PromptArchives(paths_.app0, *build_",
-                                   "PlanSavedPatches(settings_, paths_.app0, *build_",
-                                   "build_->label",                        "BuildMetadataText(*build_)",
-                                   "InstalledGameName(files_, build_)",    "build_ = check.build",
-                                   "const GameBuild* build_",              "|| !build_)",
-                                   "build_(check.build)",                  "build = *build_",
-                                   "const bool known = build_ && files_ == GameFileState::kValid;",
-                                   "known ? build_->title_id : \"\"",
-                                   "EditorGame{RootsOf(paths_), build_}",
-                                   "LauncherDisplayLanguage(build_, LauncherLanguage())",
-                                   "[this] { return build_; },",
-                                   "ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr)"};
-    std::map<std::string, int> seen;
-    size_t line_start = 0, unknown = 0;
-    const std::regex word("\\bbuild_\\b");
-    while (line_start < launcher.size()) {
-        size_t line_end = launcher.find('\n', line_start);
-        if (line_end == std::string::npos) line_end = launcher.size();
-        const std::string line = launcher.substr(line_start, line_end - line_start);
-        line_start = line_end + 1;
-        if (!std::regex_search(line, word)) continue;
-        bool known = false;
-        for (const char* pattern : allowed) {
-            if (line.find(pattern) != std::string::npos) {
-                known = true;
-                ++seen[pattern];
-            }
-        }
-        if (!known) {
-            ++unknown;
-            std::printf("  launcher.cpp gates on the active build outside the contract: %s\n", line.c_str());
-        }
-    }
-    CHECK(unknown == 0);
-    for (const char* required : {"RestrictedToNativeResolution(build_)", "TrueUltrawideAvailable(build_)",
-                                 "VoiceLanguagesOffered(paths_.app0, build_)", "CheatsAvailable(build_)",
-                                 "UnlockGalleryAvailable(build_)", "BossBattleAvailable(build_)", "xbox_available_"}) {
-        CHECK(seen[required] > 0);
     }
 }
 
