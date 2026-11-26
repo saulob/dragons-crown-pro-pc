@@ -1,24 +1,25 @@
 # Launcher header art
 
-`header-art.svg` is the source of truth. Edit it first; its palette lives in the `<style>` block at the top
-in a few CSS classes (`.gold` `#E0BB32`, `.amber` `#C9852C`, `.highlight` `#FFE7AE`, `.deep-line` `#8B5A1B`).
-Change a class there to restyle the art.
+`header-art-source.png` is the source of truth: an original digital painting of an antlered red dragon guarding its
+treasure in an ancient dungeon, with golden energy lines for the online community. It is not official Dragon's Crown
+artwork. 2172x724, kept byte for byte as approved. Do not edit it.
 
-`header-art.png` is the runtime asset, generated from the SVG at 3840x432 (1600x180 viewBox at 2.4x)
-with a transparent background. Do not edit it by hand; regenerate it after every SVG change.
-
-From the repository root on Windows, with Edge installed:
+`header-art.png` is the runtime asset derived from it: 3840x432 RGBA (8.89:1). Do not edit it by hand. Regenerate it
+from the repository root with FFmpeg on PATH; the output is deterministic:
 
 ```powershell
-& 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' `
-  --headless=new --disable-gpu --hide-scrollbars --default-background-color=00000000 `
-  --window-size=3840,432 --screenshot=assets/launcher/header-art.png `
-  "file:///$((Resolve-Path assets/launcher/header-art.svg).Path -replace '\\','/')"
+.\tools\make-header-art.ps1
 ```
 
-The launcher draws the PNG over its header gradient, anchored to the header's right edge, and the header clips its
-top and bottom (`launcher/header_art.h`, which also sets its scale and brightness); the SVG's empty left side is what keeps the title readable. Do not draw it
-as one quad: SDL's software renderer, which the launcher uses on Windows, drops triangles that big.
+The script crops the full-width band of rows 205-544 (antlers, head, claws, chest, treasure and energy lines), scales
+it proportionally to 432 rows (2760 wide), pads the left with transparency to 3840, and applies two smoothstep alpha
+masks: 0 up to 30% of the width rising to 1 at 50% (the padding ends at 28.1%, so the first painted column is
+transparent), and a fade over the bottom 14% into the page.
+
+The launcher draws the PNG over its header gradient at the header's full height, flush with its top, right and bottom,
+and crops only the left in narrow windows (`launcher/header_art.h`). Do not draw it as one quad: SDL's software
+renderer, which the launcher uses on Windows, drops triangles that big. Only `header-art.png` ships in packages;
+`home_background.png` below is a separate image.
 
 # Sponsor heart
 

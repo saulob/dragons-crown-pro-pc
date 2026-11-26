@@ -88,7 +88,7 @@ foreach ($file in $untracked) {
 foreach ($file in Get-GitLines @('ls-files', '--cached', '--others', '--exclude-standard', '--', 'tests')) {
     if ($file -match '(?i)\.(png|jpg|jpeg|bmp|ppm|tga)$|golden|snapshot|screenshot') { Fail $hygiene "$file is a test image: the launcher gate compares geometry, not pictures" }
 }
-$expectedAssets = @('assets/launcher/README.md', 'assets/launcher/header-art.png', 'assets/launcher/header-art.svg',
+$expectedAssets = @('assets/launcher/README.md', 'assets/launcher/header-art.png', 'assets/launcher/header-art-source.png',
     'assets/launcher/home_background.png', 'assets/launcher/sponsor-heart.png', 'assets/launcher/sponsor-heart.svg', 'assets/launcher/icons/SOURCES.md') +
     @('home', 'play', 'display', 'graphics', 'gameplay', 'online', 'cheats', 'controls', 'trophies', 'save', 'editor', 'bug-report', 'about', 'appearance', 'inventory', 'back', 'download', 'wifi', 'avatar' | ForEach-Object { "assets/launcher/icons/$_.svg" })
 $assets = @(Get-GitLines @('ls-files', '--cached', '--others', '--exclude-standard', '--', 'assets/launcher') | Sort-Object -Unique |

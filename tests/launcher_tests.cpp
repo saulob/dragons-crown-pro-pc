@@ -4581,49 +4581,76 @@ void TestChromeLayout() {
 
 void TestHeaderArt() {
     const fs::path source(DCP_SOURCE_DIR);
-    const std::string png = ReadAll(source / "assets" / "launcher" / "header-art.png");
-    CHECK(png.size() > 24);
+    const fs::path assets = source / "assets" / "launcher";
+    const std::string png = ReadAll(assets / "header-art.png");
+    CHECK(png.size() > 26);
     const auto be32 = [&png](size_t at) {
         return (uint32_t(uint8_t(png[at])) << 24) | (uint32_t(uint8_t(png[at + 1])) << 16) | (uint32_t(uint8_t(png[at + 2])) << 8) |
                uint32_t(uint8_t(png[at + 3]));
     };
-    CHECK(be32(16) == 3840 && be32(20) == 432);
-    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
-    CHECK(launcher.find("LoadLauncherImage(\"header-art.png\", header_art_image_)") != std::string::npos);
-    CHECK(launcher.find("SplitHeaderArt(rect)") != std::string::npos);
-    CHECK(ReadAll(source / "CMakeLists.txt").find("/assets/launcher/header-art.png") != std::string::npos);
+    CHECK(be32(16) == 3840 && be32(20) == 432 && png[24] == 8 && png[25] == 6);  // 8-bit RGBA
+
+    // The painting is the source, the PNG is derived from it, and only the PNG ships.
+    DcpPng::Image painting, art_png;
+    CHECK(DcpPng::LoadRgba((assets / "header-art-source.png").string().c_str(), painting) && painting.width == 2172 &&
+          painting.height == 724);
+    CHECK(!fs::exists(assets / "header-art.svg"));
+    CHECK(!fs::exists(source / "Drag\xC3\xA3o Guardi\xC3\xA3o do Cofre Ancestral.png"));
+    const std::string script = ReadAll(source / "tools" / "make-header-art.ps1");
+    CHECK(script.find("'header-art-source.png'") != std::string::npos && script.find("'header-art.png'") != std::string::npos);
+    CHECK(script.find("[double]$FadeStart = 0.30,") != std::string::npos && kHeaderArtFadeStart == 0.30f);
+    const std::string cmake = ReadAll(source / "CMakeLists.txt");
+    CHECK(cmake.find("foreach(asset header-art.png home_background.png sponsor-heart.png)") != std::string::npos);
+    CHECK(cmake.find("DEPENDS \"${asset_source}\"") != std::string::npos &&
+          cmake.find("add_dependencies(dragons_crown_pro dcp_launcher_assets)") != std::string::npos);
+    CHECK(cmake.find("TARGET dragons_crown_pro POST_BUILD") == std::string::npos);
+    for (const char* shipped : {"CMakeLists.txt", "tools/package.ps1", "tools/package-linux.sh"}) {
+        const std::string text = ReadAll(source / shipped);
+        CHECK(text.find("header-art.png") != std::string::npos && text.find("header-art-source") == std::string::npos &&
+              text.find("header-art.svg") == std::string::npos);
+    }
     CHECK(ReadAll(source / "tools" / "package.ps1").find("'header-art.png'") != std::string::npos);
     CHECK(ReadAll(source / "tools" / "package-linux.sh").find("install -m644 assets/launcher/header-art.png") != std::string::npos);
 
-    CHECK(kHeaderArtScale >= 1.15f && kHeaderArtScale <= 1.25f);
-    CHECK(kHeaderArtAlphaGain >= 1.15f && kHeaderArtAlphaGain <= 2.2f);
+    // Transparent up to the fade, then a smooth rise to opaque; the bottom rows fade into the page.
+    CHECK(DcpPng::LoadRgba((assets / "header-art.png").string().c_str(), art_png) && art_png.width == 3840 && art_png.height == 432);
+    if (art_png.width == 3840 && art_png.height == 432) {
+        const auto alpha = [&art_png](int x, int y) { return art_png.rgba[(size_t(y) * 3840 + size_t(x)) * 4 + 3]; };
+        const int fade_x = int(kHeaderArtFadeStart * 3840.0f);
+        bool clear = true, rising = true;
+        for (int y = 0; y < 432; ++y) {
+            for (int x = 0; x <= fade_x; ++x) clear = clear && alpha(x, y) == 0;
+        }
+        for (int x = 1; x < 3840; ++x) rising = rising && alpha(x, 200) >= alpha(x - 1, 200);
+        CHECK(clear && rising);
+        CHECK(alpha(int(0.4f * 3840), 200) > 40 && alpha(int(0.4f * 3840), 200) < 215 && alpha(int(0.52f * 3840), 200) == 255);
+        CHECK(alpha(3000, 300) == 255 && alpha(3000, 431) == 0 && alpha(3000, 400) > alpha(3000, 420));
+    }
+
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    CHECK(launcher.find("LoadLauncherImage(\"header-art.png\", header_art_image_)") != std::string::npos);
     CHECK(launcher.find("if (width != header_art_width_ || height != header_art_height_) {") != std::string::npos);
-    CHECK(launcher.find("height, width, height, kHeaderArtAlphaGain)") != std::string::npos);
-    CHECK(launcher.find("c.max.y + trg::layout::kBodyGap * c.scale") != std::string::npos);
+    CHECK(launcher.find("header_art_image_.height, width, height);") != std::string::npos);
     using namespace trg::layout;
     struct Case {
         float width, height, scale;
     };
     bool single_quad_overflows = false;
-    for (const Case& window : {Case{1280, 720, 1.0f}, Case{1689, 840, 1.5f}, Case{1920, 1080, 1.5f}, Case{2880, 1620, 2.25f},
-                               Case{3840, 2160, 3.0f}, Case{900, 560, 1.0f}, Case{1350, 840, 1.5f}, Case{2025, 1260, 2.25f}}) {
+    for (const Case& window : {Case{980, 640, 1.0f}, Case{1280, 720, 1.0f}, Case{1689, 840, 1.5f}, Case{1920, 1080, 1.5f},
+                               Case{2560, 1440, 1.0f}, Case{2880, 1620, 2.25f}, Case{3840, 2160, 3.0f}, Case{900, 560, 1.0f},
+                               Case{1350, 840, 1.5f}, Case{2025, 1260, 2.25f}}) {
         const float header = HeaderHeight(window.height, window.scale);
-        const float art_bottom = header + kBodyGap * window.scale;
-        const HeaderArtRect art = PlaceHeaderArt(0.0f, window.width, art_bottom, window.height, window.scale, kHeaderArtAspect);
+        const HeaderArtRect art = PlaceHeaderArt(0.0f, window.width, header, kHeaderArtAspect);
         const float art_w = art.max_x - art.min_x, art_h = art.max_y - art.min_y;
-        CHECK(art.max_x == window.width && art.min_y <= 0.0f && art.max_y >= art_bottom && art_h >= art_bottom);
-        CHECK(-art.min_y <= art_h * kHeaderArtTopCrop);
-        const float previous = std::ceil(std::max(header, std::clamp(window.height * 0.2f, 120.0f * window.scale, 190.0f * window.scale)));
-        const float previous_ink = window.width - std::round(previous * kHeaderArtAspect) * (1.0f - kHeaderArtInkStart);
+        CHECK(art.max_x == window.width && art.min_y == 0.0f && art.max_y >= header && art_h - header < 1.0f);
         CHECK(std::abs(art_w / art_h - kHeaderArtAspect) < 0.01f);
         CHECK(art_w == std::floor(art_w) && art_h == std::floor(art_h));
 
-        const float ink = art.min_x + art_w * kHeaderArtInkStart;
+        // The art stays transparent behind the title (9.5 title heights wide).
+        const float fade = art.min_x + art_w * kHeaderArtFadeStart;
         const float title = std::clamp(header * 0.34f, 30.0f * window.scale, 44.0f * window.scale);
-        CHECK(ink > (24.0f * window.scale + title * 9.5f) && ink < window.width * 0.75f);
-        CHECK(ink <= previous_ink && art_h >= previous);
-
-        CHECK(header >= 88.0f * window.scale && header <= 140.0f * window.scale && art_bottom - header == kBodyGap * window.scale);
+        CHECK(fade > 24.0f * window.scale + title * 9.5f);
+        CHECK(header >= 88.0f * window.scale && header <= 140.0f * window.scale);
 
         float next = art.min_x;
         const std::vector<HeaderArtStrip> strips = SplitHeaderArt(art);
@@ -4633,11 +4660,11 @@ void TestHeaderArt() {
             CHECK(strip.max_x - strip.min_x <= float(kHeaderArtStripWidth) && strip.max_x <= window.width);
             next = strip.max_x;
             // SDL_SW_BlitTriangle: texture x times the fixed point (2x) triangle area must fit an int.
-            const int64_t area = int64_t((strip.max_x - strip.min_x) * 2.0f) * int64_t(art_bottom * 2.0f);
+            const int64_t area = int64_t((strip.max_x - strip.min_x) * 2.0f) * int64_t(art_h * 2.0f);
             CHECK(int64_t(art_w) * area <= INT32_MAX && int64_t(art_h) * area <= INT32_MAX);
         }
         CHECK(next == art.max_x);
-        const int64_t whole = int64_t(art_w * 2.0f) * int64_t(art_bottom * 2.0f);
+        const int64_t whole = int64_t(art_w * 2.0f) * int64_t(art_h * 2.0f);
         single_quad_overflows = single_quad_overflows || int64_t(art_w) * whole > INT32_MAX;
     }
     CHECK(single_quad_overflows);  // the strips are what keeps the largest windows drawable
@@ -4651,17 +4678,30 @@ void TestHeaderArt() {
     const size_t strip_loop = art_painter.find("for (const HeaderArtStrip& strip : SplitHeaderArt(rect))");
     CHECK(strip_loop != std::string::npos && art_painter.find("AddImage(") > strip_loop);
     CHECK(art_painter.find("AddImage(") == art_painter.rfind("AddImage("));
-    CHECK(art_painter.find("PushClipRect(c.min, ImVec2(c.max.x, bottom), false)") < strip_loop);
+    CHECK(art_painter.find("fade(kHeaderFade);") < art_painter.find("PlaceHeaderArt("));
+    CHECK(art_painter.find("fade(kHeaderFade);") == art_painter.rfind("fade("));
+    CHECK(art_painter.find("PushClipRect(c.min, c.max, true)") < strip_loop);
     CHECK(art_painter.find("PopClipRect()") > strip_loop);
+    CHECK(art_painter.find("ImVec2(strip.min_x, rect.min_y), ImVec2(strip.max_x, rect.max_y)") != std::string::npos);
     CHECK(art_painter.find("art(static_cast<int>((rect.max_x - rect.min_x) * framebuffer + 0.5f),") != std::string::npos);
-    CHECK(art_painter.find("PlaceHeaderArt(c.min.y, c.max.x, bottom, height, c.scale, art_aspect)") != std::string::npos);
+    CHECK(art_painter.find("PlaceHeaderArt(c.min.y, c.max.x, c.max.y, art_aspect)") != std::string::npos);
+    CHECK(art_painter.find("kBodyGap") == std::string::npos && art_painter.find("GetMainViewport") == std::string::npos);
+    CHECK(art_painter.find("if (texture == ImTextureID{}) {") < strip_loop);
     CHECK(art_painter.find("_WIN32") == std::string::npos && art_painter.find("__linux__") == std::string::npos);
     const size_t texture_at = launcher.find("ImTextureID HeaderArtTexture(int width, int height) {");
     const size_t rebuild = launcher.find("if (width != header_art_width_ || height != header_art_height_) {", texture_at);
     CHECK(texture_at != std::string::npos && rebuild != std::string::npos);
     CHECK(launcher.find("host_.DestroyTexture(header_art_);", rebuild) < launcher.find("return header_art_;", rebuild));
     CHECK(launcher.find("host_.DestroyTexture(header_art_);", texture_at) > rebuild);
-    CHECK(ReadAll(source / "assets" / "launcher" / "header-art.svg").find("<svg") != std::string::npos);
+    CHECK(launcher.find("rgba.empty() ? ImTextureID{} : host_.CreateTexture(rgba.data(), width, height)", texture_at) != std::string::npos);
+
+    // A missing or corrupt PNG leaves an empty image, so no texture: the header shows only its gradient.
+    DcpPng::Image broken;
+    const std::string corrupt = png.substr(0, 64);
+    CHECK(!DcpPng::DecodeRgba(reinterpret_cast<const unsigned char*>(corrupt.data()), corrupt.size(), broken) &&
+          broken.rgba.empty() && broken.width == 0);
+    CHECK(!DcpPng::LoadRgba((assets / "missing-header-art.png").string().c_str(), broken) && broken.rgba.empty());
+    CHECK(ScaleArtRgba(broken.rgba.data(), broken.width, broken.height, 1200, 135).empty());
 
     // A flat image stays flat, a half covered one averages, and transparent texels add no colour.
     std::vector<uint8_t> image(16 * 8 * 4);

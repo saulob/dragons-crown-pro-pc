@@ -179,19 +179,22 @@ else()
     target_link_libraries(dragons_crown_pro PRIVATE dcp_launcher dcpgpu SDL3::SDL3 Freetype::Freetype Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()
 
-# The launcher reads its images next to the executable.
-add_custom_command(TARGET dragons_crown_pro POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:dragons_crown_pro>/assets/launcher"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher/header-art.png"
-        "$<TARGET_FILE_DIR:dragons_crown_pro>/assets/launcher/header-art.png"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher/home_background.png"
-        "$<TARGET_FILE_DIR:dragons_crown_pro>/assets/launcher/home_background.png"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher/sponsor-heart.png"
-        "$<TARGET_FILE_DIR:dragons_crown_pro>/assets/launcher/sponsor-heart.png"
-    VERBATIM)
+# The launcher reads its images next to the executable; each copy is a build output, so an image-only change syncs.
+set(DCP_LAUNCHER_ASSET_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/launcher")
+set(DCP_LAUNCHER_ASSET_COPIES)
+foreach(asset header-art.png home_background.png sponsor-heart.png)
+    set(asset_source "${CMAKE_CURRENT_SOURCE_DIR}/assets/launcher/${asset}")
+    set(asset_copy "${DCP_LAUNCHER_ASSET_DIR}/${asset}")
+    add_custom_command(OUTPUT "${asset_copy}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${DCP_LAUNCHER_ASSET_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${asset_source}" "${asset_copy}"
+        COMMAND ${CMAKE_COMMAND} -E touch_nocreate "${asset_copy}"
+        DEPENDS "${asset_source}"
+        VERBATIM)
+    list(APPEND DCP_LAUNCHER_ASSET_COPIES "${asset_copy}")
+endforeach()
+add_custom_target(dcp_launcher_assets DEPENDS ${DCP_LAUNCHER_ASSET_COPIES})
+add_dependencies(dragons_crown_pro dcp_launcher_assets)
 
 if (WIN32)
     # GUI-subsystem processes start with closed standard streams; the log must still work. Not part of the default build.
