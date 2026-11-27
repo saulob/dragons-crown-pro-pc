@@ -22,6 +22,10 @@ public:
     // wording (English, drawn through Tr) for other folder choices.
     void Open(const std::filesystem::path& program_folder, InstallSource source = InstallSource::kPackage,
               std::string title = {}, std::string hint = {});
+    // Chooses one file with one of `extensions` (".dat", ".zip"; any letter case), starting in `start_folder` (else Home).
+    // "Show all files" lists the rest too. `title` and `hint` are English, drawn through Tr.
+    void OpenFiles(const std::filesystem::path& start_folder, std::vector<std::string> extensions, std::string title,
+                   std::string hint);
     bool active() const { return active_; }
 
     // Draws the window while it is open; returns the file, or the folder, once the player chose one. `font` is nullptr
@@ -36,6 +40,7 @@ private:
     bool focus_list_ = false;
     bool show_all_ = false;
     InstallSource source_ = InstallSource::kPackage;
+    std::vector<std::string> extensions_; // the files a file choice lists; .pkg for a package
     std::string title_;
     std::string hint_;
     std::filesystem::path folder_;

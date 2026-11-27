@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,8 @@ struct FolderListing {
 // Folders first, then files, each sorted without regard to case. A file is listed when its extension is `extension`
 // (".pkg"; empty lists every file). Names that start with a dot are listed only when `show_hidden` is set.
 FolderListing ListFolder(const std::filesystem::path& folder, std::string_view extension, bool show_hidden);
+// The same with several extensions (".dat", ".zip"), each matched without regard to case; empty lists every file.
+FolderListing ListFolder(const std::filesystem::path& folder, std::span<const std::string> extensions, bool show_hidden);
 
 struct Place {
     std::string label;

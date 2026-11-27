@@ -1,0 +1,71 @@
+diff --git a/include/trg/platform.h b/include/trg/platform.h
+--- a/include/trg/platform.h
++++ b/include/trg/platform.h
+@@ -34,8 +34,10 @@ struct FileFilter {
+ 
+ // The desktop's "open file" dialog: Windows' own, zenity or kdialog on Linux,
+ // AppleScript on macOS. Empty when cancelled or unavailable. An "All files"
+-// filter is always added at the end.
+-std::string BrowseForFile(const std::string& title, const std::vector<FileFilter>& filters = {});
++// filter is always added at the end. A non-empty `initial_folder` (UTF-8) is
++// where the dialog opens; otherwise the desktop picks the folder.
++std::string BrowseForFile(const std::string& title, const std::vector<FileFilter>& filters = {},
++                          const std::string& initial_folder = {});
+ std::string BrowseForFolder(const std::string& title);
+ 
+ // Shows a folder (or the folder holding a file, with it selected) in Explorer,
+diff --git a/src/platform.cpp b/src/platform.cpp
+--- a/src/platform.cpp
++++ b/src/platform.cpp
+@@ -113,7 +113,8 @@ void SetTranslator(Translator translator) { g_translator = translator; }
+ const char* Translate(const char* text) { return g_translator && text ? g_translator(text) : text; }
+ 
+ // ------------------------------------------------------------------ dialogs --
+-std::string BrowseForFile(const std::string& title, const std::vector<FileFilter>& filters) {
++std::string BrowseForFile(const std::string& title, const std::vector<FileFilter>& filters,
++                          const std::string& initial_folder) {
+ #if defined(_WIN32)
+   // comdlg32 is loaded on first use so games need not link it.
+   using GetOpenFileNameWFn = BOOL(WINAPI*)(LPOPENFILENAMEW);
+@@ -133,6 +134,7 @@ std::string BrowseForFile(const std::string& title, const std::vector<FileFilter
+   filter.push_back(L'\0');
+   filter.push_back(L'\0');
+   const std::wstring wtitle = Widen(title);
++  const std::wstring wfolder = Widen(initial_folder);
+   wchar_t file[4096] = L"";
+   OPENFILENAMEW ofn{};
+   ofn.lStructSize = sizeof ofn;
+@@ -141,15 +143,22 @@ std::string BrowseForFile(const std::string& title, const std::vector<FileFilter
+   ofn.lpstrFile = file;
+   ofn.nMaxFile = DWORD(std::size(file));
+   ofn.lpstrTitle = wtitle.c_str();
++  ofn.lpstrInitialDir = wfolder.empty() ? nullptr : wfolder.c_str();
+   ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+   return open(&ofn) ? Narrow(file) : std::string();
+ #elif defined(__APPLE__)
+   bool ran = false;
+-  return RunDialog("osascript -e " + ShellQuote("POSIX path of (choose file with prompt \"" + title + "\")") +
++  const std::string location =
++      initial_folder.empty() ? std::string() : " default location (POSIX file \"" + initial_folder + "\")";
++  return RunDialog("osascript -e " +
++                       ShellQuote("POSIX path of (choose file with prompt \"" + title + "\"" + location + ")") +
+                        " 2>/dev/null",
+                    ran);
+ #else
+   std::string zenity = "zenity --file-selection --title=" + ShellQuote(title);
++  // zenity opens the folder of --filename; the trailing slash names the folder itself.
++  if (!initial_folder.empty())
++    zenity += " --filename=" + ShellQuote(initial_folder.back() == '/' ? initial_folder : initial_folder + "/");
+   std::string kpatterns;
+   for (const FileFilter& f : filters) {
+     std::string pats = f.patterns;
+@@ -162,7 +171,8 @@ std::string BrowseForFile(const std::string& title, const std::vector<FileFilter
+   bool ran = false;
+   std::string s = RunDialog(zenity, ran);
+   if (ran) return s;
+-  return RunDialog("kdialog --title " + ShellQuote(title) + " --getopenfilename . " +
++  return RunDialog("kdialog --title " + ShellQuote(title) + " --getopenfilename " +
++                       ShellQuote(initial_folder.empty() ? std::string(".") : initial_folder) + " " +
+                        ShellQuote(kpatterns.empty() ? "*" : kpatterns) + " 2>/dev/null",
+                    ran);
+ #endif

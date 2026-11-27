@@ -64,6 +64,15 @@ void AddChildren(std::vector<Place>& places, const fs::path& parent) {
 } // namespace
 
 FolderListing ListFolder(const fs::path& folder, std::string_view extension, bool show_hidden) {
+    const std::vector<std::string> extensions = extension.empty() ? std::vector<std::string>{} : std::vector<std::string>{std::string(extension)};
+    return ListFolder(folder, std::span<const std::string>(extensions), show_hidden);
+}
+
+FolderListing ListFolder(const fs::path& folder, std::span<const std::string> extensions, bool show_hidden) {
+    const auto wanted = [&](const fs::path& name) {
+        return extensions.empty() || std::any_of(extensions.begin(), extensions.end(),
+                                                 [&](const std::string& extension) { return HasExtension(name, extension); });
+    };
     FolderListing listing;
     listing.folder = folder;
     std::error_code ec;
@@ -85,7 +94,7 @@ FolderListing ListFolder(const fs::path& folder, std::string_view extension, boo
         }
         entry.directory = it->is_directory(type_ec);
         if (!entry.directory) {
-            if (!it->is_regular_file(type_ec) || !HasExtension(name, extension)) {
+            if (!it->is_regular_file(type_ec) || !wanted(name)) {
                 continue;
             }
             const uintmax_t size = it->file_size(type_ec);

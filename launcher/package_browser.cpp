@@ -32,6 +32,7 @@ void PackageBrowser::Open(const fs::path& program_folder, InstallSource source, 
     places_ = StandardPlaces(program_folder);
     std::error_code ec;
     source_ = source;
+    extensions_ = {kExtension};
     title_ = std::move(title);
     hint_ = std::move(hint);
     show_all_ = false;
@@ -43,12 +44,26 @@ void PackageBrowser::Open(const fs::path& program_folder, InstallSource source, 
                                                         : StartingFolder(places_, kExtension));
 }
 
+void PackageBrowser::OpenFiles(const fs::path& start_folder, std::vector<std::string> extensions, std::string title,
+                               std::string hint) {
+    places_ = StandardPlaces(start_folder);
+    std::error_code ec;
+    source_ = InstallSource::kPackage; // a file choice
+    extensions_ = std::move(extensions);
+    title_ = std::move(title);
+    hint_ = std::move(hint);
+    show_all_ = false;
+    active_ = true;
+    popup_open_ = false;
+    Go(fs::is_directory(start_folder, ec) ? start_folder : HomePlace(places_));
+}
+
 void PackageBrowser::Go(const fs::path& folder) {
     std::error_code ec;
     const fs::path resolved = fs::weakly_canonical(folder, ec);
     folder_ = ec ? folder : resolved;
     const bool every_file = show_all_ || source_ == InstallSource::kFolder;
-    listing_ = ListFolder(folder_, every_file ? std::string_view() : std::string_view(kExtension), false);
+    listing_ = ListFolder(folder_, every_file ? std::span<const std::string>() : std::span<const std::string>(extensions_), false);
     focus_list_ = true;
 }
 
@@ -124,7 +139,10 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
         if (!listing_.readable) {
             ImGui::TextDisabled("%s", Tr("This folder cannot be read."));
         } else if (listing_.entries.empty()) {
-            ImGui::TextDisabled("%s", Tr(show_all_ || folders ? "This folder is empty." : "No .pkg files or folders here."));
+            const bool packages = extensions_.size() == 1 && extensions_.front() == kExtension;
+            ImGui::TextDisabled("%s", Tr(show_all_ || folders ? "This folder is empty."
+                                         : packages           ? "No .pkg files or folders here."
+                                                              : "No matching files or folders here."));
         }
         const float right_edge = ImGui::GetContentRegionAvail().x;
         if (!parent.empty() && parent != folder_ && ImGui::Selectable(Tr("../  (parent folder)"))) {
@@ -170,8 +188,8 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
                                                     : "Open the folder with eboot.bin, sce_module and sce_sys, then select it. "
                                                       "Controller: D-pad to move, A to open, B to cancel."));
     } else {
-        ImGui::TextDisabled("%s",
-                            Tr("Choose the .pkg file. Controller: D-pad to move, A to choose, B to cancel."));
+        ImGui::TextDisabled("%s", Tr(!hint_.empty() ? hint_.c_str()
+                                                    : "Choose the .pkg file. Controller: D-pad to move, A to choose, B to cancel."));
     }
 
     if (!enter.empty()) {

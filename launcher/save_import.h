@@ -41,6 +41,7 @@ enum class ImportBlock {
     kPs3InvalidProOutput,
     kEncryptedVita,
     kInvalidSave,
+    kSeveralSaveFiles, // no SAVE0.DAT, and more than one other .DAT to choose from
 };
 
 // The English reason shown to the player; empty for kNone.
@@ -75,7 +76,9 @@ struct ImportResult {
     std::vector<uint8_t> bytes;
 };
 
-// Inspects a picked path (a SAVE0.DAT, a folder, or a ZIP or RAR archive) without writing anything.
+// Inspects a picked path (a SAVE0.DAT, a folder, or a ZIP or RAR archive) without writing anything. A picked file is
+// judged by its content whatever its name. A folder or archive without a SAVE0.DAT falls back to its one other .DAT (at
+// the top of a folder, anywhere in an archive); several different ones are refused rather than guessed between.
 ImportResult InspectImport(const std::filesystem::path& source);
 
 // The same inspection over a ZIP already in memory; `name` is only shown.

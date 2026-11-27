@@ -435,7 +435,6 @@ public:
             &save_selection_);
         save_page_ = std::make_unique<SavePage>(UserDir(), save_selection_, SavePageHooks{
             [this](SavePick pick) { ChooseForSavePage(pick); },
-            [] { return UseBuiltInChooser(); },
             [](const std::filesystem::path& folder) { trg::OpenInFileManager(Utf8(folder)); },
             [this] { GoTo(PageId::kEditor); },
             [this] { return editor_page_ && editor_page_->dirty(); },
@@ -1035,30 +1034,52 @@ private:
         StartInstall(ChooseInstallSource(source, choosers));
     }
 
-    // Both import modes accept a SAVE0.DAT, a folder or an archive. The built-in chooser picks folders only.
+    // Every import accepts a .DAT of any name (SAVE0.DAT, a renamed save, a launcher backup), a folder or an archive; the
+    // content decides whether it is a save. Native choosers where the desktop has them, the launcher's own elsewhere.
     void ChooseForSavePage(SavePick pick) {
         if (browser_.active() || install_.running() || !save_page_) {
             return;
         }
         const bool exporting = pick == SavePick::kExportFolder;
         const bool ps3 = pick == SavePick::kImportPs3File || pick == SavePick::kImportPs3Folder;
+        const bool backup = pick == SavePick::kImportBackupFile;
+        const bool file = pick == SavePick::kImportPs4File || pick == SavePick::kImportPs3File || backup;
+        const ImportMode mode = backup ? ImportMode::kBackup : ps3 ? ImportMode::kPs3 : ImportMode::kPs4;
         const char* folder_title = exporting ? "Choose the folder to export SAVE0.DAT to"
                                    : ps3     ? "Choose the PS3 save folder containing SAVE0.DAT"
                                              : "Choose the folder holding SAVE0.DAT";
+        const char* file_title = backup ? "Choose a backup to import"
+                                 : ps3  ? "Choose a PS3 save ZIP or decrypted SAVE0.DAT"
+                                        : "Choose a SAVE0.DAT or an archive of a PS4 save";
+        // A backup starts in the launcher's backup folder; a backup copied from elsewhere can be reached from there.
+        std::filesystem::path start;
+        if (backup) {
+            std::error_code ec;
+            start = BackupFolder(UserDir());
+            std::filesystem::create_directories(start, ec);
+        }
         if (UseBuiltInChooser()) {
-            browser_save_pick_ = exporting ? SavePick::kExportFolder : ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder;
+            browser_save_pick_ = pick;
+            if (file) {
+                browser_.OpenFiles(backup ? start : UserDir(), ImportChooserExtensions(mode), file_title,
+                                   "Choose the file. Controller: D-pad to move, A to choose, B to cancel.");
+                return;
+            }
             browser_.Open(UserDir(), InstallSource::kFolder, folder_title,
                           ps3 ? "For an encrypted save, keep the matching PARAM.PFD in the same folder as SAVE0.DAT."
                               : "Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel.");
             return;
         }
         std::string picked;
-        if (pick == SavePick::kImportPs4File) {
-            picked = trg::BrowseForFile(Tr("Choose a SAVE0.DAT or an archive of a PS4 save"),
-                                        {{Tr("Dragon's Crown save (SAVE0.DAT)"), "SAVE0.DAT"}, {Tr("Save archive (ZIP, RAR)"), "*.zip;*.rar"}});
-        } else if (pick == SavePick::kImportPs3File) {
-            picked = trg::BrowseForFile(Tr("Choose a PS3 save ZIP or decrypted SAVE0.DAT"),
-                                        {{Tr("Dragon's Crown save (SAVE0.DAT)"), "SAVE0.DAT"}, {Tr("Save archive (ZIP, RAR)"), "*.zip;*.rar"}});
+        if (file) {
+#ifdef _WIN32
+            constexpr ChooserPlatform kPlatform = ChooserPlatform::kWindows;
+#else
+            constexpr ChooserPlatform kPlatform = ChooserPlatform::kLinux;
+#endif
+            std::vector<trg::FileFilter> filters;
+            for (const auto& [name, patterns] : ImportChooserFilters(mode, kPlatform)) filters.push_back({Tr(name), patterns});
+            picked = trg::BrowseForFile(Tr(file_title), filters, start.empty() ? std::string() : Utf8(start));
         } else {
             picked = trg::BrowseForFolder(Tr(folder_title));
         }

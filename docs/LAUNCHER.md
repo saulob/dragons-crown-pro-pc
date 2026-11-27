@@ -983,8 +983,34 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
 - **DATA Slots**: read-only; each slot's characters (name, class, level) and gold, or Empty. **Open Editor** goes to the
   Editor page, where characters are edited, when the selected save belongs to the installed game.
 - **Create backup** validates the save and copies it to `user/save_backups` as `SAVE0_<timestamp>_<title>_<folder>.DAT` with
-  a `.meta` beside it; a name that is taken gets a numbered suffix, so nothing is overwritten. The list under **Backups** shows
-  the selected save's backups, newest first.
+  a `.meta` beside it; a name that is taken gets a numbered suffix, so nothing is overwritten.
+- **Backups** lists every backup in that folder, of every save and region, newest first, with no display limit (the former
+  limit of 15, and the filter to the selected save's Title ID and folder, hid most backups: with an Asia/Hong Kong build
+  installed only its own backups appeared). `ListBackups` (`save_backup.cpp`) lists by `.DAT` (any letter case; links are
+  skipped) and reads only names, sizes and the `.meta` beside each (at most 4 KiB, plain tokens), never a save, so a refresh
+  costs one folder listing; 1,002 backups list and filter in under 100 ms in the tests. `BackupMeta` says whether the `.meta`
+  is valid, missing or unreadable. Without a valid one the Title ID and time come only from the launcher's own name pattern
+  (`SAVE0_<stamp>[_n]_<Pro title id>_<folder>`), else they are unknown and the file's modification time is shown; nothing is
+  invented. Each row shows the time (repeated times read "(2)"), region, Title ID and notes (This save, No backup
+  information) on two lines, the size, and **Restore...** or **Import...** and **Delete...**. Rows are drawn through
+  `ImGuiListClipper`, so only the rows in view cost anything. `ListBackupRows` rebuilds the rows only after a refresh,
+  a backup, a delete, a replacement, a new selection or a new filter, never per frame.
+- **Show** filters the list (`BackupFilter`): **All regions** (default), **Current save**, then **USA**, **Japan**,
+  **Asia/Hong Kong**, **Europe** and **Unknown region**, each only when some backup has it. "Showing N of M backups" counts
+  the filtered rows and every backup.
+- **Restore...** is offered only for a backup whose valid `.meta` names the selected save (`BackupBelongsTo`); `RestoreToSave`
+  also refuses any other, and one no longer listed in the backup folder. A backup of another save or region (or without a
+  valid `.meta`) shows **Import...**, which opens the import preview (`PlanBackupImport`, `ImportMode::kBackup`): the same
+  inspection and commit as Import PS4 save, with the backup's time, region, Title ID, `.meta` state and CRC, and a
+  confirmation that names the backup, where it came from and the save it replaces.
+- **Import backup...**, right under **Open backup folder**, opens a file chooser in the backup folder (TRG patch
+  `0020-file-dialog-initial-folder.patch` adds the starting folder to `trg::BrowseForFile`: `lpstrInitialDir` on Windows,
+  `--filename=<folder>/` for zenity, the start folder for kdialog, `default location` on macOS). It lists `.DAT` files only,
+  so `.meta` sidecars are not offered; a backup copied from another installation can be picked anywhere, and its `.meta`, when
+  one sits beside it, is read for the preview.
+- **Delete...** confirms and calls `DeleteListedBackup`: the file must be a `.DAT` directly in the backup folder, still listed
+  with the same `.meta`, identity, time and size as the row, and neither file may be a link. Only that `.DAT` and its `.meta`
+  are removed.
 - **Restore...** and **Import and replace...** ask through `Ui::ConfirmRow`, naming the backup or source and the save they
   replace. They validate the new bytes, back the current save up, write through a validated temporary file renamed over the
   save, and read it back. If the final read-back fails after replacement, the previous save is available in Backups. On success the page reloads and the shared
@@ -998,7 +1024,15 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
   DATA slots and characters when available, and the destination. For a supported PS3 save it also shows whether the source was
   already decrypted or required `PARAM.PFD`. A refusal shows its reason in place of the import action. The Title ID comes from
   `PARAM.SFO` (`SAVEDATA_DIRECTORY` on PS3, `PARENT_DIRECTORY` on Vita) or the folder name. Several different `SAVE0.DAT` files
-  in one folder or archive are refused as ambiguous.
+  in one folder or archive are refused as ambiguous. A picked file is judged by its content whatever its name; a folder or
+  ZIP without any `SAVE0.DAT` falls back to its one other `.DAT` (at the top of the folder, anywhere in the archive), and
+  several are refused (`ImportBlock::kSeveralSaveFiles`) without being read.
+  - **File choosers** (`ImportChooserFilters`): the default filter lists every `.DAT`, ZIP and RAR, so `SAVE0.DAT`, renamed
+    saves and the launcher's backups appear without **All files**. Windows' dialog matches `*.dat;*.zip;*.rar` without
+    regard to case; zenity and kdialog match case-sensitively, so Linux gets `*.[dD][aA][tT]` and the like. The launcher's
+    own chooser (used where neither exists, as in Steam Deck Game Mode, or with `DCP_FILE_CHOOSER=builtin`) now picks files
+    too (`PackageBrowser::OpenFiles`, extensions from `ImportChooserExtensions`, matched without case), so the file
+    entries of every import work there as well.
   - **Vita**: accepted only when SAVE0.DAT is decrypted and passes `ValidateSave`; the preview warns that no Dragon's
     Crown Vita save has been verified. An encrypted one is refused.
   - **ZIP** (`save_zip.cpp`): read in memory, nothing is extracted to disk. Absolute paths, `..`, drive letters, control
@@ -1030,8 +1064,8 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
 
 In **Saves → Import PS3 save...**, choose **Folder containing SAVE0.DAT...** to select a folder. Choose **SAVE0.DAT or ZIP
 archive...** to select a decrypted file directly or a ZIP with a single save. In a ZIP, keep companion files beside
-`SAVE0.DAT` and preserve the original folder name for encrypted saves. The built-in picker handles folders. On Linux,
-use `zenity` or `kdialog` to pick a ZIP or file directly.
+`SAVE0.DAT` and preserve the original folder name for encrypted saves. Every chooser (Windows, zenity, kdialog and the
+launcher's built-in one) can pick either a folder or a file.
 
 The importer checks plaintext first. If a PS3 source has the expected encrypted size and fails that check, the launcher
 uses the PFD when available. A missing PFD produces conditional guidance for encrypted saves. The importer distinguishes
@@ -1079,8 +1113,11 @@ source type, platform, Title ID, source file size, companion file presence, plai
 decryption and PFD hash results when available, conversion result and refusal reason. These entries omit save contents,
 source and destination paths, and cryptographic keys. Run `tools/test.ps1 -SavePage` on Windows or
 `bash tools/build.sh --save-page` on Linux to validate the import without building the game. Both runs cover PS3 layouts
-36 and 38, RPCS3 sources, the mutation tests, backup and restore, the Character Editor quick groups, the Inventory Editor,
-stat overrides, save data, launcher language and parity. Each PS3 group must report PASS.
+36 and 38, RPCS3 sources, the mutation tests, backup and restore, the full backup list (0, 1, 15, 16, 130 and 1,000
+backups, filters, missing and unreadable `.meta`, corrupt backups), Import backup and restore across regions, the chooser
+filters, the Character Editor quick groups, the Inventory Editor, stat overrides, save data, online save integrity,
+launcher language and parity. Each PS3 and backup group must report PASS. `dcp-save-page-tests backup-scan <folder>` lists
+a real backup folder the way the page does and validates each `.DAT`; it only reads.
 
 ## Trophies
 

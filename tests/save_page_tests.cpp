@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "editor_model.h"
+#include "file_browser.h"
 #include "game_profile.h"
 #include "crypto.h"
 #include "localization/ui_text.h"
@@ -29,6 +30,7 @@
 #include "save_discovery.h"
 #include "save_edit.h"
 #include "save_import.h"
+#include "save_integrity.h"
 #include "save_page_model.h"
 #include "save_ps3.h"
 #include "save_ps3_layout.h"
@@ -456,12 +458,19 @@ void TestBackups(const fs::path& base) {
     CHECK(!refused.ok && CountFiles(BackupFolder(bad_user)) == 0);
 }
 
-// ---- Backup list: the newest 15 are shown, all stay on disk, one can be deleted safely ----
+// ---- Backup list: every backup of every region is listed, all stay on disk, one can be deleted safely ----
+
+// The stamp WriteBackupFiles gives backup `index`: later indexes are newer, up to 999999.
+std::string StampOf(int index) {
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "20260101-%06d-000", index);
+    return stamp;
+}
 
 // Writes a backup the way CreateBackup does, with a chosen timestamp so the order is known.
 BackupInfo WriteBackupFiles(const fs::path& folder, int index, const char* title, const char* dir, const Bytes& bytes) {
     char stamp[32];
-    std::snprintf(stamp, sizeof(stamp), "2026%02d%02d-120000-000", index / 28 + 1, index % 28 + 1);
+    std::snprintf(stamp, sizeof(stamp), "%s", StampOf(index).c_str());
     BackupInfo info;
     info.timestamp = stamp;
     info.title_id = title;
@@ -482,46 +491,58 @@ size_t CountWithExtension(const fs::path& folder, const char* extension) {
 }
 
 void TestBackupListing(const fs::path& base) {
-    CHECK(kBackupDisplayLimit == 15);
-    for (const int total : {0, 1, 15, 16, 130}) {
+    // Listing reads names and sidecars only, so small stand-in files keep 1000 backups cheap; content is checked on import.
+    const Bytes stand_in(16, 7);
+    for (const int total : {0, 1, 15, 16, 130, 1000}) {
         const fs::path user = base / ("listing_" + std::to_string(total));
         WriteBytes(SaveFile(user, "CUSA10454", "SAVEDATA00"), MakeSave());
         const fs::path folder = BackupFolder(user);
         fs::create_directories(folder);
-        for (int i = 0; i < total; ++i) WriteBackupFiles(folder, i, "CUSA10454", "SAVEDATA00", MakeSave(uint8_t(i)));
-        WriteBackupFiles(folder, 200, "CUSA10454", "SAVEDATA01", MakeSave(9));
-        WriteBackupFiles(folder, 201, "CUSA07001", "SAVEDATA00", MakeSave(9));
+        for (int i = 0; i < total; ++i) WriteBackupFiles(folder, i, "CUSA10454", "SAVEDATA00", stand_in);
+        WriteBackupFiles(folder, 5000, "CUSA10454", "SAVEDATA01", stand_in);
+        WriteBackupFiles(folder, 5001, "CUSA07001", "SAVEDATA00", stand_in);
 
         const DiscoveredSave save = Only(user);
+        const auto started = std::chrono::steady_clock::now();
         const std::vector<BackupInfo> all = ListBackups(folder);
-        const BackupListing listing = LatestBackups(all, save);
-        const size_t shown = size_t(std::min(total, 15));
+        const BackupListing everything = ListBackupRows(all, save, BackupFilter::kAllRegions);
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        const BackupListing own = ListBackupRows(all, save, BackupFilter::kCurrentSave);
         CHECK(all.size() == size_t(total) + 2);
-        CHECK(listing.total == size_t(total) && listing.shown.size() == shown);
+        // No display limit: every backup of every save and region is reachable, in one list, newest first.
+        CHECK(everything.total == size_t(total) + 2 && everything.shown.size() == size_t(total) + 2);
+        CHECK(own.total == size_t(total) + 2 && own.shown.size() == size_t(total) && own.of_save == size_t(total));
         CHECK(BackupsOfSave(all, save).size() == size_t(total));
-        for (size_t i = 0; i < listing.shown.size(); ++i) {
-            char stamp[32];
-            const int newest = total - 1 - int(i);
-            std::snprintf(stamp, sizeof(stamp), "2026%02d%02d-120000-000", newest / 28 + 1, newest % 28 + 1);
-            CHECK(listing.shown[i].info.timestamp == stamp);
-            CHECK(listing.shown[i].info.title_id == "CUSA10454" && listing.shown[i].info.dir_name == "SAVEDATA00");
-            CHECK(listing.shown[i].size == "2.1 MB");
+        CHECK(ListBackupRows(all, save, BackupFilter::kJapan).shown.size() == 1);
+        CHECK(ListBackupRows(all, save, BackupFilter::kUsa).shown.size() == size_t(total) + 1);
+        for (size_t i = 0; i < own.shown.size(); ++i) {
+            CHECK(own.shown[i].info.timestamp == StampOf(total - 1 - int(i)));
+            CHECK(own.shown[i].info.title_id == "CUSA10454" && own.shown[i].info.dir_name == "SAVEDATA00" && own.shown[i].of_save);
+            CHECK(own.shown[i].size == FormatSize(stand_in.size()) && own.shown[i].region == "USA");
+        }
+        for (size_t i = 1; i < everything.shown.size(); ++i) CHECK(everything.shown[i - 1].info.sort_key >= everything.shown[i].info.sort_key);
+        if (!everything.shown.empty()) {
+            CHECK(everything.shown[0].info.title_id == "CUSA07001" && !everything.shown[0].of_save && everything.shown[0].region == "Japan");
+            CHECK(everything.shown[1].info.dir_name == "SAVEDATA01" && !everything.shown[1].of_save);
         }
         CHECK(CountWithExtension(folder, ".DAT") == size_t(total) + 2 && CountWithExtension(folder, ".meta") == size_t(total) + 2);
+        std::printf("backup listing: %d backups listed and filtered in %lld ms\n", total + 2, ms);
+        CHECK(ms < 20000);
     }
 
-    // Creating a backup never removes one: the 16th is listed first and the oldest visible one only leaves the page.
+    // Creating a backup never removes one, and the new one is listed first.
     const fs::path user = base / "listing_create";
     WriteBytes(SaveFile(user, "CUSA10454", "SAVEDATA00"), MakeSave());
     const fs::path folder = BackupFolder(user);
     fs::create_directories(folder);
     for (int i = 0; i < 15; ++i) WriteBackupFiles(folder, i, "CUSA10454", "SAVEDATA00", MakeSave());
     const DiscoveredSave save = Only(user);
-    const std::string oldest = LatestBackups(ListBackups(folder), save).shown.back().info.timestamp;
+    const std::string oldest = ListBackupRows(ListBackups(folder), save, BackupFilter::kCurrentSave).shown.back().info.timestamp;
     CHECK(BackupSave(save, folder).ok);
-    const BackupListing after = LatestBackups(ListBackups(folder), save);
-    CHECK(after.total == 16 && after.shown.size() == 15 && after.shown.front().info.timestamp > after.shown[1].info.timestamp);
-    CHECK(after.shown.back().info.timestamp != oldest && CountWithExtension(folder, ".DAT") == 16);
+    const BackupListing after = ListBackupRows(ListBackups(folder), save, BackupFilter::kCurrentSave);
+    CHECK(after.shown.size() == 16 && after.shown.front().info.timestamp > after.shown[1].info.timestamp);
+    CHECK(after.shown.back().info.timestamp == oldest && CountWithExtension(folder, ".DAT") == 16);
+    CHECK(after.shown.front().size == "2.1 MB");
 }
 
 void TestBackupDelete(const fs::path& base) {
@@ -536,8 +557,9 @@ void TestBackupDelete(const fs::path& base) {
     WriteBytes(folder / "notes.txt", Bytes{'n'});
     const DiscoveredSave save = Only(user);
 
-    BackupListing listing = LatestBackups(ListBackups(folder), save);
-    CHECK(listing.total == 20 && listing.shown.size() == 15);
+    const auto own_rows = [&] { return ListBackupRows(ListBackups(folder), save, BackupFilter::kCurrentSave); };
+    BackupListing listing = own_rows();
+    CHECK(listing.of_save == 20 && listing.shown.size() == 20 && listing.total == 21);
     const BackupInfo target = listing.shown[4].info;
     const Bytes target_bytes = ReadBytes(target.file);
     const Bytes neighbour_bytes = ReadBytes(neighbour.file);
@@ -545,14 +567,15 @@ void TestBackupDelete(const fs::path& base) {
     CHECK(!fs::exists(target.file) && !fs::exists(target.meta));
     CHECK(fs::exists(neighbour.file) && fs::exists(neighbour.meta) && ReadBytes(neighbour.file) == neighbour_bytes);
     CHECK(fs::exists(folder / "SAVE0_lonely.meta") && fs::exists(folder / "notes.txt") && ReadBytes(file) == MakeSave(3));
-    listing = LatestBackups(ListBackups(folder), save);
-    CHECK(listing.total == 19 && listing.shown.size() == 15);
+    listing = own_rows();
+    CHECK(listing.of_save == 19 && listing.shown.size() == 19);
     for (const BackupRow& row : listing.shown) CHECK(row.info.file != target.file);
     for (size_t i = 1; i < listing.shown.size(); ++i) CHECK(listing.shown[i - 1].info.timestamp > listing.shown[i].info.timestamp);
 
     // A confirmation made on a row that is already gone cannot delete whatever took its place.
     const SaveOpResult again = DeleteSaveBackup(target, save, folder);
-    CHECK(!again.ok && !again.error.empty() && LatestBackups(ListBackups(folder), save).total == 19);
+    CHECK(!again.ok && !again.error.empty() && own_rows().of_save == 19);
+    CHECK(!DeleteBackupRow(target, folder).ok && own_rows().of_save == 19);
     CHECK(!target_bytes.empty() && ReadBytes(listing.shown[4].info.file) != target_bytes);
 
     // Only backups of the selected save, inside the backup folder, are deleted.
@@ -576,17 +599,41 @@ void TestBackupDelete(const fs::path& base) {
     WriteBytes(unmatched.file, Bytes{'d'});
     CHECK(!DeleteSaveBackup(unmatched, save, folder).ok && fs::exists(unmatched.file));
     CHECK(!DeleteSaveBackup(BackupInfo{}, save, folder).ok && !DeleteSaveBackup(listing.shown[0].info, save, folder / "nowhere").ok);
-    CHECK(LatestBackups(ListBackups(folder), save).total == 19);
+    // The same guards hold for a row of the full list: outside the folder, traversal, the save itself, a stray file.
+    for (const BackupInfo& refused : {foreign, traversal, hijack, unmatched, BackupInfo{}}) {
+        CHECK(!DeleteBackupRow(refused, folder).ok);
+    }
+    CHECK(!DeleteBackupRow(listing.shown[0].info, folder / "nowhere").ok);
+    CHECK(fs::exists(foreign.file) && fs::exists(escaped.file) && fs::exists(unmatched.file) && ReadBytes(file) == MakeSave(3));
+    CHECK(own_rows().of_save == 19);
 
-    // The page uses the backend only, and shows the newest 15 inside one scroll region.
+    // The full list can delete another save's backup, but only that row, as it was listed.
+    const std::vector<BackupInfo> everything = ListBackups(folder);
+    const auto listed_neighbour = std::find_if(everything.begin(), everything.end(), [&](const BackupInfo& info) { return info.file == neighbour.file; });
+    CHECK(listed_neighbour != everything.end());
+    if (listed_neighbour != everything.end()) {
+        BackupInfo changed = *listed_neighbour;
+        changed.title_id = "CUSA07001"; // shown as another save than the one on disk
+        CHECK(!DeleteBackupRow(changed, folder).ok && fs::exists(neighbour.file));
+        changed = *listed_neighbour;
+        changed.size += 1; // replaced by another file since it was listed
+        CHECK(!DeleteBackupRow(changed, folder).ok && fs::exists(neighbour.file));
+        CHECK(DeleteBackupRow(*listed_neighbour, folder).ok && !fs::exists(neighbour.file) && !fs::exists(neighbour.meta));
+    }
+    // 19 of the save, plus notes.DAT: a .DAT without information is still listed (and was never deleted above).
+    CHECK(own_rows().of_save == 19 && own_rows().total == 20 && fs::exists(folder / "SAVE0_lonely.meta") && fs::exists(folder / "notes.txt"));
+
+    // The page uses the backend only, and shows every backup inside one clipped scroll region.
     const std::string page = Source("launcher/save_page.cpp");
     const std::string backups = Body(page, "void SavePage::DrawBackups(");
     CHECK(backups.find("ImGui::BeginChild(\"##backup_list\"") != std::string::npos && backups.find("ImGui::EndChild();") != std::string::npos);
-    CHECK(backups.find("listing_.shown") != std::string::npos && backups.find("Showing latest {shown} of {total}") != std::string::npos);
+    CHECK(backups.find("listing_.shown") != std::string::npos && Body(page, "void SavePage::DrawBackupFilter(").find("Showing {shown} of {total} backups") != std::string::npos);
+    CHECK(backups.find("ImGuiListClipper clipper;") != std::string::npos && backups.find("clipper.DisplayStart") != std::string::npos);
+    CHECK(backups.find("Showing latest") == std::string::npos && page.find("kBackupDisplayLimit") == std::string::npos);
     CHECK(backups.find("title_id") == std::string::npos && backups.find("dir_name") == std::string::npos && backups.find("SaveIdentity") == std::string::npos);
     CHECK(backups.find("ui.scale()") != std::string::npos && backups.find("ImGuiWindowFlags_HorizontalScrollbar") == std::string::npos);
     const std::string confirm = Body(page, "void SavePage::DrawBackupConfirm(");
-    CHECK(confirm.find("DeleteSaveBackup(done.info, save,") != std::string::npos && confirm.find("This permanently deletes this backup") != std::string::npos);
+    CHECK(confirm.find("DeleteBackupRow(done.info, BackupFolder(user_dir_))") != std::string::npos && confirm.find("This permanently deletes this backup") != std::string::npos);
     CHECK(confirm.find("remove(") == std::string::npos && page.find("std::filesystem::remove") == std::string::npos);
     CHECK(Body(page, "BackupClick DrawBackupRow(").find("\"Restore...\"") != std::string::npos && Body(page, "BackupClick DrawBackupRow(").find("\"Delete...\"") != std::string::npos);
     CHECK(Body(page, "void SavePage::DrawManagement(").find("\"Open backup folder\"") != std::string::npos);
@@ -633,7 +680,7 @@ void TestBackupMetadataSafety(const fs::path& base) {
         std::ofstream meta(folder / "SAVE0_crafted.meta", std::ios::binary);
         meta << "timestamp=20990101-000000-000\r\ntitle_id=../../../escape\r\ndata_slot=..\\..\\x\r\noriginal_path=/etc/passwd\r\n";
     }
-    // Oversized, and without its .DAT: both skipped.
+    // An oversized .meta is never read; its .DAT is still listed, without information. A .meta without its .DAT is ignored.
     {
         std::ofstream meta(folder / "SAVE0_huge.meta", std::ios::binary);
         meta << "title_id=CUSA10454\n" << std::string(8000, 'x') << "\n";
@@ -642,15 +689,26 @@ void TestBackupMetadataSafety(const fs::path& base) {
         lonely << "title_id=CUSA10454\ndata_slot=SAVEDATA00\n";
     }
     const std::vector<BackupInfo> listed = ListBackups(folder);
-    CHECK(listed.size() == 1);
-    if (listed.size() != 1) return;
-    CHECK(listed[0].title_id.empty() && listed[0].dir_name.empty() && listed[0].file == folder / "SAVE0_crafted.DAT");
-    CHECK(BackupsOfSave(listed, save).empty()); // it belongs to no save
+    CHECK(listed.size() == 2);
+    if (listed.size() != 2) return;
+    for (const BackupInfo& info : listed) {
+        CHECK(info.title_id.empty() && info.dir_name.empty() && info.original_path.empty() && info.meta_state == BackupMeta::kInvalid);
+        CHECK(info.file == folder / "SAVE0_crafted.DAT" || info.file == folder / "SAVE0_huge.DAT");
+    }
+    CHECK(BackupsOfSave(listed, save).empty()); // they belong to no save
+    const BackupInfo crafted = listed[0].file == folder / "SAVE0_crafted.DAT" ? listed[0] : listed[1];
 
-    // Restoring it still backs the destination up under the destination's own names, inside the backup folder.
+    // Restore is only for a backup of this save: this one is refused before anything is written.
+    const size_t untouched = CountTree(base);
+    const SaveOpResult refused = RestoreToSave(crafted, save, folder);
+    CHECK(!refused.ok && ReadBytes(file) == MakeSave() && CountTree(base) == untouched);
+
+    // Importing it still backs the destination up under the destination's own names, inside the backup folder.
     const size_t before = CountTree(base);
-    const SaveOpResult restored = RestoreToSave(listed[0], save, folder);
-    CHECK(restored.ok && ReadBytes(file) == backup_bytes);
+    const ImportPlan plan = PlanBackupImport(crafted, save);
+    CHECK(plan.refused.empty() && plan.mode == ImportMode::kBackup && plan.backup && plan.backup->meta_state == BackupMeta::kInvalid);
+    const SaveOpResult restored = CommitImportPlan(plan, save, folder);
+    CHECK(restored.ok && ReadBytes(file) == backup_bytes && ReadBytes(crafted.file) == backup_bytes);
     CHECK(CountTree(base) == before + 2); // one .DAT and one .meta
     for (const fs::directory_entry& entry : fs::directory_iterator(folder)) {
         const std::string name = entry.path().filename().string();
@@ -919,7 +977,8 @@ void TestPageSource() {
                              "Choose the folder to export SAVE0.DAT to", "Choose a SAVE0.DAT or an archive of a PS4 save",
                              "Choose a PS3 save ZIP or decrypted SAVE0.DAT", "Choose the PS3 save folder containing SAVE0.DAT",
                              "For an encrypted save, keep the matching PARAM.PFD in the same folder as SAVE0.DAT.",
-                             "Choose the folder holding SAVE0.DAT", "Dragon's Crown save (SAVE0.DAT)",
+                             "Choose the folder holding SAVE0.DAT", "Choose a backup to import",
+                             "Choose the file. Controller: D-pad to move, A to choose, B to cancel.",
                              "Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel."}) {
         CHECK(rows.count(text) == 1 && (launcher.find(text) != std::string::npos || std::string(text) == "Saves"));
     }
@@ -2133,6 +2192,8 @@ void TestPs3ImportLocalization() {
 void TestSavePageUx() {
     const std::string page = Source("launcher/save_page.cpp");
     const std::string header = Source("launcher/save_page.h");
+    const std::string portuguese_rows = Source("launcher/localization/pt_br_ui_text.cpp");
+    const auto rows_have = [&](const std::string& text) { return portuguese_rows.find("\n" + text + "\t") != std::string::npos; };
 
     for (const char* gone : {"Edit save", "DrawEdit", "DrawEditActions", "ApplyEdit", "SaveEdit", "edit_", "InputInt", "NumberField", "SetGold(",
                              "SetLevel(", "SetSkillPoints(", "SetHp(", "kGoldRange", "kLevelRange", "kSkillPointRange", "kHpRange", "Apply Changes",
@@ -2203,9 +2264,13 @@ void TestSavePageUx() {
     const std::string launcher = Source("launcher/launcher.cpp");
     CHECK(launcher.find("save_page_->dirty()") == std::string::npos && launcher.find("save_page_->DirtyReason()") == std::string::npos);
     const std::string choose = Body(launcher, "    void ChooseForSavePage(SavePick pick) {");
-    for (const char* pick : {"kImportPs4File", "kImportPs3File", "kImportPs3Folder", "kImportPs4Folder", "kExportFolder"}) CHECK(choose.find(pick) != std::string::npos);
+    for (const char* pick : {"kImportPs4File", "kImportPs3File", "kImportPs3Folder", "kImportBackupFile", "kExportFolder"}) CHECK(choose.find(pick) != std::string::npos);
+    // The built-in chooser hands back the very pick it was opened for: a file, a folder or a backup.
+    CHECK(choose.find("browser_save_pick_ = pick;") != std::string::npos);
     CHECK(choose.find("Choose a PS3 save ZIP or decrypted SAVE0.DAT") != std::string::npos);
-    CHECK(choose.find("Dragon's Crown save (SAVE0.DAT)", choose.find("Choose a PS3 save ZIP or decrypted SAVE0.DAT")) != std::string::npos);
+    // Both file imports and the backup import share one filter list, so the PS3 chooser shows every .DAT and ZIP too.
+    CHECK(choose.find("ImportChooserFilters(mode, kPlatform)") != std::string::npos && choose.find("ImportMode::kPs3") != std::string::npos);
+    for (const auto& [name, patterns] : ImportChooserFilters(ImportMode::kPs3, ChooserPlatform::kWindows)) CHECK(rows_have(name));
 
     // The Editor keeps editing the characters.
     const std::string editor = Source("launcher/editor_page.cpp");
@@ -3323,6 +3388,501 @@ int RunPs3Corpus(const fs::path& root) {
     return 0;
 }
 
+// ---- Backups of every region: discovery, metadata, filters ----
+
+void WriteText(const fs::path& path, const std::string& text) { WriteBytes(path, Bytes(text.begin(), text.end())); }
+
+std::string MetaOf(const std::string& stamp, const char* title, const char* dir, const std::string& original = "x") {
+    return "timestamp=" + stamp + "\ntitle_id=" + title + "\ndata_slot=" + dir + "\noriginal_path=" + original + "\n";
+}
+
+const BackupRow* RowNamed(const BackupListing& listing, const std::string& file_name) {
+    for (const BackupRow& row : listing.shown) {
+        if (row.info.file.filename().string() == file_name) return &row;
+    }
+    return nullptr;
+}
+
+void TestBackupMetadataCases(const fs::path& base) {
+    const fs::path user = base / "meta_cases";
+    WriteBytes(SaveFile(user, "CUSA10209", "SAVEDATA00"), MakeSave(1));
+    const DiscoveredSave save = Only(user, "CUSA10209", "SAVEDATA00");
+    const fs::path folder = BackupFolder(user);
+
+    // One of each: the launcher's own pairs for four regions, a launcher name without its .meta, lower-case extensions,
+    // a renamed copy, an unreadable .meta, a corrupt save with a good .meta, two copies of one save, and a repeated time.
+    WriteBackupFiles(folder, 10, "CUSA10454", "SAVEDATA00", MakeSave(2));
+    WriteBackupFiles(folder, 11, "CUSA10209", "SAVEDATA00", MakeSave(3));
+    WriteBackupFiles(folder, 12, "CUSA10487", "SAVEDATA00", MakeSave(4));
+    WriteBackupFiles(folder, 13, "CUSA07001", "SAVEDATA00", MakeSave(5));
+    WriteBytes(folder / ("SAVE0_" + StampOf(14) + "_CUSA10454_SAVEDATA00.DAT"), MakeSave(6)); // its .meta was lost
+    WriteBytes(folder / ("SAVE0_" + StampOf(15) + "_CUSA10209_SAVEDATA00.dat"), MakeSave(7));
+    WriteText(folder / ("SAVE0_" + StampOf(15) + "_CUSA10209_SAVEDATA00.META"), MetaOf(StampOf(15), "CUSA10209", "SAVEDATA00"));
+    WriteBytes(folder / "my old save.DAT", MakeSave(8));
+    WriteBytes(folder / ("SAVE0_" + StampOf(16) + "_CUSA10487_SAVEDATA00.DAT"), MakeSave(9));
+    WriteText(folder / ("SAVE0_" + StampOf(16) + "_CUSA10487_SAVEDATA00.meta"), "not a backup description\n\x01\x02");
+    Bytes corrupt = MakeSave(10);
+    corrupt[0x700] ^= 1;
+    const BackupInfo broken = WriteBackupFiles(folder, 17, "CUSA10209", "SAVEDATA00", corrupt);
+    WriteBackupFiles(folder, 18, "CUSA10454", "SAVEDATA00", MakeSave(2)); // the same bytes as index 10
+    const BackupInfo first = WriteBackupFiles(folder, 19, "CUSA10209", "SAVEDATA00", MakeSave(11));
+    WriteBytes(folder / ("SAVE0_" + StampOf(19) + "_1_CUSA10209_SAVEDATA00.DAT"), MakeSave(12));
+    WriteText(folder / ("SAVE0_" + StampOf(19) + "_1_CUSA10209_SAVEDATA00.meta"), MetaOf(StampOf(19), "CUSA10209", "SAVEDATA00"));
+    WriteText(folder / "readme.txt", "not a backup");
+    WriteText(folder / "SAVE0_orphan.meta", MetaOf(StampOf(20), "CUSA10454", "SAVEDATA00"));
+
+    const std::vector<BackupInfo> all = ListBackups(folder);
+    CHECK(all.size() == 12);
+    const BackupListing everything = ListBackupRows(all, save, BackupFilter::kAllRegions);
+    CHECK(everything.shown.size() == 12 && everything.total == 12);
+
+    // A launcher name without its .meta: identified by its name, marked as missing, never a backup "of this save".
+    const BackupRow* lost = RowNamed(everything, "SAVE0_" + StampOf(14) + "_CUSA10454_SAVEDATA00.DAT");
+    CHECK(lost && lost->info.meta_state == BackupMeta::kMissing && lost->info.meta.empty() && lost->info.title_id == "CUSA10454");
+    CHECK(lost && lost->info.timestamp == StampOf(14) && lost->region == "USA" && !lost->of_save && lost->info.original_path.empty());
+    // Lower-case extensions on both files: found and paired.
+    const BackupRow* lower = RowNamed(everything, "SAVE0_" + StampOf(15) + "_CUSA10209_SAVEDATA00.dat");
+    CHECK(lower && lower->info.meta_state == BackupMeta::kValid && lower->of_save && lower->region == "Asia/Hong Kong");
+    // A renamed copy says nothing about where it came from: no region, no title, the file's own time.
+    const BackupRow* renamed = RowNamed(everything, "my old save.DAT");
+    CHECK(renamed && renamed->info.title_id.empty() && renamed->region.empty() && renamed->info.timestamp.empty() && !renamed->of_save);
+    CHECK(renamed && renamed->when.size() == 19 && renamed->when == renamed->info.modified && renamed->info.meta_state == BackupMeta::kMissing);
+    // An unreadable .meta: only what the launcher name says, and marked invalid.
+    const BackupRow* garbled = RowNamed(everything, "SAVE0_" + StampOf(16) + "_CUSA10487_SAVEDATA00.DAT");
+    CHECK(garbled && garbled->info.meta_state == BackupMeta::kInvalid && garbled->info.title_id == "CUSA10487" && garbled->region == "Europe");
+    CHECK(garbled && !garbled->of_save && garbled->info.timestamp == StampOf(16));
+    // A corrupt save is listed (the list never opens saves) but never imported.
+    const BackupRow* bad = RowNamed(everything, broken.file.filename().string());
+    CHECK(bad && bad->of_save && bad->info.meta_state == BackupMeta::kValid);
+    const ImportPlan refused = PlanBackupImport(broken, save);
+    CHECK(!refused.refused.empty() && refused.inspected.block == ImportBlock::kInvalidSave && !refused.inspected.valid);
+    CHECK(!RestoreToSave(broken, save, folder).ok && ReadBytes(save.save0_path) == MakeSave(1));
+    // Two backups of the same moment read "(2)": each row has its own name.
+    const BackupRow* twin = RowNamed(everything, "SAVE0_" + StampOf(19) + "_1_CUSA10209_SAVEDATA00.DAT");
+    const BackupRow* original = RowNamed(everything, first.file.filename().string());
+    CHECK(twin && original && twin->when != original->when && (twin->when.find("(2)") != std::string::npos || original->when.find("(2)") != std::string::npos));
+    std::set<std::string> names;
+    for (const BackupRow& row : everything.shown) names.insert(row.when);
+    CHECK(names.size() == everything.shown.size());
+    for (size_t i = 1; i < everything.shown.size(); ++i) CHECK(everything.shown[i - 1].info.sort_key >= everything.shown[i].info.sort_key);
+    CHECK(!DescribeBackupFile(folder / "missing.DAT") && !DescribeBackupFile(folder));
+
+    // Filters: All regions first, then Current save, then only the regions present, in a fixed order.
+    const std::vector<BackupFilter> choices = BackupFilterChoices(all);
+    const std::vector<BackupFilter> expected = {BackupFilter::kAllRegions, BackupFilter::kCurrentSave, BackupFilter::kUsa, BackupFilter::kJapan,
+                                                BackupFilter::kAsia, BackupFilter::kEurope, BackupFilter::kUnknownRegion};
+    CHECK(choices == expected);
+    CHECK(BackupFilterChoices(std::vector<BackupInfo>{}).size() == 2);
+    std::vector<BackupInfo> one_region;
+    for (const BackupInfo& info : all) {
+        if (info.title_id == "CUSA10454") one_region.push_back(info);
+    }
+    CHECK(BackupFilterChoices(one_region) == std::vector<BackupFilter>({BackupFilter::kAllRegions, BackupFilter::kCurrentSave, BackupFilter::kUsa}));
+    const auto count = [&](BackupFilter filter) { return ListBackupRows(all, save, filter).shown.size(); };
+    CHECK(count(BackupFilter::kUsa) == 3 && count(BackupFilter::kJapan) == 1 && count(BackupFilter::kAsia) == 5);
+    CHECK(count(BackupFilter::kEurope) == 2 && count(BackupFilter::kUnknownRegion) == 1);
+    CHECK(count(BackupFilter::kUsa) + count(BackupFilter::kJapan) + count(BackupFilter::kAsia) + count(BackupFilter::kEurope) +
+              count(BackupFilter::kUnknownRegion) == all.size());
+    // Current save: only the backups whose .meta names it, never one identified by its name alone.
+    const BackupListing current = ListBackupRows(all, save, BackupFilter::kCurrentSave);
+    CHECK(current.shown.size() == 5 && current.of_save == 5);
+    for (const BackupRow& row : current.shown) CHECK(row.of_save && row.info.meta_state == BackupMeta::kValid && row.info.title_id == "CUSA10209");
+    for (const BackupFilter filter : expected) CHECK(*BackupFilterText(filter) != '\0');
+    CHECK(std::string(BackupFilterText(BackupFilter::kAsia)) == "Asia/Hong Kong" && std::string(BackupFilterText(BackupFilter::kAllRegions)) == "All regions");
+
+    // Nothing above changed a byte of the folder.
+    CHECK(ListBackups(folder).size() == 12 && fs::exists(folder / "SAVE0_orphan.meta") && fs::exists(folder / "readme.txt"));
+
+    // A linked .DAT is never listed (where the system lets a test make one).
+    std::error_code ec;
+    fs::create_symlink(folder / "my old save.DAT", folder / "linked.DAT", ec);
+    if (!ec) {
+        CHECK(ListBackups(folder).size() == 12 && !DescribeBackupFile(folder / "linked.DAT"));
+    } else {
+        std::printf("backup links: not checked (%s)\n", ec.message().c_str());
+    }
+}
+
+// ---- Import backup and restore across regions ----
+
+void TestBackupImport(const fs::path& base) {
+    const fs::path user = base / "backup_import";
+    const Bytes destination_bytes = MakeSave(1);
+    const fs::path destination_file = SaveFile(user, "CUSA10209", "SAVEDATA00");
+    WriteBytes(destination_file, destination_bytes);
+    const DiscoveredSave destination = Only(user, "CUSA10209", "SAVEDATA00");
+    const fs::path folder = BackupFolder(user);
+
+    // A USA backup into the Asia/Hong Kong save: listed, offered as an import, never as a restore.
+    Bytes usa = MakeSave(2);
+    PutU32(usa, kDataSlotGoldOffset, 424242);
+    Seal(usa);
+    const BackupInfo usa_backup = WriteBackupFiles(folder, 30, "CUSA10454", "SAVEDATA00", usa);
+    const auto source_time = fs::last_write_time(usa_backup.file);
+    const Bytes source_meta = ReadBytes(usa_backup.meta);
+    const BackupListing listing = ListBackupRows(ListBackups(folder), destination, BackupFilter::kAllRegions);
+    CHECK(listing.shown.size() == 1 && !listing.shown[0].of_save && listing.shown[0].region == "USA");
+    const SaveOpResult not_a_restore = RestoreToSave(listing.shown[0].info, destination, folder);
+    CHECK(!not_a_restore.ok && not_a_restore.error.find("another save") != std::string::npos && ReadBytes(destination_file) == destination_bytes);
+    CHECK(ListBackups(folder).size() == 1);
+
+    // The preview names the source, its region and title, and the destination; nothing is written.
+    const ImportPlan plan = PlanBackupImport(listing.shown[0].info, destination);
+    CHECK(plan.refused.empty() && plan.mode == ImportMode::kBackup && plan.inspected.valid && plan.inspected.bytes == usa);
+    CHECK(plan.backup && plan.backup->title_id == "CUSA10454" && BackupRegion(*plan.backup) == "USA" && plan.backup->meta_state == BackupMeta::kValid);
+    CHECK(plan.destination == destination_file && plan.destination_identity == "CUSA10209 / SAVEDATA00 (Asia/Hong Kong)");
+    CHECK(plan.inspected.data_slots == 3 && plan.inspected.characters == 3);
+    const std::string described = DescribeImportAttempt(plan);
+    CHECK(described.find("mode=backup") != std::string::npos && described.find("backup_meta=valid") != std::string::npos &&
+          described.find("backup_title_id=CUSA10454") != std::string::npos && described.find(folder.string()) == std::string::npos);
+    CHECK(ReadBytes(destination_file) == destination_bytes && ListBackups(folder).size() == 1);
+
+    // Commit: the destination is backed up under its own names first; the source backup is only read.
+    const SaveOpResult imported = CommitImportPlan(plan, destination, folder);
+    CHECK(imported.ok && ReadBytes(destination_file) == usa && !fs::exists(destination_file.string() + ".tmp"));
+    CHECK(ReadBytes(usa_backup.file) == usa && ReadBytes(usa_backup.meta) == source_meta && fs::last_write_time(usa_backup.file) == source_time);
+    const std::vector<BackupInfo> after = ListBackups(folder);
+    CHECK(after.size() == 2);
+    size_t safety = 0;
+    for (const BackupInfo& info : after) {
+        if (info.file == usa_backup.file) continue;
+        ++safety;
+        CHECK(info.title_id == "CUSA10209" && info.dir_name == "SAVEDATA00" && info.meta_state == BackupMeta::kValid);
+        CHECK(ReadBytes(info.file) == destination_bytes && BackupBelongsTo(info, "CUSA10209", "SAVEDATA00"));
+    }
+    CHECK(safety == 1);
+    // The automatic backup is the destination's own: it restores, and the list updates from the folder.
+    const DiscoveredSave reloaded = Only(user, "CUSA10209", "SAVEDATA00");
+    const BackupListing own = ListBackupRows(ListBackups(folder), reloaded, BackupFilter::kCurrentSave);
+    CHECK(own.shown.size() == 1 && own.shown[0].of_save);
+    if (!own.shown.empty()) {
+        CHECK(RestoreToSave(own.shown[0].info, reloaded, folder).ok && ReadBytes(destination_file) == destination_bytes);
+        CHECK(ListBackups(folder).size() == 3 && ReadBytes(usa_backup.file) == usa);
+    }
+
+    // Destination changed after the preview: refused as stale, nothing written, nothing backed up.
+    const DiscoveredSave previewed = Only(user, "CUSA10209", "SAVEDATA00");
+    const ImportPlan stale_plan = PlanBackupImport(usa_backup, previewed);
+    CHECK(stale_plan.refused.empty());
+    WriteBytes(destination_file, MakeSave(13));
+    const SaveOpResult stale = CommitImportPlan(stale_plan, previewed, folder);
+    CHECK(!stale.ok && stale.stale && ReadBytes(destination_file) == MakeSave(13) && ListBackups(folder).size() == 3);
+    WriteBytes(destination_file, destination_bytes);
+
+    // When the destination cannot be backed up, nothing is replaced.
+    const fs::path user_nobackup = base / "backup_import_nofolder";
+    WriteBytes(SaveFile(user_nobackup, "CUSA10209", "SAVEDATA00"), destination_bytes);
+    const DiscoveredSave blocked = Only(user_nobackup, "CUSA10209", "SAVEDATA00");
+    WriteBytes(BackupFolder(user_nobackup), Bytes{'f'}); // a file where the backup folder should be
+    const ImportPlan blocked_plan = PlanBackupImport(usa_backup.file, blocked);
+    CHECK(blocked_plan.refused.empty());
+    const SaveOpResult no_backup = CommitImportPlan(blocked_plan, blocked, BackupFolder(user_nobackup));
+    CHECK(!no_backup.ok && no_backup.error.find("back up") != std::string::npos);
+    CHECK(ReadBytes(SaveFile(user_nobackup, "CUSA10209", "SAVEDATA00")) == destination_bytes && ReadBytes(usa_backup.file) == usa);
+    const std::string backup_source = Source("launcher/save_backup.cpp");
+    const std::string restore = Body(backup_source, "std::optional<std::string> RestoreBackup(");
+    CHECK(restore.find("could not back up the current save before restoring") < restore.find("WriteSaveAtomically("));
+    const std::string commit = Body(Source("launcher/save_import.cpp"), "std::optional<std::string> CommitImport(");
+    CHECK(commit.find("could not back up the destination save before importing") < commit.find("WriteSaveAtomically("));
+
+    // Picked as a file: a backup without its .meta, one copied from another installation, any letter case of .dat.
+    const fs::path elsewhere = base / "backup_import_copied" / "From another PC";
+    WriteBytes(elsewhere / ("SAVE0_" + StampOf(40) + "_CUSA10487_SAVEDATA00.dat"), MakeSave(20));
+    WriteText(elsewhere / ("SAVE0_" + StampOf(40) + "_CUSA10487_SAVEDATA00.meta"),
+              MetaOf(StampOf(40), "CUSA10487", "SAVEDATA00", "D:\\Games\\DCP\\user\\savedata\\1\\CUSA10487\\SAVEDATA00\\SAVE0.DAT"));
+    const ImportPlan copied = PlanBackupImport(elsewhere / ("SAVE0_" + StampOf(40) + "_CUSA10487_SAVEDATA00.dat"), destination);
+    CHECK(copied.refused.empty() && copied.backup && copied.backup->meta_state == BackupMeta::kValid && copied.backup->title_id == "CUSA10487");
+    CHECK(copied.backup && BackupRegion(*copied.backup) == "Europe" && copied.inspected.bytes == MakeSave(20));
+    WriteBytes(elsewhere / ("SAVE0_" + StampOf(41) + "_CUSA07001_SAVEDATA00.DAT"), MakeSave(21));
+    const ImportPlan bare = PlanBackupImport(elsewhere / ("SAVE0_" + StampOf(41) + "_CUSA07001_SAVEDATA00.DAT"), destination);
+    CHECK(bare.refused.empty() && bare.backup && bare.backup->meta_state == BackupMeta::kMissing && bare.backup->title_id == "CUSA07001");
+    WriteBytes(elsewhere / "Friend Save.Dat", MakeSave(22));
+    const ImportPlan friendly = PlanBackupImport(elsewhere / "Friend Save.Dat", destination);
+    CHECK(friendly.refused.empty() && friendly.backup && friendly.backup->title_id.empty() && BackupRegion(*friendly.backup).empty());
+    CHECK(CommitImportPlan(friendly, Only(user, "CUSA10209", "SAVEDATA00"), folder).ok && ReadBytes(destination_file) == MakeSave(22));
+    CHECK(ReadBytes(elsewhere / "Friend Save.Dat") == MakeSave(22));
+    // The right extension is never enough: the content decides.
+    WriteBytes(elsewhere / ("SAVE0_" + StampOf(42) + "_CUSA10454_SAVEDATA00.DAT"), Bytes(kSaveFileSize, 0));
+    const ImportPlan zeros = PlanBackupImport(elsewhere / ("SAVE0_" + StampOf(42) + "_CUSA10454_SAVEDATA00.DAT"), Only(user, "CUSA10209", "SAVEDATA00"));
+    CHECK(!zeros.refused.empty() && zeros.inspected.block == ImportBlock::kInvalidSave);
+    CHECK(!CommitImportPlan(zeros, Only(user, "CUSA10209", "SAVEDATA00"), folder).ok && ReadBytes(destination_file) == MakeSave(22));
+    // A PS3 save is sent to its own entry point.
+    WriteBytes(elsewhere / "ps3.DAT", MakePs3Plain());
+    const ImportPlan ps3 = PlanBackupImport(elsewhere / "ps3.DAT", Only(user, "CUSA10209", "SAVEDATA00"));
+    CHECK(ps3.refused == "This is a PS3 save. Use Import PS3 save.");
+
+    // Online integrity: a mark on the destination container survives a clean backup imported over it.
+    CHECK(MarkSaveIntegrity(user, SaveKey{"CUSA10209", "SAVEDATA00"}, kIntegrityCheatUsed) == MarkResult::kMarked);
+    const DiscoveredSave marked = Only(user, "CUSA10209", "SAVEDATA00");
+    CHECK(CommitImportPlan(PlanBackupImport(usa_backup, marked), marked, folder).ok && ReadBytes(destination_file) == usa);
+    const std::vector<DiscoveredSave> saves = DiscoverProSaves(user, "CUSA10209");
+    const std::optional<uint32_t> flags = SaveIntegrityFlags(user, saves, "CUSA10209", "SAVEDATA00");
+    CHECK(flags && (*flags & kIntegrityCheatUsed));
+    const std::optional<uint32_t> source_flags = SaveIntegrityFlags(user, saves, "CUSA10454", "SAVEDATA00");
+    CHECK(source_flags && *source_flags == 0); // importing never marks the container the backup came from
+
+    // The page: the button sits right below Open backup folder, every replacement is confirmed, and the list follows
+    // every change at once.
+    const std::string page = Source("launcher/save_page.cpp");
+    const std::string management = Body(page, "void SavePage::DrawManagement(");
+    CHECK(management.find("\"Open backup folder\"") < management.find("ui.ButtonRow(\"Import backup\", \"Restore a backup from any supported region.\", \"Import backup...\")"));
+    CHECK(management.find("SavePick::kImportBackupFile") != std::string::npos);
+    CHECK(Body(page, "void SavePage::Picked(").find("PlanBackupImport(path, *save)") != std::string::npos);
+    const std::string confirm = Body(page, "void SavePage::DrawImportConfirm(");
+    CHECK(confirm.find("ui.Heading(\"Import backup\");") != std::string::npos && confirm.find("AddBackupSourceRows(rows, *pending_import_);") != std::string::npos);
+    CHECK(confirm.find("BackupImportQuestion(") < confirm.find("ui.ConfirmRow(") && confirm.find("ui.ConfirmRow(") < confirm.find("CommitImportPlan("));
+    const std::string rows = Body(page, "void AddBackupSourceRows(");
+    for (const char* row : {"\"Backup time\"", "\"Region\"", "\"Title ID\"", "\"Backup information\"", "\"CRC\""}) CHECK(rows.find(row) != std::string::npos);
+    const std::string question = Body(page, "std::string BackupImportQuestion(");
+    for (const char* part : {"Tr(\"Backup\")", "Tr(\"From\")", "Tr(\"Replaces\")", "plan.destination_identity", "The backup itself is not changed."}) {
+        CHECK(question.find(part) != std::string::npos);
+    }
+    const std::string backups = Body(page, "void SavePage::DrawBackups(");
+    CHECK(backups.find("PlanBackupImport(chosen->info, save)") != std::string::npos && backups.find("RestoreToSave(") == std::string::npos);
+    CHECK(Body(page, "BackupClick DrawBackupRow(").find("row.of_save ? \"Restore...\" : \"Import...\"") != std::string::npos);
+    const std::string backup_confirm = Body(page, "void SavePage::DrawBackupConfirm(");
+    CHECK(backup_confirm.find("Tr(\"From\")") != std::string::npos && backup_confirm.find("SaveIdentity(save)") != std::string::npos);
+    // Immediate updates: create, delete, every replacement (reload), selection and filter.
+    CHECK(Body(page, "void SavePage::DrawManagement(").find("if (result.ok) ReloadBackups();") != std::string::npos);
+    CHECK(backup_confirm.find("ReloadBackups();") > backup_confirm.find("DeleteBackupRow("));
+    CHECK(Body(page, "void SavePage::Refresh() {").find("ReloadBackups();") != std::string::npos);
+    CHECK(Body(page, "void SavePage::Select(int index) {").find("RebuildBackups();") != std::string::npos);
+    CHECK(Body(page, "void SavePage::DrawBackupFilter(").find("RebuildBackups();") != std::string::npos);
+    CHECK(Body(page, "void SavePage::ReloadBackups() {").find("ListBackups(BackupFolder(user_dir_))") != std::string::npos);
+    CHECK(Body(page, "void SavePage::RebuildBackups() {").find("ListBackups(") == std::string::npos); // per change, never a rescan
+    CHECK(Body(page, "void SavePage::Draw(trg::Ui& ui) {").find("ListBackups(") == std::string::npos);
+    CHECK(Body(page, "void SavePage::DrawBackups(").find("ListBackups(") == std::string::npos);
+    CHECK(Source("launcher/save_page.h").find("BackupFilter filter_ = BackupFilter::kAllRegions;") != std::string::npos);
+}
+
+// ---- File choosers: every .DAT and archive by default, on every platform ----
+
+// fnmatch as zenity (GTK) and kdialog (Qt) apply a pattern: '*', '?' and [...] classes, letter case kept.
+bool GlobMatch(const std::string& pattern, const std::string& name, size_t p = 0, size_t n = 0) {
+    while (p < pattern.size()) {
+        if (pattern[p] == '*') {
+            for (size_t skip = n; skip <= name.size(); ++skip) {
+                if (GlobMatch(pattern, name, p + 1, skip)) return true;
+            }
+            return false;
+        }
+        if (n >= name.size()) return false;
+        if (pattern[p] == '[') {
+            const size_t close = pattern.find(']', p);
+            if (pattern.substr(p + 1, close - p - 1).find(name[n]) == std::string::npos) return false;
+            p = close + 1;
+        } else {
+            if (pattern[p] != '?' && pattern[p] != name[n]) return false;
+            ++p;
+        }
+        ++n;
+    }
+    return n == name.size();
+}
+
+std::string LowerText(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+    return text;
+}
+
+// Whether any pattern of a filter shows `name`: Windows' dialog ignores letter case, zenity and kdialog do not.
+bool FilterShows(const std::string& patterns, const std::string& name, ChooserPlatform platform) {
+    const char separator = platform == ChooserPlatform::kWindows ? ';' : ' ';
+    for (size_t at = 0; at <= patterns.size();) {
+        const size_t end = std::min(patterns.find(separator, at), patterns.size());
+        const std::string pattern = patterns.substr(at, end - at);
+        if (platform == ChooserPlatform::kWindows ? GlobMatch(LowerText(pattern), LowerText(name)) : GlobMatch(pattern, name)) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+void TestImportChoosers(const fs::path& base) {
+    const std::vector<std::string> saves = {"SAVE0.DAT", "save0.dat", "SAVE0_20261117-095518-565_CUSA10454_SAVEDATA00.DAT",
+                                            "SAVE0_20261117-095518-565_CUSA10454_SAVEDATA00.dat", "My Backup.Dat", "copy.dAT"};
+    const std::vector<std::string> archives = {"save.zip", "SAVE.ZIP", "Save.Zip", "set.rar", "SET.RAR"};
+    const std::vector<std::string> never = {"SAVE0_20261117-095518-565_CUSA10454_SAVEDATA00.meta", "PARAM.SFO", "notes.txt", "SAVE0.DAT.tmp",
+                                            "dat", "SAVE0DAT"};
+    for (const ChooserPlatform platform : {ChooserPlatform::kWindows, ChooserPlatform::kLinux}) {
+        for (const ImportMode mode : {ImportMode::kPs4, ImportMode::kPs3}) {
+            const auto filters = ImportChooserFilters(mode, platform);
+            CHECK(filters.size() == 3);
+            if (filters.size() != 3) continue;
+            // The first filter is the default: every save and every archive without choosing "All files".
+            for (const std::string& name : saves) CHECK(FilterShows(filters[0].second, name, platform) && FilterShows(filters[1].second, name, platform));
+            for (const std::string& name : archives) CHECK(FilterShows(filters[0].second, name, platform) && FilterShows(filters[2].second, name, platform));
+            for (const std::string& name : never) CHECK(!FilterShows(filters[0].second, name, platform));
+            CHECK(filters[0].second.find("SAVE0.DAT") == std::string::npos); // no longer the one name it showed
+        }
+        const auto backup = ImportChooserFilters(ImportMode::kBackup, platform);
+        CHECK(backup.size() == 1);
+        if (backup.size() != 1) continue;
+        for (const std::string& name : saves) CHECK(FilterShows(backup[0].second, name, platform));
+        for (const std::string& name : archives) CHECK(!FilterShows(backup[0].second, name, platform));
+        for (const std::string& name : never) CHECK(!FilterShows(backup[0].second, name, platform)); // never the .meta
+    }
+    // Linux spells both letter cases: the case-sensitive matcher proves the bracket classes are needed and enough.
+    CHECK(!GlobMatch("*.dat", "SAVE0.DAT") && GlobMatch("*.[dD][aA][tT]", "SAVE0.DAT") && GlobMatch("*.[dD][aA][tT]", "a.dAt"));
+    CHECK(ImportChooserFilters(ImportMode::kPs4, ChooserPlatform::kWindows)[0].second == "*.dat;*.zip;*.rar");
+    CHECK(ImportChooserFilters(ImportMode::kPs4, ChooserPlatform::kLinux)[0].second == "*.[dD][aA][tT] *.[zZ][iI][pP] *.[rR][aA][rR]");
+
+    // The launcher's own chooser (Steam Deck Game Mode, no zenity or kdialog): the same files, any letter case.
+    CHECK(ImportChooserExtensions(ImportMode::kBackup) == std::vector<std::string>({".dat"}));
+    CHECK(ImportChooserExtensions(ImportMode::kPs4) == std::vector<std::string>({".dat", ".zip", ".rar"}));
+    const fs::path root = base / "chooser";
+    for (const std::string& name : saves) WriteBytes(root / name, Bytes{1});
+    for (const std::string& name : archives) WriteBytes(root / name, Bytes{1});
+    for (const std::string& name : never) WriteBytes(root / name, Bytes{1});
+    fs::create_directories(root / "folder");
+    std::set<std::string> listed;
+    const std::vector<std::string> backup_extensions = ImportChooserExtensions(ImportMode::kBackup);
+    for (const FolderEntry& entry : ListFolder(root, std::span<const std::string>(backup_extensions), false).entries) listed.insert(entry.name);
+    // Some file systems fold letter case, so count what is actually on disk.
+    size_t dat_files = 0, all_files = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(root)) {
+        if (!entry.is_regular_file()) continue;
+        ++all_files;
+        dat_files += LowerText(entry.path().extension().string()) == ".dat";
+    }
+    CHECK(listed.size() == dat_files + 1 && listed.count("folder") == 1);
+    for (const std::string& name : listed) CHECK(name == "folder" || LowerText(fs::path(name).extension().string()) == ".dat");
+    const std::vector<std::string> ps4_extensions = ImportChooserExtensions(ImportMode::kPs4);
+    CHECK(ListFolder(root, std::span<const std::string>(ps4_extensions), false).entries.size() > listed.size());
+    CHECK(ListFolder(root, std::span<const std::string>(), false).entries.size() == all_files + 1);
+
+    // The launcher: native choosers get these filters and the backup folder; the built-in one lists files too now.
+    const std::string launcher = Source("launcher/launcher.cpp");
+    const std::string choose = Body(launcher, "    void ChooseForSavePage(SavePick pick) {");
+    CHECK(choose.find("ImportChooserFilters(mode, kPlatform)") != std::string::npos);
+    CHECK(choose.find("trg::BrowseForFile(Tr(file_title), filters, start.empty() ? std::string() : Utf8(start))") != std::string::npos);
+    CHECK(choose.find("start = BackupFolder(UserDir());") != std::string::npos && choose.find("kImportBackupFile") != std::string::npos);
+    CHECK(choose.find("browser_.OpenFiles(backup ? start : UserDir(), ImportChooserExtensions(mode), file_title,") != std::string::npos);
+    CHECK(choose.find("\"SAVE0.DAT\"}") == std::string::npos && launcher.find("Dragon's Crown save (SAVE0.DAT)") == std::string::npos);
+    CHECK(choose.find("ChooserPlatform::kWindows") != std::string::npos && choose.find("ChooserPlatform::kLinux") != std::string::npos);
+    const std::string browser = Source("launcher/package_browser.cpp");
+    CHECK(browser.find("void PackageBrowser::OpenFiles(") != std::string::npos && browser.find("std::span<const std::string>(extensions_)") != std::string::npos);
+    CHECK(Body(Source("launcher/save_page.cpp"), "void SavePage::DrawImportMenu(").find("builtin_chooser") == std::string::npos);
+    // TRG patch 0020 opens the native dialogs in a chosen folder on Windows, zenity, kdialog and macOS.
+    const std::string patch = Source("gpu/patches/trg-launcher/0020-file-dialog-initial-folder.patch");
+    for (const char* part : {"const std::string& initial_folder = {}", "ofn.lpstrInitialDir", "--filename=", "--getopenfilename \" +", "default location"}) {
+        CHECK(patch.find(part) != std::string::npos);
+    }
+}
+
+// ---- Folder and archive sources without a SAVE0.DAT ----
+
+void TestRenamedSaveSources(const fs::path& base) {
+    const fs::path root = base / "renamed_sources";
+    const Bytes good = MakeSave(30);
+    // A single file, whatever its name and letter case.
+    for (const char* name : {"SAVE0.DAT", "save0.dat", "Custom Name.DAT", "custom.dat", "SAVE0_20261117-095518-565_CUSA10454_SAVEDATA00.DAT"}) {
+        WriteBytes(root / "files" / name, good);
+        const ImportResult found = InspectImport(root / "files" / name);
+        CHECK(found.valid && found.source == ImportSource::kSaveFile && found.bytes == good);
+    }
+    // A folder with no SAVE0.DAT and one other .DAT: that one, by content.
+    WriteBytes(root / "one_dat" / "My Save.Dat", good);
+    WriteBytes(root / "one_dat" / "notes.txt", Bytes{'n'});
+    const ImportResult single = InspectImport(root / "one_dat");
+    CHECK(single.valid && single.source == ImportSource::kFolder && single.bytes == good && single.candidates == 1);
+    // Several: never guessed between, and none is read.
+    WriteBytes(root / "many_dat" / "a.DAT", good);
+    WriteBytes(root / "many_dat" / "b.dat", MakeSave(31));
+    const ImportResult many = InspectImport(root / "many_dat");
+    CHECK(!many.valid && many.block == ImportBlock::kSeveralSaveFiles && many.bytes.empty() && many.candidates == 2);
+    CHECK(std::string(ImportBlockText(ImportBlock::kSeveralSaveFiles)).find("Choose the one file") != std::string::npos);
+    // A SAVE0.DAT still wins over other .DAT files beside it.
+    WriteBytes(root / "both" / "SAVE0.DAT", good);
+    WriteBytes(root / "both" / "other.DAT", MakeSave(32));
+    CHECK(InspectImport(root / "both").valid && InspectImport(root / "both").bytes == good);
+    // An invalid .DAT is refused however it is found.
+    WriteBytes(root / "bad_dat" / "SAVE0_x.DAT", Bytes(kSaveFileSize, 0));
+    CHECK(InspectImport(root / "bad_dat").block == ImportBlock::kInvalidSave);
+    // Archives: a backup zipped under its own name, and two different ones.
+    WriteBytes(root / "backup.zip", BuildZip({{"backups/SAVE0_20261117-095518-565_CUSA10454_SAVEDATA00.DAT", good, 8}, {"readme.txt", Bytes{'r'}, 0}}));
+    const ImportResult zipped = InspectImport(root / "backup.zip");
+    CHECK(zipped.valid && zipped.source == ImportSource::kZip && zipped.bytes == good);
+    WriteBytes(root / "two.zip", BuildZip({{"a.DAT", good, 0}, {"b.dat", MakeSave(33), 0}}));
+    CHECK(InspectImport(root / "two.zip").block == ImportBlock::kSeveralSaveFiles);
+    WriteBytes(root / "named.zip", BuildZip({{"x/SAVE0.DAT", good, 0}, {"x/other.DAT", MakeSave(34), 0}}));
+    CHECK(InspectImport(root / "named.zip").valid && InspectImport(root / "named.zip").bytes == good);
+    WriteBytes(root / "nothing.zip", BuildZip({{"readme.txt", Bytes{'r'}, 0}}));
+    CHECK(InspectImport(root / "nothing.zip").block == ImportBlock::kNoSave);
+    // PS4 import through every source kind lands on the same bytes.
+    const fs::path user = base / "renamed_user";
+    WriteBytes(SaveFile(user, "CUSA10454", "SAVEDATA00"), MakeSave(1));
+    const DiscoveredSave destination = Only(user);
+    for (const fs::path& source : {root / "files" / "Custom Name.DAT", root / "one_dat", root / "backup.zip"}) {
+        const ImportPlan plan = PlanImport(source, destination, ImportMode::kPs4);
+        CHECK(plan.refused.empty() && plan.inspected.bytes == good);
+    }
+    const std::string portuguese = Source("launcher/localization/pt_br_ui_text.cpp");
+    CHECK(portuguese.find(std::string("\n") + ImportBlockText(ImportBlock::kSeveralSaveFiles) + "\t") != std::string::npos);
+}
+
+// The new Saves texts in English and Portuguese (Brazil), through the launcher's own lookup.
+void TestBackupLocalization() {
+    const auto& table = localization::PortugueseBrazilUiText();
+    CHECK(table.errors.empty());
+    const char* texts[] = {"Import backup", "Import backup...", "Restore a backup from any supported region.", "All regions", "Current save",
+                           "Japan", "Asia/Hong Kong", "Europe", "Unknown region", "Show", "Showing {shown} of {total} backups",
+                           "No backups yet. The launcher also makes one before every change it writes.", "No backups match this filter.",
+                           "No backups of this save yet.", "Import...", "This save", "No backup information", "Unreadable backup information",
+                           "Backup time", "Region", "Title ID", "Backup information", "Present", "Missing (identified by its content)",
+                           "Unreadable (identified by its content)", "Backup file", "From", "Replace the selected save with this backup?",
+                           "The selected save is backed up first. The backup itself is not changed.", "Choose a backup to import",
+                           "Save backup (.DAT)", "Dragon's Crown save or archive (.DAT, ZIP)", "Dragon's Crown save (.DAT)",
+                           "Choose the file. Controller: D-pad to move, A to choose, B to cancel.", "No matching files or folders here.",
+                           "This backup is not a single save file."};
+    localization::SetActiveLanguage(kEnglishKey);
+    for (const char* text : texts) CHECK(std::string(Tr(text)) == text);
+    localization::SetActiveLanguage(kPortugueseBrazilKey);
+    for (const char* text : texts) {
+        const bool translated = std::string(Tr(text)) != text;
+        if (!translated) std::printf("not translated: %s\n", text);
+        CHECK(translated);
+    }
+    CHECK(std::string(Tr("Import backup...")) == "Importar backup...");
+    CHECK(std::string(Tr("All regions")) == "Todas as regiões");
+    localization::SetActiveLanguage(kEnglishKey);
+}
+
+// Local diagnostic mode, never part of a normal run: `backup-scan <folder>` lists a real backup folder the way the page
+// does and checks each .DAT's content. Read-only: nothing is written, renamed or deleted.
+int RunBackupScan(const fs::path& folder) {
+    const std::vector<BackupInfo> all = ListBackups(folder);
+    std::map<std::string, int> by_region, by_meta;
+    std::map<std::string, std::vector<std::string>> by_hash;
+    std::map<std::string, int> by_time;
+    int valid = 0, invalid = 0;
+    for (const BackupInfo& info : all) {
+        const std::string region = BackupRegion(info).empty() ? "Unknown" : BackupRegion(info);
+        ++by_region[region];
+        ++by_meta[info.meta_state == BackupMeta::kValid ? "valid" : info.meta_state == BackupMeta::kMissing ? "missing" : "invalid"];
+        ++by_time[info.timestamp];
+        const ImportResult inspected = InspectImport(info.file);
+        if (inspected.valid) ++valid;
+        else ++invalid;
+        by_hash[Sha256Hex(ReadBytes(info.file))].push_back(info.file.filename().string());
+        std::printf("%s\t%s\t%s\t%s\t%ju\t%s\n", info.file.filename().string().c_str(), info.title_id.empty() ? "-" : info.title_id.c_str(),
+                    region.c_str(), info.meta_state == BackupMeta::kValid ? "meta" : "no-meta", info.size,
+                    inspected.valid ? "valid" : ImportBlockText(inspected.block));
+    }
+    size_t duplicate_groups = 0, duplicate_files = 0, repeated_times = 0;
+    for (const auto& [hash, files] : by_hash) {
+        if (files.size() > 1) {
+            ++duplicate_groups;
+            duplicate_files += files.size();
+        }
+    }
+    for (const auto& [time, n] : by_time) repeated_times += n > 1 ? 1 : 0;
+    std::printf("backups: %zu (%d valid saves, %d invalid)\n", all.size(), valid, invalid);
+    for (const auto& [region, n] : by_region) std::printf("region %s: %d\n", region.c_str(), n);
+    for (const auto& [meta, n] : by_meta) std::printf("metadata %s: %d\n", meta.c_str(), n);
+    std::printf("identical content: %zu groups, %zu files; repeated timestamps: %zu\n", duplicate_groups, duplicate_files, repeated_times);
+    return 0;
+}
+
 struct Group {
     const char* name;
     std::function<void()> run;
@@ -3332,6 +3892,7 @@ struct Group {
 
 int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "ps3-corpus") return RunPs3Corpus(argv[2]);
+    if (argc >= 3 && std::string(argv[1]) == "backup-scan") return RunBackupScan(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "ps3-convert") return RunPs3Convert(argv[2]);
     if (argc >= 2 && std::string(argv[1]) == "ps3-layout") return RunPs3Layout(argc >= 3 ? uint32_t(std::stoul(argv[2])) : kPs3LayoutV36);
     if (argc >= 3 && std::string(argv[1]) == "ps3-import") {
@@ -3363,6 +3924,10 @@ int main(int argc, char** argv) {
         {"save-page-ps3-v38-import", [&] { TestPs3V38Import(base); }},
         {"save-page-restore", [&] { TestRestore(base); TestInstalledDestination(base); }},
         {"save-page-editor-contract", [&] { TestEditorInvalidation(base); }},
+        {"save-page-backup-list", [&] { TestBackupMetadataCases(base); }},
+        {"save-page-backup-import", [&] { TestBackupImport(base); }},
+        {"save-page-choosers", [&] { TestImportChoosers(base); TestRenamedSaveSources(base); }},
+        {"save-page-backup-localization", [] { TestBackupLocalization(); }},
     };
     for (const Group& group : groups) {
         const int checks = g_checks, failures = g_failures;

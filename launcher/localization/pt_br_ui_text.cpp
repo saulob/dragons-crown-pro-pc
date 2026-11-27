@@ -1144,7 +1144,6 @@ unexpected size %s	tamanho inesperado %s
 missing DCSD magic	assinatura DCSD ausente
 CRC mismatch: %s	CRC divergente (%s)
 Cancel import	Cancelar importação
-No backups of this save yet. The launcher also makes one before every change it writes.	Ainda não há backups deste save. O launcher também faz um antes de cada alteração que grava.
 Replace the selected save with this backup?	Substituir o save selecionado por este backup?
 Restore...	Restaurar...
 Backup restored. The previous save was backed up.	Backup restaurado. O save anterior recebeu um backup.
@@ -1155,7 +1154,6 @@ Backup folder	Pasta de backup
 Choose the folder to export SAVE0.DAT to	Escolha a pasta para onde exportar o SAVE0.DAT
 Choose the folder holding SAVE0.DAT	Escolha a pasta que contém o SAVE0.DAT
 Open the folder, then select it. Controller: D-pad to move, A to open, B to cancel.	Abra a pasta e depois selecione-a. Controle: direcional para mover, A para abrir, B para cancelar.
-Dragon's Crown save (SAVE0.DAT)	Save de Dragon's Crown (SAVE0.DAT)
 The save changed on disk since the Editor loaded it, so the changes were not written. The Editor reloaded the save.	O save mudou no disco desde que o Editor o carregou, então as alterações não foram gravadas. O Editor recarregou o save.
 No installed game	Nenhum jogo instalado
 Install the game on the Play page. The Saves page manages the saves of the installed game.	Instale o jogo na página Jogar. A página Saves gerencia os saves do jogo instalado.
@@ -1237,7 +1235,6 @@ Choose a SAVE0.DAT or an archive of a PS4 save	Escolha um SAVE0.DAT ou um arquiv
 Choose a PS3 save ZIP or decrypted SAVE0.DAT	Escolha um ZIP de save de PS3 ou um SAVE0.DAT descriptografado
 Save status	Status do save
 Your current save will be backed up before it is replaced	Seu save atual receberá um backup antes de ser substituído
-Showing latest {shown} of {total}	Mostrando os {shown} mais recentes de {total}
 backup	backup
 backups	backups
 Delete...	Excluir...
@@ -1286,6 +1283,38 @@ Unknown modifier %s	Modificador desconhecido %s
 Special item (%s)	Item especial (%s)
 Show	Mostrar
 Save archive (ZIP, RAR)	Arquivo compactado (ZIP, RAR)
+All regions	Todas as regiões
+Backup file	Arquivo de backup
+Backup information	Informações do backup
+Backup time	Data do backup
+Choose a backup to import	Escolha um backup para importar
+Choose the file. Controller: D-pad to move, A to choose, B to cancel.	Escolha o arquivo. Controle: direcional para mover, A para escolher, B para cancelar.
+Current save	Save atual
+Dragon's Crown save (.DAT)	Save de Dragon's Crown (.DAT)
+Dragon's Crown save or archive (.DAT, ZIP)	Save ou arquivo compactado de Dragon's Crown (.DAT, ZIP)
+From	Origem
+Import backup	Importar backup
+Import backup...	Importar backup...
+Import...	Importar...
+Missing (identified by its content)	Ausentes (identificado pelo conteúdo)
+No backup information	Sem informações do backup
+No backups match this filter.	Nenhum backup corresponde a este filtro.
+No backups of this save yet.	Ainda não há backups deste save.
+No backups yet. The launcher also makes one before every change it writes.	Ainda não há backups. O launcher também faz um antes de cada alteração que grava.
+No matching files or folders here.	Nenhum arquivo ou pasta correspondente aqui.
+Present	Presentes
+Region	Região
+Restore a backup from any supported region.	Restaura um backup de qualquer região suportada.
+Save backup (.DAT)	Backup de save (.DAT)
+Showing {shown} of {total} backups	Mostrando {shown} de {total} backups
+The selected save is backed up first. The backup itself is not changed.	O save selecionado recebe um backup antes. O próprio backup não é alterado.
+There is no SAVE0.DAT here, but there are several .DAT files. Choose the one file to import instead.	Não há SAVE0.DAT aqui, mas há vários arquivos .DAT. Escolha o arquivo que deseja importar.
+This backup is not a single save file.	Este backup não é um único arquivo de save.
+This save	Este save
+Title ID	ID do título
+Unknown region	Região desconhecida
+Unreadable (identified by its content)	Ilegíveis (identificado pelo conteúdo)
+Unreadable backup information	Informações do backup ilegíveis
 Japan	Japão
 Europe	Europa
 Asia	Ásia

@@ -147,6 +147,21 @@ ImportBlock CollectFolder(const std::filesystem::path& folder, std::vector<Candi
         if (++visited > kMaxFolderVisits) return ImportBlock::kAmbiguous;
         if (it->is_regular_file(ec) && Lower(it->path().filename().string()) == "save0.dat") files.push_back(it->path());
     }
+    if (files.empty()) {
+        // No SAVE0.DAT: a single .DAT of any name directly in the chosen folder (a renamed save, a backup) is inspected
+        // by its content. Several are never guessed between, and none of them is read.
+        ec.clear();
+        for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code type_ec;
+            if (!it->is_symlink(type_ec) && it->is_regular_file(type_ec) && Lower(it->path().extension().string()) == ".dat") {
+                files.push_back(it->path());
+            }
+        }
+        if (files.size() > 1) {
+            found.resize(files.size());
+            return ImportBlock::kSeveralSaveFiles;
+        }
+    }
     for (const std::filesystem::path& file : files) {
         Candidate candidate;
         if (const ImportBlock block = CollectFile(file, candidate); block != ImportBlock::kNone) return block;
@@ -400,6 +415,8 @@ const char* ImportBlockText(ImportBlock block) {
     case ImportBlock::kPs3InvalidProOutput: return "The converted save failed Dragon's Crown Pro validation.";
     case ImportBlock::kEncryptedVita: return "This PS Vita save is still encrypted. Export a decrypted SAVE0.DAT first.";
     case ImportBlock::kInvalidSave: return "This is not a valid Dragon's Crown Pro SAVE0.DAT.";
+    case ImportBlock::kSeveralSaveFiles:
+        return "There is no SAVE0.DAT here, but there are several .DAT files. Choose the one file to import instead.";
     }
     return "";
 }
@@ -415,12 +432,19 @@ ImportResult InspectZip(std::span<const uint8_t> zip, const std::filesystem::pat
     }
     const std::vector<ZipEntry>& entries = reader.entries();
     std::vector<size_t> saves;
+    std::vector<size_t> other_dats; // .DAT entries of any other name: used only when there is no SAVE0.DAT
     for (size_t i = 0; i < entries.size(); ++i) {
         const std::string& path = entries[i].name;
-        if (!entries[i].directory && Lower(path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1)) == "save0.dat") {
+        if (entries[i].directory) continue;
+        const std::string file = Lower(path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1));
+        if (file == "save0.dat") {
             saves.push_back(i);
+        } else if (file.size() > 4 && file.compare(file.size() - 4, 4, ".dat") == 0) {
+            other_dats.push_back(i);
         }
     }
+    const bool renamed = saves.empty() && !other_dats.empty();
+    if (renamed) saves = other_dats;
     result.candidates = int(saves.size());
     if (saves.empty()) {
         result.block = ImportBlock::kNoSave;
@@ -430,7 +454,7 @@ ImportResult InspectZip(std::span<const uint8_t> zip, const std::filesystem::pat
         return entries[index].size == entries[saves.front()].size && entries[index].crc == entries[saves.front()].crc;
     };
     if (!std::all_of(saves.begin(), saves.end(), same)) {
-        result.block = ImportBlock::kAmbiguous;
+        result.block = renamed ? ImportBlock::kSeveralSaveFiles : ImportBlock::kAmbiguous;
         return result;
     }
 

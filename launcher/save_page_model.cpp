@@ -150,15 +150,26 @@ std::string BackupTimeText(std::string_view timestamp) {
            std::string(t.substr(9, 2)) + ":" + std::string(t.substr(11, 2)) + ":" + std::string(t.substr(13, 2));
 }
 
+std::string BackupRegion(const BackupInfo& backup) {
+    const TitleInfo* info = ProTitleInfo(backup.title_id);
+    return info ? std::string(info->region) : std::string();
+}
+
 namespace {
 
-BackupRow RowOf(const BackupInfo& backup) {
+bool BelongsTo(const BackupInfo& backup, const DiscoveredSave& save) {
+    return BackupBelongsTo(backup, save.title_id, save.dir_name);
+}
+
+BackupRow RowOf(const BackupInfo& backup, const DiscoveredSave& save) {
     BackupRow row;
     row.info = backup;
-    row.when = BackupTimeText(backup.timestamp);
-    std::error_code ec;
-    const uintmax_t size = std::filesystem::file_size(backup.file, ec);
-    row.size = ec ? std::string("Unknown") : FormatSize(size);
+    row.when = !backup.timestamp.empty() ? BackupTimeText(backup.timestamp)
+               : !backup.modified.empty() ? backup.modified
+                                          : std::string("Unknown");
+    row.size = FormatSize(backup.size);
+    row.region = BackupRegion(backup);
+    row.of_save = BelongsTo(backup, save);
     return row;
 }
 
@@ -169,27 +180,62 @@ void NumberRepeatedTimes(std::vector<BackupRow>& rows) {
     }
 }
 
-bool BelongsTo(const BackupInfo& backup, const DiscoveredSave& save) {
-    return backup.title_id == save.title_id && backup.dir_name == save.dir_name;
-}
+constexpr BackupFilter kRegionFilters[] = {BackupFilter::kUsa, BackupFilter::kJapan, BackupFilter::kAsia, BackupFilter::kEurope,
+                                           BackupFilter::kUnknownRegion};
 
 } // namespace
 
 std::vector<BackupRow> BackupsOfSave(std::span<const BackupInfo> backups, const DiscoveredSave& save) {
     std::vector<BackupRow> rows;
     for (const BackupInfo& backup : backups) {
-        if (BelongsTo(backup, save)) rows.push_back(RowOf(backup));
+        if (BelongsTo(backup, save)) rows.push_back(RowOf(backup, save));
     }
     NumberRepeatedTimes(rows);
     return rows;
 }
 
-BackupListing LatestBackups(std::span<const BackupInfo> backups, const DiscoveredSave& save) {
-    BackupListing listing;
+const char* BackupFilterText(BackupFilter filter) {
+    switch (filter) {
+    case BackupFilter::kAllRegions: return "All regions";
+    case BackupFilter::kCurrentSave: return "Current save";
+    case BackupFilter::kUsa: return "USA";
+    case BackupFilter::kJapan: return "Japan";
+    case BackupFilter::kAsia: return "Asia/Hong Kong";
+    case BackupFilter::kEurope: return "Europe";
+    case BackupFilter::kUnknownRegion: return "Unknown region";
+    }
+    return "All regions";
+}
+
+bool BackupMatches(const BackupInfo& backup, BackupFilter filter, const DiscoveredSave& save) {
+    switch (filter) {
+    case BackupFilter::kAllRegions: return true;
+    case BackupFilter::kCurrentSave: return BelongsTo(backup, save);
+    case BackupFilter::kUnknownRegion: return BackupRegion(backup).empty();
+    default: return BackupRegion(backup) == BackupFilterText(filter);
+    }
+}
+
+std::vector<BackupFilter> BackupFilterChoices(std::span<const BackupInfo> backups) {
+    std::vector<BackupFilter> choices = {BackupFilter::kAllRegions, BackupFilter::kCurrentSave};
+    std::vector<std::string> regions;
     for (const BackupInfo& backup : backups) {
-        if (!BelongsTo(backup, save)) continue;
-        if (listing.shown.size() < kBackupDisplayLimit) listing.shown.push_back(RowOf(backup));
-        ++listing.total;
+        std::string region = BackupRegion(backup);
+        if (std::find(regions.begin(), regions.end(), region) == regions.end()) regions.push_back(std::move(region));
+    }
+    for (const BackupFilter filter : kRegionFilters) {
+        const std::string region = filter == BackupFilter::kUnknownRegion ? std::string() : std::string(BackupFilterText(filter));
+        if (std::find(regions.begin(), regions.end(), region) != regions.end()) choices.push_back(filter);
+    }
+    return choices;
+}
+
+BackupListing ListBackupRows(std::span<const BackupInfo> backups, const DiscoveredSave& save, BackupFilter filter) {
+    BackupListing listing;
+    listing.total = backups.size();
+    for (const BackupInfo& backup : backups) {
+        listing.of_save += BelongsTo(backup, save) ? 1 : 0;
+        if (BackupMatches(backup, filter, save)) listing.shown.push_back(RowOf(backup, save));
     }
     NumberRepeatedTimes(listing.shown);
     return listing;
@@ -284,7 +330,7 @@ namespace {
 
 const char* WrongModeReason(const ImportResult& found, ImportMode mode) {
     const bool ps3 = found.platform == "PS3";
-    if (mode == ImportMode::kPs4) return ps3 ? "This is a PS3 save. Use Import PS3 save." : "";
+    if (mode == ImportMode::kPs4 || mode == ImportMode::kBackup) return ps3 ? "This is a PS3 save. Use Import PS3 save." : "";
     if (ps3 || found.block != ImportBlock::kNone) return "";
     return found.platform == "Vita" ? "This is a PS Vita save, not a PS3 save. Use Import PS4 save."
                                     : "This is a Dragon's Crown Pro save. Use Import PS4 save.";
@@ -320,6 +366,39 @@ ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave&
         plan.refused = "the source is identical to the selected save";
     }
     return plan;
+}
+
+ImportPlan PlanBackupImport(const std::filesystem::path& source, const DiscoveredSave& destination) {
+    ImportPlan plan = PlanImport(source, destination, ImportMode::kBackup);
+    // Only a single file is a backup; a folder or an archive has no backup information of its own.
+    if (plan.inspected.source == ImportSource::kSaveFile) plan.backup = DescribeBackupFile(source);
+    return plan;
+}
+
+ImportPlan PlanBackupImport(const BackupInfo& backup, const DiscoveredSave& destination) {
+    ImportPlan plan = PlanImport(backup.file, destination, ImportMode::kBackup);
+    plan.backup = backup;
+    if (plan.inspected.source != ImportSource::kSaveFile && plan.refused.empty()) {
+        plan.refused = "This backup is not a single save file.";
+    }
+    return plan;
+}
+
+std::vector<std::pair<std::string, std::string>> ImportChooserFilters(ImportMode mode, ChooserPlatform platform) {
+    const bool windows = platform == ChooserPlatform::kWindows;
+    const std::string dat = windows ? "*.dat" : "*.[dD][aA][tT]";
+    const std::string zip = windows ? "*.zip" : "*.[zZ][iI][pP]";
+    const std::string rar = windows ? "*.rar" : "*.[rR][aA][rR]";
+    const std::string separator = windows ? ";" : " ";
+    if (mode == ImportMode::kBackup) return {{"Save backup (.DAT)", dat}};
+    return {{"Dragon's Crown save or archive (.DAT, ZIP)", dat + separator + zip + separator + rar},
+            {"Dragon's Crown save (.DAT)", dat},
+            {"Save archive (ZIP, RAR)", zip + separator + rar}};
+}
+
+std::vector<std::string> ImportChooserExtensions(ImportMode mode) {
+    if (mode == ImportMode::kBackup) return {".dat"};
+    return {".dat", ".zip", ".rar"};
 }
 
 namespace {
@@ -367,7 +446,13 @@ std::string DescribeImportAttempt(const ImportPlan& plan) {
     const char* crc = plain == Ps3PlaintextStatus::kValid ? "passed" : plain == Ps3PlaintextStatus::kBadChecksum ? "failed" : "not-checked";
     const auto presence = [&](bool present) { return found.source_save_size ? (present ? "present" : "absent") : "unknown"; };
     std::string line = "preview mode=";
-    line += plan.mode == ImportMode::kPs3 ? "ps3" : "ps4";
+    line += plan.mode == ImportMode::kPs3 ? "ps3" : plan.mode == ImportMode::kBackup ? "backup" : "ps4";
+    if (plan.backup) {
+        const char* meta = plan.backup->meta_state == BackupMeta::kValid     ? "valid"
+                           : plan.backup->meta_state == BackupMeta::kMissing ? "missing"
+                                                                             : "invalid";
+        line += std::string(" backup_meta=") + meta + " backup_title_id=" + (plan.backup->title_id.empty() ? "unknown" : plan.backup->title_id);
+    }
     line += std::string(" source=") + ImportSourceKey(found.source) + " candidates=" + std::to_string(found.candidates);
     line += " platform=" + (found.platform.empty() ? "unknown" : found.platform);
     line += " title_id=" + (found.title_id.empty() ? "unknown" : found.title_id);
@@ -421,9 +506,32 @@ SaveOpResult DeleteSaveBackup(const BackupInfo& backup, const DiscoveredSave& sa
     return result;
 }
 
+SaveOpResult DeleteBackupRow(const BackupInfo& backup, const std::filesystem::path& backup_folder) {
+    SaveOpResult result;
+    if (std::optional<std::string> error = DeleteListedBackup(backup, backup_folder)) {
+        result.error = *error;
+        return result;
+    }
+    result.ok = true;
+    return result;
+}
+
 SaveOpResult RestoreToSave(const BackupInfo& backup, const DiscoveredSave& destination,
                            const std::filesystem::path& backup_folder) {
     SaveOpResult result;
+    // A restore puts a save back where it came from; a backup of any other save is imported, with its own preview.
+    if (!BelongsTo(backup, destination)) {
+        result.error = "this backup belongs to another save; import it instead";
+        return result;
+    }
+    const std::vector<BackupInfo> listed = ListBackups(backup_folder);
+    const bool still_listed = std::any_of(listed.begin(), listed.end(), [&](const BackupInfo& info) {
+        return SameFile(info.file, backup.file) && BelongsTo(info, destination) && info.timestamp == backup.timestamp;
+    });
+    if (!still_listed) {
+        result.error = "the backup is no longer in the backup folder";
+        return result;
+    }
     if (std::optional<std::string> problem = DestinationProblem(destination)) {
         result.error = *problem;
         result.stale = *problem == kStaleDestination;

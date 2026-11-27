@@ -20,12 +20,11 @@ class Ui;
 
 namespace dcp {
 
-enum class SavePick { kImportPs4File, kImportPs4Folder, kImportPs3File, kImportPs3Folder, kExportFolder };
+enum class SavePick { kImportPs4File, kImportPs4Folder, kImportPs3File, kImportPs3Folder, kExportFolder, kImportBackupFile };
 
 struct SavePageHooks {
     // Opens a chooser; the chosen path comes back through SavePage::Picked, now or on a later frame.
     std::function<void(SavePick)> choose;
-    std::function<bool()> builtin_chooser; // the launcher's own chooser picks folders only
     std::function<void(const std::filesystem::path&)> open_folder;
     std::function<void()> open_editor;
     std::function<bool()> editor_dirty;
@@ -58,7 +57,9 @@ private:
     void DrawExportConfirm(trg::Ui& ui);
     void DrawImportConfirm(trg::Ui& ui);
     void DrawBackups(trg::Ui& ui, const DiscoveredSave& save);
+    void DrawBackupFilter(trg::Ui& ui);
     void DrawBackupConfirm(trg::Ui& ui, const DiscoveredSave& save);
+    void ReloadBackups();
     void RebuildBackups();
     void DrawDetails(trg::Ui& ui, const DiscoveredSave& save);
 
@@ -75,17 +76,22 @@ private:
     std::optional<uint32_t> integrity_;
     std::vector<size_t> visible_;
     std::vector<BackupInfo> backups_;
+    BackupFilter filter_ = BackupFilter::kAllRegions;
+    std::vector<BackupFilter> filter_choices_;
     BackupListing listing_;
     struct PendingBackup {
         BackupInfo info;
         std::string when;
         bool remove = false;
+        bool of_save = false; // a backup of the selected save: restored; any other is imported
+        std::string region;
     };
     std::optional<PendingBackup> pending_backup_;
     bool open_backup_popup_ = false;
     int selected_ = -1;
     std::optional<ExportPlan> pending_export_;
     std::optional<ImportPlan> pending_import_;
+    bool scroll_to_preview_ = false;
     std::string pending_status_;
 };
 

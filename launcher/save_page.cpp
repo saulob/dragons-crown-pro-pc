@@ -44,26 +44,82 @@ const char* SourceTypeText(ImportSource source) {
     return "SAVE0.DAT file";
 }
 
-std::string ImportSourceName(const ImportResult& found) {
+std::string ImportSourceName(const ImportResult& found, ImportMode mode) {
     if (found.source == ImportSource::kZip || found.source == ImportSource::kRar) return Utf8(found.file.filename());
+    if (mode == ImportMode::kBackup) return Utf8(found.file.filename()); // backups share one folder: the file names them
     const std::filesystem::path folder = found.file.parent_path().filename();
     return Utf8(folder.empty() ? found.file.filename() : folder);
 }
 
+// Region, title id and notes, joined by middle dots: where a backup came from, as far as its .meta or its launcher name says.
+std::string BackupOrigin(const BackupInfo& backup, const std::string& region, bool of_save) {
+    std::string text = region.empty() ? std::string(Tr("Unknown region")) : std::string(Tr(region.c_str()));
+    if (!backup.title_id.empty()) text += kMiddleDot + backup.title_id;
+    if (!backup.dir_name.empty() && backup.dir_name != "SAVEDATA00") text += kMiddleDot + backup.dir_name;
+    if (of_save) text += kMiddleDot + std::string(Tr("This save"));
+    if (backup.meta_state == BackupMeta::kMissing) text += kMiddleDot + std::string(Tr("No backup information"));
+    if (backup.meta_state == BackupMeta::kInvalid) text += kMiddleDot + std::string(Tr("Unreadable backup information"));
+    return text;
+}
+
+const char* BackupMetaText(BackupMeta meta) {
+    switch (meta) {
+    case BackupMeta::kValid: return "Present";
+    case BackupMeta::kMissing: return "Missing (identified by its content)";
+    case BackupMeta::kInvalid: return "Unreadable (identified by its content)";
+    }
+    return "Missing (identified by its content)";
+}
+
+// The backup rows of an import preview: what the backup's name and .meta say, never guessed.
+void AddBackupSourceRows(std::vector<std::pair<std::string, std::string>>& rows, const ImportPlan& plan) {
+    if (plan.mode != ImportMode::kBackup || !plan.backup) return;
+    const BackupInfo& backup = *plan.backup;
+    const std::string when = !backup.timestamp.empty() ? BackupTimeText(backup.timestamp) : backup.modified;
+    const std::string region = BackupRegion(backup);
+    rows.push_back({"Backup time", when.empty() ? std::string(Tr("Unknown")) : when});
+    rows.push_back({"Region", region.empty() ? std::string(Tr("Unknown")) : std::string(Tr(region.c_str()))});
+    rows.push_back({"Title ID", backup.title_id.empty() ? std::string(Tr("Unknown")) : backup.title_id});
+    rows.push_back({"Backup information", Tr(BackupMetaText(backup.meta_state))});
+    if (plan.refused.empty()) rows.push_back({"CRC", Tr("Valid")});
+}
+
+// The confirmation of a backup import names the backup, where it came from and the save it replaces.
+std::string BackupImportQuestion(const ImportPlan& plan, const std::string& source) {
+    std::string from = Tr("Unknown");
+    if (plan.backup) {
+        const std::string region = BackupRegion(*plan.backup);
+        from = region.empty() ? std::string(Tr("Unknown region")) : std::string(Tr(region.c_str()));
+        if (!plan.backup->title_id.empty()) from += kMiddleDot + plan.backup->title_id;
+    }
+    return std::string(Tr("Replace the selected save with this backup?")) + "\n\n" + Tr("Backup") + ": " + source + "\n" + Tr("From") +
+           ": " + from + "\n" + Tr("Replaces") + ": " + plan.destination_identity + "\n\n" +
+           Tr("The selected save is backed up first. The backup itself is not changed.");
+}
+
 enum class BackupClick { kNone, kRestore, kDelete };
 
+// Two lines: the time and size, then where the backup came from; the buttons sit centered beside them. Every row has the
+// same height, so the list can be clipped to the rows in view.
 BackupClick DrawBackupRow(const BackupRow& row, int index, bool can_restore, float button, float spacing) {
     BackupClick click = BackupClick::kNone;
     ImGui::PushID(index);
     const float start = ImGui::GetCursorPosX();
+    const float top = ImGui::GetCursorPosY();
     const float width = ImGui::GetContentRegionAvail().x;
-    ImGui::AlignTextToFramePadding();
+    const float buttons = start + width - button - button - spacing;
+    ImGui::BeginGroup();
     ImGui::TextUnformatted(row.when.c_str());
-    ImGui::SameLine(start + float(width * 0.42));
+    ImGui::SameLine(std::max(start, buttons - spacing - ImGui::CalcTextSize(row.size.c_str()).x));
     ImGui::TextUnformatted(row.size.c_str());
+    ImGui::TextDisabled("%s", BackupOrigin(row.info, row.region, row.of_save).c_str());
+    ImGui::EndGroup();
+    const float height = ImGui::GetItemRectSize().y;
     ImGui::SameLine(start + width - button - button - spacing);
+    ImGui::SetCursorPosY(top + std::max(0.0f, std::floor((height - ImGui::GetFrameHeight()) / 2)));
     ImGui::BeginDisabled(!can_restore);
-    if (ImGui::Button(Tr("Restore..."), ImVec2(button, 0))) click = BackupClick::kRestore;
+    // A backup of this save is restored; any other one is imported into it, after its own preview.
+    if (ImGui::Button(Tr(row.of_save ? "Restore..." : "Import..."), ImVec2(button, 0))) click = BackupClick::kRestore;
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button(Tr("Delete..."), ImVec2(button, 0))) click = BackupClick::kDelete;
@@ -71,9 +127,11 @@ BackupClick DrawBackupRow(const BackupRow& row, int index, bool can_restore, flo
     return click;
 }
 
+// Halfway into the spacing above the next row, from the cursor alone: the row above may have been clipped away.
 void DrawBackupDivider(ImU32 color, float thickness) {
     const ImVec2 next = ImGui::GetCursorScreenPos();
-    const float y = std::floor((ImGui::GetItemRectMax().y + next.y) / 2);
+    const float gap = ImGui::GetFrameHeightWithSpacing() - ImGui::GetFrameHeight();
+    const float y = std::floor(next.y - gap / 2);
     ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(next.x, y), ImVec2(next.x + ImGui::GetContentRegionAvail().x, y + thickness), color);
 }
 
@@ -120,9 +178,18 @@ void SavePage::Refresh() {
     installed_label_ = build ? build->label : "";
     saves_ = DiscoverProSaves(user_dir_, installed_title_);
     visible_ = SavesOfTitle(saves_, installed_title_);
-    backups_ = ListBackups(BackupFolder(user_dir_));
+    selected_ = -1;
+    ReloadBackups();
     const std::filesystem::path preferred[] = {selection_.save0};
     Select(ChooseSave(saves_, visible_, preferred));
+}
+
+// After anything that adds or removes a backup: the folder is listed again (names and sidecars only).
+void SavePage::ReloadBackups() {
+    backups_ = ListBackups(BackupFolder(user_dir_));
+    filter_choices_ = BackupFilterChoices(backups_);
+    if (std::find(filter_choices_.begin(), filter_choices_.end(), filter_) == filter_choices_.end()) filter_ = BackupFilter::kAllRegions;
+    RebuildBackups();
 }
 
 const DiscoveredSave* SavePage::Selected() const {
@@ -146,7 +213,7 @@ void SavePage::Select(int index) {
 
 void SavePage::RebuildBackups() {
     const DiscoveredSave* save = Selected();
-    listing_ = save ? LatestBackups(backups_, *save) : BackupListing{};
+    listing_ = save ? ListBackupRows(backups_, *save, filter_) : BackupListing{};
 }
 
 void SavePage::Replaced(trg::Ui& ui, const char* message) {
@@ -269,10 +336,7 @@ void SavePage::DrawManagement(trg::Ui& ui, const DiscoveredSave* save) {
     if (ui.ButtonRow("Create backup", "Copies this SAVE0.DAT into the backup folder. The save is not changed.", "Create backup") &&
         save) {
         const SaveOpResult result = BackupSave(*save, BackupFolder(user_dir_));
-        if (result.ok) {
-            backups_ = ListBackups(BackupFolder(user_dir_));
-            RebuildBackups();
-        }
+        if (result.ok) ReloadBackups();
         ui.SetStatus(result.ok ? std::string(Tr("Backup created.")) : WithDetail("Could not create the backup.", result.error), 6.0);
     }
     ImGui::EndDisabled();
@@ -303,6 +367,11 @@ void SavePage::DrawManagement(trg::Ui& ui, const DiscoveredSave* save) {
         std::filesystem::create_directories(BackupFolder(user_dir_), ec);
         hooks_.open_folder(BackupFolder(user_dir_));
     }
+    ImGui::BeginDisabled(!importing.enabled);
+    if (ui.ButtonRow("Import backup", "Restore a backup from any supported region.", "Import backup...") && hooks_.choose) {
+        hooks_.choose(SavePick::kImportBackupFile);
+    }
+    ImGui::EndDisabled();
     const ActionState restore = ActionStateFor(SaveAction::kRestore, save, guards);
     const char* reason = *backup.reason ? backup.reason : restore.reason;
     if (save && *reason) {
@@ -317,13 +386,7 @@ void SavePage::DrawImportMenu(trg::Ui& ui, bool open, ImportMode mode) {
     const bool ps3 = mode == ImportMode::kPs3;
     const char* popup = ps3 ? "save_import_ps3_source" : "save_import_ps4_source";
     const ImVec2 button_min = ImGui::GetItemRectMin(), button_max = ImGui::GetItemRectMax();
-    if (open) {
-        if (hooks_.builtin_chooser && hooks_.builtin_chooser()) {
-            if (hooks_.choose) hooks_.choose(ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder);
-            return;
-        }
-        ImGui::OpenPopup(popup);
-    }
+    if (open) ImGui::OpenPopup(popup); // every chooser, the launcher's own included, picks a file or a folder
     ImGui::SetNextWindowPos(ImVec2(button_min.x, button_max.y + 4.0f * ui.scale()), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(button_max.x - button_min.x, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::BeginPopup(popup)) return;
@@ -357,7 +420,11 @@ void SavePage::Picked(SavePick pick, const std::filesystem::path& path) {
     }
     if (!ActionStateFor(SaveAction::kImport, save, Guards()).enabled) return;
     const bool ps3 = pick == SavePick::kImportPs3File || pick == SavePick::kImportPs3Folder;
-    pending_import_ = PlanImport(path, *save, ps3 ? ImportMode::kPs3 : ImportMode::kPs4);
+    if (pick == SavePick::kImportBackupFile) {
+        pending_import_ = PlanBackupImport(path, *save);
+    } else {
+        pending_import_ = PlanImport(path, *save, ps3 ? ImportMode::kPs3 : ImportMode::kPs4);
+    }
     if (hooks_.log_import) hooks_.log_import(DescribeImportAttempt(*pending_import_));
 }
 
@@ -383,10 +450,18 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
     const PreviewOutline outline(ui, pending_import_);
     const ImportResult& found = pending_import_->inspected;
     const bool ps3 = pending_import_->mode == ImportMode::kPs3;
-    ui.Heading(ps3 ? "Import PS3 save" : "Import PS4 save");
+    const bool backup = pending_import_->mode == ImportMode::kBackup;
+    if (backup) {
+        ui.Heading("Import backup");
+    } else {
+        ui.Heading(ps3 ? "Import PS3 save" : "Import PS4 save");
+    }
+    if (std::exchange(scroll_to_preview_, false)) ImGui::SetScrollHereY(0.0f); // a row of the list below opened it
     const bool blocked = !pending_import_->refused.empty();
-    const std::string source = ImportSourceName(found);
-    std::vector<std::pair<std::string, std::string>> rows = {{"Source", source}, {"Source type", Tr(SourceTypeText(found.source))}};
+    const std::string source = ImportSourceName(found, pending_import_->mode);
+    const char* source_type = backup && found.source == ImportSource::kSaveFile ? "Backup file" : SourceTypeText(found.source);
+    std::vector<std::pair<std::string, std::string>> rows = {{"Source", source}, {"Source type", Tr(source_type)}};
+    AddBackupSourceRows(rows, *pending_import_);
     if (!blocked) rows.push_back({"Save status", Tr("Supported")});
     if (ps3 && !blocked) {
         rows.push_back({"Source encryption", Tr(found.encrypted ? "Decrypted using PARAM.PFD" : "Already decrypted. PARAM.PFD is optional.")});
@@ -409,9 +484,10 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
                         "but the game may not read it as expected."));
     }
     const bool allowed = ActionStateFor(SaveAction::kImport, save, Guards()).enabled;
-    const std::string question = std::string(Tr(ps3 ? "Replace the selected save with the converted PS3 save?" : "Replace the selected save with the imported SAVE0.DAT?")) +
-                                 "\n\n" + Tr("Source") + ": " + source + "\n" + Tr("Replaces") + ": " + pending_import_->destination_identity + "\n\n" +
-                                 Tr("The selected save is backed up first.");
+    std::string question = std::string(Tr(ps3 ? "Replace the selected save with the converted PS3 save?" : "Replace the selected save with the imported SAVE0.DAT?")) +
+                           "\n\n" + Tr("Source") + ": " + source + "\n" + Tr("Replaces") + ": " + pending_import_->destination_identity + "\n\n" +
+                           Tr("The selected save is backed up first.");
+    if (backup) question = BackupImportQuestion(*pending_import_, source);
     ImGui::BeginDisabled(!allowed);
     const bool confirmed = ui.ConfirmRow("Replace the selected save", "Your current save will be backed up before it is replaced",
                                          "Import and replace...", question.c_str(), "Import", "Cancel");
@@ -434,21 +510,43 @@ void SavePage::DrawImportConfirm(trg::Ui& ui) {
     if (ui.ButtonRow("Cancel import", nullptr, "Cancel")) pending_import_.reset();
 }
 
+void SavePage::DrawBackupFilter(trg::Ui& ui) {
+    const std::string count = WithCount(WithCount(Tr("Showing {shown} of {total} backups"), "{shown}", listing_.shown.size()), "{total}",
+                                        listing_.total);
+    ui.Row("Show", count.c_str());
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##backup_filter", Tr(BackupFilterText(filter_)))) {
+        for (const BackupFilter choice : filter_choices_) {
+            ImGui::PushID(int(choice));
+            const bool chosen = choice == filter_;
+            if (ImGui::Selectable(Tr(BackupFilterText(choice)), chosen) && !chosen) {
+                filter_ = choice;
+                RebuildBackups();
+            }
+            if (chosen) ImGui::SetItemDefaultFocus();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+}
+
 void SavePage::DrawBackups(trg::Ui& ui, const DiscoveredSave& save) {
     ui.Heading("Backups");
     if (listing_.total == 0) {
-        ui.Help("No backups of this save yet. The launcher also makes one before every change it writes.");
+        ui.Help("No backups yet. The launcher also makes one before every change it writes.");
         return;
     }
-    const std::string count = listing_.total > listing_.shown.size()
-                                  ? WithCount(WithCount(Tr("Showing latest {shown} of {total}"), "{shown}", listing_.shown.size()), "{total}",
-                                              listing_.total)
-                                  : CountText(int(listing_.total), "backup", "backups");
-    ui.Help(count.c_str());
+    DrawBackupFilter(ui);
     ui.EndRows();
+    if (listing_.shown.empty()) {
+        ui.Help(filter_ == BackupFilter::kCurrentSave ? "No backups of this save yet." : "No backups match this filter.");
+        return;
+    }
 
-    constexpr double kVisibleRows = 6.5;
-    const float row_height = ImGui::GetFrameHeightWithSpacing() + 2.0f * ui.scale();
+    // Two text lines and the spacing above and below them: DrawBackupRow's height.
+    constexpr double kVisibleRows = 4.5;
+    const float gap = ImGui::GetFrameHeightWithSpacing() - ImGui::GetFrameHeight();
+    const float row_height = 2 * ImGui::GetTextLineHeight() + 2 * gap;
     const bool scrolls = listing_.shown.size() > size_t(kVisibleRows);
     const float rows = scrolls ? float(kVisibleRows) : float(listing_.shown.size());
     const float height = rows * row_height + 12.0f * ui.scale();
@@ -463,14 +561,30 @@ void SavePage::DrawBackups(trg::Ui& ui, const DiscoveredSave& save) {
     if (ImGui::BeginChild("##backup_list", ImVec2(-outer_gutter, height), ImGuiChildFlags_Borders, scroll)) {
         if (!scrolls) ReserveScrollbarWidth();
         KeepClearOfScrollbar(std::floor(trg::layout::kContentPadding * ui.scale()));
-        for (size_t i = 0; i < listing_.shown.size(); ++i) {
-            const BackupRow& row = listing_.shown[i];
-            if (i > 0) DrawBackupDivider(divider, float(kDividerPixels));
-            const BackupClick click = DrawBackupRow(row, int(i), allowed, button, spacing);
-            if (click != BackupClick::kNone) chosen = PendingBackup{row.info, row.when, click == BackupClick::kDelete};
+        // Only the rows in view are drawn, so hundreds or thousands of backups cost what a screenful does.
+        ImGuiListClipper clipper;
+        clipper.Begin(int(listing_.shown.size()));
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const BackupRow& row = listing_.shown[size_t(i)];
+                if (i > 0) DrawBackupDivider(divider, float(kDividerPixels));
+                const BackupClick click = DrawBackupRow(row, i, allowed, button, spacing);
+                if (click != BackupClick::kNone) {
+                    chosen = PendingBackup{row.info, row.when, click == BackupClick::kDelete, row.of_save, row.region};
+                }
+            }
         }
     }
     ImGui::EndChild();
+    if (chosen && !chosen->remove && !chosen->of_save) {
+        // Another save's backup (another region, or one without backup information) is imported, with its preview.
+        if (ActionStateFor(SaveAction::kImport, &save, Guards()).enabled) {
+            pending_import_ = PlanBackupImport(chosen->info, save);
+            scroll_to_preview_ = true;
+            if (hooks_.log_import) hooks_.log_import(DescribeImportAttempt(*pending_import_));
+        }
+        chosen.reset();
+    }
     if (chosen) {
         pending_backup_ = std::move(chosen);
         open_backup_popup_ = true;
@@ -489,10 +603,13 @@ void SavePage::DrawBackupConfirm(trg::Ui& ui, const DiscoveredSave& save) {
         return;
     }
     const PendingBackup& pending = *pending_backup_;
+    const std::string origin = BackupOrigin(pending.info, pending.region, false);
     const std::string question = pending.remove
-                                     ? std::string(Tr("Delete backup")) + "\n\n" + pending.when + "\n\n" + Tr("This permanently deletes this backup")
+                                     ? std::string(Tr("Delete backup")) + "\n\n" + pending.when + "\n" + origin + "\n\n" +
+                                           Tr("This permanently deletes this backup")
                                      : std::string(Tr("Replace the selected save with this backup?")) + "\n\n" + Tr("Backup") + ": " + pending.when +
-                                           "\n" + Tr("Replaces") + ": " + SaveIdentity(save) + "\n\n" + Tr("The selected save is backed up first.");
+                                           "\n" + Tr("From") + ": " + origin + "\n" + Tr("Replaces") + ": " + SaveIdentity(save) + "\n\n" +
+                                           Tr("The selected save is backed up first.");
     ImGui::PushFont(ui.fonts().semibold, 0.0f);
     ImGui::TextUnformatted(question.c_str());
     ImGui::PopFont();
@@ -509,9 +626,9 @@ void SavePage::DrawBackupConfirm(trg::Ui& ui, const DiscoveredSave& save) {
     const PendingBackup done = std::move(*pending_backup_);
     pending_backup_.reset();
     if (done.remove) {
-        const SaveOpResult result = DeleteSaveBackup(done.info, save, BackupFolder(user_dir_));
-        backups_ = ListBackups(BackupFolder(user_dir_));
-        RebuildBackups();
+        // Only the file chosen on this row, if it is still listed exactly as shown; nothing else in the folder.
+        const SaveOpResult result = DeleteBackupRow(done.info, BackupFolder(user_dir_));
+        ReloadBackups();
         ui.SetStatus(result.ok ? std::string(Tr("Backup deleted.")) : WithDetail("Delete failed", result.error), 6.0);
         return;
     }

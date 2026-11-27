@@ -3,12 +3,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <system_error>
 
 #include "save_data.h"
+#include "save_discovery.h"
 
 namespace dcp {
 namespace {
@@ -100,7 +104,171 @@ bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b) {
 
 bool PlainToken(const std::string& text) { return !text.empty() && text.size() <= kMaxNameField && NameToken(text) == text; }
 
+std::string LowerAscii(std::string text) {
+    for (char& ch : text) ch = (ch >= 'A' && ch <= 'Z') ? char(ch - 'A' + 'a') : ch;
+    return text;
+}
+
+bool HasExtensionNoCase(const std::filesystem::path& path, std::string_view extension) {
+    return LowerAscii(path.extension().string()) == extension;
+}
+
+bool Digits(std::string_view text) {
+    return !text.empty() && std::all_of(text.begin(), text.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+
+// "20261122-101010-123", the stamp CreateBackup writes.
+bool IsStamp(std::string_view text) {
+    return text.size() == 19 && Digits(text.substr(0, 8)) && text[8] == '-' && Digits(text.substr(9, 6)) && text[15] == '-' &&
+           Digits(text.substr(16, 3));
+}
+
+// The stamp and the save of a backup named the way CreateBackup names it:
+// SAVE0_<stamp>[_<n>]_<title id>_<savedata folder>. Only a Pro title id is taken from a name.
+struct NameParts {
+    std::string timestamp;
+    std::string title_id;
+    std::string dir_name;
+};
+std::optional<NameParts> ParseBackupName(const std::string& stem) {
+    constexpr std::string_view kPrefix = "SAVE0_";
+    if (stem.rfind(kPrefix, 0) != 0 || stem.size() < kPrefix.size() + 19) return std::nullopt;
+    NameParts parts;
+    std::string_view rest = std::string_view(stem).substr(kPrefix.size());
+    if (!IsStamp(rest.substr(0, 19))) return std::nullopt;
+    parts.timestamp = std::string(rest.substr(0, 19));
+    rest.remove_prefix(19);
+    if (rest.size() > 1 && rest[0] == '_') {
+        const size_t next = rest.find('_', 1);
+        if (next != std::string_view::npos && Digits(rest.substr(1, next - 1))) {
+            parts.timestamp += std::string(rest.substr(0, next));
+            rest.remove_prefix(next);
+        }
+    }
+    if (rest.size() < 12 || rest[0] != '_' || rest[10] != '_') return std::nullopt;
+    const std::string title(rest.substr(1, 9));
+    const std::string dir(rest.substr(11));
+    if (!ProTitleInfo(title) || !PlainToken(dir)) return std::nullopt;
+    parts.title_id = title;
+    parts.dir_name = dir;
+    return parts;
+}
+
+std::string TimeKey(std::filesystem::file_time_type modified, bool readable) {
+    if (!readable) return {};
+    const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        modified - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+    const std::time_t time = std::chrono::system_clock::to_time_t(system);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &time);
+#else
+    localtime_r(&time, &tm);
+#endif
+    char buffer[24];
+    std::strftime(buffer, sizeof(buffer), "%Y%m%d-%H%M%S-000", &tm);
+    return buffer;
+}
+
+std::string TimeText(const std::string& key) {
+    if (!IsStamp(std::string_view(key).substr(0, std::min<size_t>(key.size(), 19)))) return {};
+    return key.substr(0, 4) + "-" + key.substr(4, 2) + "-" + key.substr(6, 2) + " " + key.substr(9, 2) + ":" + key.substr(11, 2) +
+           ":" + key.substr(13, 2);
+}
+
+bool IsLink(const std::filesystem::path& path) {
+    std::error_code ec;
+    return std::filesystem::is_symlink(std::filesystem::symlink_status(path, ec));
+}
+
+// Reads a .meta of at most kMaxMetaBytes. kInvalid when it is too large, unreadable or does not name a save in plain tokens.
+BackupMeta ReadMeta(const std::filesystem::path& meta, BackupInfo& info) {
+    std::error_code ec;
+    if (IsLink(meta) || !std::filesystem::is_regular_file(meta, ec)) return BackupMeta::kInvalid;
+    const uintmax_t meta_size = std::filesystem::file_size(meta, ec);
+    if (ec || meta_size > kMaxMetaBytes) return BackupMeta::kInvalid;
+    std::ifstream in(meta, std::ios::binary);
+    if (!in) return BackupMeta::kInvalid;
+    std::string text(static_cast<size_t>(meta_size), '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(std::max<std::streamsize>(in.gcount(), 0)));
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("title_id=", 0) == 0) {
+            info.title_id = ValueOf(line);
+        } else if (line.rfind("data_slot=", 0) == 0) {
+            info.dir_name = ValueOf(line);
+        } else if (line.rfind("original_path=", 0) == 0) {
+            info.original_path = ValueOf(line);
+        } else if (line.rfind("timestamp=", 0) == 0) {
+            info.timestamp = ValueOf(line);
+        }
+    }
+    if (!PlainToken(info.title_id)) info.title_id.clear();
+    if (!PlainToken(info.dir_name)) info.dir_name.clear();
+    if (info.timestamp.size() > kMaxNameField) info.timestamp.clear();
+    if (info.original_path.size() > kMaxMetaBytes) info.original_path.clear();
+    return info.title_id.empty() || info.dir_name.empty() ? BackupMeta::kInvalid : BackupMeta::kValid;
+}
+
+// Everything known about one backup .DAT without opening it. `meta` is the sidecar found beside it, or empty.
+BackupInfo DescribeBackup(const std::filesystem::path& dat, const std::filesystem::path& meta, uintmax_t size,
+                          std::filesystem::file_time_type modified, bool modified_readable) {
+    BackupInfo info;
+    info.file = dat;
+    info.size = size;
+    if (!meta.empty()) {
+        info.meta = meta;
+        info.meta_state = ReadMeta(meta, info);
+    } else {
+        info.meta_state = BackupMeta::kMissing;
+    }
+    if (info.meta_state != BackupMeta::kValid) {
+        // What the launcher's own backup name says; a renamed file says nothing.
+        info.title_id.clear();
+        info.dir_name.clear();
+        info.original_path.clear();
+        if (const std::optional<NameParts> parts = ParseBackupName(dat.stem().string())) {
+            info.title_id = parts->title_id;
+            info.dir_name = parts->dir_name;
+            if (info.timestamp.empty()) info.timestamp = parts->timestamp;
+        }
+    }
+    const std::string file_time = TimeKey(modified, modified_readable);
+    info.modified = TimeText(file_time);
+    info.sort_key = !info.timestamp.empty() ? info.timestamp : file_time;
+    return info;
+}
+
 } // namespace
+
+std::optional<BackupInfo> DescribeBackupFile(const std::filesystem::path& dat) {
+    std::error_code ec;
+    if (IsLink(dat) || !std::filesystem::is_regular_file(dat, ec)) return std::nullopt;
+    const uintmax_t size = std::filesystem::file_size(dat, ec);
+    if (ec) return std::nullopt;
+    const std::filesystem::file_time_type modified = std::filesystem::last_write_time(dat, ec);
+    const bool readable = !ec;
+    std::filesystem::path meta;
+    const std::string stem = dat.stem().string();
+    for (std::filesystem::directory_iterator it(dat.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::filesystem::path& candidate = it->path();
+        if (!HasExtensionNoCase(candidate, ".meta")) continue;
+        if (candidate.stem().string() == stem) {
+            meta = candidate;
+            break;
+        }
+        if (meta.empty() && LowerAscii(candidate.stem().string()) == LowerAscii(stem)) meta = candidate;
+    }
+    return DescribeBackup(dat, meta, size, modified, readable);
+}
+
+bool BackupBelongsTo(const BackupInfo& backup, std::string_view title_id, std::string_view dir_name) {
+    return backup.meta_state == BackupMeta::kValid && !backup.title_id.empty() && backup.title_id == title_id &&
+           backup.dir_name == dir_name;
+}
 
 std::optional<std::string> WriteSaveAtomically(const std::filesystem::path& target, std::span<const uint8_t> bytes,
                                                bool (*validate)(std::span<const uint8_t>, std::vector<std::string>&)) {
@@ -168,6 +336,10 @@ std::optional<BackupInfo> CreateBackup(const std::filesystem::path& backup_folde
             std::filesystem::remove(info.meta, ec);
             return std::nullopt;
         }
+        info.size = bytes.size();
+        info.meta_state = BackupMeta::kValid;
+        info.sort_key = info.timestamp;
+        info.modified = TimeText(info.timestamp);
         return info;
     }
     return std::nullopt;
@@ -179,69 +351,101 @@ std::vector<BackupInfo> ListBackups(const std::filesystem::path& backup_folder) 
     if (!std::filesystem::is_directory(backup_folder, ec)) {
         return backups;
     }
+    struct Found {
+        std::filesystem::path path;
+        uintmax_t size = 0;
+        std::filesystem::file_time_type modified;
+        bool modified_readable = false;
+    };
+    std::vector<Found> dats;
+    std::map<std::string, std::filesystem::path> metas;       // by exact stem
+    std::map<std::string, std::filesystem::path> metas_lower; // by lower-case stem, for a copy that changed case
     for (std::filesystem::directory_iterator it(backup_folder, ec); !ec && it != std::filesystem::directory_iterator();
          it.increment(ec)) {
-        if (it->path().extension() != ".meta" || !it->is_regular_file(ec)) {
-            continue;
+        std::error_code type_ec;
+        const std::filesystem::path& path = it->path();
+        if (it->is_symlink(type_ec) || !it->is_regular_file(type_ec)) continue;
+        if (HasExtensionNoCase(path, ".meta")) {
+            metas.emplace(path.stem().string(), path);
+            metas_lower.emplace(LowerAscii(path.stem().string()), path);
+        } else if (HasExtensionNoCase(path, ".dat")) {
+            Found found;
+            found.path = path;
+            found.size = it->file_size(type_ec);
+            if (type_ec) continue;
+            found.modified = it->last_write_time(type_ec);
+            found.modified_readable = !type_ec;
+            dats.push_back(std::move(found));
         }
-        BackupInfo info;
-        info.meta = it->path();
-        info.file = it->path();
-        info.file.replace_extension(".DAT");
-        const uintmax_t meta_size = std::filesystem::file_size(info.meta, ec);
-        if (ec || meta_size > kMaxMetaBytes || !std::filesystem::is_regular_file(info.file, ec)) {
-            continue;
+    }
+    backups.reserve(dats.size());
+    for (const Found& found : dats) {
+        const std::string stem = found.path.stem().string();
+        std::filesystem::path meta;
+        if (const auto exact = metas.find(stem); exact != metas.end()) {
+            meta = exact->second;
+        } else if (const auto folded = metas_lower.find(LowerAscii(stem)); folded != metas_lower.end()) {
+            meta = folded->second;
         }
-        std::ifstream in(info.meta, std::ios::binary);
-        std::string text(static_cast<size_t>(meta_size), '\0');
-        in.read(text.data(), static_cast<std::streamsize>(text.size()));
-        text.resize(static_cast<size_t>(std::max<std::streamsize>(in.gcount(), 0)));
-        std::istringstream lines(text);
-        std::string line;
-        while (std::getline(lines, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.rfind("title_id=", 0) == 0) {
-                info.title_id = ValueOf(line);
-            } else if (line.rfind("data_slot=", 0) == 0) {
-                info.dir_name = ValueOf(line);
-            } else if (line.rfind("original_path=", 0) == 0) {
-                info.original_path = ValueOf(line);
-            } else if (line.rfind("timestamp=", 0) == 0) {
-                info.timestamp = ValueOf(line);
-            }
-        }
-        if (!PlainToken(info.title_id)) info.title_id.clear();
-        if (!PlainToken(info.dir_name)) info.dir_name.clear();
-        if (info.timestamp.size() > kMaxNameField) info.timestamp.clear();
-        backups.push_back(std::move(info));
+        backups.push_back(DescribeBackup(found.path, meta, found.size, found.modified, found.modified_readable));
     }
     std::sort(backups.begin(), backups.end(), [](const BackupInfo& a, const BackupInfo& b) {
-        return a.timestamp > b.timestamp;
+        if (a.sort_key != b.sort_key) return a.sort_key > b.sort_key;
+        return a.file.filename() > b.file.filename();
     });
     return backups;
 }
 
-std::optional<std::string> DeleteBackup(const BackupInfo& backup, const std::filesystem::path& backup_folder,
-                                        std::string_view title_id, std::string_view dir_name) {
-    const auto named_like_a_backup = [](const BackupInfo& info) {
-        return info.file.extension() == ".DAT" && info.meta.extension() == ".meta" && info.file.stem() == info.meta.stem();
-    };
-    if (!named_like_a_backup(backup) || !SamePath(backup.file.parent_path(), backup_folder) ||
-        !SamePath(backup.meta.parent_path(), backup_folder)) {
+namespace {
+
+// The shared checks before a backup is deleted: it is a .DAT (with its own .meta, when it has one) directly inside the
+// backup folder, still listed there exactly as the player saw it, and neither file is a link.
+std::optional<std::string> DeleteChecked(const BackupInfo& backup, const std::filesystem::path& backup_folder,
+                                         const std::function<std::optional<std::string>(const BackupInfo&)>& same_backup) {
+    const bool has_meta = !backup.meta.empty();
+    const bool named_like_a_backup = HasExtensionNoCase(backup.file, ".dat") &&
+                                     (!has_meta || (HasExtensionNoCase(backup.meta, ".meta") &&
+                                                    LowerAscii(backup.file.stem().string()) == LowerAscii(backup.meta.stem().string())));
+    if (!named_like_a_backup || !SamePath(backup.file.parent_path(), backup_folder) ||
+        (has_meta && !SamePath(backup.meta.parent_path(), backup_folder))) {
         return "this is not a backup in the backup folder";
     }
     for (const BackupInfo& listed : ListBackups(backup_folder)) {
-        if (!SamePath(listed.file, backup.file) || !SamePath(listed.meta, backup.meta)) continue;
-        if (listed.title_id != title_id || listed.dir_name != dir_name) return "this backup belongs to another save";
-        std::error_code ec;
-        if (std::filesystem::is_symlink(listed.file, ec) || std::filesystem::is_symlink(listed.meta, ec)) {
+        if (!SamePath(listed.file, backup.file)) continue;
+        if (listed.meta.empty() != backup.meta.empty() || (has_meta && !SamePath(listed.meta, backup.meta))) {
+            return "this backup changed since it was listed";
+        }
+        if (std::optional<std::string> problem = same_backup(listed)) return problem;
+        if (IsLink(listed.file) || (has_meta && IsLink(listed.meta))) {
             return "this backup is a link, not a file";
         }
+        std::error_code ec;
         if (!std::filesystem::remove(listed.file, ec) || ec) return "could not delete the backup file";
+        if (!has_meta) return std::nullopt;
         std::filesystem::remove(listed.meta, ec);
         return ec ? std::optional<std::string>("the backup was deleted but its information file was not") : std::nullopt;
     }
     return "the backup no longer exists";
+}
+
+} // namespace
+
+std::optional<std::string> DeleteBackup(const BackupInfo& backup, const std::filesystem::path& backup_folder,
+                                        std::string_view title_id, std::string_view dir_name) {
+    return DeleteChecked(backup, backup_folder, [&](const BackupInfo& listed) -> std::optional<std::string> {
+        if (listed.title_id != title_id || listed.dir_name != dir_name) return "this backup belongs to another save";
+        return std::nullopt;
+    });
+}
+
+std::optional<std::string> DeleteListedBackup(const BackupInfo& backup, const std::filesystem::path& backup_folder) {
+    return DeleteChecked(backup, backup_folder, [&](const BackupInfo& listed) -> std::optional<std::string> {
+        if (listed.title_id != backup.title_id || listed.dir_name != backup.dir_name || listed.timestamp != backup.timestamp ||
+            listed.meta_state != backup.meta_state || listed.size != backup.size) {
+            return "this backup changed since it was listed";
+        }
+        return std::nullopt;
+    });
 }
 
 std::optional<std::string> RestoreBackup(const BackupInfo& backup, const std::filesystem::path& save0_path,

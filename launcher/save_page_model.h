@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "save_backup.h"
@@ -71,14 +72,25 @@ std::vector<SlotOverview> DescribeSlots(const SaveModel& model);
 
 // "20261122-101010-123" -> "2026-11-22 10:10:10"; anything else is shown as stored.
 std::string BackupTimeText(std::string_view timestamp);
+// The region of a Pro title id ("USA", "Japan", "Asia/Hong Kong", "Europe"), or "" when it is unknown.
+std::string BackupRegion(const BackupInfo& backup);
 struct BackupRow {
     BackupInfo info;
-    std::string when;
+    std::string when;   // the backup time, else the file's modification time; "(2)", "(3)"... when repeated
     std::string size;
+    std::string region; // "" when unknown
+    bool of_save = false; // its valid .meta names the selected save: Restore; any other backup is imported
 };
-// The backups of one save (same title id and savedata folder), in the order given. Rows with the same time read "(2)",
-// "(3)"... so each row has a name of its own.
+// The backups of one save (same title id and savedata folder, from a valid .meta), in the order given. Rows with the
+// same time read "(2)", "(3)"... so each row has a name of its own.
 std::vector<BackupRow> BackupsOfSave(std::span<const BackupInfo> backups, const DiscoveredSave& save);
+
+// The Backups list filter. Every backup stays on disk whatever is shown.
+enum class BackupFilter { kAllRegions, kCurrentSave, kUsa, kJapan, kAsia, kEurope, kUnknownRegion };
+const char* BackupFilterText(BackupFilter filter); // English; drawn through Tr
+// All regions and Current save, then only the regions some backup has, in a fixed order.
+std::vector<BackupFilter> BackupFilterChoices(std::span<const BackupInfo> backups);
+bool BackupMatches(const BackupInfo& backup, BackupFilter filter, const DiscoveredSave& save);
 
 struct SaveGuards {
     bool editor_dirty = false;
@@ -113,7 +125,9 @@ ExportPlan PlanExport(const DiscoveredSave& save, const std::filesystem::path& f
 // Copies the save byte for byte, then reads the copy back and validates it. The save itself is only read.
 SaveOpResult ExportSave(const DiscoveredSave& save, const ExportPlan& plan);
 
-enum class ImportMode { kPs4, kPs3 };
+// kBackup is a PS4 import of one backup .DAT (the launcher's own or a copied one): the same inspection and commit, with
+// what the backup's name and .meta say shown beside it.
+enum class ImportMode { kPs4, kPs3, kBackup };
 
 struct ImportPlan {
     ImportMode mode = ImportMode::kPs4;
@@ -121,28 +135,44 @@ struct ImportPlan {
     std::filesystem::path destination;
     std::string destination_identity;
     bool unverified_platform = false; // a Vita save: never verified against a real Dragon's Crown Vita file
+    std::optional<BackupInfo> backup; // kBackup: the source backup as listed or described
     std::string refused;
     std::string refusal_detail;
 };
 // Inspects a source and refuses one that belongs to the other mode; nothing is written.
 ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave& destination, ImportMode mode);
+// PlanImport in kBackup mode for a backup file picked anywhere: its .meta, if any, is read beside it.
+ImportPlan PlanBackupImport(const std::filesystem::path& source, const DiscoveredSave& destination);
+// PlanImport in kBackup mode for a row of the Backups list, keeping the row's identity.
+ImportPlan PlanBackupImport(const BackupInfo& backup, const DiscoveredSave& destination);
+
+// The file chooser filters of an import, as (English name, patterns) pairs; the chooser adds "All files" itself. The
+// first filter is the default and shows every .DAT (SAVE0.DAT, renamed saves, the launcher's backups) and every archive,
+// in any letter case: Windows matches patterns without case, zenity and kdialog with it, so Linux spells both cases.
+enum class ChooserPlatform { kWindows, kLinux };
+std::vector<std::pair<std::string, std::string>> ImportChooserFilters(ImportMode mode, ChooserPlatform platform);
+// The extensions the launcher's own chooser lists for an import, lower case: .dat for a backup, .dat and .zip otherwise.
+std::vector<std::string> ImportChooserExtensions(ImportMode mode);
 // Safe for the launcher log. Includes only inspection outcomes and fixed refusal text, never paths or save data.
 std::string DescribeImportAttempt(const ImportPlan& plan);
 // Backs up the destination before replacing it atomically and reading it back.
 SaveOpResult CommitImportPlan(const ImportPlan& plan, const DiscoveredSave& destination,
                               const std::filesystem::path& backup_folder);
 
-inline constexpr size_t kBackupDisplayLimit = 15;
-
 struct BackupListing {
-    std::vector<BackupRow> shown; // the newest kBackupDisplayLimit backups of the save
-    size_t total = 0;             // every backup of the save; none is ever removed because of the limit
+    std::vector<BackupRow> shown; // every backup the filter matches, newest first; there is no display limit
+    size_t total = 0;             // every backup in the folder
+    size_t of_save = 0;           // the backups of the selected save
 };
-BackupListing LatestBackups(std::span<const BackupInfo> backups, const DiscoveredSave& save);
+// Built once per change (refresh, filter, selection), never per frame: only names, sizes and small sidecars are used.
+BackupListing ListBackupRows(std::span<const BackupInfo> backups, const DiscoveredSave& save, BackupFilter filter);
 // Deletes one backup of `save`; any other backup, the save and the rest of the folder are left alone.
 SaveOpResult DeleteSaveBackup(const BackupInfo& backup, const DiscoveredSave& save, const std::filesystem::path& backup_folder);
+// Deletes the one backup chosen from the full list, of any save, if it is still listed exactly as shown.
+SaveOpResult DeleteBackupRow(const BackupInfo& backup, const std::filesystem::path& backup_folder);
 
-// Backs up the save, then replaces it with the backup.
+// Backs up the save, then replaces it with the backup. Only a backup of this very save (its valid .meta names it), still
+// listed in the backup folder, is restored; any other one goes through PlanBackupImport.
 SaveOpResult RestoreToSave(const BackupInfo& backup, const DiscoveredSave& destination,
                            const std::filesystem::path& backup_folder);
 

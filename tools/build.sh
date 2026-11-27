@@ -7,8 +7,9 @@
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
 #   tools/build.sh --image    only update the boot image with the loader that was just built
 #   tools/build.sh --editor   build and run only the Character Editor release tests (no game build)
-#   tools/build.sh --save-page build and run the Save page (PS3 layouts 36 and 38, RPCS3), Character Editor quick, Inventory
-#                              Editor, stat override, save-data, launcher language and parity tests (no game build)
+#   tools/build.sh --save-page build and run the Save page (PS3 layouts 36 and 38, RPCS3, backups of every region, Import
+#                              backup, chooser filters), Character Editor quick, Inventory Editor, stat override, save-data,
+#                              save integrity, launcher language and parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
@@ -216,13 +217,15 @@ fi
 if ((save_page)); then
     step 'Building the Save page test targets'
     ninja -C "$build_dir" dcp-save-page-tests dcp-save-editor-tests dcp-inventory-editor-tests dcp-character-override-tests \
-        dcp-savedata-tests dcp-launcher-tests dcp-build-parity-tests
+        dcp-savedata-tests dcp-save-integrity-tests dcp-launcher-tests dcp-build-parity-tests
     failed=0
     save_page_log=$(mktemp)
     if ! run_test 'Save page tests' "$build_dir/bin/dcp-save-page-tests" | tee "$save_page_log"; then failed=1; fi
-    # Every PS3 import group (layouts 36 and 38, RPCS3, mutations, restore) must have run and passed.
+    # Every PS3 import group (layouts 36 and 38, RPCS3, mutations, restore) and every backup group (the full list and its
+    # filters, Import backup and restore across regions, the chooser filters, their texts) must have run and passed.
     for group in save-page-ps3 save-page-ps3-plaintext save-page-ps3-layout save-page-ps3-layout38 save-page-ps3-mutations \
-        save-page-ps3-v38-import save-page-restore; do
+        save-page-ps3-v38-import save-page-restore save-page-backup save-page-import save-page-archives save-page-backup-list \
+        save-page-backup-import save-page-choosers save-page-backup-localization; do
         grep -q "^GROUP|$group|PASS|" "$save_page_log" || { echo "FAIL: dcp-save-page-tests did not print GROUP|$group|PASS"; failed=1; }
     done
     rm -f "$save_page_log"
@@ -230,6 +233,7 @@ if ((save_page)); then
     run_test 'Inventory Editor tests' "$build_dir/bin/dcp-inventory-editor-tests" || failed=1
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests" || failed=1
     run_test 'save-data tests' "$build_dir/bin/dcp-savedata-tests" || failed=1
+    run_test 'Online save integrity tests' "$build_dir/bin/dcp-save-integrity-tests" || failed=1
     run_test 'Launcher UI language tests' "$build_dir/bin/dcp-launcher-tests" launcher-language || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
