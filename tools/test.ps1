@@ -36,9 +36,11 @@
   builds only those test targets, never the game), then prints the Windows/Linux Editor parity. The normal run includes the
   same groups on both platforms.
 .PARAMETER SavePage
-  Builds and runs the Save page tests (including PS3 plaintext, encrypted imports, ZIPs, backup safety and UI text), the
-  Character Editor quick groups, the launcher language tests and the supported-build parity contract on Windows and through
-  WSL (tools/build.sh --save-page). No game build, no window, no file chooser. The full run includes the same coverage.
+  Builds and runs the Save page tests (PS3 layout versions 36 and 38, RPCS3 decrypted saves without PARAM.PFD, encrypted
+  imports, folders, ZIPs and single files, conversion mutation tests, backup and restore safety and UI text), the Character
+  Editor quick groups, the Inventory Editor tests, the character stat override tests, the save-data tests, the launcher
+  language tests and the supported-build parity contract on Windows and through WSL (tools/build.sh --save-page). Every PS3
+  group must report PASS on both platforms. No game build, no window, no file chooser. The full run includes the same coverage.
 .PARAMETER SaveIntegrity
   Builds and runs only the K7M4Q online save integrity tests (dcp-save-integrity-tests: online_integrity.dat, bits, save keys,
   Editor Apply classification, character_overrides.dat backfill, hello field), the save-data tests (the campaign save a cheat
@@ -532,7 +534,12 @@ $launcherRendererSuites = @('dcp-launcher-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
 $editorTranslationSuites = @('dcp-save-editor-tests')
 $editorReleaseSuites = @('dcp-save-editor-tests', 'dcp-runtime-overlay-tests', 'dcp-appearance-online-tests')
-$savePageSuites = @('dcp-save-page-tests', 'dcp-save-editor-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests')
+$savePageSuites = @('dcp-save-page-tests', 'dcp-save-editor-tests', 'dcp-inventory-editor-tests', 'dcp-character-override-tests', 'dcp-savedata-tests',
+                    'dcp-launcher-tests', 'dcp-build-parity-tests')
+# The PS3 import groups -SavePage requires from dcp-save-page-tests on Windows and on Linux: a group that is missing fails the run.
+$savePageGroups = @('GROUP|save-page-ps3|PASS', 'GROUP|save-page-ps3-plaintext|PASS', 'GROUP|save-page-ps3-layout|PASS',
+                    'GROUP|save-page-ps3-layout38|PASS', 'GROUP|save-page-ps3-mutations|PASS', 'GROUP|save-page-ps3-v38-import|PASS',
+                    'GROUP|save-page-restore|PASS')
 $inventoryEditorSuites = @('dcp-inventory-editor-tests', 'dcp-save-editor-tests')
 $saveIntegritySuites = @('dcp-save-integrity-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests')
 $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
@@ -590,15 +597,18 @@ if ($VoiceLanguage) {
     $requiredSuites = $editorTranslationSuites
 } elseif ($SavePage) {
     $tests = @(
-        (Test-Step 'Save page tests (plaintext and encrypted PS3 imports, PS4/Vita, archives, backup and localization)' 'dcp-save-page-tests'),
+        (Test-Step 'Save page tests (PS3 layouts 36 and 38, RPCS3 and encrypted PS3 imports, mutations, PS4/Vita, archives, backup, restore and localization)' 'dcp-save-page-tests' -Capture),
         (Test-Step 'Character Editor quick groups (save parse and write, isolation, apply and discard, identity, looks, art, UI model)' 'dcp-save-editor-tests' `
             -Key 'dcp-save-editor-tests quick' -Arguments @('quick')),
+        (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
+        (Test-Step 'F3K8S Character stat override tests (per-field Apply semantics, live and status overrides, sidecar compatibility)' 'dcp-character-override-tests'),
+        (Test-Step 'save-data tests (mounts, Japanese startup save hook, the campaign save cheat use marks, Boss Battle isolation)' 'dcp-savedata-tests'),
         (Test-Step 'Launcher UI language (English and Portuguese (Brazil))' 'dcp-launcher-tests' `
             -Key 'dcp-launcher-tests launcher-language' -Arguments @('launcher-language')),
         (Test-Step 'Supported-build parity contract (eight builds, synthetic executables)' 'dcp-build-parity-tests' -Capture -Quiet `
             -Key 'dcp-build-parity-tests contract' -Arguments @('contract')),
         (Test-Step 'Linux Save page tests (WSL: tools/build.sh --save-page)' -Command { Get-LinuxBuildCommand '--save-page' } `
-            -Key 'Linux Save page tests (WSL)' -Lane 'linux' -Nominal 180)
+            -Key 'Linux Save page tests (WSL)' -Lane 'linux' -Nominal 240)
     )
     $requiredSuites = $savePageSuites
 } elseif ($SaveIntegrity) {
@@ -805,6 +815,15 @@ if ($HeadlessCli) {
     exit 0
 }
 if ($SavePage) {
+    foreach ($key in @('dcp-save-page-tests', 'Linux Save page tests (WSL)')) {
+        if ($skipped.ContainsKey($key)) { continue }
+        foreach ($group in $savePageGroups) {
+            if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($group) })) {
+                Write-Host "FAIL: $key did not print $group" -ForegroundColor Red
+                if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            }
+        }
+    }
     Write-Host ''
     Write-Host ('Save page: {0} PASS, {1} FAIL, {2} SKIPPED' -f ($tests.Count - $failed.Count - $skipped.Count), $failed.Count, $skipped.Count) -ForegroundColor Cyan
     if ($failed.Count -gt 0) {

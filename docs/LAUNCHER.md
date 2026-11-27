@@ -1023,9 +1023,10 @@ the page shows and does, without ImGui; `launcher/save_page.cpp` draws it with t
 - **Already decrypted save.** A valid PS3 `SAVE0.DAT` can be identified by its contents. `InspectPs3Plaintext` checks for
   2,157,336 bytes, `DCSD` at offset 4 and the big-endian CRC-32 at offset 0. Valid plaintext bypasses PFD validation and
   decryption, even when a PFD is present. `PARAM.SFO` is optional.
-- **RPCS3 save.** Use the emulator's save folder or its decrypted `SAVE0.DAT`. The same size, header, checksum and layout
-  requirements apply. Automated tests use synthetic fixtures. Validation of the reported RPCS3 save is pending receipt of the
-  original folder. [Issue #94](https://github.com/saulob/dragons-crown-pro-pc/issues/94)
+- **RPCS3 save.** Import the emulator's save folder (`SAVE0.DAT`, `PARAM.SFO` and icons, no `PARAM.PFD`), a ZIP of it, or its
+  `SAVE0.DAT` alone. RPCS3 keeps `SAVE0.DAT` decrypted, so no `PARAM.PFD` and no external tool are needed. The same size,
+  header, checksum and layout requirements apply. A decrypted RPCS3 save of the US release (`BLUS30767`, layout version 38) was
+  imported and checked field by field. [Issue #94](https://github.com/saulob/dragons-crown-pro-pc/issues/94)
 
 In **Saves → Import PS3 save...**, choose **Folder containing SAVE0.DAT...** to select a folder. Choose **SAVE0.DAT or ZIP
 archive...** to select a decrypted file directly or a ZIP with a single save. In a ZIP, keep companion files beside
@@ -1037,18 +1038,49 @@ uses the PFD when available. A missing PFD produces conditional guidance for enc
 invalid size, header and checksum from PFD read errors, hash mismatches and failed decryption. An unidentifiable file can
 receive a generic validation error.
 
-`ConvertPs3ToPro` in `save_ps3_layout.cpp` accepts PS3 layout version 36 with header counts 490 and 532. A 127-node program
-describes the 264,641 fields of one, two or four bytes in each DATA slot. A separate table covers the 59 trailer bytes, six-byte
-struct and play-time dword after the slots. The converter repacks the item's packed 32-bit word (25, 4, 1, 1 and 1 bits) for
-the Pro order and zeroes alignment padding and `0xCC` fill. It writes the Pro header (version 38, counts 660 and 979) and
-little-endian CRC-32. `ValidateSave` checks the converted bytes before the launcher offers confirmation. The conversion runs
-in memory and the source stays untouched. Confirmation backs up the current Pro save before replacement.
+`ConvertPs3ToPro` in `save_ps3_layout.cpp` converts PS3 layout versions 36 and 38. `CheckPs3Layout` runs first and
+compares the whole 18-word header table, not only the version. Version 36 has counts 490 and 532. Version 38 has 660 and
+979, and its table is word for word the Pro header, as PS3 1.09 writes it. All other words must match the Pro table in both
+versions. A 127-node program describes the 264,641 version-36 fields of one, two or four bytes in each DATA slot. A separate
+table covers the 59 trailer bytes, six-byte struct and play-time dword after the slots. The converter repacks the item's
+packed 32-bit word (25, 4, 1, 1 and 1 bits) for the Pro order and zeroes alignment padding and `0xCC` fill. It writes the
+Pro header (version 38, counts 660 and 979) and little-endian CRC-32. `ValidateSave` checks the converted bytes before the
+launcher offers confirmation. The conversion runs in memory and the source stays untouched. Confirmation backs up the
+current Pro save before replacement.
+
+Version 38 reuses the version-36 program with the two additions Pro's own stream reader (`0xC6400`) makes for that version.
+Together they give 268,231 fields per slot, 4,812 typed bytes more than version 36, none fewer:
+
+- **Record fields.** Four fields follow the difficulty byte in each of the 78 game records (`0xD0` into the editors' record
+  view, `0x21D0` apart): bytes at `+0x21AA`, `+0x21AB` and `+0x21C9` and a 16-bit word at `+0x21CA`. Version-36 files hold the
+  `0xCC` fill there. A version-38 game writes these fields in every record.
+- **Blocks.** Slot offsets `0xA6AF0` to `0xAD394` hold 74 blocks of `0x16A` bytes read as 16-bit words. Version 36 keeps
+  character records 74 to 77 there.
+
+No version-36 field crosses a block edge. Each of the two versions is identified by its whole header, never by its version
+number alone. The game's reader, emulated headlessly on the RPCS3 save, produced the same bytes as the converter
+everywhere except the CRC and a 312-byte window per slot (`0xAD394` to `0xAD4CC`). In that window the reader's tight stream
+rewinds over the blocks, and the converter keeps the image's own values. A version-38 header over a body whose record fields
+all hold the version-36 fill is refused as a structure mismatch. Other versions (37, for example) are refused with the
+version found.
+
+The refusal reads "Unsupported PS3 save layout. Supported layout versions: 36 and 38.", followed by a short detail:
+"detected layout version N", "layout version N with an unexpected header" or "layout version N with an unexpected save
+structure". The log gives `layout_version=` and `layout_check=` (`supported`, `unsupported-version`, `header-mismatch`,
+`structure-mismatch`).
+
+The local research mode `dcp-save-page-tests ps3-import <folder|zip|SAVE0.DAT>... [--out <folder>]` runs the production
+import on real sources. It checks every field against the PS3 file and lists slots, characters, gold and items. It then
+commits into a scratch save (backup, replace, restore), and the sources are only read. `ps3-layout 38` prints the
+version-38 field table.
 
 The session log records `Launcher: save import:` entries for the preview and confirmed write. Preview entries include the
 source type, platform, Title ID, source file size, companion file presence, plaintext and CRC results, layout version,
 decryption and PFD hash results when available, conversion result and refusal reason. These entries omit save contents,
 source and destination paths, and cryptographic keys. Run `tools/test.ps1 -SavePage` on Windows or
-`bash tools/build.sh --save-page` on Linux to validate the import, launcher language and parity without building the game.
+`bash tools/build.sh --save-page` on Linux to validate the import without building the game. Both runs cover PS3 layouts
+36 and 38, RPCS3 sources, the mutation tests, backup and restore, the Character Editor quick groups, the Inventory Editor,
+stat overrides, save data, launcher language and parity. Each PS3 group must report PASS.
 
 ## Trophies
 

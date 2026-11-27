@@ -1207,7 +1207,10 @@ PARAM.PFD does not list SAVE0.DAT	O PARAM.PFD não contém uma entrada para o SA
 PARAM.PFD has an invalid entry for SAVE0.DAT	O PARAM.PFD contém uma entrada inválida para o SAVE0.DAT
 SAVE0.DAT does not have the size PARAM.PFD records	O tamanho do SAVE0.DAT difere do tamanho registrado no PARAM.PFD
 PS3 layout, big-endian (decrypted)	Layout de PS3, big-endian (descriptografado)
-Unsupported PS3 save layout. Conversion requires layout version 36 with the expected header.	Layout de save de PS3 incompatível. A conversão requer layout versão 36 com o cabeçalho esperado.
+Unsupported PS3 save layout. Supported layout versions: 36 and 38.	Layout de save de PS3 incompatível. Versões de layout compatíveis: 36 e 38.
+detected layout version %s	versão de layout detectada: %s
+layout version %s with an unexpected header	layout versão %s com um cabeçalho inesperado
+layout version %s with an unexpected save structure	layout versão %s com uma estrutura de save inesperada
 The converted save failed Dragon's Crown Pro validation.	O save convertido não passou na validação de Dragon's Crown Pro.
 Export PS4 save	Exportar save de PS4
 Export PS4 save...	Exportar save de PS4...

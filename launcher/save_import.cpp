@@ -165,6 +165,16 @@ ImportBlock BlockOfPs3(Ps3Status status) {
     }
 }
 
+// The detail shown after kPs3UnsupportedLayout; each has one translatable row with the version in place of %s.
+std::string Ps3LayoutDetail(Ps3LayoutCheck check, uint32_t version) {
+    const std::string number = std::to_string(version);
+    switch (check) {
+    case Ps3LayoutCheck::kHeaderMismatch: return "layout version " + number + " with an unexpected header";
+    case Ps3LayoutCheck::kStructureMismatch: return "layout version " + number + " with an unexpected save structure";
+    default: return "detected layout version " + number;
+    }
+}
+
 ImportBlock BlockOfPlaintext(Ps3PlaintextStatus status) {
     switch (status) {
     case Ps3PlaintextStatus::kBadSize: return ImportBlock::kPs3BadSize;
@@ -216,10 +226,13 @@ void DescribePs3(ImportResult& result, const Candidate& candidate, Ps3Plaintext 
     result.ps3_layout_version = info.layout_version;
     std::vector<uint8_t> pro;
     Ps3ConvertReport report;
-    if (!ConvertPs3ToPro(plain, pro, report)) {
+    const bool converted = ConvertPs3ToPro(plain, pro, report);
+    result.ps3_layout_check = report.check;
+    if (!converted) {
         result.data_slots = info.slots;
         result.characters = info.characters;
         result.ps3_conversion = Ps3Conversion::kUnsupportedLayout;
+        result.errors.push_back(Ps3LayoutDetail(report.check, info.layout_version));
         refuse(ImportBlock::kPs3UnsupportedLayout);
         return;
     }
@@ -383,8 +396,7 @@ const char* ImportBlockText(ImportBlock block) {
     case ImportBlock::kPs3BadSize: return "SAVE0.DAT has an unexpected size for a Dragon's Crown PS3 save.";
     case ImportBlock::kPs3BadChecksum: return "The PS3 plaintext checksum in SAVE0.DAT is invalid.";
     case ImportBlock::kPs3BadHeader: return "SAVE0.DAT is missing the expected Dragon's Crown PS3 plaintext header.";
-    case ImportBlock::kPs3UnsupportedLayout:
-        return "Unsupported PS3 save layout. Conversion requires layout version 36 with the expected header.";
+    case ImportBlock::kPs3UnsupportedLayout: return "Unsupported PS3 save layout. Supported layout versions: 36 and 38.";
     case ImportBlock::kPs3InvalidProOutput: return "The converted save failed Dragon's Crown Pro validation.";
     case ImportBlock::kEncryptedVita: return "This PS Vita save is still encrypted. Export a decrypted SAVE0.DAT first.";
     case ImportBlock::kInvalidSave: return "This is not a valid Dragon's Crown Pro SAVE0.DAT.";

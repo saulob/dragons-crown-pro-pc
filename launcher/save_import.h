@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "save_ps3.h"
+#include "save_ps3_layout.h"
 #include "save_zip.h"
 
 namespace dcp {
@@ -66,6 +67,7 @@ struct ImportResult {
     std::optional<Ps3Status> ps3_decryption;
     Ps3PlaintextStatus ps3_decrypted = Ps3PlaintextStatus::kNotChecked;
     std::optional<uint32_t> ps3_layout_version;
+    Ps3LayoutCheck ps3_layout_check = Ps3LayoutCheck::kNotChecked;
     Ps3Conversion ps3_conversion = Ps3Conversion::kNotAttempted;
     int candidates = 0;         // SAVE0.DAT files found in a folder or archive
     int data_slots = 0;

@@ -310,7 +310,7 @@ ImportPlan PlanImport(const std::filesystem::path& source, const DiscoveredSave&
         plan.refused = ImportBlockText(block);
         if (plan.refused.empty()) plan.refused = "This is not a valid Dragon's Crown Pro SAVE0.DAT.";
         const bool detailed = block == ImportBlock::kInvalidSave || block == ImportBlock::kPs3PfdInvalid ||
-                              block == ImportBlock::kPs3BadSize;
+                              block == ImportBlock::kPs3BadSize || block == ImportBlock::kPs3UnsupportedLayout;
         if (detailed && !plan.inspected.errors.empty()) {
             plan.refusal_detail = plan.inspected.errors.front();
         }
@@ -375,6 +375,7 @@ std::string DescribeImportAttempt(const ImportPlan& plan) {
     line += std::string(" param_sfo=") + presence(found.has_param_sfo) + " param_pfd=" + presence(found.has_param_pfd);
     line += std::string(" plaintext=") + PlaintextStatusKey(found.ps3_input) + " decrypted_plaintext=" + PlaintextStatusKey(found.ps3_decrypted);
     line += std::string(" ps3_crc=") + crc + " layout_version=" + (found.ps3_layout_version ? std::to_string(*found.ps3_layout_version) : "unknown");
+    if (found.ps3_layout_check != Ps3LayoutCheck::kNotChecked) line += std::string(" layout_check=") + Ps3LayoutCheckKey(found.ps3_layout_check);
     line += std::string(" decryption=") + decryption + " conversion=" + ConversionKey(found.ps3_conversion);
     if (found.ps3_decryption == Ps3Status::kOk) line += " pfd_hash=passed";
     if (found.ps3_decryption == Ps3Status::kHashMismatch) line += " pfd_hash=failed";

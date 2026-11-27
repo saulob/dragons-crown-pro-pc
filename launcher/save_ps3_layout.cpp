@@ -1,6 +1,8 @@
 #include "save_ps3_layout.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
 
@@ -14,10 +16,25 @@ constexpr size_t kSlotBase = 0x50;
 constexpr size_t kTrailerOffset = kDataSlotStride * kDataSlotCount + kSlotBase;
 constexpr size_t kHeaderTableOffset = 8;
 
-// Version, counts and the fixed values the Pro game writes in its own header; the PS3 file differs only in the first three.
+// Version, counts and the fixed values the Pro game writes in its own header. PS3 1.09 writes the same table (big-endian)
+// for version 38; a version-36 file differs only in the first three words.
 constexpr std::array<uint32_t, 18> kProHeaderTable = {38, 660, 979, 0x56, 0x3B, 1, 3, 7, 8, 3, 0x45, 1, 1, 0x42, 0x90, 1, 1, 1};
-constexpr uint32_t kPs3FirstCount = 490;
-constexpr uint32_t kPs3SecondCount = 532;
+constexpr std::array<uint32_t, 3> kV36HeaderHead = {kPs3LayoutV36, 490, 532};
+
+static_assert(kPs3RecordBase == kCharacterOffset + 0xD0);
+static_assert(kPs3V38BlockBegin == kPs3RecordBase + 74 * kCharacterStride);
+static_assert(kPs3V38BlockEnd == kPs3V38BlockBegin + 74 * 0x16A);
+static_assert(kPs3RecordBase + kPs3RecordCount * kCharacterStride < kSlotBase + kDataSlotStride);
+
+// Version 38, record fields: Pro's reader reads these four for that version (its flag +0x24 clear) and skips them for 36.
+// They follow the difficulty byte at +0x21A9; version-36 files hold the 0xCC fill there.
+struct RecordField {
+    size_t offset;
+    Ps3Kind kind;
+};
+
+constexpr RecordField kV38RecordFields[] = {{0x21AA, Ps3Kind::kByte}, {0x21AB, Ps3Kind::kByte}, {0x21C9, Ps3Kind::kByte}, {0x21CA, Ps3Kind::kU16}};
+constexpr uint8_t kV36Fill = 0xCC;
 
 struct TrailerField {
     size_t offset;
@@ -214,6 +231,82 @@ size_t Run(size_t begin, size_t end, size_t offset, const Visit& visit) {
     return offset;
 }
 
+bool InV38Block(size_t offset) { return offset >= kPs3V38BlockBegin && offset < kPs3V38BlockEnd; }
+
+// Version 38: the version-36 program without its fields inside the block, merged in offset order with the record fields
+// outside the block and with the block's 16-bit words. None of the three overlaps another.
+template <class Visit>
+void RunV38(const Visit& visit) {
+    size_t record = 0, field = 0;
+    bool block_done = false;
+    const auto next_record_field = [&]() -> size_t {
+        while (record < kPs3RecordCount) {
+            const size_t at = kPs3RecordBase + record * kCharacterStride + kV38RecordFields[field].offset;
+            if (!InV38Block(at)) return at;
+            if (++field == std::size(kV38RecordFields)) field = 0, ++record;
+        }
+        return SIZE_MAX;
+    };
+    const auto insert_before = [&](size_t limit) {
+        for (;;) {
+            const size_t at = next_record_field();
+            const size_t block = block_done ? SIZE_MAX : kPs3V38BlockBegin;
+            if (std::min(at, block) >= limit) return;
+            if (block < at) {
+                for (size_t word = kPs3V38BlockBegin; word < kPs3V38BlockEnd; word += 2) visit(word, Ps3Kind::kU16);
+                block_done = true;
+                continue;
+            }
+            visit(at, kV38RecordFields[field].kind);
+            if (++field == std::size(kV38RecordFields)) field = 0, ++record;
+        }
+    };
+    Run(0, std::size(kSlotProgram), kSlotBase, [&](size_t offset, Ps3Kind kind) {
+        if (InV38Block(offset)) return;
+        insert_before(offset);
+        visit(offset, kind);
+    });
+    insert_before(SIZE_MAX);
+}
+
+template <class Visit>
+bool RunLayout(uint32_t version, const Visit& visit) {
+    if (version == kPs3LayoutV36) {
+        Run(0, std::size(kSlotProgram), kSlotBase, visit);
+        return true;
+    }
+    if (version == kPs3LayoutV38) {
+        RunV38(visit);
+        return true;
+    }
+    return false;
+}
+
+bool HeaderMatches(std::span<const uint8_t> ps3, uint32_t version) {
+    for (size_t i = 0; i < kProHeaderTable.size(); ++i) {
+        const uint32_t expected = version == kPs3LayoutV36 && i < kV36HeaderHead.size() ? kV36HeaderHead[i] : kProHeaderTable[i];
+        if (ReadBe32(ps3, kHeaderTableOffset + 4 * i) != expected) return false;
+    }
+    return true;
+}
+
+// A version-38 game writes its record fields in every record; a file in which every one of them still holds the
+// version-36 fill is an older body under a version-38 header.
+bool HasV38RecordFields(std::span<const uint8_t> ps3) {
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        for (size_t record = 0; record < kPs3RecordCount; ++record) {
+            for (const RecordField& field : kV38RecordFields) {
+                const size_t at = kPs3RecordBase + record * kCharacterStride + field.offset;
+                if (InV38Block(at)) continue;
+                for (size_t i = 0; i < Ps3KindWidth(field.kind); ++i) {
+                    if (ps3[slot * kDataSlotStride + at + i] != kV36Fill) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 size_t Ps3KindWidth(Ps3Kind kind) {
@@ -229,19 +322,39 @@ size_t Ps3KindWidth(Ps3Kind kind) {
 
 std::span<const Ps3LayoutNode> Ps3SlotProgram() { return kSlotProgram; }
 
-void ForEachPs3SlotField(const std::function<void(size_t, Ps3Kind)>& visit) {
-    Run(0, std::size(kSlotProgram), kSlotBase, visit);
+bool ForEachPs3SlotField(const std::function<void(size_t, Ps3Kind)>& visit, uint32_t layout_version) {
+    return RunLayout(layout_version, visit);
+}
+
+const char* Ps3LayoutCheckKey(Ps3LayoutCheck check) {
+    switch (check) {
+    case Ps3LayoutCheck::kNotChecked: return "not-checked";
+    case Ps3LayoutCheck::kSupported: return "supported";
+    case Ps3LayoutCheck::kInvalidPlaintext: return "invalid-plaintext";
+    case Ps3LayoutCheck::kUnsupportedVersion: return "unsupported-version";
+    case Ps3LayoutCheck::kHeaderMismatch: return "header-mismatch";
+    case Ps3LayoutCheck::kStructureMismatch: return "structure-mismatch";
+    }
+    return "unknown";
+}
+
+Ps3LayoutCheck CheckPs3Layout(std::span<const uint8_t> ps3) {
+    if (!InspectPs3Plaintext(ps3).valid()) return Ps3LayoutCheck::kInvalidPlaintext;
+    const uint32_t version = ReadBe32(ps3, kHeaderTableOffset);
+    if (std::find(kPs3SupportedLayouts.begin(), kPs3SupportedLayouts.end(), version) == kPs3SupportedLayouts.end()) {
+        return Ps3LayoutCheck::kUnsupportedVersion;
+    }
+    if (!HeaderMatches(ps3, version)) return Ps3LayoutCheck::kHeaderMismatch;
+    if (version == kPs3LayoutV38 && !HasV38RecordFields(ps3)) return Ps3LayoutCheck::kStructureMismatch;
+    return Ps3LayoutCheck::kSupported;
 }
 
 bool ConvertPs3ToPro(std::span<const uint8_t> ps3, std::vector<uint8_t>& out, Ps3ConvertReport& report) {
     report = {};
     out.clear();
-    if (!InspectPs3Plaintext(ps3).valid()) return false;
-    report.source_version = ReadBe32(ps3, kHeaderTableOffset);
-    if (report.source_version != kPs3SaveVersion || ReadBe32(ps3, kHeaderTableOffset + 4) != kPs3FirstCount ||
-        ReadBe32(ps3, kHeaderTableOffset + 8) != kPs3SecondCount) {
-        return false;
-    }
+    report.check = CheckPs3Layout(ps3);
+    if (report.check != Ps3LayoutCheck::kInvalidPlaintext) report.source_version = ReadBe32(ps3, kHeaderTableOffset);
+    if (report.check != Ps3LayoutCheck::kSupported) return false;
 
     std::vector<uint8_t> pro(kSaveFileSize, 0);
     std::memcpy(pro.data() + kSaveMagicOffset, "DCSD", 4);
@@ -256,7 +369,7 @@ bool ConvertPs3ToPro(std::span<const uint8_t> ps3, std::vector<uint8_t>& out, Ps
     for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
         const size_t base = slot * kDataSlotStride;
         const auto shifted = [&](size_t offset, Ps3Kind kind) { convert_slot_field(base + offset, kind); };
-        Run(0, std::size(kSlotProgram), kSlotBase, shifted);
+        RunLayout(report.source_version, shifted);
     }
     for (const TrailerField& field : kTrailer) {
         for (size_t i = 0; i < field.count; ++i) convert_slot_field(kTrailerOffset + field.offset + i * Ps3KindWidth(field.kind), field.kind);

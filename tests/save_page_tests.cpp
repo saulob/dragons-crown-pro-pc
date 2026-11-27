@@ -1925,13 +1925,15 @@ void TestPs3Import(const fs::path& base) {
     CHECK(!stale.ok && stale.stale && ReadBytes(file) == newer && ListBackups(BackupFolder(user)).size() == 1);
     WriteBytes(file, MakeSave(1));
 
-    // A layout version other than 36 is refused with its own reason, and nothing of it is kept.
+    // A version-38 number over a version-36 header (its counts are 490 and 532) is refused after decryption with its own
+    // reason, and nothing of it is kept.
     Bytes other_version = MakePs3Plain();
     PutBe32(other_version, 8, 38);
     PutBe32(other_version, 0, SaveCrc32(other_version));
     WritePs3SaveFolder(root / "v38" / "BLUS30767-AUTO_0-", MakePs3Fixture(other_version, 9));
     const ImportResult unsupported = InspectImport(root / "v38");
     CHECK(!unsupported.valid && unsupported.block == ImportBlock::kPs3UnsupportedLayout && unsupported.bytes.empty());
+    CHECK(unsupported.ps3_layout_check == Ps3LayoutCheck::kHeaderMismatch && unsupported.encrypted);
     CHECK(unsupported.characters == 3 && unsupported.ps3_decryption == Ps3Status::kOk && !PlanImport(root / "v38", destination, ImportMode::kPs3).refused.empty());
     CHECK(!CommitImportPlan(PlanImport(root / "v38", destination, ImportMode::kPs3), destination, BackupFolder(user)).ok && ReadBytes(file) == MakeSave(1));
 
@@ -2272,7 +2274,7 @@ void TestImportModes(const fs::path& base) {
     CHECK(raw.inspected.block == ImportBlock::kPs3NeedsPfd && raw.refused == ImportBlockText(ImportBlock::kPs3NeedsPfd));
     const ImportPlan v38 = PlanImport(root / "ps3_v38", destination, ImportMode::kPs3);
     CHECK(v38.inspected.block == ImportBlock::kPs3UnsupportedLayout && v38.inspected.ps3_layout_version == 38 && v38.inspected.bytes.empty());
-    CHECK(v38.refused == ImportBlockText(ImportBlock::kPs3UnsupportedLayout));
+    CHECK(v38.refused == ImportBlockText(ImportBlock::kPs3UnsupportedLayout) && v38.refusal_detail == "layout version 38 with an unexpected header");
     for (const ImportMode mode : {ImportMode::kPs4, ImportMode::kPs3}) {
         const ImportPlan rar = PlanImport(root / "archive.rar", destination, mode);
         CHECK(rar.inspected.block == ImportBlock::kRarArchive && rar.refused.find("Extract it first") != std::string::npos);
@@ -2436,31 +2438,35 @@ void TestPs3Conversion() {
     Bytes again;
     CHECK(ConvertPs3ToPro(plain, again, report) && again == pro && plain == MakeConvertiblePs3(3));
 
-    // Only a verified version-36 PS3 plaintext is converted.
-    CHECK(!ConvertPs3ToPro(MakeSave(), pro, report) && pro.empty() && !report.converted);
+    // Only a verified PS3 plaintext of a supported layout is converted: a version-36 body keeps its version-36 header.
+    CHECK(!ConvertPs3ToPro(MakeSave(), pro, report) && pro.empty() && !report.converted && report.check == Ps3LayoutCheck::kInvalidPlaintext);
     Bytes bad_crc = plain;
     bad_crc[0x500] ^= 1;
-    CHECK(!ConvertPs3ToPro(bad_crc, pro, report) && pro.empty());
-    CHECK(!ConvertPs3ToPro(Bytes(10, 0), pro, report));
+    CHECK(!ConvertPs3ToPro(bad_crc, pro, report) && pro.empty() && report.check == Ps3LayoutCheck::kInvalidPlaintext);
+    CHECK(!ConvertPs3ToPro(Bytes(10, 0), pro, report) && report.source_version == 0);
     for (const uint32_t version : {35u, 37u, 38u}) {
         Bytes other = plain;
         PutBe32(other, 8, version);
         CHECK(!ConvertPs3ToPro(Reseal(other), pro, report) && report.source_version == version && !report.converted);
+        CHECK(report.check == (version == 38 ? Ps3LayoutCheck::kHeaderMismatch : Ps3LayoutCheck::kUnsupportedVersion));
     }
     Bytes counts = plain;
     PutBe32(counts, 12, 660);
-    CHECK(!ConvertPs3ToPro(Reseal(counts), pro, report));
+    CHECK(!ConvertPs3ToPro(Reseal(counts), pro, report) && report.check == Ps3LayoutCheck::kHeaderMismatch);
     CHECK(std::string(ImportBlockText(ImportBlock::kPs3UnsupportedLayout)).rfind("Unsupported PS3 save layout", 0) == 0);
+    CHECK(std::string(ImportBlockText(ImportBlock::kPs3UnsupportedLayout)).find("36 and 38") != std::string::npos);
 }
 
 // Local research modes, never part of a normal run.
-//   ps3-layout                 the slot program as a table
+//   ps3-layout [36|38]         the slot program of a layout version as a table
 //   ps3-convert <folder>       converts every PS3 save folder under <folder> in memory and checks the result
-int RunPs3Layout() {
+int RunPs3Layout(uint32_t version) {
     std::printf("offset\tkind\twidth\n");
     static const char* kNames[] = {"byte", "bool", "u16", "u32", "item_bits"};
-    ForEachPs3SlotField([&](size_t offset, Ps3Kind kind) { std::printf("0x%zX\t%s\t%zu\n", offset, kNames[int(kind)], Ps3KindWidth(kind)); });
-    return 0;
+    return ForEachPs3SlotField([&](size_t offset, Ps3Kind kind) { std::printf("0x%zX\t%s\t%zu\n", offset, kNames[int(kind)], Ps3KindWidth(kind)); },
+                               version)
+               ? 0
+               : 2;
 }
 
 std::string Sha256Hex(const Bytes& bytes) {
@@ -2544,7 +2550,8 @@ int RunPs3Convert(const fs::path& root) {
         std::vector<uint8_t> typed(kSaveFileSize, 0);
         std::fill(typed.begin(), typed.begin() + 0x50, 1);
         for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
-            ForEachPs3SlotField([&](size_t offset, Ps3Kind kind) { std::fill_n(typed.begin() + long(slot * kDataSlotStride + offset), Ps3KindWidth(kind), uint8_t(1)); });
+            ForEachPs3SlotField([&](size_t offset, Ps3Kind kind) { std::fill_n(typed.begin() + long(slot * kDataSlotStride + offset), Ps3KindWidth(kind), uint8_t(1)); },
+                                report.source_version);
         }
         std::fill(typed.begin() + 0x20EACC, typed.begin() + 0x20EACC + 0x3B, 1);
         std::fill(typed.begin() + 0x20EACC + 0x3B, typed.begin() + 0x20EACC + 0x41, 1);
@@ -2558,6 +2565,693 @@ int RunPs3Convert(const fs::path& root) {
                 "%d with every character field kept, %d with all %zu inventory items kept per slot, %d with every equipped item kept, %d with zero padding\n",
                 folders.size(), decrypted, converted, validated, parsed, stable, characters_kept, items_kept, kInventoryCount, equipment_kept, padding_zero);
     return 0;
+}
+
+// ---- PS3 layout version 38 ----
+
+constexpr uint32_t kProHeader[18] = {38, 660, 979, 0x56, 0x3B, 1, 3, 7, 8, 3, 0x45, 1, 1, 0x42, 0x90, 1, 1, 1};
+constexpr size_t kTrailerAt = 0x20EACC;
+constexpr size_t kV38Records = 74; // records 74 to 77 are the version-38 blocks
+
+bool InV38Block(size_t offset) { return offset >= kPs3V38BlockBegin && offset < kPs3V38BlockEnd; }
+
+// The four version-38 fields after the difficulty byte of every game record outside the blocks: (offset in slot 0, width).
+std::vector<std::pair<size_t, size_t>> V38RecordFields() {
+    static const std::pair<size_t, size_t> kFields[] = {{0x21AA, 1}, {0x21AB, 1}, {0x21C9, 1}, {0x21CA, 2}};
+    std::vector<std::pair<size_t, size_t>> out;
+    for (size_t record = 0; record < kPs3RecordCount; ++record) {
+        for (const auto& [offset, width] : kFields) {
+            const size_t at = kPs3RecordBase + record * kCharacterStride + offset;
+            if (!InV38Block(at)) out.push_back({at, width});
+        }
+    }
+    return out;
+}
+
+void PutHeaderTable(Bytes& bytes, uint32_t version, uint32_t first, uint32_t second) {
+    for (size_t i = 0; i < std::size(kProHeader); ++i) PutBe32(bytes, 8 + 4 * i, kProHeader[i]);
+    PutBe32(bytes, 8, version);
+    PutBe32(bytes, 12, first);
+    PutBe32(bytes, 16, second);
+}
+
+// A version-38 PS3 plaintext as PS3 1.09 writes it: the Pro header table, the record fields after the difficulty byte in
+// every record (0, 0, 0, 0xFFFF as the game initializes them, two records with other values), and 16-bit words in the
+// blocks where version 36 keeps records 74 to 77.
+Bytes MakePs3V38(uint8_t seed = 0) {
+    Bytes bytes = MakeConvertiblePs3(seed);
+    PutHeaderTable(bytes, 38, 660, 979);
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        const size_t base = slot * kDataSlotStride;
+        for (const auto& [at, width] : V38RecordFields()) {
+            if (width == 2) PutBe16(bytes, base + at, 0xFFFF);
+            else bytes[base + at] = 0;
+        }
+        for (size_t word = kPs3V38BlockBegin; word < kPs3V38BlockEnd; word += 2) {
+            PutBe16(bytes, base + word, uint16_t(0x0100 + (word - kPs3V38BlockBegin) / 2 * 37 + slot * 5 + seed));
+        }
+    }
+    const size_t first = kPs3RecordBase;                                                  // slot 0, record 0
+    const size_t last = 2 * kDataSlotStride + kPs3RecordBase + 77 * kCharacterStride;      // slot 2, record 77 (past the blocks)
+    bytes[first + 0x21AA] = 0x10;
+    bytes[first + 0x21AB] = 0x02;
+    bytes[first + 0x21C9] = 0x03;
+    PutBe16(bytes, first + 0x21CA, 0x1234);
+    bytes[last + 0x21AA] = 0x7F;
+    PutBe16(bytes, last + 0x21CA, 0xBEEF);
+    return Reseal(bytes);
+}
+
+std::string At(const char* what, size_t offset) {
+    char text[96];
+    std::snprintf(text, sizeof(text), "%s at 0x%zX", what, offset);
+    return text;
+}
+
+uint32_t ItemBitsToProReference(uint32_t ps3) {
+    return (ps3 >> 7) | ((ps3 >> 3) & 15) << 25 | ((ps3 >> 2) & 1) << 29 | ((ps3 >> 1) & 1) << 30 | (ps3 & 1) << 31;
+}
+
+// A converted file against its PS3 source, field by field from the record layout the editors use: the Pro checksum and
+// header, gold and play time, every character record (HP, stats, level, class, colour, names, difficulty, equipped
+// items), the 500 inventory items with their bitfields, the version-38 record fields and blocks, and the trailer. Last,
+// every typed field of the slot program and the zero padding. One line per problem; empty when the conversion is right.
+std::vector<std::string> Ps3ConversionProblems(const Bytes& plain, const Bytes& pro) {
+    std::vector<std::string> problems;
+    const auto fail = [&](const char* what, size_t at) {
+        if (problems.size() < 32) problems.push_back(At(what, at));
+    };
+    if (plain.size() != kSaveFileSize || pro.size() != kSaveFileSize) return {"size"};
+    std::vector<std::string> invalid;
+    if (!ValidateSave(pro, invalid)) fail("Pro magic or checksum", 0);
+    for (size_t i = 0; i < std::size(kProHeader); ++i) {
+        if (ReadLe32(pro, 8 + 4 * i) != kProHeader[i]) fail("header word", 8 + 4 * i);
+    }
+    const uint32_t version = ReadBe32(plain, 8);
+    const auto u16 = [&](size_t at) {
+        if (ReadBe16(plain, at) != uint16_t(pro[at] | pro[at + 1] << 8)) fail("u16", at);
+    };
+    const auto u32 = [&](size_t at) {
+        if (ReadBe32(plain, at) != ReadLe32(pro, at)) fail("u32", at);
+    };
+    const auto same = [&](size_t at, size_t count) {
+        if (!std::equal(plain.begin() + long(at), plain.begin() + long(at + count), pro.begin() + long(at))) fail("bytes", at);
+    };
+    const size_t records = version == kPs3LayoutV38 ? kV38Records : kPs3RecordCount;
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        const size_t base = slot * kDataSlotStride;
+        u32(base + kDataSlotGoldOffset);
+        u32(base + 0xAF284);
+        for (size_t record = 0; record < records; ++record) {
+            const size_t view = base + kCharacterOffset + record * kCharacterStride;
+            u32(view + kCharHpCurrent);
+            u32(view + kCharHpMax);
+            for (size_t stat = kCharStrength; stat <= kCharSkillPoints; stat += 2) u16(view + stat);
+            same(view + kCharLevel, 3); // level, class, colour
+            same(view + kCharName, 2 * kCharNameBytes);
+            same(view + kCharDifficulty, 1);
+            for (size_t e = 0; e < kEquipmentCount; ++e) {
+                const size_t item = view + kEquipmentRelative + e * kItemSize;
+                if (!ItemPreserved(plain, pro, item)) fail("equipped item", item);
+            }
+        }
+        for (size_t k = 0; k < kInventoryCount; ++k) {
+            const size_t item = base + kInventoryBase + k * kItemSize;
+            if (!ItemPreserved(plain, pro, item)) fail("inventory item", item);
+        }
+        if (version == kPs3LayoutV38) {
+            for (const auto& [at, width] : V38RecordFields()) width == 2 ? u16(base + at) : same(base + at, 1);
+            for (size_t word = kPs3V38BlockBegin; word < kPs3V38BlockEnd; word += 2) u16(base + word);
+        }
+    }
+    same(kTrailerAt, 0x41);
+    u32(kTrailerAt + 0x44);
+    same(kTrailerAt + 0x48, 2);
+
+    std::vector<uint8_t> typed(kSaveFileSize, 0);
+    std::fill(typed.begin(), typed.begin() + 0x50, 1);
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        const size_t base = slot * kDataSlotStride;
+        ForEachPs3SlotField(
+            [&](size_t offset, Ps3Kind kind) {
+                const size_t at = base + offset;
+                std::fill_n(typed.begin() + long(at), Ps3KindWidth(kind), uint8_t(1));
+                bool right = true;
+                switch (kind) {
+                case Ps3Kind::kByte: right = pro[at] == plain[at]; break;
+                case Ps3Kind::kBool: right = pro[at] == (plain[at] != 0); break;
+                case Ps3Kind::kU16: right = ReadBe16(plain, at) == uint16_t(pro[at] | pro[at + 1] << 8); break;
+                case Ps3Kind::kU32: right = ReadBe32(plain, at) == ReadLe32(pro, at); break;
+                case Ps3Kind::kItemBits: right = ItemBitsToProReference(ReadBe32(plain, at)) == ReadLe32(pro, at); break;
+                }
+                if (!right) fail("typed field", at);
+            },
+            version);
+    }
+    std::fill(typed.begin() + long(kTrailerAt), typed.begin() + long(kTrailerAt + 0x41), 1);
+    std::fill(typed.begin() + long(kTrailerAt + 0x44), typed.begin() + long(kTrailerAt + 0x4A), 1);
+    for (size_t i = 0; i < pro.size(); ++i) {
+        if (!typed[i] && pro[i] != 0) fail("padding", i);
+    }
+    return problems;
+}
+
+// The slot program of version 38 is the version-36 program with the two additions of Pro's reader, nothing else.
+void TestPs3LayoutV38() {
+    std::map<size_t, Ps3Kind> v36, v38;
+    size_t previous_end = 0x50, typed = 0, containers = 0;
+    bool ordered = true;
+    CHECK(ForEachPs3SlotField([&](size_t offset, Ps3Kind kind) { v36[offset] = kind; }, kPs3LayoutV36));
+    CHECK(ForEachPs3SlotField(
+        [&](size_t offset, Ps3Kind kind) {
+            ordered = ordered && offset >= previous_end;
+            previous_end = offset + Ps3KindWidth(kind);
+            typed += Ps3KindWidth(kind);
+            containers += kind == Ps3Kind::kItemBits;
+            v38[offset] = kind;
+        },
+        kPs3LayoutV38));
+    CHECK(ordered && previous_end == kSlotBytes);
+    CHECK(v38.size() == 268231 && typed == 602521 && containers == 7265);
+    for (const uint32_t version : {0u, 35u, 37u, 39u, 0x26000000u}) {
+        size_t visited = 0;
+        CHECK(!ForEachPs3SlotField([&](size_t, Ps3Kind) { ++visited; }, version) && visited == 0);
+    }
+
+    // v38 = v36 outside the blocks + the record fields + the blocks as 16-bit words.
+    std::map<size_t, Ps3Kind> composed;
+    for (const auto& [offset, kind] : v36) {
+        if (!InV38Block(offset)) composed[offset] = kind;
+    }
+    for (const auto& [at, width] : V38RecordFields()) {
+        CHECK(!v36.count(at));
+        composed[at] = width == 2 ? Ps3Kind::kU16 : Ps3Kind::kByte;
+    }
+    for (size_t word = kPs3V38BlockBegin; word < kPs3V38BlockEnd; word += 2) composed[word] = Ps3Kind::kU16;
+    CHECK(composed == v38 && V38RecordFields().size() == 300);
+    CHECK(kPs3V38BlockBegin == kPs3RecordBase + 74 * kCharacterStride && kPs3V38BlockEnd - kPs3V38BlockBegin == 74 * 0x16A);
+    CHECK(std::all_of(v36.begin(), v36.end(), [](const auto& field) { // no field straddles a block edge
+        return InV38Block(field.first) == InV38Block(field.first + Ps3KindWidth(field.second) - 1);
+    }));
+
+    // The anchors the editors use are the same in both versions; the blocks are not.
+    const auto kind_at = [](const std::map<size_t, Ps3Kind>& fields, size_t offset) {
+        const auto found = fields.find(offset);
+        return found == fields.end() ? -1 : int(found->second);
+    };
+    for (const auto* fields : {&v36, &v38}) {
+        CHECK(kind_at(*fields, kDataSlotGoldOffset) == int(Ps3Kind::kU32) && kind_at(*fields, 0xAF284) == int(Ps3Kind::kU32));
+        CHECK(kind_at(*fields, kCharacterOffset + kCharHpCurrent) == int(Ps3Kind::kU32));
+        for (size_t stat = kCharStrength; stat <= kCharSkillPoints; stat += 2) CHECK(kind_at(*fields, kCharacterOffset + stat) == int(Ps3Kind::kU16));
+        CHECK(kind_at(*fields, kCharacterOffset + kCharDifficulty) == int(Ps3Kind::kByte));
+        CHECK(kind_at(*fields, kInventoryBase + 0x40) == int(Ps3Kind::kItemBits));
+    }
+    CHECK(kind_at(v36, kPs3V38BlockBegin) == int(Ps3Kind::kU32) && kind_at(v38, kPs3V38BlockBegin) == int(Ps3Kind::kU16));
+    CHECK(kind_at(v38, kPs3V38BlockBegin + 2) == int(Ps3Kind::kU16) && kind_at(v36, kPs3V38BlockBegin + 2) == -1);
+    CHECK(kind_at(v36, kPs3RecordBase + 0x21CA) == -1 && kind_at(v38, kPs3RecordBase + 0x21CA) == int(Ps3Kind::kU16));
+    CHECK(kind_at(v38, kPs3RecordBase + 0x21AA) == int(Ps3Kind::kByte) && kind_at(v38, kPs3RecordBase + 0x21C9) == int(Ps3Kind::kByte));
+    CHECK(kind_at(v38, kPs3V38BlockEnd) == kind_at(v36, kPs3V38BlockEnd) && kind_at(v38, kPs3V38BlockEnd) != -1);
+}
+
+void TestPs3ConversionV38() {
+    const Bytes plain = MakePs3V38(3);
+    CHECK(CheckPs3Layout(plain) == Ps3LayoutCheck::kSupported && InspectPs3Plaintext(plain).layout_version == 38);
+    Bytes pro;
+    Ps3ConvertReport report;
+    CHECK(ConvertPs3ToPro(plain, pro, report) && report.converted && report.source_version == 38 && report.check == Ps3LayoutCheck::kSupported);
+    CHECK(report.converted_fields == 3 * 268231 + 59 + 6 + 1 + 2);
+    CHECK(report.padding_bytes + 3 * 602521 + 59 + 6 + 4 + 2 + 0x50 == kSaveFileSize);
+    CHECK(Ps3ConversionProblems(plain, pro).empty());
+
+    // The Pro file: its header, checksum, gold and characters, as the Saves page and the Editor read it.
+    std::vector<std::string> problems;
+    CHECK(ValidateSave(pro, problems) && ReadLe32(pro, 0) == SaveCrc32(pro) && ReadLe32(pro, 8) == 38 && ReadLe32(pro, 12) == 660);
+    const SaveModel model = SaveModel::FromBytes(pro);
+    CHECK(model.valid() && model.slots()[0].gold == 1234567 && model.slots()[1].gold == 7757 && model.slots()[2].gold == 42);
+    const CharacterView* first = model.Character(0, 0);
+    CHECK(first && first->name == "Eppie" && SaveModel::DisplayedLevel(first->level_stored) == 15 && first->hp_max == 349);
+    CHECK(model.Character(2, 3) && model.Character(2, 3)->name == "Morgan" && model.Character(2, 3)->skill_points == 255);
+
+    // Record fields and blocks are 8- and 16-bit values; the item bitfields are re-packed as in version 36.
+    CHECK(pro[kPs3RecordBase + 0x21AA] == 0x10 && pro[kPs3RecordBase + 0x21AB] == 0x02 && pro[kPs3RecordBase + 0x21C9] == 0x03);
+    CHECK(pro[kPs3RecordBase + 0x21CA] == 0x34 && pro[kPs3RecordBase + 0x21CB] == 0x12);
+    CHECK(pro[kDataSlotStride + kPs3RecordBase + 0x21CA] == 0xFF && pro[kDataSlotStride + kPs3RecordBase + 0x21AA] == 0);
+    const size_t last = 2 * kDataSlotStride + kPs3RecordBase + 77 * kCharacterStride;
+    CHECK(pro[last + 0x21AA] == 0x7F && pro[last + 0x21CA] == 0xEF && pro[last + 0x21CB] == 0xBE);
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        const size_t block = slot * kDataSlotStride + kPs3V38BlockBegin;
+        CHECK(ReadBe16(plain, block) == uint16_t(pro[block] | pro[block + 1] << 8) && pro[block] != plain[block]);
+        CHECK(ReadLe32(pro, slot * kDataSlotStride + kInventoryBase + 0x40) == 0x22000070);
+    }
+
+    // The same body under a version-36 header converts differently, and only in the blocks and the record fields.
+    Bytes as_v36 = plain;
+    PutHeaderTable(as_v36, 36, 490, 532);
+    Bytes pro36;
+    CHECK(ConvertPs3ToPro(Reseal(as_v36), pro36, report) && report.source_version == 36);
+    std::set<size_t> fields;
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        for (const auto& [at, width] : V38RecordFields()) {
+            for (size_t i = 0; i < width; ++i) fields.insert(slot * kDataSlotStride + at + i);
+        }
+    }
+    size_t in_blocks = 0, in_fields = 0, elsewhere = 0;
+    for (size_t i = 4; i < kSaveFileSize; ++i) {
+        if (pro[i] == pro36[i]) continue;
+        const size_t in_slot = i >= 0x50 && i < kTrailerAt ? (i - 0x50) % kDataSlotStride + 0x50 : 0;
+        if (InV38Block(in_slot)) ++in_blocks;
+        else if (fields.count(i)) ++in_fields;
+        else ++elsewhere;
+    }
+    CHECK(in_blocks > 0 && in_fields > 0 && elsewhere == 0);
+    CHECK(!Ps3ConversionProblems(plain, pro36).empty()); // the version-36 program is no conversion of a version-38 file
+
+    // Padding is zero whatever the source held there; a field change changes the result; nothing touches the source.
+    Bytes noisy = plain;
+    noisy[kInventoryBase + 2] = 0x5A;
+    noisy[2 * kDataSlotStride + kInventoryBase + 3] = 0x77;
+    Bytes noisy_pro;
+    CHECK(ConvertPs3ToPro(Reseal(noisy), noisy_pro, report) && noisy_pro == pro);
+    Bytes changed = plain;
+    changed[kPs3V38BlockBegin + 100] ^= 1;
+    Bytes changed_pro;
+    CHECK(ConvertPs3ToPro(Reseal(changed), changed_pro, report) && changed_pro != pro);
+    Bytes again;
+    CHECK(ConvertPs3ToPro(plain, again, report) && again == pro && plain == MakePs3V38(3));
+}
+
+// Only a file whose whole header and structure are a known layout is converted; each refusal names what did not match.
+void TestPs3LayoutValidation() {
+    const Bytes v36 = MakeConvertiblePs3(1), v38 = MakePs3V38(1);
+    CHECK(CheckPs3Layout(v36) == Ps3LayoutCheck::kSupported && CheckPs3Layout(v38) == Ps3LayoutCheck::kSupported);
+    const auto refused = [](const Bytes& bytes, Ps3LayoutCheck expected) {
+        Bytes out = {1};
+        Ps3ConvertReport report;
+        const bool converted = ConvertPs3ToPro(bytes, out, report);
+        return !converted && out.empty() && !report.converted && report.check == expected && CheckPs3Layout(bytes) == expected;
+    };
+    for (const uint32_t version : {0u, 35u, 37u, 39u, 0x26000000u, 0xFFFFFFFFu}) {
+        Bytes other = v38;
+        PutBe32(other, 8, version);
+        CHECK(refused(Reseal(other), Ps3LayoutCheck::kUnsupportedVersion));
+        Ps3ConvertReport report;
+        Bytes out;
+        ConvertPs3ToPro(Reseal(other), out, report);
+        CHECK(report.source_version == version);
+    }
+    // A version whose counts or fixed words are another layout's.
+    Bytes v38_counts = v38, v36_counts = v36, v38_word = v38, v36_word = v36, v38_le = v38;
+    PutHeaderTable(v38_counts, 38, 490, 532);
+    PutHeaderTable(v36_counts, 36, 660, 979);
+    PutBe32(v38_word, 8 + 4 * 10, 0x46);
+    PutBe32(v36_word, 8 + 4 * 17, 2);
+    for (size_t i = 1; i < std::size(kProHeader); ++i) PutU32(v38_le, 8 + 4 * i, kProHeader[i]); // little-endian table words
+    for (const Bytes* bytes : {&v38_counts, &v36_counts, &v38_word, &v36_word, &v38_le}) {
+        CHECK(refused(Reseal(*bytes), Ps3LayoutCheck::kHeaderMismatch));
+    }
+    // A version-38 header over a body no version-38 game wrote: every record field still holds the version-36 fill.
+    Bytes old_body = v36;
+    PutHeaderTable(old_body, 38, 660, 979);
+    CHECK(refused(Reseal(old_body), Ps3LayoutCheck::kStructureMismatch));
+    Bytes one_field = old_body;
+    one_field[kPs3RecordBase + 5 * kCharacterStride + 0x21AB] = 0;
+    CHECK(CheckPs3Layout(Reseal(one_field)) == Ps3LayoutCheck::kSupported);
+    Bytes v38_filled = v38;
+    for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+        for (const auto& [at, width] : V38RecordFields()) std::memset(v38_filled.data() + slot * kDataSlotStride + at, 0xCC, width);
+    }
+    CHECK(refused(Reseal(v38_filled), Ps3LayoutCheck::kStructureMismatch));
+    // Checksum, size, magic and damage are refused before any layout is read.
+    Bytes bad_crc = v38, truncated = v38, longer = v38, bad_magic = v38, corrupt = v38;
+    bad_crc[0x500] ^= 1;
+    truncated.resize(kSaveFileSize - 1);
+    longer.push_back(0);
+    bad_magic[5] = 'X';
+    corrupt[kPs3V38BlockBegin + 7] ^= 0x40; // a damaged block word without a new checksum
+    for (const Bytes* bytes : {&bad_crc, &truncated, &longer, &corrupt, &bad_magic}) CHECK(refused(*bytes, Ps3LayoutCheck::kInvalidPlaintext));
+    CHECK(refused(Reseal(bad_magic), Ps3LayoutCheck::kInvalidPlaintext) && refused(Bytes{}, Ps3LayoutCheck::kInvalidPlaintext));
+    CHECK(refused(MakeSave(), Ps3LayoutCheck::kInvalidPlaintext) && refused(RandomBytes(kSaveFileSize, 7), Ps3LayoutCheck::kInvalidPlaintext));
+    Bytes random_header = RandomBytes(kSaveFileSize, 9); // a valid checksum and magic over random bytes
+    std::memcpy(random_header.data() + kSaveMagicOffset, "DCSD", 4);
+    CHECK(CheckPs3Layout(Reseal(random_header)) == Ps3LayoutCheck::kUnsupportedVersion);
+    for (const Ps3LayoutCheck check : {Ps3LayoutCheck::kNotChecked, Ps3LayoutCheck::kSupported, Ps3LayoutCheck::kInvalidPlaintext,
+                                       Ps3LayoutCheck::kUnsupportedVersion, Ps3LayoutCheck::kHeaderMismatch, Ps3LayoutCheck::kStructureMismatch}) {
+        CHECK(std::strlen(Ps3LayoutCheckKey(check)) > 0 && std::string(Ps3LayoutCheckKey(check)).find(' ') == std::string::npos);
+    }
+}
+
+// A deliberate defect of each kind a converter could make is caught by the checks the real-save run relies on.
+void TestPs3ConversionMutations() {
+    for (const bool v38 : {false, true}) {
+        const Bytes plain = v38 ? MakePs3V38(5) : MakeConvertiblePs3(5);
+        const Bytes pro = ConvertedPs3(plain);
+        CHECK(!pro.empty() && Ps3ConversionProblems(plain, pro).empty());
+        const auto mutated = [&](const std::function<void(Bytes&)>& change, bool reseal) {
+            Bytes copy = pro;
+            change(copy);
+            if (reseal) PutU32(copy, 0, SaveCrc32(copy));
+            return Ps3ConversionProblems(plain, copy);
+        };
+        const auto swap = [](Bytes& bytes, size_t at, size_t width) { std::reverse(bytes.begin() + long(at), bytes.begin() + long(at + width)); };
+        const size_t item = kInventoryBase;
+        const size_t name = RecordOffset(0, 0) + kCharName;
+        const std::vector<std::pair<const char*, std::function<void(Bytes&)>>> defects = {
+            {"u16 left big-endian (item id)", [&](Bytes& b) { swap(b, item, 2); }},
+            {"u32 left big-endian (gold)", [&](Bytes& b) { swap(b, kDataSlotStride + kDataSlotGoldOffset, 4); }},
+            {"u32 left big-endian (HP)", [&](Bytes& b) { swap(b, RecordOffset(2, 3) + kCharHpCurrent, 4); }},
+            {"u16 left big-endian (skill points)", [&](Bytes& b) { swap(b, RecordOffset(0, 0) + kCharSkillPoints, 2); }},
+            {"bitfield byte-reversed, not re-packed", [&](Bytes& b) { PutU32(b, item + 0x40, ReadBe32(plain, item + 0x40)); }},
+            {"bitfield members in PS3 order", [&](Bytes& b) { PutU32(b, item + 0x40, ReadLe32(b, item + 0x40) >> 7 | (ReadLe32(b, item + 0x40) & 0x7F) << 25); }},
+            {"bitfield flag lost", [&](Bytes& b) { PutU32(b, item + 0x40, ReadLe32(b, item + 0x40) ^ 0x20000000); }},
+            {"name one byte late", [&](Bytes& b) { std::memmove(b.data() + name + 1, b.data() + name, kCharNameBytes - 1); }},
+            {"field at the wrong offset", [&](Bytes& b) { std::swap(b[kDataSlotGoldOffset], b[kDataSlotGoldOffset + 4]); }},
+            {"padding not zero", [&](Bytes& b) { b[item + 2] = 0xCC; }},
+            {"header version kept", [&](Bytes& b) { PutU32(b, 8, ReadBe32(plain, 8) == 38 ? 0x26000000u : 0x24000000u); }},
+            {"trailer u32 left big-endian", [&](Bytes& b) { swap(b, kTrailerAt + 0x44, 4); }},
+        };
+        for (const auto& [what, change] : defects) {
+            const bool caught = !mutated(change, true).empty();
+            if (!caught) std::printf("mutation not caught (%s): %s\n", v38 ? "v38" : "v36", what);
+            CHECK(caught);
+        }
+        // Checksum defects: stale after a change, stored big-endian, or a correct checksum over a wrong field.
+        CHECK(!mutated([](Bytes& b) { b[kDataSlotGoldOffset] ^= 1; }, false).empty());
+        CHECK(!mutated([&](Bytes& b) { swap(b, 0, 4); }, false).empty());
+        CHECK(!mutated([](Bytes& b) { b[kDataSlotGoldOffset] ^= 1; }, true).empty());
+        if (!v38) continue;
+        const std::vector<std::pair<const char*, std::function<void(Bytes&)>>> v38_defects = {
+            {"block word left big-endian", [&](Bytes& b) { swap(b, kPs3V38BlockBegin + 10, 2); }},
+            {"block read as 32-bit words", [&](Bytes& b) { swap(b, kPs3V38BlockBegin, 4); swap(b, kPs3V38BlockBegin, 2); swap(b, kPs3V38BlockBegin + 2, 2); }},
+            {"block one word late", [&](Bytes& b) { std::memmove(b.data() + kPs3V38BlockBegin + 2, b.data() + kPs3V38BlockBegin, 64); }},
+            {"record u16 left big-endian", [&](Bytes& b) { swap(b, kPs3RecordBase + 0x21CA, 2); }},
+            {"record field dropped", [&](Bytes& b) { b[kPs3RecordBase + 0x21AA] = 0; }},
+            {"record field of slot 3 dropped", [&](Bytes& b) { b[2 * kDataSlotStride + kPs3RecordBase + 77 * kCharacterStride + 0x21AA] = 0; }},
+        };
+        for (const auto& [what, change] : v38_defects) {
+            const bool caught = !mutated(change, true).empty();
+            if (!caught) std::printf("mutation not caught (v38): %s\n", what);
+            CHECK(caught);
+        }
+    }
+}
+
+// A version-38 SAVE0.DAT the way RPCS3 keeps it (decrypted, PARAM.SFO and icons, no PARAM.PFD), the same folder zipped, the
+// file alone, and an encrypted version-38 save with and without its PARAM.PFD; then commit, backup, restore and failures.
+void TestPs3V38Import(const fs::path& base) {
+    const fs::path root = base / "v38_sources";
+    const fs::path user = base / "v38_user";
+    const fs::path file = SaveFile(user, "CUSA10454", "SAVEDATA00");
+    const Bytes original = MakeSave(1), plain = MakePs3V38(), converted = ConvertedPs3(plain);
+    CHECK(!converted.empty());
+    WriteBytes(file, original);
+    const DiscoveredSave destination = Only(user);
+    const fs::path rpcs3 = root / "rpcs3" / "BLUS30767-AUTO_0-";
+    const Bytes sfo = SyntheticSfo({{"SAVEDATA_DIRECTORY", "BLUS30767-AUTO_0-"}, {"TITLE", "Dragon's Crown"}});
+    WriteBytes(rpcs3 / "SAVE0.DAT", plain);
+    WriteBytes(rpcs3 / "PARAM.SFO", sfo);
+    WriteBytes(rpcs3 / "ICON0.PNG", RandomBytes(300, 4));
+    WriteBytes(root / "rpcs3.zip", BuildZip({{"BLUS30767-AUTO_0-/SAVE0.DAT", plain, 8}, {"BLUS30767-AUTO_0-/PARAM.SFO", sfo, 0},
+                                              {"BLUS30767-AUTO_0-/ICON0.PNG", RandomBytes(300, 4), 0}}));
+    WriteBytes(root / "bare" / "SAVE0.DAT", plain);
+    const Ps3Fixture encrypted = MakePs3Fixture(plain, 11);
+    WritePs3SaveFolder(root / "encrypted" / "BLES01950-AUTO_0-", encrypted, "BLES01950");
+    WriteBytes(root / "encrypted_no_pfd" / "BLJM61041-AUTO_0-" / "SAVE0.DAT", encrypted.cipher);
+    const std::string save_hash = Hash(rpcs3 / "SAVE0.DAT"), zip_hash = Hash(root / "rpcs3.zip");
+    const auto save_time = fs::last_write_time(rpcs3 / "SAVE0.DAT");
+
+    const struct {
+        fs::path source;
+        ImportSource type;
+        const char* title_id;
+        const char* region;
+        bool sfo;
+        bool encrypted;
+        const char* log;
+    } inputs[] = {
+        {root / "rpcs3", ImportSource::kFolder, "BLUS30767", "USA", true, false, "layout_version=38 layout_check=supported decryption=not-needed conversion=pro-validated result=ready"},
+        {rpcs3, ImportSource::kFolder, "BLUS30767", "USA", true, false, "param_sfo=present param_pfd=absent plaintext=valid"},
+        {root / "rpcs3.zip", ImportSource::kZip, "BLUS30767", "USA", true, false, "source=zip"},
+        {rpcs3 / "SAVE0.DAT", ImportSource::kSaveFile, "BLUS30767", "USA", true, false, "source=file"},
+        {root / "bare" / "SAVE0.DAT", ImportSource::kSaveFile, "", "", false, false, "platform=PS3 title_id=unknown"},
+        {root / "encrypted", ImportSource::kFolder, "BLES01950", "Europe", true, true, "decrypted_plaintext=valid ps3_crc=passed layout_version=38 layout_check=supported decryption=succeeded"},
+    };
+    for (const auto& input : inputs) {
+        const ImportPlan plan = PlanImport(input.source, destination, ImportMode::kPs3);
+        const ImportResult& found = plan.inspected;
+        CHECK(plan.refused.empty() && found.valid && found.block == ImportBlock::kNone && found.source == input.type);
+        CHECK(found.platform == "PS3" && found.title_id == input.title_id && found.region == input.region);
+        CHECK(found.has_param_sfo == input.sfo && found.has_param_pfd == input.encrypted && found.encrypted == input.encrypted);
+        CHECK(found.ps3_layout_version == 38 && found.ps3_layout_check == Ps3LayoutCheck::kSupported);
+        CHECK(found.ps3_conversion == Ps3Conversion::kConverted && found.bytes == converted && found.data_slots == 3 && found.characters == 3);
+        CHECK(found.format == (input.encrypted ? "PS3 layout, big-endian (decrypted)" : "PS3 layout, big-endian"));
+        const std::string log = DescribeImportAttempt(plan);
+        if (log.find(input.log) == std::string::npos) std::printf("log without \"%s\": %s\n", input.log, log.c_str());
+        CHECK(log.find(input.log) != std::string::npos);
+        CHECK(PlanImport(input.source, destination, ImportMode::kPs4).refused == "This is a PS3 save. Use Import PS3 save.");
+    }
+    const ImportResult no_pfd = InspectImport(root / "encrypted_no_pfd");
+    CHECK(no_pfd.block == ImportBlock::kPs3NeedsPfd && !no_pfd.valid && no_pfd.bytes.empty() && !no_pfd.has_param_pfd);
+
+    // Commit: the destination is backed up, then replaced by the converted save; the backup restores it.
+    const ImportPlan plan = PlanImport(root / "rpcs3", destination, ImportMode::kPs3);
+    const SaveOpResult imported = CommitImportPlan(plan, destination, BackupFolder(user));
+    CHECK(imported.ok && ReadBytes(file) == converted && !fs::exists(file.string() + ".tmp"));
+    const std::vector<BackupInfo> backups = ListBackups(BackupFolder(user));
+    CHECK(backups.size() == 1 && ReadBytes(backups[0].file) == original);
+    const DiscoveredSave after = Only(user);
+    CHECK(after.model.valid() && after.model.Character(0, 0) && after.model.Character(0, 0)->name == "Eppie" && after.model.slots()[0].gold == 1234567);
+    CHECK(RestoreToSave(backups[0], after, BackupFolder(user)).ok && ReadBytes(file) == original);
+    CHECK(ListBackups(BackupFolder(user)).size() == 2); // the restore keeps the converted save as a backup too
+
+    // Failures leave the destination as it was: a backup that cannot be written, a destination that changed meanwhile.
+    const fs::path blocked = root / "backup-blocked";
+    WriteBytes(blocked, Bytes{1});
+    const DiscoveredSave reloaded = Only(user);
+    const SaveOpResult no_backup = CommitImportPlan(PlanImport(root / "rpcs3", reloaded, ImportMode::kPs3), reloaded, blocked);
+    CHECK(!no_backup.ok && no_backup.error.find("back up") != std::string::npos && ReadBytes(file) == original);
+    const Bytes newer = MakeSave(9);
+    WriteBytes(file, newer);
+    const SaveOpResult stale = CommitImportPlan(PlanImport(root / "rpcs3", reloaded, ImportMode::kPs3), reloaded, BackupFolder(user));
+    CHECK(!stale.ok && stale.stale && ReadBytes(file) == newer);
+    WriteBytes(file, original);
+    CHECK(Hash(rpcs3 / "SAVE0.DAT") == save_hash && Hash(root / "rpcs3.zip") == zip_hash && fs::last_write_time(rpcs3 / "SAVE0.DAT") == save_time);
+
+    // Every supported Pro destination takes the same converted save; the saves of the other titles are left alone.
+    const fs::path every = base / "v38_every_title";
+    WriteEveryTitle(every);
+    for (const char* title : {"CUSA10454", "CUSA07001", "CUSA10209", "CUSA10487"}) {
+        const DiscoveredSave target = Only(every, title);
+        const Bytes before = ReadBytes(target.save0_path);
+        const fs::path backups_of_title = every / (std::string("backups-") + title);
+        CHECK(CommitImportPlan(PlanImport(root / "rpcs3.zip", target, ImportMode::kPs3), target, backups_of_title).ok);
+        CHECK(ReadBytes(target.save0_path) == converted && ReadBytes(target.save0_path) != before);
+        const std::vector<BackupInfo> kept = ListBackups(backups_of_title);
+        CHECK(kept.size() == 1 && kept[0].title_id == title && ReadBytes(kept[0].file) == before);
+        CHECK(!kept.empty() && RestoreToSave(kept[0], Only(every, title), backups_of_title).ok && ReadBytes(target.save0_path) == before);
+    }
+    for (const auto& [title, seed] : std::vector<std::pair<const char*, uint8_t>>{{"CUSA10454", 1}, {"CUSA07001", 2}, {"CUSA10209", 3}, {"CUSA10487", 4}}) {
+        CHECK(ReadBytes(SaveFile(every, title, "SAVEDATA00")) == MakeSave(seed));
+    }
+
+    // Refusals name the layout that was found; the details translate with the version in place.
+    Bytes v37 = plain, counts = plain, old_body = MakeConvertiblePs3();
+    PutBe32(v37, 8, 37);
+    PutHeaderTable(counts, 38, 490, 532);
+    PutHeaderTable(old_body, 38, 660, 979);
+    const struct {
+        Bytes bytes;
+        const char* detail;
+        const char* key;
+        const char* portuguese;
+    } refusals[] = {{Reseal(v37), "detected layout version 37", "layout_version=37 layout_check=unsupported-version", "versão de layout detectada: 37"},
+                    {Reseal(counts), "layout version 38 with an unexpected header", "layout_check=header-mismatch", "layout versão 38 com um cabeçalho inesperado"},
+                    {Reseal(old_body), "layout version 38 with an unexpected save structure", "layout_check=structure-mismatch",
+                     "layout versão 38 com uma estrutura de save inesperada"}};
+    for (const auto& refusal : refusals) {
+        WriteBytes(rpcs3 / "SAVE0.DAT", refusal.bytes);
+        const ImportPlan refused = PlanImport(root / "rpcs3", destination, ImportMode::kPs3);
+        CHECK(!refused.inspected.valid && refused.inspected.block == ImportBlock::kPs3UnsupportedLayout && refused.inspected.bytes.empty());
+        CHECK(refused.refused == ImportBlockText(ImportBlock::kPs3UnsupportedLayout) && refused.refusal_detail == refusal.detail);
+        CHECK(refused.refused.find("36 and 38") != std::string::npos && refused.inspected.ps3_conversion == Ps3Conversion::kUnsupportedLayout);
+        CHECK(DescribeImportAttempt(refused).find(refusal.key) != std::string::npos);
+        CHECK(!CommitImportPlan(refused, destination, BackupFolder(user)).ok && ReadBytes(file) == original);
+        localization::SetActiveLanguage(kPortugueseBrazilKey);
+        CHECK(TrValue(refusal.detail) == refusal.portuguese && Tr(refused.refused) != refused.refused);
+        localization::SetActiveLanguage(kEnglishKey);
+        CHECK(TrValue(refusal.detail) == refusal.detail);
+    }
+    WriteBytes(rpcs3 / "SAVE0.DAT", plain);
+}
+
+// Local research mode, never part of a normal run: `ps3-import <source>... [--out <folder>]` imports each source (a save
+// folder, a ZIP or a SAVE0.DAT) through the production import, checks the result against its PS3 SAVE0.DAT field by field,
+// lists what the Pro file holds, commits it into a scratch user folder (backup, replace, restore) and, with --out, writes
+// the converted SAVE0.DAT into <folder> when nothing is there yet. The sources are only read.
+Bytes Ps3PlainOfSource(const fs::path& source) {
+    std::error_code ec;
+    fs::path save0 = source;
+    if (fs::is_directory(source, ec)) {
+        for (fs::recursive_directory_iterator it(source, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_regular_file(ec) && it->path().filename() == "SAVE0.DAT") save0 = it->path();
+        }
+    }
+    Bytes bytes = ReadBytes(save0);
+    if (bytes.size() >= 4 && bytes[0] == 'P' && bytes[1] == 'K') {
+        ZipReader reader(bytes);
+        if (reader.Open() != ZipError::kNone) return {};
+        for (size_t i = 0; i < reader.entries().size(); ++i) {
+            const std::string& entry = reader.entries()[i].name;
+            if (entry.size() >= 9 && entry.ends_with("SAVE0.DAT")) {
+                Bytes plain;
+                if (reader.Extract(i, plain) == ZipError::kNone) return plain;
+            }
+        }
+        return {};
+    }
+    if (InspectPs3Plaintext(bytes).valid()) return bytes;
+    Bytes plain;
+    if (DecryptPs3Save0(ReadBytes(save0.parent_path() / "PARAM.PFD"), bytes, save0.parent_path().filename().string(), plain) == Ps3Status::kOk) return plain;
+    return {};
+}
+
+std::map<std::string, std::string> HashTree(const fs::path& source) {
+    std::map<std::string, std::string> hashes;
+    std::error_code ec;
+    if (!fs::is_directory(source, ec)) {
+        hashes[source.filename().string()] = Sha256Hex(ReadBytes(source));
+        return hashes;
+    }
+    for (fs::recursive_directory_iterator it(source, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) hashes[fs::relative(it->path(), source, ec).generic_string()] = Sha256Hex(ReadBytes(it->path()));
+    }
+    return hashes;
+}
+
+// An empty item record holds the id 0xFFFF.
+size_t ItemPresent(const Bytes& pro, size_t item) { return uint16_t(pro[item] | pro[item + 1] << 8) != 0xFFFF ? 1 : 0; }
+
+std::string PrintableName(const std::string& name) {
+    std::string out;
+    for (const unsigned char ch : name) {
+        char text[8];
+        std::snprintf(text, sizeof(text), ch >= 0x20 && ch < 0x7F ? "%c" : "\\x%02X", ch);
+        out += text;
+    }
+    return out;
+}
+
+int RunPs3Import(const std::vector<fs::path>& sources, const fs::path& out_dir) {
+    int passed = 0, failed = 0;
+    const auto check = [&](bool ok, const char* what) {
+        ok ? ++passed : ++failed;
+        std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
+    };
+    const fs::path scratch = fs::temp_directory_path() / "dcp_ps3_import_check";
+    std::error_code ec;
+    fs::remove_all(scratch, ec);
+    Bytes first_plain, first_converted;
+    for (size_t index = 0; index < sources.size(); ++index) {
+        const fs::path& source = sources[index];
+        std::printf("source: %s\n", source.generic_string().c_str());
+        const std::map<std::string, std::string> before = HashTree(source);
+        for (const auto& [name, sha] : before) std::printf("  sha256 before %s %s\n", sha.c_str(), name.c_str());
+        const fs::path user = scratch / std::to_string(index);
+        const fs::path dest = SaveFile(user, "CUSA10454", "SAVEDATA00");
+        const Bytes original = MakeSave(7);
+        WriteBytes(dest, original);
+        const DiscoveredSave destination = Only(user);
+        const ImportPlan plan = PlanImport(source, destination, ImportMode::kPs3);
+        const ImportResult& found = plan.inspected;
+        std::printf("  %s\n", DescribeImportAttempt(plan).c_str());
+        std::printf("  detected: %s | format: %s | refused: %s %s\n", found.detected.c_str(), found.format.c_str(), plan.refused.c_str(), plan.refusal_detail.c_str());
+        const Bytes plain = Ps3PlainOfSource(source);
+        const Ps3Plaintext info = InspectPs3Plaintext(plain);
+        check(info.valid(), "source SAVE0.DAT: size, DCSD magic and big-endian CRC-32 valid");
+        if (info.valid()) std::printf("  source CRC-32 0x%08X (stored big-endian), layout version %u, header check %s\n", ReadBe32(plain, 0), info.layout_version, Ps3LayoutCheckKey(CheckPs3Layout(plain)));
+        check(plan.refused.empty() && found.valid && found.ps3_conversion == Ps3Conversion::kConverted, "production import: converted and Pro-validated");
+        if (!found.valid) continue;
+        const Bytes& pro = found.bytes;
+        std::vector<std::string> invalid;
+        check(ValidateSave(pro, invalid) && ReadLe32(pro, 0) == SaveCrc32(pro), "converted file: Pro size, magic and little-endian CRC-32 valid");
+        std::printf("  converted CRC-32 0x%08X (stored little-endian), sha256 %s\n", ReadLe32(pro, 0), Sha256Hex(pro).c_str());
+        const std::vector<std::string> problems = Ps3ConversionProblems(plain, pro);
+        for (const std::string& problem : problems) std::printf("  problem: %s\n", problem.c_str());
+        check(problems.empty(), "every field equal to the PS3 source (header, gold, characters, items, bitfields, v38 fields and blocks, trailer, typed fields, zero padding)");
+        Bytes again;
+        Ps3ConvertReport report;
+        check(ConvertPs3ToPro(plain, again, report) && again == pro, "conversion is deterministic");
+        std::printf("  report: version %u, %zu fields converted, %zu padding bytes zeroed\n", report.source_version, report.converted_fields, report.padding_bytes);
+
+        const SaveModel model = SaveModel::FromBytes(pro);
+        check(model.valid(), "Save Editor parser (SaveModel) reads the converted file");
+        for (const DataSlotView& slot : model.slots()) {
+            const size_t index = size_t(&slot - model.slots().data());
+            const size_t base = index * kDataSlotStride;
+            size_t items = 0, equipped = 0, characters = 0;
+            for (size_t k = 0; k < kInventoryCount; ++k) items += ItemPresent(pro, base + kInventoryBase + k * kItemSize);
+            std::printf("  DATA %zu: gold %u (PS3 %u), play time %u (PS3 %u), inventory items %zu\n", index + 1, slot.gold,
+                        ReadBe32(plain, base + kDataSlotGoldOffset), ReadLe32(pro, base + 0xAF284), ReadBe32(plain, base + 0xAF284), items);
+            for (const CharacterView& c : slot.characters) {
+                if (!c.present) continue;
+                ++characters;
+                size_t worn = 0;
+                for (size_t e = 0; e < kEquipmentCount; ++e) worn += ItemPresent(pro, c.record_offset + kEquipmentRelative + e * kItemSize);
+                equipped += worn;
+                std::printf("    #%d %-8s %-9s Lv %3d HP %u/%u SP %u STR %u CON %u DEX %u INT %u MGR %u LUC %u colour %u difficulty %u (%s) equipped %zu\n", c.slot,
+                            PrintableName(c.name).c_str(), std::string(ClassName(c.klass)).c_str(), SaveModel::DisplayedLevel(c.level_stored), c.hp_current, c.hp_max,
+                            c.skill_points, c.stats.strength, c.stats.constitution, c.stats.dexterity, c.stats.intelligence, c.stats.magic_resistance, c.stats.luck,
+                            c.color, c.difficulty, std::string(DifficultyName(c.difficulty)).c_str(), worn);
+            }
+            std::printf("    characters %zu, equipped items %zu\n", characters, equipped);
+        }
+        if (found.ps3_layout_version == 38u) {
+            std::map<std::string, size_t> values;
+            for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+                for (size_t record = 0; record < kPs3RecordCount; ++record) {
+                    const size_t at = slot * kDataSlotStride + kPs3RecordBase + record * kCharacterStride;
+                    if (InV38Block(at - slot * kDataSlotStride + 0x21AA)) continue;
+                    char text[48];
+                    std::snprintf(text, sizeof(text), "%02X %02X %02X %04X", pro[at + 0x21AA], pro[at + 0x21AB], pro[at + 0x21C9], unsigned(pro[at + 0x21CA] | pro[at + 0x21CB] << 8));
+                    ++values[text];
+                }
+            }
+            for (const auto& [text, count] : values) std::printf("  v38 record fields %s: %zu records\n", text.c_str(), count);
+            size_t nonzero = 0;
+            for (size_t slot = 0; slot < kDataSlotCount; ++slot) {
+                for (size_t word = kPs3V38BlockBegin; word < kPs3V38BlockEnd; word += 2) nonzero += (pro[slot * kDataSlotStride + word] | pro[slot * kDataSlotStride + word + 1]) != 0;
+            }
+            std::printf("  v38 blocks: %zu of %zu words non-zero\n", nonzero, size_t(3 * (kPs3V38BlockEnd - kPs3V38BlockBegin) / 2));
+        }
+        size_t gallery = 0;
+        for (size_t i = 0; i < 0x3B; ++i) gallery += pro[kTrailerAt + i] != 0;
+        std::printf("  trailer: %zu of 59 gallery bytes set, u32 %u (PS3 %u), flags %u %u\n", gallery, ReadLe32(pro, kTrailerAt + 0x44), ReadBe32(plain, kTrailerAt + 0x44), pro[kTrailerAt + 0x48], pro[kTrailerAt + 0x49]);
+
+        const SaveOpResult committed = CommitImportPlan(plan, destination, BackupFolder(user));
+        const std::vector<BackupInfo> backups = ListBackups(BackupFolder(user));
+        check(committed.ok && ReadBytes(dest) == pro && backups.size() == 1 && ReadBytes(backups[0].file) == original, "commit into a scratch save: backed up first, then replaced, read back identical");
+        check(SaveModel::FromFile(dest).valid(), "the committed SAVE0.DAT parses");
+        check(!backups.empty() && RestoreToSave(backups[0], Only(user), BackupFolder(user)).ok && ReadBytes(dest) == original, "restore of the backup brings the previous save back");
+        check(HashTree(source) == before, "source files unchanged (SHA-256 after == before)");
+        if (first_converted.empty()) {
+            first_plain = plain;
+            first_converted = pro;
+        } else if (plain == first_plain) {
+            check(pro == first_converted, "same save as the first source: same converted bytes");
+        }
+    }
+    fs::remove_all(scratch, ec);
+    if (!out_dir.empty() && !first_converted.empty()) {
+        const fs::path target = out_dir / "SAVE0.DAT";
+        if (fs::exists(target, ec)) {
+            std::printf("not written: %s already exists\n", target.generic_string().c_str());
+        } else {
+            WriteBytes(target, first_converted);
+            check(ReadBytes(target) == first_converted, "converted copy written for the manual test");
+            std::printf("converted copy: %s sha256 %s\n", target.generic_string().c_str(), Sha256Hex(ReadBytes(target)).c_str());
+        }
+    }
+    std::printf("PS3 import check: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
 }
 
 // The launcher's rows open their table inside whatever ID scope is current, so a PushID around a row call ends up popped
@@ -2639,7 +3333,16 @@ struct Group {
 int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "ps3-corpus") return RunPs3Corpus(argv[2]);
     if (argc >= 3 && std::string(argv[1]) == "ps3-convert") return RunPs3Convert(argv[2]);
-    if (argc >= 2 && std::string(argv[1]) == "ps3-layout") return RunPs3Layout();
+    if (argc >= 2 && std::string(argv[1]) == "ps3-layout") return RunPs3Layout(argc >= 3 ? uint32_t(std::stoul(argv[2])) : kPs3LayoutV36);
+    if (argc >= 3 && std::string(argv[1]) == "ps3-import") {
+        std::vector<fs::path> sources;
+        fs::path out;
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "--out" && i + 1 < argc) out = argv[++i];
+            else sources.push_back(argv[i]);
+        }
+        return RunPs3Import(sources, out);
+    }
     const fs::path base = fs::temp_directory_path() / "dcp_save_page_tests";
     std::error_code ec;
     fs::remove_all(base, ec);
@@ -2655,6 +3358,9 @@ int main(int argc, char** argv) {
         {"save-page-ps3", [&] { TestPs3Crypto(); TestPfdParsing(); TestPs3Decryption(); TestPs3Plaintext(); TestPs3Import(base); TestImportModes(base); }},
         {"save-page-ps3-plaintext", [&] { TestPs3PlaintextImport(base); TestPs3ImportLocalization(); }},
         {"save-page-ps3-layout", [] { TestPs3Layout(); TestPs3Conversion(); }},
+        {"save-page-ps3-layout38", [] { TestPs3LayoutV38(); TestPs3ConversionV38(); TestPs3LayoutValidation(); }},
+        {"save-page-ps3-mutations", [] { TestPs3ConversionMutations(); }},
+        {"save-page-ps3-v38-import", [&] { TestPs3V38Import(base); }},
         {"save-page-restore", [&] { TestRestore(base); TestInstalledDestination(base); }},
         {"save-page-editor-contract", [&] { TestEditorInvalidation(base); }},
     };
