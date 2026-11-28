@@ -457,7 +457,7 @@ Dragon's Crown Pro version not supported yet	Versão de Dragon's Crown Pro ainda
 Diagnostic information was written to the latest log. Please share the latest log when reporting this version on GitHub.	As informações de diagnóstico foram gravadas no log mais recente. Compartilhe o log mais recente ao relatar esta versão no GitHub.
 An unexpected error occurred.	Ocorreu um erro inesperado.
 Online play	Jogo online
-Lets the game's own Online menu create and join rooms. Players meet in the lobby; the game itself runs directly between your PCs.	Permite que o menu Online do próprio jogo crie e entre em salas. Os jogadores se encontram no lobby; o jogo em si roda diretamente entre os seus PCs.
+Lets the game's own Online menu create and join rooms. Players meet in the lobby; the game itself runs directly between your PCs. With Leaderboard Participation on, your Online name and eligible results can appear in the public Leaderboards.	Permite que o menu Online do próprio jogo crie e entre em salas. Os jogadores se encontram no lobby; o jogo em si roda diretamente entre os seus PCs. Com a Participação nos Rankings ligada, seu Nome online e resultados elegíveis podem aparecer nos rankings públicos.
 Online name	Nome online
 What other players see: up to 16 letters, digits, - or _.	O que os outros jogadores veem: até 16 letras, dígitos, - ou _.
 Your friend code	Seu código de amigo
@@ -649,7 +649,7 @@ Unlocks all Gallery content while enabled without changing save progress	Desbloq
 Unlocks all Gallery content while enabled without changing save progress.	Desbloqueia todo o conteúdo da Galeria enquanto estiver ligado, sem alterar o progresso salvo.
 Enable Boss Battle	Ativar Batalha de Chefes
 Share Boss Battle Statistics	Compartilhar estatísticas da Batalha de Chefes
-Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the community server, also without Online Play. No save, inventory or name is sent, and results are not shown in public rankings. Off discards results not sent yet. Applies at the next game start.	Envia seus resultados da Batalha de Chefes (chefe, classe, nível, dificuldade, resultado, tempo de luta e integridade) ao servidor da comunidade, também sem Jogo Online. Nenhum save, inventário ou nome é enviado, e os resultados não aparecem em rankings públicos. Desligado descarta os resultados ainda não enviados. Vale a partir do próximo início do jogo.
+Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the community server, also without Online Play. No save, inventory or name is sent, and these statistics are never shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at the next game start.	Envia seus resultados da Batalha de Chefes (chefe, classe, nível, dificuldade, resultado, tempo de luta e integridade) ao servidor da comunidade, também sem Jogo Online. Nenhum save, inventário ou nome é enviado, e estas estatísticas nunca aparecem em rankings públicos: os rankings vêm do Jogo Online. Desligado descarta os resultados ainda não enviados. Vale a partir do próximo início do jogo.
 Not available for this build yet: its executable has not been checked.	Ainda não disponível nesta versão: o executável dela ainda não foi verificado.
 Adds Boss Battle to the Dragon's Haven Inn menu, after Report adventurers. Fights there never change campaign progress. Online, only the host needs this option; guests with a compatible version join automatically.	Adiciona Batalha de Chefes ao menu da Dragon's Haven Inn, depois de Report adventurers. As lutas ali nunca alteram o progresso da campanha. Online, só o anfitrião precisa desta opção; convidados com versão compatível entram automaticamente.
 Adds Boss Battle to the Dragon's Haven Inn menu, after Report adventurers. Applies the next time the Inn menu opens. Fights there never change campaign progress. Online, only the host needs this option; guests with a compatible version join automatically.	Adiciona Batalha de Chefes ao menu da Dragon's Haven Inn, depois de Report adventurers. Vale a partir da próxima vez que o menu da taverna abrir. As lutas ali nunca alteram o progresso da campanha. Online, só o anfitrião precisa desta opção; convidados com versão compatível entram automaticamente.
@@ -1372,11 +1372,6 @@ Live statistics unavailable	Estatísticas ao vivo indisponíveis
 Downloads come from GitHub releases. Multiplayer numbers are anonymous aggregate statistics from the online service.	Os downloads vêm das releases do GitHub. Os números do multiplayer são estatísticas agregadas e anônimas do serviço online.
 Could not record the save's online integrity; nothing was applied.	Não foi possível registrar a integridade online do save; nada foi aplicado.
 Online integrity	Integridade online
-Integrity status unavailable	Status de integridade indisponível
-Clean save, eligible for clean shared online	Save limpo, apto para o online compartilhado limpo
-Gameplay cheats were previously used with this save	Trapaças de jogabilidade já foram usadas com este save
-Gameplay Editor changes were previously applied to this save	Alterações de jogabilidade do Editor já foram aplicadas a este save
-Gameplay cheats and Editor changes were previously used with this save	Trapaças de jogabilidade e alterações do Editor já foram usadas com este save
 Cheats and the Editor are meant for offline and local play. A save once used with gameplay cheats or gameplay Editor changes may not be accepted by a clean shared online server. Names, colors and custom appearances never mark a save.	As trapaças e o Editor são destinados ao jogo offline e local. Um save que já foi usado com trapaças de jogabilidade ou alterações de jogabilidade do Editor pode não ser aceito por um servidor online compartilhado limpo. Nomes, cores e aparências personalizadas nunca marcam um save.
 This online service accepts only saves never used with gameplay cheats or gameplay Editor changes. The Saves page shows the state of your save.	Este serviço online aceita apenas saves nunca usados com trapaças de jogabilidade ou alterações de jogabilidade do Editor. A página Saves mostra o estado do seu save.
 This online service accepts only saves whose integrity status is known, and it could not be read for your save. The Saves page shows the state of your save.	Este serviço online aceita apenas saves com status de integridade conhecido, e ele não pôde ser lido para o seu save. A página Saves mostra o estado do seu save.
@@ -1419,6 +1414,205 @@ Trophy earned!	Troféu conquistado!
 Bronze Trophy (Preview)	Troféu de Bronze (Prévia)
 Silver Trophy (Preview)	Troféu de Prata (Prévia)
 Gold Trophy (Preview)	Troféu de Ouro (Prévia)
-Platinum Trophy (Preview)	Troféu de Platina (Prévia))PTBR";
+Platinum Trophy (Preview)	Troféu de Platina (Prévia)
+Leaderboards	Rankings
+Compete with adventurers around the world	Dispute com aventureiros do mundo todo
+Clean Play Only	Somente jogo limpo
+Leaderboards are part of Online Play	Os rankings fazem parte do Jogo Online
+Go to Online	Ir para Online
+Cannot reach the online service right now.	Não é possível acessar o serviço online agora.
+This online service does not offer Leaderboards yet.	Este serviço online ainda não oferece rankings.
+Boss Battle Parties	Grupos na Batalha de Chefes
+Bosses Defeated	Chefes derrotados
+Ranked Players	Jogadores classificados
+Fight All	Enfrentar Todos
+Community	Comunidade
+My Records	Meus Recordes
+Most Bosses Defeated	Mais chefes derrotados
+Fastest Boss Kill	Chefe derrotado mais rápido
+Boss Mastery	Domínio de chefes
+Fastest Clear	Conclusão mais rápida
+Most Clears	Mais conclusões
+Best Progress	Melhor progresso
+Period	Período
+Play Mode	Modo de jogo
+Scope	Abrangência
+Boss	Chefe
+This Week	Esta semana
+This Month	Este mês
+All Time	Desde sempre
+All Classes	Todas as classes
+All Difficulties	Todas as dificuldades
+All Modes	Todos os modos
+All Bosses	Todos os chefes
+Solo	Solo
+Solo with NPCs	Solo com NPCs
+Local Co-op	Cooperativo local
+Online Co-op	Cooperativo online
+Global	Global
+Harpy	Harpia
+Wyvern	Wyvern
+Doom Beetle	Besouro da Perdição
+Golem	Golem
+Gazer	Observador
+Pirates	Piratas
+Minotaur	Minotauro
+Vampire	Vampiro
+Warlock	Bruxo
+Medusa	Medusa
+Wraith	Aparição
+Killer Rabbit	Coelho Assassino
+Kraken	Kraken
+Cyclops	Ciclope
+Chimera	Quimera
+Gargoyle Gate	Portão Gárgula
+Red Dragon	Dragão Vermelho
+Arch Demon	Arquidemônio
+Ancient Dragon	Dragão Ancestral
+Demon Lord	Lorde Demônio
+Player	Jogador
+Wins	Vitórias
+Time	Tempo
+Date	Data
+Progress	Progresso
+Clears	Conclusões
+The online service did not answer.	O serviço online não respondeu.
+Retry	Tentar de novo
+%s ranked players	%s jogadores classificados
+Players Online	Jogadores online
+Players in Boss Battle	Jogadores na Batalha de Chefes
+Most Defeated Bosses	Chefes mais derrotados
+Most Played Classes	Classes mais jogadas
+No data yet.	Ainda não há dados.
+attempts	tentativas
+wins	vitórias
+Online Name	Nome online
+Save Integrity	Integridade do save
+Best Boss Time	Melhor tempo contra chefe
+Local Records	Recordes locais
+Local Best	Melhor local
+Ranked Best	Melhor classificado
+Trophy Collection	Coleção de troféus
+The trophy list is not available: see the Trophies page.	A lista de troféus não está disponível: veja a página Troféus.
+View Trophies	Ver troféus
+Clean	Limpo
+Ineligible Party Member	Membro do grupo inelegível
+Unsupported Game Version	Versão do jogo não suportada
+Time not ranked: Native High Refresh Rate timing is not verified yet	Tempo não classificado: a medição com Taxa de Atualização Alta Nativa ainda não foi verificada
+%s matches	%s resultados
+%s result(s) waiting for the other players of the fight.	%s resultado(s) aguardando os outros jogadores da luta.
+Trying again in %s s	Tentando de novo em %s s
+Share of players with a synced collection, since %s	Parcela dos jogadores com coleção sincronizada, desde %s
+Trophy %s	Troféu %s
+All 20 Bosses Clears	Conclusões dos 20 Chefes
+All 20 Bosses: Best Progress	Todos os 20 Chefes: Melhor progresso
+All 20 Bosses: Fastest Clear	Todos os 20 Chefes: Conclusão mais rápida
+All 20 Bosses: Most Clears	Todos os 20 Chefes: Mais conclusões
+All 20 bosses in one run (the game's Fight All), fastest combat time.	Os 20 chefes em uma só sequência (Enfrentar Todos), menor tempo de combate.
+Average Completion	Conclusão média
+Best time against one boss, at one difficulty and play mode.	Melhor tempo contra um chefe, em uma dificuldade e modo de jogo.
+Boss Battle Difficulties	Dificuldades da Batalha de Chefes
+Boss Battle figures come from shared statistics, cheats included; ranked counts are clean only.	Os números da Batalha de Chefes vêm das estatísticas compartilhadas, incluindo trapaças; contagens classificadas são só de jogo limpo.
+Boss Wins	Vitórias contra chefes
+Clean Boss Battle wins.	Vitórias limpas na Batalha de Chefes.
+Clean Trophy Unlocks	Desbloqueios limpos de troféus
+Clear search	Limpar busca
+Competitive boards list only eligible results: no gameplay cheats, no gameplay Editor changes and a known save integrity. Save integrity is a record this port keeps; it is not tamper-proof anti-cheat.	Os rankings competitivos listam só resultados elegíveis: sem trapaças de jogabilidade, sem alterações de jogabilidade pelo Editor e com integridade do save conhecida. A integridade do save é um registro deste port; não é um anti-cheat inviolável.
+Completion	Conclusão
+Connection failed	Falha de conexão
+Different bosses defeated, out of 20.	Chefes diferentes derrotados, de 20.
+Each player's shared trophy collection, older trophies included. Not proof of clean play.	A coleção de troféus compartilhada de cada jogador, incluindo troféus antigos. Não comprova jogo limpo.
+Enable Leaderboard Participation to compete and view global rankings	Ative a Participação nos Rankings para competir e ver os rankings globais
+Enable Participation	Ativar participação
+Every result on this PC, cheats included. Only eligible results rank.	Todos os resultados deste PC, incluindo trapaças. Só resultados elegíveis entram nos rankings.
+Helps the community statistics. No name, save or inventory is sent. You can change it on the Gameplay page.	Ajuda as estatísticas da comunidade. Nenhum nome, save ou inventário é enviado. Você pode mudar isso na página Jogabilidade.
+Highest Level	Maior nível
+Leaderboard Participation	Participação nos Rankings
+Leaderboard participation is disabled	A participação nos rankings está desativada
+Most Earned Trophies	Troféus mais conquistados
+Most bosses defeated in one run (Fight All).	Mais chefes derrotados em uma só sequência (Enfrentar Todos).
+New trophies earned with clean play.	Troféus novos conquistados com jogo limpo.
+No player matches this search.	Nenhum jogador corresponde à busca.
+No ranked players yet.	Ainda não há jogadores classificados.
+No ranked players yet. Clear a stage with Online Play on and a clean save to set the first record.	Ainda não há jogadores classificados. Conclua uma fase com o Jogo Online ligado e um save limpo para registrar o primeiro recorde.
+None of your friends is ranked here yet.	Nenhum dos seus amigos está classificado aqui ainda.
+Not now	Agora não
+Not ranked:	Não classificados:
+On: your Online name, eligible results and trophy collection appear in the public Leaderboards, and you can see them. Off: you are removed from every public board and cannot view them; your records are kept for when you turn it on again.	Ligado: seu Nome online, resultados elegíveis e coleção de troféus aparecem nos rankings públicos, e você pode vê-los. Desligado: você sai de todos os rankings públicos e não pode vê-los; seus recordes ficam guardados para quando ligar de novo.
+Online Play is off	O Jogo Online está desligado
+Online Play is required to participate in the Leaderboards	É preciso ligar o Jogo Online para participar dos rankings
+Platinum Players	Jogadores com platina
+Players	Jogadores
+Ranked Boss Wins	Vitórias classificadas contra chefes
+Rarest Trophies	Troféus mais raros
+Runs that defeated all 20 bosses (Fight All).	Sequências que derrotaram os 20 chefes (Enfrentar Todos).
+Search player	Buscar jogador
+Server unavailable	Servidor indisponível
+Share (Recommended)	Compartilhar (recomendado)
+Share Boss Battle Statistics?	Compartilhar estatísticas da Batalha de Chefes?
+Shared collections, older trophies included	Coleções compartilhadas, incluindo troféus antigos
+Stages Cleared	Fases concluídas
+Stages Played	Fases jogadas
+Stages won: the game's own stage clear, not a loss or a stage left.	Fases vencidas: a conclusão de fase do próprio jogo, sem derrotas nem fases abandonadas.
+Every stage that reached its end: won, lost or left.	Toda fase que chegou ao fim: vencida, perdida ou abandonada.
+The character's level at a clean stage end.	O nível do personagem no fim de uma fase limpa.
+The installed game's trophy list is needed	É preciso a lista de troféus do jogo instalado
+The online service cannot be reached right now.	O serviço online não pode ser acessado agora.
+This online service needs an update for this tab.	Este serviço online precisa de uma atualização para esta aba.
+Too many requests	Muitas solicitações
+Top 10 Most Earned Trophies	Top 10 troféus mais conquistados
+Top Trophies	Principais troféus
+Top Trophy Hunters	Maiores caçadores de troféus
+Total	Total
+Trophies Shared	Troféus compartilhados
+Trophy Hunters	Caçadores de troféus
+Trying again...	Tentando de novo...
+Unsupported server version	Versão do servidor não suportada
+Update failed. Showing the last data.	A atualização falhou. Mostrando os últimos dados.
+Updating...	Atualizando...
+With Leaderboard Participation on, your Online Name, eligible results (stages, level, classes, Boss Battle), your characters' names, classes and levels, your Gold Held and your trophy collection appear in public Leaderboards. Results from before you confirm are never published.	Com a Participação nos Rankings ligada, seu Nome Online, resultados elegíveis (fases, nível, classes, Boss Battle), nomes, classes e níveis dos seus personagens, seu Ouro Guardado e sua coleção de troféus aparecem nos Rankings públicos. Resultados de antes da confirmação nunca são publicados.
+Gold Held	Ouro Guardado
+The gold of each player's richest clean save data now: a balance, not the gold earned.	O ouro atual do save limpo mais rico de cada jogador: um saldo, não o ouro conquistado.
+Each character's level, reached with a clean save.	O nível de cada personagem, alcançado com um save limpo.
+Cheats Used	Trapaças Usadas
+Editor Used	Editor Usado
+Cheats & Editor Used	Trapaças e Editor Usados
+Unknown Integrity	Integridade Desconhecida
+Clean Save	Save Limpo
+Eligible for competitive leaderboards	Elegível para os rankings competitivos
+Not eligible for competitive leaderboards	Não elegível para os rankings competitivos
+Save integrity could not be verified	Não foi possível verificar a integridade do save
+Favorite Class	Classe Favorita
+Favorite Class:	Classe Favorita:
+Characters and Gold Held appear here once clean saves are synced with Online Play on.	Personagens e Ouro Guardado aparecem aqui quando saves limpos são sincronizados com o Jogo Online ligado.
+Levels from each player's synced saves, All Time. A character ranks with the level it reached while its save was clean.	Níveis dos saves sincronizados de cada jogador, desde sempre. Um personagem se classifica com o nível que alcançou enquanto o save estava limpo.
+Online service version %s	Versão do serviço online %s
+Needed: %s	Necessária: %s
+Search player or character	Buscar jogador ou personagem
+Total Characters	Total de Personagens
+Ranked Characters	Personagens Classificados
+Most Played Class	Classe Mais Jogada
+Lv %s	Nv %s
+ranks at Lv %s	classificado no Nv %s
+Save integrity	Integridade do save
+Reading...	Lendo...
+Online play stays available. Only a clean save ranks on the competitive Leaderboards; the Saves page shows each save.	O jogo online continua disponível. Só um save limpo se classifica nos Rankings competitivos; a página Saves mostra cada save.
+%s ranked player	%s jogador classificado
+%s ranked character	%s personagem classificado
+%s ranked characters	%s personagens classificados
+%s match	%s resultado
+Based on %s synced collection	Com base em %s coleção sincronizada
+Based on %s synced collections	Com base em %s coleções sincronizadas
+%s player	%s jogador
+%s players	%s jogadores
+Not enough data yet	Ainda não há dados suficientes
+Show Me	Mostrar minha posição
+You are not ranked in this category yet	Você ainda não está classificado nesta categoria
+No matches	Nenhum resultado
+Searching...	Buscando...
+Percentage of stages played with each class	Porcentagem das fases jogadas com cada classe
+Percentage of characters created for each class	Porcentagem dos personagens criados de cada classe
+MOST CREATED CLASSES	CLASSES MAIS CRIADAS
+Most Played Bosses	Chefes Mais Jogados)PTBR";
 
 } // namespace dcp::localization

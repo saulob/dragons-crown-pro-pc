@@ -26,6 +26,17 @@ inline constexpr char kPingDisplayKey[] = "show_ping";
 inline constexpr char kLobbyVisibleKey[] = "show_in_lobby";
 // Experimental; read at game start only, and only with Online play on.
 inline constexpr char kEarlyStoryOnlineKey[] = "early_story_online";
+// The Leaderboards notice version the player confirmed: results are published only once the current notice is confirmed.
+// Version 2 added stages, level, classes and the trophy collection.
+inline constexpr char kLeaderboardsNoticeKey[] = "leaderboards_notice";
+inline constexpr int kLeaderboardsNoticeVersion = 3;
+// On by default. Off hides the account from the public boards on the lobby and closes them to it; records are kept.
+inline constexpr char kLeaderboardParticipationKey[] = "leaderboard_participation";
+bool LeaderboardsConfirmed(const trg::SettingsStore& settings);
+// The notice confirmed and Leaderboard Participation on; Online play is checked by the caller.
+bool LeaderboardsPublishing(const trg::SettingsStore& settings);
+// Saved at once, like the Connection test: the notice is never asked twice.
+bool ConfirmLeaderboards(LauncherSettings& settings);
 
 // Kept by "Reset all settings": the player's name is not a display preference.
 bool IsOnlineSetting(std::string_view key);

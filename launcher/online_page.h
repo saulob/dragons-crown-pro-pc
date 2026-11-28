@@ -3,12 +3,16 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
 #include "net/connection_test.h"
 #include "online_client.h"
+#include "character_sync.h"
+#include "trophy_sync.h"
 #include "online_view.h"
 #include "trg/launcher.h"
 #include "trg/settings.h"
@@ -37,6 +41,9 @@ public:
         pointed_ = true;
     }
     void Draw(trg::Ui& ui);
+    OnlineClient& client() { return client_; }
+    // The installed game's folder, for the trophy collection the Leaderboards share; empty without a game.
+    void SetTrophyGame(std::function<std::filesystem::path()> app0) { trophy_game_ = std::move(app0); }
 
 private:
     struct TestResult {
@@ -46,6 +53,11 @@ private:
         bool recorded = false;
     };
 
+    struct TrophyJob;
+    struct CharacterJob;
+    void SyncTrophies(LauncherSettings& settings, double now);
+    void SyncCharacters(LauncherSettings& settings, double now);
+    void DrawSaveIntegrity(trg::Ui& ui);
     void RunTest(trg::Ui& ui);
     void ClearTest();
     void RecordFinishedTest(LauncherSettings& settings, bool online_on);
@@ -68,12 +80,29 @@ private:
     OnlineTab tab_ = OnlineTab::kSettings;
     bool was_on_ = false;
     bool pointed_ = false;
+    bool confirm_leaderboards_ = false;
     double pointed_at_ = -1e9;
     std::mutex mutex_;
     std::thread worker_;
     std::atomic<bool> testing_{false};
     TestResult test_;
     char add_code_[16] = {};
+    std::function<std::filesystem::path()> trophy_game_;
+    std::shared_ptr<TrophyJob> trophy_job_;
+    std::optional<trophy_sync::Collection> collection_;
+    bool collection_read_ = false, sync_allowed_ = false, sync_pending_ = false, sync_done_ = false;
+    int sync_tries_ = 0;
+    double sync_retry_at_ = 0;
+    std::string sync_account_;
+    // The saves are read again only after they changed (checked every minute while Online play is on); the characters go
+    // when the body differs from what the lobby last accepted for the account.
+    std::shared_ptr<CharacterJob> character_job_;
+    bool characters_read_ = false, characters_pending_ = false;
+    double characters_check_at_ = 0, characters_retry_at_ = 0;
+    std::string characters_stamp_, characters_account_, characters_signature_;
+    std::optional<net::Json> characters_body_;
+    // The save integrity the hello reports, read with the characters; -2 before the first read.
+    int save_integrity_ = -2;
     int updated_minutes_ = -1;
     std::string updated_text_;
 };

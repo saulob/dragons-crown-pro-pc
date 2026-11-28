@@ -60,6 +60,13 @@ public:
     int32_t GetUnlockState(int32_t context, int32_t handle, FlagArray* flags, uint32_t* count);
 
     bool TakeNotice(UnlockNotice& notice);
+    // Called for each trophy the game itself has just earned (the automatic Platinum included), apart from the notices,
+    // under the service's lock: it must not call back. Loading progress, previews and tests never reach it.
+    using UnlockListener = std::function<void(const std::string& np_comm_id, int id, Grade grade)>;
+    void SetUnlockListener(UnlockListener listener);
+    // The configured set's NP Communication ID ("" without one) and its trophy count (0 when the list is unreadable).
+    std::string NpCommId();
+    int TrophyCount();
     // The game's ICON0.PNG from its trophy pack, for previews; empty before Configure or without a pack.
     std::filesystem::path GameIcon();
 
@@ -86,6 +93,7 @@ private:
     std::set<int32_t> handles_;
     std::map<int32_t, TrophyStore> stores_;
     std::deque<UnlockNotice> notices_;
+    UnlockListener listener_;
     int32_t next_context_ = 1;
     int32_t next_handle_ = 1;
 };

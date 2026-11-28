@@ -58,6 +58,24 @@ int32_t trophy_runtime_unlock(int32_t context, int32_t handle, int32_t trophy_id
     return Service().UnlockTrophy(context, handle, trophy_id, platinum_id);
 }
 
+void trophy_runtime_set_unlock_listener(void (*listener)(const char *np_comm_id, int32_t id, int32_t grade)) {
+    if (!listener) {
+        Service().SetUnlockListener(nullptr);
+        return;
+    }
+    Service().SetUnlockListener([listener](const std::string &np, int id, dcp::trophies::Grade grade) {
+        listener(np.c_str(), id, static_cast<int32_t>(grade));
+    });
+}
+
+int trophy_runtime_set_info(char *np_comm_id, int size, int32_t *trophies) {
+    const std::string np = Service().NpCommId();
+    if (np.empty() || !np_comm_id || size <= 0 || int(np.size()) >= size) return 0;
+    std::memcpy(np_comm_id, np.c_str(), np.size() + 1);
+    if (trophies) *trophies = Service().TrophyCount();
+    return 1;
+}
+
 int32_t trophy_runtime_game_info(int32_t context, int32_t handle, void *details, void *data) {
     return Service().GetGameInfo(context, handle, details, data);
 }

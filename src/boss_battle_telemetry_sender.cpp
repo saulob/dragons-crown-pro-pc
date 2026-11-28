@@ -1,6 +1,7 @@
 #include "boss_battle_telemetry_sender.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -105,7 +106,35 @@ std::string Short(const std::string& id) {
     return id.substr(0, 8);
 }
 
+std::atomic<int> frames_per_tick{1};
+
 } // namespace
+
+static bool LeaderboardsOnly(const Json& event) {
+    const std::string& kind = event["kind"].as_string();
+    return kind == "stage" || kind == "trophy" || kind == "trophy_set";
+}
+
+void Stamp(Json& event, const Consent& consent, int frames) {
+    event.set("share", consent.share);
+    event.set("publish", consent.publish);
+    event.set("frames_per_tick", frames >= 1 && frames <= 8 ? frames : 1);
+}
+
+bool Wanted(const Json& event, const Consent& consent) {
+    if (LeaderboardsOnly(event)) return consent.publish;
+    if (consent.share) return true;
+    if (!consent.publish || !event["eligible"].as_bool()) return false;
+    return event["kind"].as_string() == "run" || event["outcome"].as_string() == "win";
+}
+
+bool Narrow(Json& event, const Consent& consent) {
+    const bool share = consent.share && event["share"].as_bool(true);
+    const bool publish = consent.publish && event["publish"].as_bool();
+    event.set("share", share);
+    event.set("publish", publish);
+    return (share || publish) && Wanted(event, Consent{share, publish});
+}
 
 Json AttemptJson(const BossBattleTelemetryAttempt& a, const std::string& version) {
     Json e = Json::Object();
@@ -127,6 +156,38 @@ Json AttemptJson(const BossBattleTelemetryAttempt& a, const std::string& version
     return e;
 }
 
+Json StageJson(const BossBattleTelemetryStage& s, const std::string& version) {
+    Json e = Json::Object();
+    e.set("id", s.id);
+    e.set("kind", "stage");
+    e.set("round", s.round);
+    e.set("outcome", s.outcome == BOSS_BATTLE_STAGE_CLEAR ? "clear" : s.outcome == BOSS_BATTLE_STAGE_FAIL ? "fail" : "left");
+    Context(e, s.class_index, s.level, -1, s.mode, -1, BOSS_BATTLE_TELEMETRY_ROLE_NONE, s.save_integrity, s.attempt_flags,
+            s.ineligible, version);
+    return e;
+}
+
+Json TrophyJson(const std::string& id, const std::string& np, int trophy, int grade, int save_integrity, unsigned attempt_flags,
+                const std::string& version) {
+    static const char* const kGrades[] = {"unknown", "platinum", "gold", "silver", "bronze"};
+    Json e = Json::Object();
+    e.set("id", id);
+    e.set("kind", "trophy");
+    e.set("np", np);
+    e.set("trophy", trophy);
+    e.set("grade", kGrades[grade >= 0 && grade <= 4 ? grade : 0]);
+    Context(e, -1, 0, -1, BOSS_BATTLE_TELEMETRY_MODE_UNKNOWN, -1, BOSS_BATTLE_TELEMETRY_ROLE_NONE, save_integrity, attempt_flags,
+            boss_battle_telemetry_ineligible(save_integrity, attempt_flags, 0, 1), version);
+    return e;
+}
+
+Json TrophySetJson(const std::string& id, const std::string& np, int trophies, int save_integrity, const std::string& version) {
+    Json e = TrophyJson(id, np, 0, 0, save_integrity, 0, version);
+    e.set("kind", "trophy_set");
+    e.set("trophies", trophies >= 1 && trophies <= 128 ? trophies : 49);
+    return e;
+}
+
 Json RunJson(const BossBattleTelemetryRun& r, const std::string& version) {
     Json e = Json::Object();
     e.set("id", r.id);
@@ -143,7 +204,7 @@ Json RunJson(const BossBattleTelemetryRun& r, const std::string& version) {
 
 Queue::Queue(std::filesystem::path file, uint64_t account) : file_(std::move(file)), account_(account) {}
 
-size_t Queue::Load(uint64_t now_ms) {
+size_t Queue::Load(uint64_t now_ms, const Consent& consent) {
     entries_.clear();
     std::error_code error;
     if (!std::filesystem::exists(file_, error)) return 0;
@@ -173,6 +234,10 @@ size_t Queue::Load(uint64_t now_ms) {
         }
         entry.event = std::move(*event);
         if (state == 'o') entry.event.set("outcome", "interrupted");
+        if (!Narrow(entry.event, consent)) {
+            ++dropped;
+            continue;
+        }
         entries_.push_back(std::move(entry));
     }
     Trim();
@@ -245,9 +310,20 @@ size_t Queue::Pending() const {
     return size_t(std::count_if(entries_.begin(), entries_.end(), [](const Entry& e) { return !e.open; }));
 }
 
-Sender::Sender(Queue queue, Transport transport, std::string version, std::function<uint64_t()> now_ms)
-    : queue_(std::move(queue)), transport_(std::move(transport)), version_(std::move(version)), now_ms_(std::move(now_ms)) {
+Sender::Sender(Queue queue, Transport transport, std::string version, std::function<uint64_t()> now_ms, Consent consent)
+    : queue_(std::move(queue)), transport_(std::move(transport)), version_(std::move(version)), now_ms_(std::move(now_ms)),
+      consent_(consent) {
     if (!now_ms_) now_ms_ = SystemMs;
+}
+
+void Sender::Take(bool open, Json event) {
+    Stamp(event, consent_, frames_per_tick.load());
+    if (open ? !consent_.share : !Wanted(event, consent_)) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        inbox_.push_back({open, std::move(event)});
+    }
+    wake_.notify_all();
 }
 
 Sender::~Sender() {
@@ -262,29 +338,19 @@ Sender::~Sender() {
 void Sender::Started(const BossBattleTelemetryAttempt& attempt) {
     Json event = AttemptJson(attempt, version_);
     event.set("outcome", "interrupted");
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        inbox_.push_back({true, std::move(event)});
-    }
-    wake_.notify_all();
+    Take(true, std::move(event));
 }
 
 void Sender::Finished(const BossBattleTelemetryAttempt& attempt) {
-    Json event = AttemptJson(attempt, version_);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        inbox_.push_back({false, std::move(event)});
-    }
-    wake_.notify_all();
+    Take(false, AttemptJson(attempt, version_));
 }
 
 void Sender::RunFinished(const BossBattleTelemetryRun& run) {
-    Json event = RunJson(run, version_);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        inbox_.push_back({false, std::move(event)});
-    }
-    wake_.notify_all();
+    Take(false, RunJson(run, version_));
+}
+
+void Sender::Publish(Json event) {
+    Take(false, std::move(event));
 }
 
 size_t Sender::pending() const {
@@ -400,7 +466,17 @@ void OnRunFinished(const BossBattleTelemetryRun* run) {
     if (const auto& sender = Current()) sender->RunFinished(*run);
 }
 
+void OnStageFinished(const BossBattleTelemetryStage* stage) {
+    if (const auto& sender = Current()) sender->Publish(StageJson(*stage, sender->version()));
+}
+
 } // namespace
+
+std::string NewEventId() {
+    char id[BOSS_BATTLE_TELEMETRY_ID];
+    NewId(id);
+    return id;
+}
 
 void Install(std::shared_ptr<Sender> sender) {
     Current() = std::move(sender);
@@ -408,8 +484,12 @@ void Install(std::shared_ptr<Sender> sender) {
         boss_battle_telemetry_set_sink(nullptr);
         return;
     }
-    const BossBattleTelemetrySink sink = {OnStarted, OnFinished, OnRunFinished, NewId};
+    const BossBattleTelemetrySink sink = {OnStarted, OnFinished, OnRunFinished, NewId, OnStageFinished};
     boss_battle_telemetry_set_sink(&sink);
 }
 
 } // namespace dcp::boss_telemetry
+
+extern "C" void boss_battle_telemetry_set_frames_per_tick(int frames) {
+    dcp::boss_telemetry::frames_per_tick.store(frames >= 1 && frames <= 8 ? frames : 1);
+}

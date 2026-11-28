@@ -13,6 +13,7 @@
 #include "loading_view.h"
 #include "localization/ui_text.h"
 #include "page_margin.h"
+#include "integrity_badge.h"
 #include "save_integrity.h"
 #include "trg/launcher.h"
 #include "utf8.h"
@@ -295,7 +296,8 @@ void SavePage::DrawOverview(trg::Ui& ui, const DiscoveredSave& save) {
                  {"Characters", std::to_string(overview.characters)},
                  {"Modified", overview.modified},
                  {"File size", overview.size}});
-    ui.Info("Online integrity", Tr(IntegrityStatusText(integrity_)));
+    DrawIntegrityRow(ui, "Online integrity", nullptr,
+                     integrity_ ? std::optional<int>(int(*integrity_ & kIntegrityKnownBits)) : std::nullopt);
     ui.Help(kIntegrityHelp);
 }
 

@@ -4,21 +4,30 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <utility>
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "integrity_badge.h"
+#include "leaderboard_page.h"
+#include "save_integrity.h"
 #include "localization/ui_text.h"
 #include "net/online_version.h"
 #include "online_settings.h"
 #include "page_margin.h"
 #include "settings.h"
+#include "trophy_content.h"
 
 namespace dcp {
 namespace {
 
 const char* kOnlineHelp =
     "Lets the game's own Online menu create and join rooms. Players meet in the lobby; the game itself runs directly "
-    "between your PCs.";
+    "between your PCs. With Leaderboard Participation on, your Online name and eligible results can appear in the public "
+    "Leaderboards.";
+const char* kParticipationHelp =
+    "On: your Online name, eligible results and trophy collection appear in the public Leaderboards, and you can see them. "
+    "Off: you are removed from every public board and cannot view them; your records are kept for when you turn it on again.";
 const char* kNameHelp = "What other players see: up to 16 letters, digits, - or _.";
 const char* kFriendCodeHelp = "Share this code so another player can add you.";
 const char* kTestHelp = "Checks that you can reach the online service and that other players can reach you. Takes a few "
@@ -28,6 +37,8 @@ const char* kEarlyStoryHelp =
     "Lets you host online play right after the tutorial. The tutorial remains single-player. Only the host needs this "
     "option; guests keep their own campaign progress. Early story rooms are friend/direct only.";
 const char* kUnreachable = "Cannot reach the online service right now. Run the Connection test for details.";
+const char* kIntegrityHelp = "Online play stays available. Only a clean save ranks on the competitive Leaderboards; the Saves page "
+                             "shows each save.";
 const char* kIntegrityRefused =
     "This online service accepts only saves never used with gameplay cheats or gameplay Editor changes. The Saves page "
     "shows the state of your save.";
@@ -117,6 +128,161 @@ void FriendRow(trg::Ui& ui, const OnlinePlayer& player) {
 
 } // namespace
 
+struct OnlinePage::TrophyJob {
+    std::mutex mutex;
+    bool done = false;
+    std::optional<trophy_sync::Collection> result;
+};
+
+// The collection goes once per launcher run and account, only when it differs from what the lobby last accepted, with
+// one retry: the lobby merges it, so a late or repeated sync changes nothing.
+void OnlinePage::SyncTrophies(LauncherSettings& settings, double now) {
+    constexpr double kRetrySeconds = 60.0;
+    constexpr int kTries = 2;
+    const OnlineClient::State& state = client_.state();
+    const net::OnlineConfig config = ConfigOf(settings);
+    const bool allowed = state.link == OnlineClient::Link::kUp && state.leaderboards >= 3 && state.participation_synced &&
+                         config.enabled && LeaderboardsPublishing(settings);
+    if (state.link == OnlineClient::Link::kUp && state.leaderboards < 3 && config.enabled && LeaderboardsPublishing(settings)) {
+        client_.NeedLeaderboards(3, now);
+    }
+    if (allowed && (!sync_allowed_ || state.account != sync_account_)) {
+        sync_account_ = state.account;
+        sync_done_ = false;
+        sync_tries_ = 0;
+        sync_retry_at_ = 0;
+    }
+    sync_allowed_ = allowed;
+    if (!allowed || sync_done_ || sync_pending_ || now < sync_retry_at_) return;
+    if (!collection_read_) {
+        if (!trophy_job_) {
+            const std::filesystem::path app0 = trophy_game_ ? trophy_game_() : std::filesystem::path();
+            if (app0.empty()) {
+                sync_done_ = true;
+                return;
+            }
+            trophy_job_ = std::make_shared<TrophyJob>();
+            std::thread([job = trophy_job_, app0, user_dir = user_dir_] {
+                std::optional<trophy_sync::Collection> collection = trophy_sync::CollectionOf(LoadTrophyPage(app0, user_dir));
+                std::lock_guard<std::mutex> lock(job->mutex);
+                job->result = std::move(collection);
+                job->done = true;
+            }).detach();
+        }
+        std::lock_guard<std::mutex> lock(trophy_job_->mutex);
+        if (!trophy_job_->done) return;
+        collection_ = std::move(trophy_job_->result);
+        collection_read_ = true;
+    }
+    const std::optional<net::Json> body = collection_ ? trophy_sync::BodyOf(*collection_) : std::nullopt;
+    if (!body) {
+        sync_done_ = true;
+        return;
+    }
+    const std::string signature = trophy_sync::Signature(*body);
+    if (trophy_sync::ReadSent(user_dir_, state.account) == signature) {
+        sync_done_ = true;
+        return;
+    }
+    const std::string account = state.account;
+    sync_pending_ = client_.Call("leaderboards.collection", *body, [this, account, signature](const net::LobbyMessage& message) {
+        sync_pending_ = false;
+        if (message.code == "ok") {
+            sync_done_ = true;
+            trophy_sync::WriteSent(user_dir_, account, signature);
+            std::printf("Leaderboards: trophy collection synced, %lld trophies%s\n", (long long)message.body["count"].as_int(),
+                        message.body["changed"].as_bool() ? "" : " (unchanged)");
+            return;
+        }
+        std::printf("Leaderboards: trophy collection not synced (%s)\n", message.code.c_str());
+        sync_done_ = ++sync_tries_ >= kTries || message.code == "bad_request" || message.code == "not_participating";
+        sync_retry_at_ = ImGui::GetTime() + kRetrySeconds;
+    });
+}
+
+struct OnlinePage::CharacterJob {
+    std::mutex mutex;
+    bool done = false, changed = false;
+    std::string stamp;
+    character_sync::Snapshot snapshot;
+    int integrity = -1;
+};
+
+void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
+    constexpr double kCheckSeconds = 60.0;
+    constexpr double kRetrySeconds = 60.0;
+    const net::OnlineConfig config = ConfigOf(settings);
+    if (!config.enabled) return;
+    if (character_job_) {
+        std::unique_lock<std::mutex> lock(character_job_->mutex);
+        if (!character_job_->done) return;
+        if (character_job_->changed) {
+            characters_read_ = true;
+            characters_stamp_ = character_job_->stamp;
+            save_integrity_ = character_job_->integrity;
+            const character_sync::Snapshot& snapshot = character_job_->snapshot;
+            // A PC without characters never replaces what another install shared.
+            characters_body_.reset();
+            if (!snapshot.characters.empty() && snapshot.complete) characters_body_ = character_sync::BodyOf(snapshot);
+            if (!snapshot.complete) characters_read_ = false;
+        }
+        lock.unlock();
+        character_job_.reset();
+    } else if (now >= characters_check_at_) {
+        characters_check_at_ = now + kCheckSeconds;
+        character_job_ = std::make_shared<CharacterJob>();
+        std::thread([job = character_job_, user_dir = user_dir_, title = save_title_ ? save_title_() : std::string(),
+                     known = characters_read_ ? std::optional<std::string>(characters_stamp_) : std::nullopt] {
+            std::string stamp = character_sync::SavesStamp(user_dir);
+            const bool changed = !known || *known != stamp;
+            character_sync::Snapshot snapshot;
+            int integrity = -1;
+            if (changed) {
+                snapshot = character_sync::ReadSnapshot(user_dir);
+                integrity = HelloIntegrityFlags(user_dir, title, "");
+            }
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->stamp = std::move(stamp);
+            job->changed = changed;
+            job->snapshot = std::move(snapshot);
+            job->integrity = integrity;
+            job->done = true;
+        }).detach();
+    }
+    const OnlineClient::State& state = client_.state();
+    if (state.link != OnlineClient::Link::kUp || !state.participation_synced || !LeaderboardsPublishing(settings)) return;
+    if (state.leaderboards < 4) {
+        client_.NeedLeaderboards(4, now);
+        return;
+    }
+    if (!characters_body_ || characters_pending_ || now < characters_retry_at_) return;
+    const std::string signature = character_sync::Signature(*characters_body_);
+    const std::string account = state.account;
+    if (account == characters_account_ && signature == characters_signature_) return;
+    if (character_sync::ReadSent(user_dir_, account) == signature) {
+        characters_account_ = account;
+        characters_signature_ = signature;
+        return;
+    }
+    characters_pending_ = client_.Call("leaderboards.characters", *characters_body_, [this, account, signature](const net::LobbyMessage& message) {
+        characters_pending_ = false;
+        const bool final = message.code == "ok" || message.code == "bad_request" || message.code == "not_participating";
+        if (message.code == "ok") {
+            character_sync::WriteSent(user_dir_, account, signature);
+            std::printf("Leaderboards: characters synced, %lld character(s)%s\n", (long long)message.body["characters"].as_int(),
+                        message.body["changed"].as_bool() ? "" : " (unchanged)");
+        } else {
+            std::printf("Leaderboards: characters not synced (%s)\n", message.code.c_str());
+        }
+        if (final) {
+            characters_account_ = account;
+            characters_signature_ = signature;
+        } else {
+            characters_retry_at_ = ImGui::GetTime() + kRetrySeconds;
+        }
+    });
+}
+
 OnlinePage::~OnlinePage() {
     if (worker_.joinable()) worker_.join();
 }
@@ -131,8 +297,13 @@ void OnlinePage::Tick(LauncherSettings& settings, double now) {
     }
     ForgetConnectionTestWhenOff(settings, on);
     RecordFinishedTest(settings, on);
+    if (std::exchange(confirm_leaderboards_, false) && !ConfirmLeaderboards(settings)) {
+        std::printf("Leaderboards: could not save the confirmation\n");
+    }
     if (save_title_) client_.SetSaveTitle(save_title_());
     client_.Update(on, config, net::kOnlineGame, now);
+    SyncTrophies(settings, now);
+    SyncCharacters(settings, now);
 }
 
 bool OnlinePage::PlayNeedsTest(const trg::SettingsStore& settings) const {
@@ -209,11 +380,27 @@ void OnlinePage::Draw(trg::Ui& ui) {
 }
 
 void OnlinePage::DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online) {
-    if (!online.locked) {
-        ui.Toggle("Online play", kOnlineHelp, kOnlineEnabledKey, false);
+    if (!online.locked) ui.Toggle("Online play", kOnlineHelp, kOnlineEnabledKey, false);
+    else ui.Info("Online play", online.on ? "On" : "Off");
+    if (online.on) {
+        ui.Toggle("Leaderboard Participation", kParticipationHelp, kLeaderboardParticipationKey, true, "Off", "On");
+        DrawSaveIntegrity(ui);
+    }
+    if (online.on && ui.settings().GetBool(kLeaderboardParticipationKey, true) && !LeaderboardsConfirmed(ui.settings())) {
+        ui.EndRows();
+        ui.Spacer(4);
+        confirm_leaderboards_ = DrawLeaderboardsNotice(ui) || confirm_leaderboards_;
+    }
+}
+
+// What the sign-in reports for the installed game's saves; it never blocks online play unless the service requires it.
+void OnlinePage::DrawSaveIntegrity(trg::Ui& ui) {
+    if (save_integrity_ == -2) {
+        ui.Info("Save integrity", Tr("Reading..."));
         return;
     }
-    ui.Info("Online play", online.on ? "On" : "Off");
+    DrawIntegrityRow(ui, "Save integrity", kIntegrityHelp,
+                     save_integrity_ >= 0 ? std::optional<int>(save_integrity_) : std::nullopt);
 }
 
 // Plain buttons so keyboard navigation and its highlight work as anywhere else on the page.

@@ -157,8 +157,8 @@ untouched):
 | `boss_records`, `boss_run_records` | best eligible boss time and wins per account, boss, solo or multiplayer, class, difficulty and timing version; Fight All best progress and clear time | always |
 | `boss_telemetry_health` | received, accepted, duplicate, rejected (per reason), late and per client version, per UTC day | 30 days |
 
-Indexes cover the period queries (`received`), an account's results and the future leaderboards (boss, eligibility,
-outcome, timing, time). Old rows go in passes of 500 at most, once an hour, on the alarm the lobby already runs.
+Indexes cover the period queries (`received`), an account's results and ranked lookups (boss, eligibility, outcome,
+timing, time). Old rows go in passes of 500 at most, once an hour, on the alarm the lobby already runs.
 
 **Cost.** An accepted result is about a dozen row writes (the event and its three indexes, the totals, the player, the
 player's boss, a record for an eligible win, the encounter rows online) plus a few health rows per request; a duplicate
@@ -184,6 +184,80 @@ curl -s -H "Authorization: Bearer $DCP_DASHBOARD_TOKEN" https://dcp-lobby.saulob
 wrangler deployments list                                                    # which version is live
 wrangler tail dcp-lobby --format pretty --search "Boss Battle telemetry error"   # live errors, read only
 ```
+
+### Leaderboards
+
+Public rankings of the whole game (`src/leaderboards.js`, `src/trophy_collection.js`; rules in docs/ONLINE.md,
+Leaderboards). Fed by the same `boss.report` as the statistics (event kinds `stage`, `trophy`, `trophy_set` besides the Boss
+Battle ones, all needing `publish`) and by `leaderboards.collection` and `leaderboards.characters` from the launcher (and
+the game). Hello advertises `capabilities.leaderboards: 4`.
+
+**Operations** (any signed-in socket): `leaderboards.summary`, `.rankings`, `.trophies`, `.community`, `.me`,
+`.participation`, `.collection` and `.characters`; field by field in docs/ONLINE.md, Lobby protocol. Rows carry a rank, the display name
+(`Player-XXXX` for the default name) and the result: never an account, secret, address or friend code. A `limit` answer
+carries `retry_ms` and, like `not_participating`, is not counted as a refused request, so a busy reader never loses its
+socket.
+
+**Leaderboard Participation** is stored per account (`lb_participation`, no row = taking part), set by the hello's
+`leaderboard_participation` or `leaderboards.participation`. Off hides the account from every board, Friends, Show Me,
+search, Ranked Players, class counts and trophy percentages, refuses it `rankings` and `trophies`, and stores nothing new
+from it; its rows stay and come back when it is turned on.
+
+**Tables** (all `CREATE TABLE IF NOT EXISTS`; `boss_events` gained `stats` and `publish`; nothing is dropped):
+
+| Table | Holds | Kept |
+|---|---|---|
+| `lb_boss`, `lb_run` | Boss Battle and All 20 Bosses per period, account, class, difficulty and mode | `all` always; weeks 12 weeks, months 13 months |
+| `lb_player` | stages played and cleared, best level, per period, account and class | as above |
+| `lb_trophy_sync` | one row per account and trophy set: total, 128-bit mask, grade counts, unlock times, last change | always |
+| `lb_trophy_grades` | the grade of each trophy id as clients reported it | always |
+| `lb_trophies`, `lb_trophy_hunters` | clean unlocks, once per account, set and trophy; per period | as above |
+| `lb_participation` | Leaderboard Participation per account | always |
+| `lb_characters` | one row per account and character id: name, class, level, difficulty, flags, the level reached clean | replaced by each snapshot |
+| `lb_gold` | Gold Held: one balance per account with its flags | replaced by each snapshot |
+| `lb_events` | ids of stage and trophy events, for deduplication | 90 days |
+| `lb_encounters`, `lb_encounter_members`, `lb_pending`, `lb_notes` | online fight verdicts, waiting results, reasons a result did not rank | 30 days / 7 days / always |
+
+**Integrity.** Every competitive board takes only results and snapshots whose own flags are 0; a missing value is unknown,
+never clean. `CLEAN_ONLINE_REQUIRED` (`wrangler.toml`, `"false"`) only refuses presence sign-ins of saves not reported
+clean; it changes nothing on the boards (`test/characters.test.js`).
+
+**Failures.** A read that throws answers `unavailable` and is logged and counted by operation (`error:<op>:<message>`,
+dashboard: Leaderboards Errors); Summary's totals and Community's class figures fail alone and are left out. The Durable
+Object's SQLite refuses a compound SELECT of more than 5 terms (seen with `wrangler dev --local`); `local/host.js` holds
+the tests to the same limit.
+
+**Cache.** A board per filter set is kept 5 s, or 60 s while nothing ranked changed; totals, classes and trophy figures 30 s;
+Community 60 s. A participation change or a collection write clears them.
+
+**Admin.** `/admin/api/summary` carries `boss.trophies` (stored and public collections, participating players, shared
+trophies, clean unlocks, platinum players, average completion, top 10, last sync, sync failures from
+`boss_telemetry_health` keys `reject:trophy_sync_*`); the dashboard shows it as the Trophies section.
+
+**Cost (estimates, not measured on production).**
+
+- *Writes.* A stage end: the dedup row and 3 period upserts (about 5 rows with indexes). A clean trophy: about 6. A
+  collection sync: 0 when unchanged, otherwise 1 row plus new grades (at most 49). A character snapshot: 0 when unchanged,
+  otherwise one row per changed or removed character plus the gold row (clients send only after the saves changed). A
+  participation change: 1. Nothing per
+  frame or heartbeat; the launcher syncs the collection at most once per run.
+- *Reads.* A board computation scans the period's rows matching its filters (about one per player and class for Players),
+  then 20 account rows for the names; the cache absorbs pages, Show Me and repeated reads. Trophy figures read every public
+  collection row of the set once per 30 s. The launcher sends one request at a time and only while the page is shown.
+- *Growth.* One collection row per account and set; `lb_player` one row per account, class and period.
+
+**Limits.** Reads per account: burst 40, one per second; per address group: burst 90, two per second; whole lobby: burst
+400, 20 per second (`leaderboard_limited` diagnostic).
+
+**Validation without deploying:**
+
+```
+cd server\lobby
+npm test                                   # node --test, in-process lobby, no network
+wrangler deploy --dry-run --outdir <temp>  # bundles the Worker; uploads nothing
+```
+
+Deploying is a separate, manual `wrangler deploy` from this folder after review.
 
 ## Abuse and quota protection
 

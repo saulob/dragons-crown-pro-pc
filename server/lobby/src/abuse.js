@@ -16,6 +16,10 @@ export const PROTECTION = {
   bossReportAll: { burst: 200, perSecond: 2 },
   bossReportAccount: { burst: 10, perSecond: 1 / 30 },
   bossReportAddress: { burst: 30, perSecond: 1 / 10 },
+  // A page, a filter, Find Me or Refresh is one read; the launcher never polls.
+  leaderboardAll: { burst: 400, perSecond: 20 },
+  leaderboardAccount: { burst: 40, perSecond: 1 },
+  leaderboardAddress: { burst: 90, perSecond: 2 },
   partyReportAccount: { burst: 3, perSecond: 1 / 120 },
   partyReportAddress: { burst: 12, perSecond: 1 / 30 },
   commsReportAll: { burst: 30, perSecond: 1 / 30 },

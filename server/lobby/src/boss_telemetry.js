@@ -1,5 +1,5 @@
-// Boss Battle results that players chose to share (Share Boss Battle Statistics), solo or multiplayer, for the private
-// dashboard and the future leaderboards. An event belongs to the account that signed in on its socket; nothing in the
+// Boss Battle results that players chose to share (Share Boss Battle Statistics) or publish (Leaderboards), solo or
+// multiplayer: shared ones feed the private dashboard and community statistics, published ones the leaderboards. An event belongs to the account that signed in on its socket; nothing in the
 // payload names a player. Events are kept EVENT_RETENTION_MS for period figures and deduplication; all-time figures are
 // incremental totals that outlive them.
 import { BOSS_NAMES } from './boss_usage.js';
@@ -14,6 +14,13 @@ export const MODES = ['unknown', 'solo', 'solo_npc', 'local_coop', 'online_coop'
 export const ROLES = ['none', 'host', 'guest'];
 export const ATTEMPT_OUTCOMES = ['win', 'death', 'quit', 'interrupted', 'unknown'];
 export const RUN_OUTCOMES = ['clear', 'death', 'quit', 'interrupted', 'unknown'];
+// Leaderboards-only events on the same report (leaderboards.js): a campaign stage's end, a trophy the game just earned,
+// and the trophy set a player takes part with. They need `publish` and never enter the statistics.
+export const GAME_KINDS = { stage: 2, trophy: 3, trophy_set: 4 };
+export const STAGE_OUTCOMES = ['clear', 'fail', 'left'];
+export const TROPHY_GRADES = ['unknown', 'platinum', 'gold', 'silver', 'bronze'];
+const TROPHY_SET_ID = /^NPWR\d{5}_\d{2}$/;
+const MAX_TROPHIES = 128;
 export const INTEGRITY_UNKNOWN = 4;
 export const INTEGRITY_NAMES = ['clean', 'cheat', 'editor', 'both', 'unknown'];
 // Why a result can never rank. Bits, stored with the event; a reason a newer client sends that this lobby does not know
@@ -76,7 +83,7 @@ export const BOSS_TELEMETRY_SCHEMA = [
      PRIMARY KEY (day, key))`,
 ];
 
-// Tables that hold shared results per account (the dashboard and the future leaderboards); no name, address or save.
+// Tables that hold shared results per account (the dashboard and community statistics); no name, address or save.
 export const BOSS_TELEMETRY_TABLES = ['boss_encounter_members', 'boss_encounter_totals', 'boss_encounters', 'boss_events',
   'boss_player_bosses', 'boss_players', 'boss_reason_totals', 'boss_records', 'boss_run_records', 'boss_telemetry_health',
   'boss_totals'];
@@ -131,6 +138,11 @@ export function readBossEvent(raw) {
     if (!optional(raw[field], (v) => isInt(v, 0, FIGHT_MS_MAX * (field === 'combat_ms' ? BOSS_IDS.length : 1)))) refuse('malformed');
   }
   if (kind === 1 && (raw.run === null || raw.run === undefined)) refuse('malformed');
+  if (!optional(raw.share, (v) => typeof v === 'boolean') || !optional(raw.publish, (v) => typeof v === 'boolean')) refuse('malformed');
+  if (!optional(raw.frames_per_tick, (v) => isInt(v, 1, 8))) refuse('malformed');
+  const share = raw.share ?? true;
+  const publish = raw.publish ?? false;
+  if (!share && !publish) refuse('no_consent');
   if (typeof raw.version !== 'string' || !VERSION.test(raw.version)) refuse('malformed');
 
   let reasons = 0;
@@ -153,9 +165,58 @@ export function readBossEvent(raw) {
       kind, boss, class: classIndex, difficulty, mode, humans: raw.humans ?? 0, role, outcome, fight_ms: fightMs,
       timing, integrity, eligible: reasons === 0 ? 1 : 0, reasons, run: raw.run ?? '', run_position: raw.run_position ?? -1,
       cleared: raw.cleared ?? -1, encounter: mode === MODES.indexOf('online_coop') ? raw.encounter ?? '' : '',
-      late: raw.age_ms > LATE_MS ? 1 : 0, version: raw.version,
+      late: raw.age_ms > LATE_MS ? 1 : 0, version: raw.version, level: raw.level ?? 0, share: share ? 1 : 0,
+      publish: publish ? 1 : 0, frames: raw.frames_per_tick ?? 0,
     },
   };
+}
+
+// The fields every event shares, then its integrity reasons.
+function readCommon(raw) {
+  if (!isObject(raw)) refuse('malformed');
+  if (typeof raw.id !== 'string' || !HEX32.test(raw.id)) refuse('bad_id');
+  if (raw.format !== TELEMETRY_FORMAT) refuse('format');
+  if (!isInt(raw.age_ms, 0, Number.MAX_SAFE_INTEGER)) refuse('malformed');
+  if (raw.age_ms > EVENT_MAX_AGE_MS) refuse('expired');
+  if (typeof raw.version !== 'string' || !VERSION.test(raw.version)) refuse('malformed');
+  if (!optional(raw.share, (v) => typeof v === 'boolean') || !optional(raw.publish, (v) => typeof v === 'boolean')) refuse('malformed');
+  if (raw.publish !== true) refuse('no_consent');
+  if (!optional(raw.integrity, (v) => isInt(v, 0, 3))) refuse('malformed');
+  if (!isInt(raw.attempt_flags ?? 0, 0, 0xff)) refuse('malformed');
+  if (typeof raw.eligible !== 'boolean' || !Array.isArray(raw.ineligible) || raw.ineligible.length > REASONS.length * 2
+    || !raw.ineligible.every((r) => typeof r === 'string' && r.length <= 32)) refuse('malformed');
+  let reasons = 0;
+  for (const name of raw.ineligible) reasons |= REASON_BIT[name] ?? REASON_BIT.other;
+  const integrity = raw.integrity ?? INTEGRITY_UNKNOWN;
+  if (integrity === INTEGRITY_UNKNOWN) reasons |= REASON_BIT.integrity_unknown;
+  if (integrity & 1) reasons |= REASON_BIT.save_cheats;
+  if (integrity & 2) reasons |= REASON_BIT.save_editor;
+  if ((raw.attempt_flags ?? 0) !== 0 && !(reasons & (REASON_BIT.cheat_active | REASON_BIT.cheat_used))) reasons |= REASON_BIT.other;
+  if (!raw.eligible && reasons === 0) reasons |= REASON_BIT.other;
+  return { id: raw.id, age: raw.age_ms, reasons };
+}
+
+export function readGameEvent(raw) {
+  const kind = GAME_KINDS[raw?.kind];
+  if (kind === undefined) refuse('malformed');
+  const { id, age, reasons } = readCommon(raw);
+  const row = { kind, reasons, late: age > LATE_MS ? 1 : 0, version: raw.version };
+  if (kind === GAME_KINDS.stage) {
+    const outcome = STAGE_OUTCOMES.indexOf(raw.outcome);
+    const classIndex = indexOf(CLASS_IDS, raw.class);
+    if (outcome < 0 || !isInt(raw.round, 0, 255) || MODES.indexOf(raw.mode ?? 'unknown') < 0) refuse('malformed');
+    if (!optional(raw.class, () => classIndex >= 0) || !optional(raw.level, (v) => isInt(v, 1, 99))) refuse('malformed');
+    return { id, age, row: { ...row, outcome, round: raw.round, class: classIndex, level: raw.level ?? 0,
+      mode: MODES.indexOf(raw.mode ?? 'unknown') } };
+  }
+  if (typeof raw.np !== 'string' || !TROPHY_SET_ID.test(raw.np)) refuse('malformed');
+  if (kind === GAME_KINDS.trophy_set) {
+    if (!isInt(raw.trophies, 1, MAX_TROPHIES)) refuse('malformed');
+    return { id, age, row: { ...row, np: raw.np } };
+  }
+  const grade = TROPHY_GRADES.indexOf(raw.grade ?? 'unknown');
+  if (grade < 0 || !isInt(raw.trophy, 0, MAX_TROPHIES - 1)) refuse('malformed');
+  return { id, age, row: { ...row, np: raw.np, trophy: raw.trophy, grade } };
 }
 
 export function reasonNames(bits) {
@@ -165,10 +226,16 @@ export function reasonNames(bits) {
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 export class BossTelemetry {
-  constructor(sql, now) {
+  // `leaderboards` (leaderboards.js) sees every stored event; null keeps results out of any ranking.
+  constructor(sql, now, leaderboards = null) {
     this.sql = sql;
     this.now = now;
+    this.leaderboards = leaderboards;
     for (const statement of BOSS_TELEMETRY_SCHEMA) sql.run(statement);
+    // Events stored before Leaderboards were shared statistics and never published.
+    const columns = sql.all('PRAGMA table_info(boss_events)').map((c) => c.name);
+    if (!columns.includes('stats')) sql.run('ALTER TABLE boss_events ADD COLUMN stats INTEGER NOT NULL DEFAULT 1');
+    if (!columns.includes('publish')) sql.run('ALTER TABLE boss_events ADD COLUMN publish INTEGER NOT NULL DEFAULT 0');
   }
 
   // Each event on its own: accepted, a duplicate of one already stored (acknowledged, so the client forgets it), or
@@ -179,8 +246,10 @@ export class BossTelemetry {
     const count = (key) => health.set(key, (health.get(key) ?? 0) + 1);
     for (const raw of events) {
       let event;
+      const game = isObject(raw) && Object.hasOwn(GAME_KINDS, raw.kind);
       try {
-        event = readBossEvent(raw);
+        if (game && !this.leaderboards) refuse('malformed');
+        event = game ? readGameEvent(raw) : readBossEvent(raw);
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
         const id = isObject(raw) && typeof raw.id === 'string' && HEX32.test(raw.id) ? raw.id : null;
@@ -189,7 +258,8 @@ export class BossTelemetry {
         count(`reject:${error.message}`);
         continue;
       }
-      const stored = this.sql.transaction(() => this.store(account, event));
+      const stored = this.sql.transaction(() => (game ? this.leaderboards.storeGame(account, event, this.now())
+        : this.store(account, event)));
       results.push({ id: event.id, status: stored ? 'accepted' : 'duplicate' });
       count(stored ? 'accepted' : 'duplicate');
       if (stored) {
@@ -207,18 +277,30 @@ export class BossTelemetry {
 
   // Refusals of a whole request (rate limits), counted without a row per refused request beyond this one.
   noteRefused(reason) {
-    this.sql.run(`INSERT INTO boss_telemetry_health (day, key, n) VALUES (?, ?, 1)
-      ON CONFLICT(day, key) DO UPDATE SET n = n + 1`, day(this.now()), `reject:${reason}`);
+    this.noteHealth(`reject:${reason}`);
   }
 
+  noteHealth(key) {
+    this.sql.run(`INSERT INTO boss_telemetry_health (day, key, n) VALUES (?, ?, 1)
+      ON CONFLICT(day, key) DO UPDATE SET n = n + 1`, day(this.now()), key);
+  }
+
+  // A result shared only for the leaderboards (Share Boss Battle Statistics off) is kept for deduplication and its fight's
+  // verdict, and enters none of the statistics.
   store(account, { id, row }) {
     const now = this.now();
     if (this.sql.get('SELECT 1 AS x FROM boss_events WHERE id = ?', id)) return false;
     this.sql.run(`INSERT INTO boss_events (id, account, received, kind, boss, class, difficulty, mode, humans, role, outcome,
-      fight_ms, timing, integrity, eligible, reasons, run, run_position, cleared, encounter, late, version)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, account, now, row.kind, row.boss, row.class,
+      fight_ms, timing, integrity, eligible, reasons, run, run_position, cleared, encounter, late, version, stats, publish)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, account, now, row.kind, row.boss, row.class,
     row.difficulty, row.mode, row.humans, row.role, row.outcome, row.fight_ms, row.timing, row.integrity, row.eligible,
-    row.reasons, row.run, row.run_position, row.cleared, row.encounter, row.late, row.version);
+    row.reasons, row.run, row.run_position, row.cleared, row.encounter, row.late, row.version, row.share, row.publish);
+    if (row.share) this.storeStatistics(account, row, now);
+    this.leaderboards?.note(account, { ...row, id }, now);
+    return true;
+  }
+
+  storeStatistics(account, row, now) {
     const progress = row.kind === 1 ? Math.max(row.cleared, 0) : 0;
     this.sql.run(`INSERT INTO boss_totals (kind, boss, class, difficulty, mode, integrity, eligible, outcome, n, progress,
       best_progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(kind, boss, class, difficulty, mode, integrity,
@@ -246,7 +328,6 @@ export class BossTelemetry {
         best_cleared = MAX(best_cleared, excluded.best_cleared), best_clear_ms = MIN(best_clear_ms, excluded.best_clear_ms),
         clears = clears + 1`, account, multi, row.class, row.difficulty, row.timing, Math.max(row.cleared, 0), row.fight_ms);
     }
-    return true;
   }
 
   // Every player of an online fight reports it under the same key: the fight counts once, won once, whoever reports.
@@ -318,21 +399,21 @@ export class BossTelemetry {
 
   recent(since) {
     const attempts = this.sql.all(`SELECT boss, class, difficulty, mode, integrity, eligible, outcome, COUNT(*) AS n,
-      COUNT(DISTINCT account) AS players FROM boss_events WHERE kind = 0 AND received >= ?
+      COUNT(DISTINCT account) AS players FROM boss_events WHERE kind = 0 AND stats = 1 AND received >= ?
       GROUP BY boss, class, difficulty, mode, integrity, eligible, outcome`, since);
     const runs = this.sql.all(`SELECT outcome, COUNT(*) AS n, SUM(MAX(cleared, 0)) AS progress, MAX(cleared) AS best
-      FROM boss_events WHERE kind = 1 AND received >= ? GROUP BY outcome`, since);
+      FROM boss_events WHERE kind = 1 AND stats = 1 AND received >= ? GROUP BY outcome`, since);
     const bossPlayers = this.sql.all(`SELECT boss, COUNT(DISTINCT account) AS players FROM boss_events
-      WHERE kind = 0 AND received >= ? GROUP BY boss`, since);
+      WHERE kind = 0 AND stats = 1 AND received >= ? GROUP BY boss`, since);
     const players = this.sql.get(`SELECT COUNT(DISTINCT account) AS unique_players,
       COUNT(DISTINCT CASE WHEN mode IN (1, 2) THEN account END) AS solo,
-      COUNT(DISTINCT CASE WHEN mode IN (3, 4) THEN account END) AS multi FROM boss_events WHERE received >= ?`, since);
+      COUNT(DISTINCT CASE WHEN mode IN (3, 4) THEN account END) AS multi FROM boss_events WHERE stats = 1 AND received >= ?`, since);
     const encounters = this.sql.get(`SELECT COUNT(*) AS started, COALESCE(SUM(won), 0) AS won FROM boss_encounters
       WHERE received >= ?`, since);
     const startedRuns = this.sql.get(`SELECT COUNT(DISTINCT run) AS n FROM boss_events WHERE kind = 0 AND run != ''
-      AND run_position = 0 AND received >= ?`, since).n;
+      AND run_position = 0 AND stats = 1 AND received >= ?`, since).n;
     const reasons = this.sql.all(`SELECT reasons, COUNT(*) AS n FROM boss_events WHERE kind = 0 AND reasons != 0
-      AND received >= ? GROUP BY reasons`, since);
+      AND stats = 1 AND received >= ? GROUP BY reasons`, since);
     const byReason = REASONS.map((_, bit) => ({ reason: bit,
       n: reasons.reduce((total, r) => total + (r.reasons & (1 << bit) ? r.n : 0), 0) }));
     return build(attempts, runs, bossPlayers, players, encounters, startedRuns, byReason);

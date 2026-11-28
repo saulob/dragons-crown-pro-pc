@@ -47,6 +47,8 @@
 #include "header_art.h"
 #include "home_art.h"
 #include "home_page.h"
+#include "integrity_badge.h"
+#include "leaderboard_page.h"
 #include "host.h"
 #include "incident_page.h"
 #include "launcher_quit.h"
@@ -60,6 +62,7 @@
 #include "play_gate.h"
 #include "online_page.h"
 #include "online_settings.h"
+#include "save_integrity.h"
 #include "voice_language_resources.h"
 #include "online_view.h"
 #include "problem_dialog.h"
@@ -236,8 +239,9 @@ constexpr char kEnableBossBattleHelp[] =
     "progress. Online, only the host needs this option; guests with a compatible version join automatically.";
 constexpr char kShareBossBattleStatisticsHelp[] =
     "Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the "
-    "community server, also without Online Play. No save, inventory or name is sent, and results are not shown in "
-    "public rankings. Off discards results not sent yet. Applies at the next game start.";
+    "community server, also without Online Play. No save, inventory or name is sent, and these statistics are never "
+    "shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at "
+    "the next game start.";
 constexpr char kCharacterHighlightChordHelp[] =
     "Highlights your locally controlled character on this screen only: the chord on a controller outlines the player it "
     "drives, and again turns it off. Never shared online; every session starts with it off.";
@@ -437,6 +441,33 @@ public:
         sponsor_icon_ = LoadSponsorIcon(host_);
         trophy_page_ = std::make_unique<TrophyPage>(host_, UserDir());
         online_page_ = std::make_unique<OnlinePage>(UserDir(), [this] { return std::string(build_ ? build_->title_id : ""); });
+        online_page_->SetTrophyGame([this] { return files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path(); });
+        leaderboard_page_ = std::make_unique<LeaderboardPage>(UserDir(), LeaderboardHooks{
+            [this] { return online_page_ ? &online_page_->client() : nullptr; },
+            [this] {
+                if (!ConfirmLeaderboards(settings_)) Log("leaderboards: could not save the confirmation");
+            },
+            [this] { GoTo(PageId::kOnline); },
+            [this] { GoTo(PageId::kTrophies); },
+            [this] { return LocalSnapshotLoader(); },
+            [this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); },
+            [this](const std::filesystem::path& png) { return trophy_page_->IconFor(png); },
+            [this](int class_index, int pixels) { return home_page_ ? home_page_->ClassFace(class_index, pixels) : ImTextureID{}; },
+            [this] { return settings_.Get(kShareBossBattleStatisticsKey, "").empty() && !settings_.GetBool(kShareStatisticsAskedKey, false); },
+            [this](bool share) {
+                settings_.Set(kShareBossBattleStatisticsKey, share ? "1" : "0");
+                settings_.Set(kShareStatisticsAskedKey, "1");
+                settings_.SaveNow({{kShareBossBattleStatisticsKey, share ? "1" : "0"}, {kShareStatisticsAskedKey, "1"}});
+            },
+            [this] {
+                settings_.Set(kLeaderboardParticipationKey, "1");
+                settings_.SaveNow({{kLeaderboardParticipationKey, "1"}});
+            },
+            [this](trg::Ui& ui, const char* title, float width, const std::vector<home::RankedClass>& ranked) {
+                if (home_page_) home_page_->DrawClassPanel(ui, title, width, ranked);
+            },
+        });
+        SetIntegrityIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
         editor_page_ = std::make_unique<EditorPage>(
             host_, UserDir(), [this] { return EditorGame{RootsOf(paths_), build_}; },
             [this] {
@@ -531,6 +562,7 @@ public:
         launcher_.reset();
         home_page_.reset();
         trophy_page_.reset();
+        leaderboard_page_.reset();
         online_page_.reset();
         host_.Close();
         Log(outcome == Outcome::kPlay ? "closed, starting the game" : "closed");
@@ -545,6 +577,7 @@ private:
         PollUpdate();
         PollOnline();
         home_page_->Tick(launcher_->page() == PageIndex(PageId::kHome));
+        if (launcher_->page() == PageIndex(PageId::kLeaderboards)) home_page_->WarmFaces();
         KeepCheatsOffOnline();
         NormalizeGraphicsCard();
         NormalizeGraphicsSettings();
@@ -899,7 +932,8 @@ private:
     }
 
     ImTextureID FileIconTexture(const FileIconAsset& asset, int pixels) {
-        const auto [icon, is_new] = file_icons_.try_emplace({asset.file, pixels});
+        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string());
+        const auto [icon, is_new] = file_icons_.try_emplace({key, pixels});
         if (is_new) {
             const std::vector<uint8_t> rgba = RenderFileIcon(asset, pixels);
             if (!rgba.empty()) {
@@ -937,6 +971,9 @@ private:
             return {name, "Play with others over the Internet: friends and the connection test.",
                     [this](trg::Ui& ui) { PageOnline(ui); }, nullptr,
                     [this] { return online_page_ ? static_cast<int>(online_page_->PendingRequests()) : 0; }};
+        case PageId::kLeaderboards:
+            return {name, "Compete with adventurers around the world", [this](trg::Ui& ui) { leaderboard_page_->Draw(ui); },
+                    nullptr, nullptr};
         case PageId::kTrophies:
             return {name, "Your trophies on this PC.", [this](trg::Ui& ui) { PageTrophies(ui); }, nullptr, nullptr};
         case PageId::kSave:
@@ -1849,6 +1886,37 @@ private:
 
     void PageOnline(trg::Ui& ui) { online_page_->Draw(ui); }
 
+    // What the Leaderboards read from this PC, for a worker thread: copies of the paths, no launcher state.
+    std::function<LocalSnapshot()> LocalSnapshotLoader() {
+        return [user = UserDir(), app0 = files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path(),
+                title = std::string(build_ ? build_->title_id : "")] {
+            LocalSnapshot snapshot;
+            snapshot.records = leaderboards::ReadLocalRecords(user);
+            snapshot.save_integrity = HelloIntegrityFlags(user, title, "");
+            if (app0.empty()) return snapshot;
+            const TrophyPageContent content = LoadTrophyPage(app0, user);
+            if (content.np_comm_id.empty()) return snapshot;
+            LocalTrophies trophies;
+            trophies.np_comm_id = content.np_comm_id;
+            const trophies::TrophyView& view = content.view;
+            trophies.unlocked = view.unlocked;
+            trophies.total = view.total;
+            trophies.percent = view.percent;
+            const trophies::Grade grades[] = {trophies::Grade::kPlatinum, trophies::Grade::kGold, trophies::Grade::kSilver,
+                                              trophies::Grade::kBronze};
+            for (int i = 0; i < 4; ++i) {
+                trophies.earned[i] = view.unlocked_by_grade[static_cast<size_t>(grades[i])];
+                trophies.totals[i] = view.total_by_grade[static_cast<size_t>(grades[i])];
+            }
+            for (const trophies::TrophyRow& row : view.rows) {
+                trophies.trophies.push_back({row.id, static_cast<int>(row.grade), row.masked, row.unlocked, row.name,
+                                             trophies::TrophyIconPath(user, content.np_comm_id, row.id)});
+            }
+            snapshot.trophies = std::move(trophies);
+            return snapshot;
+        };
+    }
+
     void PageTrophies(trg::Ui& ui) {
         trophy_page_->SetGame(files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path());
         trophy_page_->Draw(ui);
@@ -1979,6 +2047,7 @@ private:
     std::unique_ptr<HomePage> home_page_;
     std::unique_ptr<TrophyPage> trophy_page_;
     std::unique_ptr<OnlinePage> online_page_;
+    std::unique_ptr<LeaderboardPage> leaderboard_page_;
     SaveSelection save_selection_;
     std::unique_ptr<EditorPage> editor_page_;
     std::unique_ptr<SavePage> save_page_;

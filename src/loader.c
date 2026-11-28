@@ -1323,7 +1323,8 @@ int main(int argc, char **argv) {
     boss_battle_set_enabled(dcp_enable_boss_battle(settings_file));
     boss_battle_set_save_guard(runtime_savedata_isolate,runtime_savedata_release);
     boss_battle_record_configure(user_dir);
-    boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file));
+    boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file),
+                                        runtime_online_play_enabled() && dcp_leaderboards_publish(settings_file));
     boss_battle_online_set_room_handoff(early_story_session_room_handoff);
     boss_battle_install(image,size,entry,known_build ? build_key : NULL,online_play,early_story_located ? &early_story_sites : NULL,
                         image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area,
@@ -1344,8 +1345,10 @@ int main(int argc, char **argv) {
     if (known_build && native_frames_target>1 &&
         native_frames_install(image,size,entry,build_key,native_frames_target,
                               image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area+boss_battle_stub_area+endgame_stub_area+kraken_fix_stub_area+touch_absolute_stub_area,
-                              native_frames_stub_area))
+                              native_frames_stub_area)) {
         dcpgpu_native_frames_activate(native_frames_target);
+        boss_battle_telemetry_set_frames_per_tick(native_frames_target);
+    }
     else if (!known_build && native_frames_target>1) puts("Native frames: unavailable for an unknown game build; frames above 60 FPS are repeated");
     printf("DCP: render resolution %dx%d (%s)%s\n",render_target.width,render_target.height,render_resolution->key,
            render_target.pro_memory ? ", PS4 Pro memory path" : "");

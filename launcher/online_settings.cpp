@@ -9,7 +9,8 @@ namespace dcp {
 
 bool IsOnlineSetting(std::string_view key) {
     for (const std::string_view online :
-         {kOnlineEnabledKey, kOnlineNameKey, kOnlineUdpPortKey, kOnlineStunKey, kConnectionTestPortKey}) {
+         {kOnlineEnabledKey, kOnlineNameKey, kOnlineUdpPortKey, kOnlineStunKey, kConnectionTestPortKey, kLeaderboardsNoticeKey,
+          kLeaderboardParticipationKey}) {
         if (key == online) {
             return true;
         }
@@ -18,7 +19,7 @@ bool IsOnlineSetting(std::string_view key) {
 }
 
 bool IsValidOnlineSetting(std::string_view key, std::string_view value) {
-    if (key == kOnlineUdpPortKey || key == kConnectionTestPortKey) {
+    if (key == kOnlineUdpPortKey || key == kConnectionTestPortKey || key == kLeaderboardsNoticeKey) {
         if (value.empty() || value.size() > 5 || value.find_first_not_of("0123456789") != std::string_view::npos) {
             return false;
         }
@@ -44,7 +45,22 @@ net::OnlineConfig OnlineConfigOf(const trg::SettingsStore& settings) {
     config.udp_port = static_cast<uint16_t>(std::atoi(settings.Get(kOnlineUdpPortKey, "0").c_str()));
     config.stun = settings.Get(kOnlineStunKey, net::kDefaultStunServers);
     config.lobby_visible = settings.GetBool(kLobbyVisibleKey, false);
+    config.leaderboard_participation = settings.GetBool(kLeaderboardParticipationKey, true);
     return config;
+}
+
+bool LeaderboardsConfirmed(const trg::SettingsStore& settings) {
+    return std::atoi(settings.Get(kLeaderboardsNoticeKey, "0").c_str()) >= kLeaderboardsNoticeVersion;
+}
+
+bool LeaderboardsPublishing(const trg::SettingsStore& settings) {
+    return LeaderboardsConfirmed(settings) && settings.GetBool(kLeaderboardParticipationKey, true);
+}
+
+bool ConfirmLeaderboards(LauncherSettings& settings) {
+    const std::string version = std::to_string(kLeaderboardsNoticeVersion);
+    settings.Set(kLeaderboardsNoticeKey, version);
+    return settings.SaveNow({{kLeaderboardsNoticeKey, version}});
 }
 
 bool ConnectionTestNeeded(const trg::SettingsStore& settings, bool online_on, bool testing, uint16_t port) {

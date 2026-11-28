@@ -87,6 +87,20 @@ typedef struct {
     unsigned attempt_flags, ineligible; /* the union over the run's attempts */
 } BossBattleTelemetryRun;
 
+/* A campaign stage ended through the game's own stage-end act (outside Boss Battle): its kind says clear, game over or
+ * left. For the Leaderboards' Players boards; never a statistic. */
+typedef enum { BOSS_BATTLE_STAGE_CLEAR, BOSS_BATTLE_STAGE_FAIL, BOSS_BATTLE_STAGE_LEFT } BossBattleStageOutcome;
+
+typedef struct {
+    char id[BOSS_BATTLE_TELEMETRY_ID];
+    int round;
+    BossBattleStageOutcome outcome;
+    int class_index, level; /* the local player's at the stage end; -1 / 0 unknown */
+    BossBattleTelemetryMode mode;
+    int save_integrity;
+    unsigned attempt_flags, ineligible;
+} BossBattleTelemetryStage;
+
 /* Where the events go. `started` lets the sender remember an open attempt so a crash still reports it later. Unset (or
  * sharing off): nothing is built. */
 typedef struct {
@@ -94,6 +108,7 @@ typedef struct {
     void (*finished)(const BossBattleTelemetryAttempt *attempt);
     void (*run_finished)(const BossBattleTelemetryRun *run);
     void (*new_id)(char out[BOSS_BATTLE_TELEMETRY_ID]);
+    void (*stage_finished)(const BossBattleTelemetryStage *stage);
 } BossBattleTelemetrySink;
 void boss_battle_telemetry_set_sink(const BossBattleTelemetrySink *sink);
 int boss_battle_telemetry_enabled(void);
@@ -104,6 +119,8 @@ typedef struct {
     int (*cheats_active)(void);
     int (*save_integrity)(void);
     int (*seat_human)(int slot);
+    /* The local player's class and level from its unit's tick; 0 when no unit was seen lately. */
+    int (*local_player)(int *class_index, int *level);
 } BossBattleTelemetryProbes;
 void boss_battle_telemetry_set_probes(const BossBattleTelemetryProbes *probes);
 
@@ -140,14 +157,22 @@ void boss_battle_telemetry_attempt_end(BossBattleTelemetryOutcome outcome, uint3
 /* The session ended while an attempt was still open. */
 void boss_battle_telemetry_attempt_abandon(void);
 
+/* Every scene frame outside a Boss Battle session: a stage opens on its first frame away from town and closes at its
+ * stage-end act, whose `end_kind` decides the outcome. Leaving without that act (title, crash) reports nothing. */
+void boss_battle_telemetry_scene(int act, int round, int end_kind);
+
 void boss_battle_telemetry_run_begin(void);
 void boss_battle_telemetry_run_end(BossBattleTelemetryRunOutcome outcome, int cleared, uint32_t combat_ms);
 /* A run stopped for a technical reason: its end is unknown. */
 void boss_battle_telemetry_run_abort(void);
 
-/* Share Boss Battle Statistics (boss_battle_telemetry_service.cpp): with `share` off any results waiting for delivery are
- * discarded and nothing is built; on, results go to the lobby in the background with the player's online identity. */
-void boss_battle_telemetry_service_start(const char *settings_file, const char *user_dir, int share);
+/* Share Boss Battle Statistics (`share`) and the Leaderboards (`publish`: Online Play on and the Leaderboards notice
+ * confirmed), boss_battle_telemetry_service.cpp. Both off: results waiting for delivery are discarded and nothing is
+ * built; otherwise results go to the lobby in the background with the player's online identity. */
+void boss_battle_telemetry_service_start(const char *settings_file, const char *user_dir, int share, int publish);
+/* Engine ticks drawn per displayed frame: 1 normally, 2 or more with Native High Refresh Rate. Results carry it so the
+ * lobby ranks only fight times measured in a verified frame mode. */
+void boss_battle_telemetry_set_frames_per_tick(int frames);
 
 /* For the tests: what the eligibility rules make of these facts. */
 unsigned boss_battle_telemetry_ineligible(int save_integrity, unsigned attempt_flags, int won, int timing_known);

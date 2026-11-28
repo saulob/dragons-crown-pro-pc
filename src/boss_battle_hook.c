@@ -1,5 +1,6 @@
 #include "boss_battle.h"
 #include "boss_battle_online.h"
+#include "boss_battle_telemetry.h"
 #include "early_story_online.h"
 #include "difficulty.h"
 #include "boss_battle_text.h"
@@ -2401,6 +2402,10 @@ void GUEST_HOOK_ABI boss_battle_scene_hook(GuestRegs *regs) {
     finish_boss_to_story_handoff(scene);
     if (is_scene(scene)) finish_canonical_seats(scene_server(scene));
     watch_handoff(scene);
+    if (!boss_battle_session_active() && is_scene(scene)) {
+        const BossBattleScene state = scene_state(scene);
+        boss_battle_telemetry_scene(state.act, state.round, guest_i32(scene + SCENE_END_KIND));
+    }
     if (!boss_battle_session_active() || !is_scene(scene)) return;
     follow_online();
     const BossBattleState now = boss_battle_state();

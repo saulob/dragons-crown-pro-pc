@@ -2,6 +2,11 @@
 // read and write, as a Durable Object's serialized attachments are, so code that forgets to store one fails here too.
 import { DatabaseSync } from 'node:sqlite';
 
+// The Durable Object's SQLite (workerd) refuses a compound SELECT of more than 5 terms; Node's allows 500. Counted over the
+// whole query, which is stricter than per compound, so the lobby is held to what production accepts.
+export const MAX_COMPOUND_SELECT = 5;
+export const compoundTerms = (query) => 1 + (query.match(/\b(UNION|INTERSECT|EXCEPT)\b/gi)?.length ?? 0);
+
 export function sqliteStore(file = ':memory:') {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL');
@@ -9,6 +14,7 @@ export function sqliteStore(file = ':memory:') {
   const prepare = (query) => {
     let statement = cache.get(query);
     if (!statement) {
+      if (compoundTerms(query) > MAX_COMPOUND_SELECT) throw new Error('too many terms in compound SELECT: SQLITE_ERROR');
       statement = db.prepare(query);
       cache.set(query, statement);
     }

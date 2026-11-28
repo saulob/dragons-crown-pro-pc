@@ -821,8 +821,9 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   differs gets the log line `Unlock Gallery: requested but unavailable ...` and the Gallery stays as the save has it.
 - **Share Boss Battle Statistics** (Gameplay page, after Enable Boss Battle, on builds with Boss Battle): Off by default
   (`share_boss_battle_statistics`), independent of Online Play. On, the game reports each Boss Battle result to the
-  community server in the background (docs/ONLINE.md, Boss Battle statistics); Off sends nothing and discards results
-  still waiting at the next game start. Not part of the F1 Options menu.
+  community server in the background (docs/ONLINE.md, Boss Battle statistics); Off sends no statistics and discards
+  results still waiting at the next game start. These statistics never rank: public rankings come from Online Play
+  (Leaderboards). Not part of the F1 Options menu.
 - **Enable Boss Battle** (Gameplay page, after Unlock Gallery): Off by default (`enable_boss_battle`). On, the
   Dragon's Haven Inn menu gains a Boss Battle row after Report adventurers; Off leaves the Inn menu as the game has it.
   The row opens the Boss Battle screen on the game's own Options page: Fight All at the top (selectable; the twenty
@@ -1143,6 +1144,67 @@ filters, the Character Editor quick groups, the Inventory Editor, stat overrides
 launcher language and parity. Each PS3 and backup group must report PASS. `dcp-save-page-tests backup-scan <folder>` lists
 a real backup folder the way the page does and validates each `.DAT`; it only reads.
 
+## Leaderboards
+
+Sidebar page right after Online, with the Iconoir *Leaderboard Star* icon (`assets/launcher/icons/leaderboards.svg`, MIT,
+see `SOURCES.md`). Rules and data: docs/ONLINE.md, Leaderboards.
+
+- **Top.** A yellow card when Online play is off (Go to Online), when Leaderboard Participation is off (Enable
+  Participation: saved at once and sent to the lobby, the boards load without a restart) or when the current notice is not
+  confirmed (Confirm). The one-time Share Boss Battle Statistics question (Share, recommended, or Not now) when that setting
+  was never chosen. Then compact cards: Players Online, Ranked Players, Stages Cleared, Trophies Shared.
+- **Tabs** (pills that wrap on a narrow window; the tab, boards, filters, search and page stay while you visit other
+  pages): **Players** (first: Stages Cleared, Stages Played, Highest Level, Gold Held), **Characters** (Highest Level per
+  character), **Trophies**, **Boss Battle** (with All 20 Bosses, the game's Fight All), **Community**, **My Records**.
+- **Filters** in one row at one height, wrapping only when the window is too narrow: board, Period (not on Gold Held and
+  Characters, which are All Time), Class (alphabetical), Difficulty (Characters: the character's own; Boss Battle with Play
+  Mode), Scope (Global, Friends), Boss (Boss Battle: right after the board), and Search player (Characters: player or
+  character). While a search is active, its count (1 match, N matches, No matches) and Clear Search sit right under the
+  field; Clear Search restores the full board on its first page and keeps the other filters.
+- **Show Me** (gold, at the right of the Clean Play Only line) loads the page the lobby reports for the player's best row,
+  waits for that page's own answer, scrolls once so the row sits in the middle of the view, and keeps the usual gold band;
+  a changed filter, page or search cancels it, so a late answer never moves the view. Not ranked: "You are not ranked in
+  this category yet" for a few seconds.
+- **Tables.** Compact rows with discreet alternating bands; medals for the first three, numbers after; a star and a gold
+  band on the player's own row; class faces from the Home page's portraits; Favorite Class on the Players boards (face,
+  and the name when it fits); Characters: Rank, Character (portrait and in-game name), Player, Difficulty, Level; Gold Held
+  with gold coins and thousands separators for the language; grade cups for trophies, the Platinum cup next to a player
+  who has it; a completion bar. Every row has one height and centres its medal, portraits, star, names, numbers and bars on
+  it. Medals for the first three (`medal-1st.svg` ... `medal-3rd.svg`: the coin in gold, silver or bronze, the numeral in
+  dark ink), plain numbers after. Under it: "N ranked players" (Characters: "N ranked characters", singular for 1) and
+  the page arrows.
+- **Trophies.** Most Earned and Rarest side by side with a gutter (one under the other in a narrow window), each bar inside
+  its own column, the share and, with room, the players on the right; "Based on N synced collections"; "Not enough data
+  yet" for Rarest until popularity differs.
+- **States.** Loading uses the Editor's own loading view (`DrawLoadingView`); Updating keeps the last data on screen,
+  dimmed; No ranked players yet; Connection failed; Server unavailable; Too many requests (with the lobby's wait);
+  Unsupported server version (an older lobby, with its version and the one needed; the link signs in again from time to
+  time in case the lobby was updated, docs/ONLINE.md, Version); Retry appears only when no automatic retry is due.
+- **Requests.** One at a time over the Online page's link: fast tab or filter changes queue nothing, an answer only ever
+  fills its own key (a late Boss Battle answer never shows on Trophies), a request without an answer fails after 15 s,
+  answers are reused for 60 s, Refresh asks again. Nothing is read while the page is closed. The lobby's `limit` answers
+  are not counted against the connection.
+- **Local data** (records, save integrity, the trophy list and icons) is read on a worker thread each time the page opens.
+- **Trophy collection sync** runs from the Online page's link once per launcher run, in the background, when the
+  collection changed (docs/ONLINE.md, Trophies). **Character sync** runs there too, every minute while Online play is on,
+  reading the saves on a worker thread only after they changed (docs/ONLINE.md, Characters and Gold Held).
+- **Community.** Ranked Boss Wins, Clean Trophy Unlocks and the Boss Battle Online cards; Total Characters, Ranked
+  Characters and Most Played Class; then Home's class panel twice, its six classes spread evenly across the width: MOST
+  PLAYED CLASSES (percentage of stages played with each class) and MOST CREATED CLASSES (percentage of characters created
+  for each class), each a share of its own total. Below, two columns: Boss Battle Difficulties and Most Played Bosses (the
+  five with the most recorded attempts) on the left, Top Trophies and Most Defeated Bosses on the right.
+- **My Records.** A profile card (Favorite Class portrait, Online name, the integrity badge with its line, rank), tiles
+  (stages, level, Boss Battle, trophy collection), Gold Held with its own save's integrity, the synced characters (face,
+  name, difficulty, level, their save's integrity and the level they rank with), why results did not rank, Local Records
+  (collapsed, cheats included) and the Trophy Collection with View Trophies.
+- **Integrity badge** (also on the Online page under Leaderboard Participation, on the Saves page as Online integrity and in
+  My Records' Local Records): a green shield and Clean Save; the red ineligible mark (`ineligible.svg`) and Editor Used,
+  Cheats Used or Cheats & Editor Used; a grey shield and Unknown Integrity; each with its short line, mark and text centred
+  on one line; never the warning yellow or the cards' gold.
+
+Files: `launcher/leaderboard_model.{h,cpp}` (no ImGui; `dcp-leaderboard-tests`), `launcher/leaderboard_page.{h,cpp}`,
+`launcher/trophy_sync.{h,cpp}`, `launcher/character_sync.{h,cpp}`, `launcher/integrity_badge.{h,cpp}`.
+
 ## Trophies
 
 Subtitle "Your trophies on this PC.". Shows the installed game's PlayStation trophies: "12 / 49 unlocked  24%", a progress bar,
@@ -1229,7 +1291,7 @@ Play). The launcher closes before the game starts, so its input cannot reach the
 ## Window and display scaling
 
 SDL3 runs the process per-monitor-v2 DPI aware (also declared in the manifest). The launcher is 1280 × 720 logical (at
-least 900 × 610, the height at which all thirteen sidebar pages fit at the compact row), scaled by the display's content
+least 900 × 648, the height at which all fourteen sidebar pages fit at the compact row), scaled by the display's content
 scale and capped to 90% of the usable area, so at 225% it is 2880 × 1620 pixels on a
 4K display. Window sizes are real pixels. A saved launcher position that no display shows any more is ignored and the
 window is centred on the primary display.
@@ -1308,6 +1370,7 @@ pixel by pixel. Its "Launcher UI" summary has one row per group:
 | Sidebar scrolling | `TestSidebarScrollRange`, `TestSidebarScrollFrames` | scroll range and clamps, reveal of the current page, then real headless frames at 100, 150 and 225 percent: wheel ownership, clicks on scrolled rows, arrows, Tab and D-pad keeping focus in view, badge on its row, clipping, no scrollbar when every page fits |
 | Navigation coherence | `TestPageNavigation` | one commit per frame, no mixed frames under rapid requests, one scroll window per page |
 | Online page | `dcp-launcher-tests online-page` | tabs and controls headlessly, plus the active save title passed to the lobby client before it updates |
+| Leaderboards page | `dcp-launcher-tests` group `launcher-leaderboards`, `dcp-leaderboard-tests` | every tab (Characters included) at 100/150/225% and three window sizes with no horizontal overflow, Online play off, Participation off and on without a link, one local read per visit, nothing confirmed or enabled by itself; boards, filters, versions per tab and board, answers, request queue and timeout, trophy collection body, character snapshots from synthetic saves (identity, clean copy, Gold Held, unknown and edited saves, an unreadable save), the five integrity states |
 | TRG patch chain | `tests\launcher_gate_tests.ps1` | the series applies to the pinned revision in a scratch clone, and equals the checkout the tests read |
 | Compiler warnings | `tests\launcher_gate_tests.ps1` | the launcher sources and `launcher_tests.cpp`, syntax-only with the build's own `-Wall -Wextra`: zero warnings |
 | Windows/Linux parity | `TestSharedLauncherSource`, the same script, `tools/test-linux-launcher.sh` | shared sources free of Windows-only code; the portable ones compile with g++ in WSL (skipped only without WSL) |

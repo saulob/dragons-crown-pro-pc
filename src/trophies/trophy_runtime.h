@@ -34,6 +34,11 @@ int trophy_runtime_take_notice(TrophyRuntimeNotice *out);
 /* The game's icon from its trophy pack (UTF-8 path) for test notifications; 0 when unknown or too long for `size`. */
 int trophy_runtime_game_icon(char *out, int size);
 
+/* Each trophy the game earns from now on (grade as in TrophyRuntimeNotice), for the Leaderboards; null stops it. */
+void trophy_runtime_set_unlock_listener(void (*listener)(const char *np_comm_id, int32_t id, int32_t grade));
+/* The configured set: its NP Communication ID and trophy count (0 when the list is unreadable); 0 without a set. */
+int trophy_runtime_set_info(char *np_comm_id, int size, int32_t *trophies);
+
 #ifdef __cplusplus
 }
 #endif

@@ -237,6 +237,12 @@ int64_t Json::as_int(int64_t def) const {
     return def;
 }
 
+double Json::as_double(double def) const {
+    if (type_ == Type::kDouble) return double_;
+    if (type_ == Type::kInt) return double(int_);
+    return def;
+}
+
 const std::string& Json::as_string() const { return type_ == Type::kString ? string_ : kEmpty; }
 
 uint64_t Json::as_u64() const {

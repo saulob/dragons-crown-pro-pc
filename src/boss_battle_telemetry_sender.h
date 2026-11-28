@@ -1,6 +1,6 @@
-// Delivery of shared Boss Battle results (boss_battle_telemetry.h): a small file-backed queue and a worker thread that
-// sends it to the lobby's `boss.report` over its own statistics-only sign-in (presence false: never online, no room,
-// no lobby listing). The game thread only appends to an in-memory inbox.
+// Delivery of Boss Battle results (boss_battle_telemetry.h): a small file-backed queue and a worker thread that sends it
+// to the lobby's `boss.report` over its own sign-in (presence false: never online, no room, no lobby listing). The game
+// thread only appends to an in-memory inbox.
 #pragma once
 
 #include <condition_variable>
@@ -31,6 +31,24 @@ inline constexpr uint64_t kRetryMaxMs = 30 * 60'000;
 
 Json AttemptJson(const BossBattleTelemetryAttempt& attempt, const std::string& version);
 Json RunJson(const BossBattleTelemetryRun& run, const std::string& version);
+Json StageJson(const BossBattleTelemetryStage& stage, const std::string& version);
+// `grade` is the trophy service's (0 unknown, 1 Platinum .. 4 Bronze); `trophies` the set's count, 0 when unreadable.
+Json TrophyJson(const std::string& id, const std::string& np, int trophy, int grade, int save_integrity, unsigned attempt_flags,
+                const std::string& version);
+Json TrophySetJson(const std::string& id, const std::string& np, int trophies, int save_integrity, const std::string& version);
+
+// What the player agreed to when a result was recorded, stamped on it: `share` for the community statistics (Share Boss
+// Battle Statistics), `publish` for the public leaderboards (Online Play on and the Leaderboards notice confirmed).
+// Neither is ever widened later: a result recorded without publication stays unpublished.
+struct Consent {
+    bool share = true;
+    bool publish = false;
+};
+void Stamp(Json& event, const Consent& consent, int frames_per_tick);
+// Without statistics only an eligible win or a Fight All run is worth sending: nothing else can rank.
+bool Wanted(const Json& event, const Consent& consent);
+// The event as `consent` still allows it, or false when nothing is left to send.
+bool Narrow(Json& event, const Consent& consent);
 
 // What is waiting: results to deliver, and the open attempt of a fight in progress, which a crash leaves behind and the
 // next start reports as interrupted. Everything belongs to one account.
@@ -44,8 +62,8 @@ public:
 
     Queue(std::filesystem::path file, uint64_t account);
     // Reads the file: another account's or an unreadable file is discarded, expired results dropped, open attempts turned
-    // into interrupted results. Returns what was dropped, for the log.
-    size_t Load(uint64_t now_ms);
+    // into interrupted results, and every result narrowed to what `consent` still allows. Returns what was dropped.
+    size_t Load(uint64_t now_ms, const Consent& consent = {});
     bool Save() const;
     void Open(Json event, uint64_t now_ms);
     void Finish(Json event, uint64_t now_ms);
@@ -77,14 +95,17 @@ using Transport = std::function<Delivery(const std::vector<Json>& events)>;
 // The queue's owner. Step() is one turn of the worker: take the inbox, persist, and deliver when the retry time allows.
 class Sender {
 public:
-    Sender(Queue queue, Transport transport, std::string version, std::function<uint64_t()> now_ms);
+    Sender(Queue queue, Transport transport, std::string version, std::function<uint64_t()> now_ms, Consent consent = {});
     ~Sender();
     void Started(const BossBattleTelemetryAttempt& attempt);
     void Finished(const BossBattleTelemetryAttempt& attempt);
     void RunFinished(const BossBattleTelemetryRun& run);
+    // Leaderboards-only events (a stage end, a trophy, the trophy set): queued only with `publish`.
+    void Publish(Json event);
     void Step();
     void StartThread();
     uint64_t next_try_ms() const { return next_try_ms_; }
+    const std::string& version() const { return version_; }
     size_t pending() const;
     Queue& queue() { return queue_; }
 
@@ -95,11 +116,13 @@ private:
     };
     void Deliver(uint64_t now);
     void Run();
+    void Take(bool open, Json event);
 
     Queue queue_;
     Transport transport_;
     std::string version_;
     std::function<uint64_t()> now_ms_;
+    Consent consent_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::vector<Inbox> inbox_;
@@ -110,5 +133,7 @@ private:
 
 // Wires the sender to boss_battle_telemetry.h's sink; null stops it (the events are no longer built).
 void Install(std::shared_ptr<Sender> sender);
+// A fresh 32-hex event id.
+std::string NewEventId();
 
 } // namespace dcp::boss_telemetry

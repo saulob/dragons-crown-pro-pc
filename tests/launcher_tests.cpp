@@ -82,6 +82,7 @@
 #include "project_sheets.h"
 #include "net/online_config.h"
 #include "net/online_version.h"
+#include "leaderboard_page.h"
 #include "online_client.h"
 #include "online_settings.h"
 #include "online_view.h"
@@ -1494,9 +1495,9 @@ void TestFriendStatus(const std::string& page) {
     const std::string client = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_client.cpp");
     size_t sends = 0;
     for (size_t at = client.find("Send(\""); at != std::string::npos; at = client.find("Send(\"", at + 1)) ++sends;
-    CHECK(sends == 10);
+    CHECK(sends == 11);
     for (const char* op : {"friends.list", "friends.requests", "friends.add", "friends.accept", "friends.decline",
-                           "friends.remove", "lobby.publish", "lobby.list"}) {
+                           "friends.remove", "lobby.publish", "lobby.list", "leaderboards.participation"}) {
         CHECK(client.find(std::string("Send(\"") + op + "\"") != std::string::npos);
     }
 }
@@ -2540,8 +2541,19 @@ void TestEnableBossBattleSettings(const fs::path& base) {
     const size_t share = launcher.find("ui.Toggle(\"Share Boss Battle Statistics\", kShareBossBattleStatisticsHelp, "
                                        "kShareBossBattleStatisticsKey, false, \"Off\",");
     CHECK(share != std::string::npos && share > row);
-    CHECK(loader.find("boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file));") !=
+    // Statistics and Leaderboards are separate consents: publication needs Online Play and the confirmed notice.
+    CHECK(loader.find("boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file),\n"
+                      "                                        runtime_online_play_enabled() && dcp_leaderboards_publish(settings_file));") !=
           std::string::npos);
+    CHECK(dcp_leaderboards_publish(file.string().c_str()) == 0);
+    WriteAll(file, "share_boss_battle_statistics = 0\nonline_enabled = 1\nleaderboards_notice = 1\n");
+    CHECK(dcp_leaderboards_publish(file.string().c_str()) == 0);
+    WriteAll(file, "share_boss_battle_statistics = 0\nonline_enabled = 1\nleaderboards_notice = 2\n");
+    CHECK(dcp_leaderboards_publish(file.string().c_str()) == 0);
+    WriteAll(file, "share_boss_battle_statistics = 0\nonline_enabled = 1\nleaderboards_notice = 3\n");
+    CHECK(dcp_leaderboards_publish(file.string().c_str()) == 1 && dcp_share_boss_battle_statistics(file.string().c_str()) == 0);
+    WriteAll(file, "online_enabled = 1\nleaderboards_notice = 3\nleaderboard_participation = 0\n");
+    CHECK(dcp_leaderboards_publish(file.string().c_str()) == 0);
 }
 
 void TestUnlockGallerySettings(const fs::path& base) {
@@ -4566,9 +4578,9 @@ void TestOptions() {
         CHECK(std::string(PageName(page)).size() > 0);
         ++count;
     }
-    CHECK(count == 13);
-    const char* const order[] = {"Home",   "Play",   "Display",  "Graphics", "Gameplay",   "Saves", "Editor",
-                                 "Online", "Cheats", "Controls", "Trophies", "Bug Report", "About"};
+    CHECK(count == 14);
+    const char* const order[] = {"Home",   "Play",         "Display", "Graphics", "Gameplay", "Saves",      "Editor",
+                                 "Online", "Leaderboards", "Cheats",  "Controls", "Trophies", "Bug Report", "About"};
     for (size_t i = 0; i < std::size(order); ++i) {
         CHECK(std::string(PageName(kPageOrder[i])) == order[i]);
     }
@@ -4577,7 +4589,7 @@ void TestOptions() {
         if (kPageOrder[i] == PageId::kOnline) {
             ++online_entries;
             CHECK(i > 0 && kPageOrder[i - 1] == PageId::kEditor);
-            CHECK(i + 1 < std::size(kPageOrder) && kPageOrder[i + 1] == PageId::kCheats);
+            CHECK(i + 1 < std::size(kPageOrder) && kPageOrder[i + 1] == PageId::kLeaderboards);
         }
         if (kPageOrder[i] == PageId::kSave) {
             CHECK(i > 0 && kPageOrder[i - 1] == PageId::kGameplay);
@@ -4629,8 +4641,8 @@ void TestChromeLayout() {
     CHECK(kPanelBorder[0] < kPanelBorder[1] && kPanelBorder[1] < kPanelBorder[2]);
     CHECK(kRowBorder[0] < kRowBorder[1] && kRowBorder[1] < kRowBorder[2]);
     CHECK(SidebarLabelX() == kSidebarIconInset + kSidebarIcon + kSidebarIconGap);
-    constexpr float kMinimumHeight = 610.0f;
-    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "host.h").find("int min_height = 610;") != std::string::npos);
+    constexpr float kMinimumHeight = 648.0f;
+    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "host.h").find("int min_height = 648;") != std::string::npos);
     const int pages = int(std::size(dcp::kPageOrder));
     const float shortest_body = kMinimumHeight - HeaderHeight(kMinimumHeight, 1.0f) - kBodyGap - kFooterHeight;
     CHECK(SidebarHeight(pages, SidebarRowFor(pages, shortest_body)) <= shortest_body);
@@ -4899,7 +4911,7 @@ void TestSidebarProportions() {
 
     // The longest labels at the sidebar's size, measured: English and Portuguese in Segoe UI Semibold, then DejaVu Sans Bold.
     constexpr float kLongestLabels[] = {57.9f, 73.7f, 81.8f, 101.9f};
-    constexpr float kMinimumHeight = 610.0f;
+    constexpr float kMinimumHeight = 648.0f;
     const int pages = int(std::size(dcp::kPageOrder));
     const float shortest_body = kMinimumHeight - HeaderHeight(kMinimumHeight, 1.0f) - kBodyGap - kFooterHeight;
     const float compact_row = SidebarRowFor(pages, shortest_body);
@@ -4988,7 +5000,7 @@ struct LogicalWindow {
     float width, height;
 };
 
-constexpr LogicalWindow kLauncherWindows[] = {{900, 610}, {1126, 610}, {1280, 720}, {1920, 1080}, {3840, 2160}};
+constexpr LogicalWindow kLauncherWindows[] = {{900, 648}, {1126, 648}, {1280, 720}, {1920, 1080}, {3840, 2160}};
 constexpr float kDisplayScales[] = {1.0f, 1.5f, 2.25f};
 constexpr float kTolerance = 0.01f;
 
@@ -5079,7 +5091,7 @@ float SidebarBody(const LogicalWindow& window) {
 void TestSidebarScrollRange() {
     using namespace trg::layout;
     const int pages = int(std::size(kPageOrder));
-    CHECK(pages == 13 && kPageOrder[0] == PageId::kHome && kPageOrder[pages - 1] == PageId::kAbout);
+    CHECK(pages == 14 && kPageOrder[0] == PageId::kHome && kPageOrder[pages - 1] == PageId::kAbout);
     CHECK(SidebarIndex(PageId::kBugReport) == pages - 2 && SidebarIndex(PageId::kOnline) == 7);
 
     for (const LogicalWindow& window : kLauncherWindows) {
@@ -5293,6 +5305,92 @@ private:
     ImU32 accent_ = 0;
 };
 
+// The Leaderboards page in real frames with no window: every tab at every display scale and launcher size, Online play
+// off and on without a link. It never widens the page, asks for nothing without a link, and never confirms by itself.
+void TestLeaderboardPageFrames() {
+    using dcp::leaderboards::Tab;
+    const fs::path user = fs::temp_directory_path() / ("dcp_leaderboard_page_" + std::to_string(getpid()));
+    fs::remove_all(user);
+    fs::create_directories(user);
+    WriteAll(user / "boss_battle.dat", "DCP Boss Battle 3\nAnn|Elf\tharpy\t5\t3\t1\t1\t45000\n"
+                                       "Ann|Elf\t@fight_all\t2\t1\t1\t0\t20\t1500000\n");
+    for (const int state : {0, 1, 2}) {
+        const bool online = state != 0, participating = state != 2;
+        for (const float scale : kDisplayScales) {
+            for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}, LogicalWindow{1920, 1080}}) {
+                int clients = 0, confirms = 0, enables = 0, shares = 0;
+                std::atomic<int> loads{0};
+                LeaderboardHooks hooks;
+                hooks.client = [&] {
+                    ++clients;
+                    return static_cast<OnlineClient*>(nullptr);
+                };
+                hooks.confirm_notice = [&] { ++confirms; };
+                hooks.local_loader = [&loads, user] {
+                    return std::function<LocalSnapshot()>([&loads, user] {
+                        ++loads;
+                        LocalSnapshot snapshot;
+                        snapshot.records = leaderboards::ReadLocalRecords(user);
+                        LocalTrophies trophies;
+                        trophies.np_comm_id = "NPWR03852_00";
+                        trophies.unlocked = 12;
+                        trophies.total = 49;
+                        trophies.percent = 24;
+                        trophies.trophies.push_back({1, 2, false, true, "A gold one", {}});
+                        snapshot.trophies = trophies;
+                        return snapshot;
+                    });
+                };
+                hooks.icon_texture = [](const FileIconAsset&, int) { return ImTextureID{}; };
+                hooks.share_prompt_needed = [] { return true; };
+                hooks.answer_share_prompt = [&](bool) { ++shares; };
+                hooks.enable_participation = [&] { ++enables; };
+                LeaderboardPage page(user, hooks);
+                ImGuiContext* context = ImGui::CreateContext();
+                ImGuiIO& io = ImGui::GetIO();
+                io.IniFilename = nullptr;
+                io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+                io.Fonts->AddFontDefault();
+                ImGui::GetStyle().FontScaleDpi = scale;
+                io.DisplaySize = ImVec2(window.width * scale, window.height * scale);
+                MemorySettings settings;
+                settings.Set(kOnlineEnabledKey, online ? "1" : "0");
+                settings.Set(kLeaderboardParticipationKey, participating ? "1" : "0");
+                trg::LauncherConfig config;
+                config.settings = &settings;
+                config.fonts.size = trg::layout::kTextBody;
+                trg::Page leaderboards;
+                leaderboards.name = "Leaderboards";
+                leaderboards.draw = [&page](trg::Ui& ui) { page.Draw(ui); };
+                config.pages.push_back(std::move(leaderboards));
+                auto launcher = std::make_unique<trg::Launcher>(std::move(config));
+                for (const Tab tab : dcp::leaderboards::kTabs) {
+                    page.ShowTab(tab);
+                    for (int frame = 0; frame < 4; ++frame) {
+                        io.DeltaTime = 1.0f / 60.0f;
+                        ImGui::NewFrame();
+                        launcher->Frame();
+                        ImGui::Render();
+                        if (loads.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                    ImGuiWindow* body = nullptr;
+                    for (ImGuiWindow* w : GImGui->Windows) {
+                        if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos) body = w;
+                    }
+                    CHECK(body != nullptr && body->ScrollMax.x == 0.0f && !body->ScrollbarX);
+                    CHECK(page.tab() == tab);
+                }
+                launcher.reset();
+                ImGui::DestroyContext(context);
+                // Loaded once per visit on a worker thread; nothing is confirmed, enabled or answered by itself.
+                CHECK(confirms == 0 && enables == 0 && shares == 0 && loads.load() == 1);
+                CHECK(online ? clients > 0 : true);
+            }
+        }
+    }
+    fs::remove_all(user);
+}
+
 void TestSidebarScrollFrames() {
     const int pages = int(std::size(kPageOrder));
     const int home = SidebarIndex(PageId::kHome), online = SidebarIndex(PageId::kOnline);
@@ -5301,7 +5399,7 @@ void TestSidebarScrollFrames() {
     const float padding = trg::layout::kSidebarPadding;
 
     for (const float scale : kDisplayScales) {
-        for (const LogicalWindow& window : {LogicalWindow{900, 610}, LogicalWindow{1280, 720}}) {
+        for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}}) {
             HeadlessLauncher launcher(window, scale, about);
             launcher.Frames(3);
             CHECK(launcher.Sidebar() != nullptr);
@@ -6913,7 +7011,7 @@ void TestPageIcons() {
     // The sidebar's pages and their icons, one to one.
     const std::set<std::string> expected = {"home.svg",     "play.svg",     "display.svg",  "graphics.svg", "gameplay.svg",
                                             "online.svg",   "cheats.svg",   "controls.svg", "trophies.svg", "editor.svg",
-                                            "bug-report.svg", "about.svg",  "save.svg"};
+                                            "bug-report.svg", "about.svg",  "save.svg",     "leaderboards.svg"};
     std::set<std::string> mapped_files;
     std::set<int> mapped_pages, ordered_pages;
     for (const PageIconAsset& asset : PageIconAssets()) {
@@ -6923,7 +7021,7 @@ void TestPageIcons() {
     for (const PageId page : kPageOrder) {
         ordered_pages.insert(static_cast<int>(page));
     }
-    CHECK(expected.size() == 13 && PageIconAssets().size() == expected.size());
+    CHECK(expected.size() == 14 && PageIconAssets().size() == expected.size());
     CHECK(mapped_files == expected && mapped_pages.size() == expected.size());
     CHECK(ordered_pages.size() == std::size(kPageOrder) && mapped_pages == ordered_pages);
     for (const std::string& name : expected) {
@@ -6972,9 +7070,12 @@ void TestPageIcons() {
         svg_files += entry.path().extension() == ".svg";
     }
     CHECK(!fs::exists(icons / "bug-file-svgrepo-com.svg"));
-    CHECK(svg_files == PageIconAssets().size() + 6);
+    // The six button icons, then the Leaderboards' three medals, the generic medal and the ineligible mark.
+    CHECK(svg_files == PageIconAssets().size() + 6 + 5);
     for (const char* loose : {"edit-4-svgrepo-com.svg", "save-svgrepo-com.svg", "skin-svgrepo-com.svg", "chest-svgrepo-com.svg",
-                                "chest-games-gaming-svgrepo-com.svg", "back-light-svgrepo-com.svg"}) {
+                                "chest-games-gaming-svgrepo-com.svg", "back-light-svgrepo-com.svg", "error-svgrepo-com.svg",
+                                "1st-place-svgrepo-com.svg", "2nd-place-svgrepo-com.svg", "3rd-place-svgrepo-com.svg",
+                                "medal-4-svgrepo-com.svg"}) {
         CHECK(!fs::exists(source / loose));
     }
     for (const FileIconAsset* button : {&kAppearanceIcon, &kInventoryIcon, &kBackIcon, &kDownloadIcon, &kWifiIcon, &kAvatarIcon}) {
@@ -7057,6 +7158,10 @@ void TestIconLicenses() {
             CHECK(line.find("| Save | Konstantin Filatov | Gentlecons Interface Icons |") != std::string::npos);
             CHECK(line.find("https://www.svgrepo.com/svg/521819/save") != std::string::npos);
             CHECK(line.find("| CC Attribution License |") != std::string::npos && line.find("CC0") == std::string::npos);
+        } else if (asset.page == PageId::kLeaderboards) {
+            CHECK(line.find("| Leaderboard Star | Luca Burgio | Iconoir |") != std::string::npos);
+            CHECK(line.find("https://www.svgrepo.com/svg/325337/leaderboard-star") != std::string::npos);
+            CHECK(line.find("| MIT License |") != std::string::npos);
         } else if (asset.page == PageId::kEditor) {
             CHECK(line.find("| Edit 4 | Software Mansion | Software Mansion Duotone Icons |") != std::string::npos);
             CHECK(line.find("https://www.svgrepo.com/svg/505875/edit-4") != std::string::npos);
@@ -12824,6 +12929,7 @@ int main(int argc, char** argv) {
     InGroup("sidebar", TestSidebarLabels);
     InGroup("sidebar", TestSidebarScrollRange);
     InGroup("sidebar", TestSidebarScrollFrames);
+    InGroup("leaderboards", TestLeaderboardPageFrames);
     InGroup("layout", TestChromeLayout);
     InGroup("layout", TestLauncherDpiLayout);
     InGroup("layout", TestFooterAndCards);

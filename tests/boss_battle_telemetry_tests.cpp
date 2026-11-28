@@ -79,9 +79,9 @@ void Reset() {
     captured = Captured{};
     game = Game{};
     boss_battle_telemetry_reset();
-    const BossBattleTelemetrySink sink = {Started, Finished, RunFinished, NewId};
+    const BossBattleTelemetrySink sink = {Started, Finished, RunFinished, NewId, nullptr};
     boss_battle_telemetry_set_sink(&sink);
-    const BossBattleTelemetryProbes probes = {CheatsActive, SaveIntegrity, SeatHuman};
+    const BossBattleTelemetryProbes probes = {CheatsActive, SaveIntegrity, SeatHuman, nullptr};
     boss_battle_telemetry_set_probes(&probes);
     boss_battle_telemetry_set_online_source(OnlineView);
 }
@@ -543,6 +543,198 @@ void TestSenderThread() {
     CHECK(!boss_battle_telemetry_enabled());
 }
 
+struct LocalPlayer {
+    int known = 1, klass = 2, level = 31;
+} local;
+
+int LocalPlayerProbe(int* class_index, int* level) {
+    *class_index = local.klass;
+    *level = local.level;
+    return local.known;
+}
+
+std::vector<BossBattleTelemetryStage> stages;
+void StageFinished(const BossBattleTelemetryStage* s) { stages.push_back(*s); }
+
+void ResetStages() {
+    Reset();
+    stages.clear();
+    local = LocalPlayer{};
+    const BossBattleTelemetrySink sink = {Started, Finished, RunFinished, NewId, StageFinished};
+    boss_battle_telemetry_set_sink(&sink);
+    const BossBattleTelemetryProbes probes = {CheatsActive, SaveIntegrity, SeatHuman, LocalPlayerProbe};
+    boss_battle_telemetry_set_probes(&probes);
+}
+
+// A stage opens on its first frame away from town and ends only at the game's stage-end act, whose kind is the outcome.
+void TestStages() {
+    constexpr int kTownRound = 9;
+    ResetStages();
+    for (int i = 0; i < 5; ++i) boss_battle_telemetry_scene(2, 3, 0);
+    boss_battle_telemetry_scene(5, 3, 0);
+    for (int i = 0; i < 5; ++i) boss_battle_telemetry_scene(5, 3, 0);
+    CHECK(stages.size() == 1 && stages[0].outcome == BOSS_BATTLE_STAGE_CLEAR && stages[0].round == 3);
+    CHECK(stages[0].class_index == 2 && stages[0].level == 31 && stages[0].ineligible == 0);
+
+    // Game over, then the pause menu's leave kind: one result each.
+    boss_battle_telemetry_scene(2, 4, 0);
+    boss_battle_telemetry_scene(5, 4, 3);
+    boss_battle_telemetry_scene(2, 5, 0);
+    boss_battle_telemetry_scene(5, 5, 0x11);
+    CHECK(stages.size() == 3 && stages[1].outcome == BOSS_BATTLE_STAGE_FAIL && stages[2].outcome == BOSS_BATTLE_STAGE_LEFT);
+
+    // Town and a stage left without its stage-end act (title, crash) report nothing.
+    boss_battle_telemetry_scene(2, kTownRound, 0);
+    boss_battle_telemetry_scene(5, kTownRound, 0);
+    boss_battle_telemetry_scene(2, 6, 0);
+    boss_battle_telemetry_scene(2, kTownRound, 0);
+    boss_battle_telemetry_scene(5, 6, 0);
+    CHECK(stages.size() == 3);
+
+    // A cheat on for one frame, or one used once, keeps the whole stage off the boards even when turned off before the end.
+    boss_battle_telemetry_scene(2, 7, 0);
+    game.cheats = 1;
+    boss_battle_telemetry_scene(2, 7, 0);
+    game.cheats = 0;
+    boss_battle_telemetry_scene(5, 7, 0);
+    CHECK(stages.size() == 4 && (stages[3].ineligible & BOSS_BATTLE_INELIGIBLE_CHEAT_ACTIVE));
+    boss_battle_telemetry_scene(2, 8, 0);
+    boss_battle_telemetry_cheat_used();
+    boss_battle_telemetry_scene(5, 8, 0);
+    CHECK(stages.size() == 5 && (stages[4].ineligible & BOSS_BATTLE_INELIGIBLE_CHEAT_USED));
+    boss_battle_telemetry_scene(2, 10, 0);
+    boss_battle_telemetry_scene(5, 10, 0);
+    CHECK(stages.size() == 6 && stages[5].ineligible == 0);
+
+    // The save's integrity is read when the stage opens; an Editor-marked or unknown save never ranks.
+    game.save = 2;
+    boss_battle_telemetry_scene(2, 11, 0);
+    game.save = 0;
+    boss_battle_telemetry_scene(5, 11, 0);
+    CHECK(stages.size() == 7 && (stages[6].ineligible & BOSS_BATTLE_INELIGIBLE_SAVE_EDITOR));
+    local.known = 0;
+    boss_battle_telemetry_scene(2, 12, 0);
+    boss_battle_telemetry_scene(5, 12, 0);
+    CHECK(stages.size() == 8 && stages[7].class_index == -1 && stages[7].level == 0);
+
+    const Json json = bt::StageJson(stages[0], "1.6.0");
+    CHECK(json["kind"].as_string() == "stage" && json["outcome"].as_string() == "clear" && json["round"].as_int() == 3);
+    CHECK(json["class"].as_string() == "elf" && json["level"].as_int() == 31 && json["eligible"].as_bool());
+
+    // Without a sink nothing is tracked.
+    boss_battle_telemetry_set_sink(nullptr);
+    boss_battle_telemetry_scene(2, 3, 0);
+    boss_battle_telemetry_scene(5, 3, 0);
+    CHECK(stages.size() == 8);
+}
+
+void TestTrophyEvents() {
+    const Json trophy = bt::TrophyJson(Id(1), "NPWR12345_00", 7, 4, 0, 0, "1.6.0");
+    CHECK(trophy["kind"].as_string() == "trophy" && trophy["grade"].as_string() == "bronze" && trophy["trophy"].as_int() == 7);
+    CHECK(trophy["eligible"].as_bool() && trophy["integrity"].as_int() == 0);
+    const Json flagged = bt::TrophyJson(Id(2), "NPWR12345_00", 0, 1, 1, 0, "1.6.0");
+    CHECK(flagged["grade"].as_string() == "platinum" && !flagged["eligible"].as_bool());
+    CHECK(bt::TrophyJson(Id(3), "NPWR12345_00", 1, 9, -1, 0, "1.6.0")["grade"].as_string() == "unknown");
+    const Json set = bt::TrophySetJson(Id(4), "NPWR12345_00", 49, 0, "1.6.0");
+    CHECK(set["kind"].as_string() == "trophy_set" && set["trophies"].as_int() == 49);
+    // Leaderboards-only events need publication: statistics alone never send them.
+    CHECK(bt::Wanted(trophy, bt::Consent{false, true}) && !bt::Wanted(trophy, bt::Consent{true, false}));
+    CHECK(bt::Wanted(flagged, bt::Consent{false, true}));
+    Json queued = set;
+    queued.set("share", true);
+    queued.set("publish", true);
+    CHECK(!bt::Narrow(queued, bt::Consent{true, false}));
+}
+
+// Statistics and Leaderboards are separate consents, stamped on each result when it is recorded and never widened later.
+void TestConsent() {
+    TempDir dir;
+    uint64_t now = 1'800'000'000'000ull;
+    auto lobby = std::make_shared<Lobby>();
+    lobby->script.assign(10, bt::Delivery::Kind::kFailed);
+    const auto send = [lobby](const std::vector<Json>& e) { return (*lobby)(e); };
+
+    // Online Play on, Statistics off: only eligible wins and runs, marked for publication only.
+    boss_battle_telemetry_set_frames_per_tick(2);
+    {
+        bt::Queue queue = MakeQueue(dir.path(), 50);
+        queue.Load(now);
+        bt::Sender sender(std::move(queue), send, "1.6.0", [&] { return now; }, bt::Consent{false, true});
+        sender.Started(Attempt(1));
+        BossBattleTelemetryAttempt cheated = Attempt(2);
+        cheated.ineligible = BOSS_BATTLE_INELIGIBLE_CHEAT_USED;
+        sender.Finished(cheated);
+        sender.Finished(Attempt(3, BOSS_BATTLE_TELEMETRY_DEATH));
+        sender.Finished(Attempt(4));
+        BossBattleTelemetryRun run{};
+        std::snprintf(run.id, sizeof(run.id), "%032x", 5);
+        std::snprintf(run.run, sizeof(run.run), "%032x", 6);
+        run.outcome = BOSS_BATTLE_TELEMETRY_RUN_DEATH;
+        sender.RunFinished(run);
+        sender.Step();
+        CHECK(sender.pending() == 2 && sender.queue().entries().size() == 2);
+        for (const auto& entry : sender.queue().entries()) {
+            CHECK(!entry.event["share"].as_bool(true) && entry.event["publish"].as_bool());
+            CHECK(entry.event["frames_per_tick"].as_int() == 2);
+        }
+    }
+    boss_battle_telemetry_set_frames_per_tick(1);
+    // Online Play off, Statistics on: everything for statistics, nothing published.
+    {
+        bt::Queue queue = MakeQueue(dir.path(), 51);
+        queue.Load(now);
+        bt::Sender sender(std::move(queue), send, "1.6.0", [&] { return now; }, bt::Consent{true, false});
+        sender.Started(Attempt(10));
+        sender.Finished(Attempt(11, BOSS_BATTLE_TELEMETRY_DEATH));
+        sender.Step();
+        CHECK(sender.queue().entries().size() == 2 && sender.pending() == 1);
+        for (const auto& entry : sender.queue().entries()) {
+            CHECK(entry.event["share"].as_bool() && !entry.event["publish"].as_bool(true));
+            CHECK(entry.event["frames_per_tick"].as_int() == 1);
+        }
+    }
+    // A result recorded with both on, then read back after one consent was withdrawn, loses that consent; a result left
+    // with neither is dropped. A Lote 2 result (no flags) is a statistic and never becomes a published one.
+    const auto stored = [&](uint64_t account) {
+        fs::remove(dir.path() / bt::kQueueFile);
+        bt::Queue q = MakeQueue(dir.path(), account);
+        q.Load(now);
+        Json win = Event(Id(20));
+        win.set("eligible", true);
+        win.set("share", true);
+        win.set("publish", true);
+        Json death = Event(Id(21), "death");
+        death.set("eligible", true);
+        death.set("share", true);
+        death.set("publish", true);
+        Json old = Event(Id(22));
+        old.set("eligible", true);
+        q.Finish(win, now);
+        q.Finish(death, now);
+        q.Finish(old, now);
+        q.Open(Event(Id(23), "interrupted"), now);
+        CHECK(q.Save());
+    };
+    stored(60);
+    {
+        bt::Queue q = MakeQueue(dir.path(), 60);
+        CHECK(q.Load(now, bt::Consent{false, true}) == 3);
+        CHECK(q.entries().size() == 1 && q.entries()[0].event["id"].as_string() == Id(20));
+        CHECK(!q.entries()[0].event["share"].as_bool(true) && q.entries()[0].event["publish"].as_bool());
+    }
+    stored(60);
+    {
+        bt::Queue q = MakeQueue(dir.path(), 60);
+        CHECK(q.Load(now, bt::Consent{true, false}) == 0 && q.entries().size() == 4);
+        for (const auto& entry : q.entries()) CHECK(!entry.event["publish"].as_bool(true) && entry.event["share"].as_bool());
+    }
+    stored(60);
+    {
+        bt::Queue q = MakeQueue(dir.path(), 60);
+        CHECK(q.Load(now, bt::Consent{false, false}) == 4 && q.entries().empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -556,6 +748,9 @@ int main() {
     TestQueue();
     TestSender();
     TestSenderThread();
+    TestConsent();
+    TestStages();
+    TestTrophyEvents();
     if (failures) {
         std::printf("%d Boss Battle telemetry check(s) failed\n", failures);
         return 1;

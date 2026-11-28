@@ -281,6 +281,18 @@ save.svg, attribution required:
   License: CC Attribution License, https://creativecommons.org/licenses/by/ Not CC0.
   Adapted: renamed from save-svgrepo-com.svg and drawn scaled, in the sidebar's colours.
 
+ineligible.svg, attribution required:
+  "Error" by Mariusz Ostrowski, collection Subway Sharp Interface Icons (https://github.com/mariuszostrowski/subway).
+  Source: SVG Repo (www.svgrepo.com), https://www.svgrepo.com/svg/446183/error
+  License: CC Attribution License, https://creativecommons.org/licenses/by/ Not CC0.
+  Adapted: renamed from error-svgrepo-com.svg and drawn scaled, in red, as the Leaderboards' ineligible mark.
+
+Public domain (PD License on SVG Repo), "Variety Duotone Filled Icons" by Mary Akveo, drawn as the Leaderboards' medals:
+  medal-1st.svg  1st Place  https://www.svgrepo.com/svg/463771/1st-place
+  medal-2nd.svg  2nd Place  https://www.svgrepo.com/svg/463772/2nd-place
+  medal-3rd.svg  3rd Place  https://www.svgrepo.com/svg/463773/3rd-place
+  medal.svg      Medal 4    https://www.svgrepo.com/svg/466308/medal-4
+
 back.svg, Apache License:
   "Back Light" by topcoat, collection Topcoat Icons.
   Source: SVG Repo (www.svgrepo.com), https://www.svgrepo.com/svg/370957/back-light
@@ -319,6 +331,35 @@ bug-report.svg, MIT License:
   Adapted: renamed from bug-file-svgrepo-com.svg and drawn scaled, in the sidebar's colours.
 
 Copyright (c) Vectopus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+leaderboards.svg, MIT License:
+  "Leaderboard Star" from Iconoir (https://iconoir.com), by Luca Burgio.
+  Source: SVG Repo (www.svgrepo.com), https://www.svgrepo.com/svg/325337/leaderboard-star
+  Original: https://github.com/iconoir-icons/iconoir/blob/main/icons/regular/leaderboard-star.svg
+  License: MIT, https://github.com/iconoir-icons/iconoir/blob/main/LICENSE (checked 2026-11-28)
+  Adapted: renamed from leaderboard-star-svgrepo-com.svg and drawn scaled, in the sidebar's colours.
+
+MIT License
+
+Copyright (c) 2021 Luca Burgio
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

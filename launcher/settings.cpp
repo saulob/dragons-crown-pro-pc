@@ -74,6 +74,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kUnlockGalleryKey, "0"},
     {kEnableBossBattleKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
+    {kShareStatisticsAskedKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},
@@ -89,6 +90,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kOnlineUdpPortKey, "0"},
     {kOnlineStunKey, net::kDefaultStunServers},
     {kConnectionTestPortKey, "0"},
+    {kLeaderboardsNoticeKey, "0"},
+    {kLeaderboardParticipationKey, "1"},
     {kPingDisplayKey, "0"},
     {kLobbyVisibleKey, "0"},
     {kEarlyStoryOnlineKey, "0"},
@@ -587,6 +590,12 @@ extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kShareBossBattleStatisticsKey, false) ? 1 : 0;
+}
+
+extern "C" int dcp_leaderboards_publish(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return LeaderboardsPublishing(settings) ? 1 : 0;
 }
 
 extern "C" unsigned dcp_endgame_unlocks(const char* settings_file) {

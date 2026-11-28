@@ -150,6 +150,15 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <div class="cards" id="bt-health"></div>
       <div class="scroll"><table id="bt-health-detail"></table></div>
     </div>
+    <h2 class="section">Trophies</h2>
+    <div class="panel">
+      <p id="tr-note" class="muted"></p>
+      <div class="cards" id="tr-cards"></div>
+      <h2>Top 10 Most Earned Trophies</h2>
+      <div class="scroll"><table id="tr-top"></table></div>
+      <h2>Leaderboards Errors</h2>
+      <div class="scroll"><table id="lb-errors"></table></div>
+    </div>
     <h2 class="section">Online Integrity</h2>
     <div class="panel">
       <p id="integrity-note" class="muted"></p>
@@ -1097,6 +1106,36 @@ export const ADMIN_JS = String.raw`(function () {
     node.appendChild(body);
   }
 
+  function trophies(data) {
+    var cards = $('tr-cards');
+    clear(cards);
+    if (!data) {
+      $('tr-note').textContent = 'The service has not reported trophy collections: an older Worker, or a read failed.';
+      nothing($('tr-top'), 'No data.');
+      return;
+    }
+    var main = data.main;
+    $('tr-note').textContent = (main ? 'Set ' + main.np + '. ' : '') + 'Stored collections include players whose Leaderboard ' +
+      'Participation is off; public ones do not. Last sync: ' + (data.last_sync ? new Date(data.last_sync).toISOString() : 'never') + '.';
+    [['Trophy Collections Synced', fmt(data.collections_stored)], ['Public Collections', fmt(data.collections_public)],
+      ['Participating Players', fmt(data.participating_players)], ['Total Shared Trophies', fmt(data.shared_trophies)],
+      ['Clean Trophy Unlocks', fmt(data.clean_unlocks)], ['Platinum Players', main ? fmt(main.platinum_players) : '–'],
+      ['Average Completion', main ? ratio(main.average_completion) : '–'], ['Sync Failures (30 days)', fmt(data.sync_failures)]]
+      .forEach(function (c) { cards.appendChild(card(c[0], c[1])); });
+    if (!main || !main.top.length) { nothing($('tr-top'), 'No trophy has been shared yet.'); return; }
+    table($('tr-top'), ['Trophy', 'Grade', 'Players', 'Share', 'Clean unlocks'], main.top.map(function (t) {
+      return ['#' + t.trophy, t.grade, fmt(t.players), ratio(t.rate), fmt(t.ranked_unlocks)];
+    }));
+  }
+
+  // Exceptions of leaderboards reads by operation (error:<op>:<message>), newest day first.
+  function leaderboardErrors(list) {
+    if (!list || !list.length) { nothing($('lb-errors'), list ? 'No leaderboards read failed.' : 'No data.'); return; }
+    table($('lb-errors'), ['Operation and error', 'Count', 'Last day'], list.map(function (e) {
+      return [e.error, fmt(e.n), e.last_day];
+    }));
+  }
+
   function bossTelemetry(data) {
     if (data !== undefined) bossResults = data;
     data = bossResults;
@@ -1594,6 +1633,8 @@ export const ADMIN_JS = String.raw`(function () {
     story(summary.story);
     boss(summary.boss);
     bossTelemetry(summary.boss ? summary.boss.telemetry || null : null);
+    trophies(summary.boss ? summary.boss.trophies || null : null);
+    leaderboardErrors(summary.boss ? summary.boss.leaderboard_errors || null : null);
     integrity(summary, history);
     comms(summary.comms);
     health(history);

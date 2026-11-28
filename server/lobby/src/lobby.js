@@ -6,7 +6,7 @@ import { PROTECTION, RateLimiter } from './abuse.js';
 import { ipGroup } from './edge.js';
 import { DUMP_FRAME, INCIDENT, INCIDENT_LIMITED, IncidentDesk, isMinidump, readClaim, readClaims, readFeedback, readIncident } from './incidents.js';
 import { CAPABILITIES, Relay } from './relay.js';
-import { difficultyCategory } from './difficulty.js';
+import { DIFFICULTIES, difficultyCategory } from './difficulty.js';
 import { parsePartyReport } from './party.js';
 import { CommsUsage, commsSummary, parseCommsReport } from './comms_usage.js';
 import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, sampleBucket, versionCategory, SAMPLE_MS }
@@ -16,6 +16,7 @@ import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
 import { BATCH_MAX as BOSS_REPORT_MAX, BossTelemetry, HARDEST_MIN_SAMPLE, PERIODS as BOSS_PERIODS, TELEMETRY_FORMAT, TIMING_VERSION }
   from './boss_telemetry.js';
 import { STORY_ROLES, STORY_SEEN_PER_ROOM, StoryUsage, storyRole } from './story_usage.js';
+import { COMMUNITY_TTL_MS, LEADERBOARDS_FORMAT, Leaderboards, NOT_PARTICIPATING, TROPHY_SET } from './leaderboards.js';
 
 export const PROTOCOL = 1;
 
@@ -285,8 +286,14 @@ export class Lobby {
     if (!this.meta('story_since')) this.setMeta('story_since', host.now());
     this.boss = new BossUsage(host.sql);
     if (!this.meta('boss_since')) this.setMeta('boss_since', host.now());
-    this.bossTelemetry = new BossTelemetry(host.sql, () => host.now());
+    this.leaderboards = new Leaderboards(host.sql, () => host.now(), {
+      nameOf: (account) => this.displayName(account, cleanText(this.accountRow(account)?.name ?? '', LIMITS.nameChars) || DEFAULT_NAME),
+      friendsOf: (account) => this.friendsOf(account),
+      search: (text) => this.searchAccounts(text),
+    });
+    this.bossTelemetry = new BossTelemetry(host.sql, () => host.now(), this.leaderboards);
     if (!this.meta('boss_telemetry_since')) this.setMeta('boss_telemetry_since', host.now());
+    if (!this.meta('leaderboards_since')) this.setMeta('leaderboards_since', host.now());
     this.trackFailures = 0;
     this.comms = new CommsUsage(host.sql);
     if (!this.meta('comms_since')) this.setMeta('comms_since', host.now());
@@ -304,6 +311,9 @@ export class Lobby {
       bossReportAll: new RateLimiter(PROTECTION.bossReportAll),
       bossReportAccount: new RateLimiter(PROTECTION.bossReportAccount),
       bossReportAddress: new RateLimiter(PROTECTION.bossReportAddress),
+      leaderboardAll: new RateLimiter(PROTECTION.leaderboardAll),
+      leaderboardAccount: new RateLimiter(PROTECTION.leaderboardAccount),
+      leaderboardAddress: new RateLimiter(PROTECTION.leaderboardAddress),
       partyReportAccount: new RateLimiter(PROTECTION.partyReportAccount),
       partyReportAddress: new RateLimiter(PROTECTION.partyReportAddress),
       commsReportAll: new RateLimiter(PROTECTION.commsReportAll),
@@ -506,6 +516,7 @@ export class Lobby {
   // A refused or malformed request costs its sender nothing, so a socket that keeps producing them loses its connection.
   // True when this one was the last it gets.
   strike(att, error, seq) {
+    if (error.quiet) return false;
     const counted = error.code === 'limit' || error.code === 'too_large' || seq === null || error.message === UNKNOWN_OP;
     if (!counted) return false;
     const left = takeToken(att.strikes, PROTECTION.refusedRequests, this.host.now());
@@ -590,6 +601,7 @@ export class Lobby {
     if (this.bossPrunedAt && now - this.bossPrunedAt < 3600 * 1000) return;
     this.bossPrunedAt = now;
     this.track(() => this.bossTelemetry.prune());
+    this.track(() => this.leaderboards.prune());
   }
 
   // The next seat grace to end, and while anyone is connected the next usage sample.
@@ -754,6 +766,17 @@ export class Lobby {
 
   // Boss Battle Online as the dashboard shows it: a party is two or more connected players in a Boss Battle room.
   bossSummary() {
+    return { since: Number(this.meta('boss_since')), live: this.bossLive(), totals: this.boss.totals(), top: this.boss.top(),
+      telemetry: this.attempt(() => this.bossTelemetrySummary()), stats_write_failures: this.trackFailures,
+      trophies: this.attempt(() => ({ ...this.leaderboards.trophyAdmin(), sync_failures: this.trophySyncFailures() })),
+      leaderboard_errors: this.attempt(() => this.leaderboardErrors()) };
+  }
+
+  trophySyncFailures() {
+    return this.host.sql.get(`SELECT COALESCE(SUM(n), 0) AS n FROM boss_telemetry_health WHERE key LIKE 'reject:trophy_sync_%'`).n;
+  }
+
+  bossLive() {
     const live = { rooms: 0, parties: 0, waiting: 0, players: 0 };
     const seats = new Map();
     for (const m of this.host.sql.all('SELECT room FROM members WHERE conn IS NOT NULL')) {
@@ -767,8 +790,7 @@ export class Lobby {
       if (connected > 1) live.parties += 1;
       else if (connected === 1) live.waiting += 1;
     }
-    return { since: Number(this.meta('boss_since')), live, totals: this.boss.totals(), top: this.boss.top(),
-      telemetry: this.attempt(() => this.bossTelemetrySummary()), stats_write_failures: this.trackFailures };
+    return live;
   }
 
   bossTelemetrySummary() {
@@ -1190,6 +1212,115 @@ export class Lobby {
     bossReportAddress.take(address, now);
   }
 
+  // Reads only, but a ranking can scan many rows: one budget per account and address, and one for the whole lobby.
+  limitLeaderboard(att) {
+    if (this.exempt(att)) return;
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { leaderboardAll, leaderboardAccount, leaderboardAddress } = this.guards;
+    if (!leaderboardAll.allows('all', now) || !leaderboardAccount.allows(att.account, now) ||
+        !leaderboardAddress.allows(address, now)) {
+      this.diagnose('leaderboard_limited');
+      // A busy reader is told when to come back; it is not abuse, so the socket and its other features stay up.
+      const limited = new LobbyError('limit', 'too many leaderboard requests',
+        { retry_ms: Math.ceil(1000 / PROTECTION.leaderboardAccount.perSecond) });
+      limited.quiet = true;
+      throw limited;
+    }
+    leaderboardAll.take('all', now);
+    leaderboardAccount.take(att.account, now);
+    leaderboardAddress.take(address, now);
+  }
+
+  // A leaderboard read that fails answers `unavailable` and never touches the rest of the lobby.
+  leaderboardRead(att, op, read) {
+    this.limitLeaderboard(att);
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof LobbyError) throw error;
+      if (error?.code === 'bad_request') fail('bad_request', error.message);
+      this.noteLeaderboardError(op, error);
+      return fail('unavailable');
+    }
+  }
+
+  // One part of an answer that can fail alone: it is left out (the client shows it as unknown, never zero) and the rest
+  // of the answer still goes.
+  leaderboardPart(op, read) {
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof LobbyError) throw error;
+      this.noteLeaderboardError(op, error);
+      return null;
+    }
+  }
+
+  // The operation and the exception, in the log and in the dashboard's health keys (`error:<op>:<message>`); no account.
+  noteLeaderboardError(op, error) {
+    const message = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 120);
+    this.host.log(`lobby: ${op} error: ${error?.stack ?? error}`);
+    this.diagnose('leaderboard_error');
+    this.track(() => this.bossTelemetry.noteHealth(`error:${op}:${message}`));
+  }
+
+  leaderboardErrors() {
+    return this.host.sql.all(`SELECT key, SUM(n) AS n, MAX(day) AS last_day FROM boss_telemetry_health
+      WHERE key LIKE 'error:leaderboards%' GROUP BY key ORDER BY last_day DESC, n DESC LIMIT 20`)
+      .map((r) => ({ error: r.key.slice('error:'.length), n: r.n, last_day: r.last_day }));
+  }
+
+  refuseCollection(reason) {
+    this.track(() => this.bossTelemetry.noteRefused(`trophy_sync_${reason}`));
+    fail('bad_request', reason);
+  }
+
+  // The public boards answer only accounts that take part: turning participation off also closes them to that account.
+  requireParticipation(att) {
+    if (this.leaderboards.participating(att.account)) return;
+    const refused = new LobbyError(NOT_PARTICIPATING, 'Leaderboard Participation is off');
+    refused.quiet = true;
+    throw refused;
+  }
+
+  // Accounts whose saved name holds `text` (case-insensitive for ASCII), for the leaderboards' player search.
+  searchAccounts(text) {
+    const pattern = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    return this.host.sql.all(`SELECT account FROM accounts WHERE name LIKE ? ESCAPE '\\' LIMIT 200`, pattern).map((r) => r.account);
+  }
+
+  // Boss Battle Online now (rooms and seats) and the shared statistics of all time. Aggregates only.
+  community() {
+    const memo = this.communityMemo;
+    const now = this.host.now();
+    if (memo && now - memo.at < COMMUNITY_TTL_MS) return memo.value;
+    const live = this.bossLive();
+    const all = this.bossTelemetry.summary('all');
+    const top = (list, field) => list.slice(0, 5).map((b) => ({ boss: b.boss, [field]: b[field] }));
+    const value = {
+      since: Number(this.meta('boss_telemetry_since')), hardest_min_sample: HARDEST_MIN_SAMPLE,
+      online: { players_online: this.liveMetrics().online, active_parties: live.parties, players_in_boss_battle: live.players,
+        waiting_for_players: live.waiting, parties_created: this.boss.totals().parties_created,
+        parties_since: Number(this.meta('boss_since')) },
+      community: { players: all.players.unique, solo_players: all.players.solo, multiplayer_players: all.players.multi,
+        attempts: all.attempts, individual_wins: all.wins, deaths: all.deaths, win_rate: all.win_rate,
+        online_fights_won: all.encounters.online_won, fight_all_clears: all.fight_all.clears },
+      most_played: top(all.most_played, 'attempts'),
+      most_defeated: top(all.most_defeated, 'wins'),
+      classes: all.classes.filter((c) => c.attempts > 0).sort((a, b) => b.attempts - a.attempts)
+        .map((c) => ({ class: c.class, attempts: c.attempts })),
+      hardest: all.hardest.slice(0, 5).map((b) => ({ boss: b.boss, win_rate: b.win_rate, sample: b.wins + b.deaths })),
+      ranked_classes: this.leaderboardPart('leaderboards.community.ranked_classes', () => this.leaderboards.classUse()),
+      classes_of: this.leaderboardPart('leaderboards.community.classes_of', () => this.leaderboards.classBreakdown()),
+      difficulties: this.host.sql.all(`SELECT difficulty, SUM(n) AS attempts FROM boss_totals WHERE kind = 0 AND difficulty >= 0
+        GROUP BY difficulty ORDER BY attempts DESC`).map((r) => ({ difficulty: DIFFICULTIES[r.difficulty], attempts: r.attempts }))
+        .filter((r) => r.difficulty),
+    };
+    if (value.ranked_classes && value.classes_of) this.communityMemo = { at: now, value };
+    return value;
+  }
+
   limitPartyReport(att) {
     if (this.exempt(att)) return;
     const now = this.host.now();
@@ -1428,6 +1559,9 @@ const HANDLERS = {
       boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true, integrity_flags: integrity });
     if (att.relay) this.relays.negotiated();
     if (msg.lobby === true && presence && LOBBY_NAME.test(name)) this.showInLobby(att, now);
+    if (typeof msg.leaderboard_participation === 'boolean') {
+      this.track(() => this.leaderboards.setParticipation(account, msg.leaderboard_participation, now));
+    }
     this.index = null;
     if (presence && !wasOnline) this.notifyFriends(account, { ev: 'friend.online', account, name });
     if (newSession) this.track(() => this.metrics.session(att));
@@ -1435,7 +1569,8 @@ const HANDLERS = {
     this.diagnose('hello_accepted');
     return { account, name, friend_code: formatFriendCode(row.code), ip: att.ip, time: now,
       capabilities: { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-        save_integrity: true, clean_online_required: this.cleanOnlineRequired, boss_telemetry: TELEMETRY_FORMAT } };
+        save_integrity: true, clean_online_required: this.cleanOnlineRequired, boss_telemetry: TELEMETRY_FORMAT,
+        leaderboards: LEADERBOARDS_FORMAT } };
   },
 
   worlds(att) {
@@ -1880,6 +2015,76 @@ const HANDLERS = {
       this.host.log(`lobby: Boss Battle telemetry error: ${error?.stack ?? error}`);
       return fail('unavailable');
     }
+  },
+
+  // Public Boss Battle leaderboards (leaderboards.js), read by a signed-in player. Rows carry ranks, display names and
+  // results: no account, address or friend code.
+  'leaderboards.summary'(att) {
+    return this.leaderboardRead(att, 'leaderboards.summary', () => {
+      const live = this.bossLive();
+      const totals = this.leaderboardPart('leaderboards.summary.totals', () => this.leaderboards.totals());
+      return { online_players: this.liveMetrics().online, boss_battle_parties: live.parties, ...totals,
+        since: Number(this.meta('leaderboards_since')), updated: this.host.now() };
+    });
+  },
+
+  'leaderboards.rankings'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.rankings', () => {
+      this.requireParticipation(att);
+      return this.leaderboards.rankings(att.account, msg);
+    });
+  },
+
+  // Leaderboard Participation of the signed-in account; the hello may carry it too.
+  'leaderboards.participation'(att, msg) {
+    if (typeof msg.visible !== 'boolean') fail('bad_request', 'visible');
+    this.limitLeaderboard(att);
+    this.leaderboards.setParticipation(att.account, msg.visible, this.host.now());
+    return { visible: this.leaderboards.participating(att.account) };
+  },
+
+  // The player's whole trophy collection (trophy_collection.js), merged into what the account already shared.
+  'leaderboards.collection'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.collection', () => {
+      this.requireParticipation(att);
+      if (typeof msg.np !== 'string' || !TROPHY_SET.test(msg.np)) this.refuseCollection('np');
+      try {
+        return this.host.sql.transaction(() => this.leaderboards.syncCollection(att.account, msg.np, msg, this.host.now()));
+      } catch (error) {
+        if (error?.code === 'bad_request') this.refuseCollection(error.message);
+        throw error;
+      }
+    });
+  },
+
+  // The player's characters and Gold Held (character_snapshot.js), replacing the account's previous snapshot.
+  'leaderboards.characters'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.characters', () => {
+      this.requireParticipation(att);
+      try {
+        return this.host.sql.transaction(() => this.leaderboards.syncCharacters(att.account, msg, this.host.now()));
+      } catch (error) {
+        if (error?.code === 'bad_request') {
+          this.track(() => this.bossTelemetry.noteRefused(`character_sync_${error.message}`));
+          fail('bad_request', error.message);
+        }
+        throw error;
+      }
+    });
+  },
+
+  'leaderboards.community'(att) {
+    return this.leaderboardRead(att, 'leaderboards.community', () => ({ ...this.community(), updated: this.host.now() }));
+  },
+
+  'leaderboards.trophies'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.trophies', () => ({ ...(this.requireParticipation(att), this.leaderboards.trophies(msg.np)),
+      since: Number(this.meta('leaderboards_since')), updated: this.host.now() }));
+  },
+
+  'leaderboards.me'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.me', () => ({ ...this.leaderboards.mine(att.account, att.integrity_flags, msg.np ?? null),
+      since: Number(this.meta('leaderboards_since')), updated: this.host.now() }));
   },
 
   'party.report'(att, msg, conn, text) {

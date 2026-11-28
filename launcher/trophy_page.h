@@ -27,6 +27,8 @@ public:
     void SetGame(const std::filesystem::path& app0);
     void Invalidate();
     void Draw(trg::Ui& ui);
+    // A trophy icon PNG as a texture, cached with the page's own.
+    ImTextureID IconFor(const std::filesystem::path& png) { return Texture(png); }
 
 private:
     ImTextureID Icon(int id);

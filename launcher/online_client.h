@@ -2,7 +2,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <atomic>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,13 +34,24 @@ public:
         double lobby_updated_at = 0; // on the clock passed to Update, when lobby_fetched
         std::string lobby_problem;
         std::string refusal; // the lobby's code when it refused the sign-in
+        std::string account; // the signed-in account, from the hello answer
+        int leaderboards = 0; // the lobby's leaderboards capability, 0 for a lobby without them
+        // The lobby has the Leaderboard Participation this launcher last sent (hello or change).
+        bool participation_synced = false;
     };
+    using Reply = std::function<void(const net::LobbyMessage& message)>;
 
     static constexpr double kNameSettleSeconds = 1.5;
     static constexpr double kRetrySeconds = 20.0;
     // Declines and renames by others send no event.
     static constexpr double kRefreshSeconds = 30.0;
     static constexpr double kLobbyWatchSeconds = 1.0;
+    // The Leaderboards format this launcher reads in full (docs/ONLINE.md, Lobby protocol).
+    static constexpr int kLeaderboardsFormat = 4;
+    // A lobby older than a page needs is asked again on a new sign-in, first after this, then less and less often: it may
+    // have been updated since this link greeted it.
+    static constexpr double kRenegotiateSeconds = 120.0;
+    static constexpr double kRenegotiateMaxSeconds = 30 * 60.0;
 
     explicit OnlineClient(std::filesystem::path user_dir) : user_dir_(std::move(user_dir)) {}
     ~OnlineClient() {
@@ -62,11 +76,17 @@ public:
     bool LobbyRefreshing() const { return lobby_refresh_.active(); }
     // Every frame the list is on screen: nothing reads it otherwise.
     void WatchLobby(double now) { lobby_watched_at_ = now; }
+    // A request for another page (Leaderboards). False when there is no link; otherwise `reply` runs once from Update,
+    // with the answer or with net::kLinkLost when the link stops first.
+    bool Call(const std::string& op, net::Json body, Reply reply);
+    // A page needs Leaderboards `version` and the lobby greeted this link with less: signs in again when due.
+    void NeedLeaderboards(int version, double now);
 
     const State& state() const { return state_; }
 
 private:
-    enum class Purpose { kFriends, kRequests, kAdd, kChange, kLobbyPublish, kLobbyList, kLobbyAdd, kLobbyChange };
+    enum class Purpose { kFriends, kRequests, kAdd, kChange, kLobbyPublish, kLobbyList, kLobbyAdd, kLobbyChange, kParticipation };
+    void SyncParticipation(bool wanted);
 
     void Start(const net::OnlineConfig& config, const std::string& game, const std::string& name, double now);
     void Stop();
@@ -94,6 +114,12 @@ private:
     double lobby_retry_at_ = 0;
     double lobby_watched_at_ = -1e9;
     std::map<uint32_t, Purpose> pending_;
+    std::map<uint32_t, Reply> calls_;
+    // Read by the link thread for each hello.
+    std::shared_ptr<std::atomic<bool>> participation_ = std::make_shared<std::atomic<bool>>(true);
+    std::optional<bool> told_participation_;
+    bool participation_pending_ = false;
+    double renegotiate_at_ = 0, renegotiate_gap_ = kRenegotiateSeconds;
     State state_;
 };
 

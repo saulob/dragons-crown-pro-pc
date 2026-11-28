@@ -96,6 +96,21 @@ void TrophyService::Configure(const fs::path& app0, const fs::path& user_dir) {
     }
 }
 
+void TrophyService::SetUnlockListener(UnlockListener listener) {
+    std::lock_guard<std::mutex> guard(lock_);
+    listener_ = std::move(listener);
+}
+
+std::string TrophyService::NpCommId() {
+    std::lock_guard<std::mutex> guard(lock_);
+    return np_comm_id_;
+}
+
+int TrophyService::TrophyCount() {
+    std::lock_guard<std::mutex> guard(lock_);
+    return set_ ? static_cast<int>(set_->trophies.size()) : 0;
+}
+
 void TrophyService::SetClock(std::function<int64_t()> unix_seconds) {
     std::lock_guard<std::mutex> guard(lock_);
     clock_ = std::move(unix_seconds);
@@ -282,6 +297,7 @@ int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t tro
     }
     Persist(store);
     for (const Trophy* item : earned) {
+        if (listener_ && !np_comm_id_.empty()) listener_(np_comm_id_, item ? item->id : trophy_id, item ? item->grade : Grade::kUnknown);
         if (!item) {
             std::printf("Trophies: trophy %d unlocked\n", trophy_id);
             notices_.push_back({trophy_id, Grade::kUnknown, {}, np_comm_id_,

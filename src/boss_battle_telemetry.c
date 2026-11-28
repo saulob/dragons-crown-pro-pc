@@ -8,6 +8,7 @@ static BossBattleTelemetrySink sink;
 static BossBattleTelemetryProbes probes;
 static int (*online_source)(BossBattleTelemetryOnline *out);
 static atomic_int cheat_used;
+static atomic_int stage_cheat_used;
 
 /* Game thread only. */
 static struct {
@@ -21,6 +22,11 @@ static struct {
     BossBattleTelemetryRun run;
     int active, context_known;
 } run;
+
+static struct {
+    int open, round, save_integrity;
+    unsigned attempt_flags;
+} stage;
 
 void boss_battle_telemetry_set_sink(const BossBattleTelemetrySink *next) {
     if (next) sink = *next;
@@ -44,7 +50,9 @@ void boss_battle_telemetry_reset(void) {
     memset(&now, 0, sizeof(now));
     now.session_integrity = -1;
     memset(&run, 0, sizeof(run));
+    memset(&stage, 0, sizeof(stage));
     atomic_store(&cheat_used, 0);
+    atomic_store(&stage_cheat_used, 0);
 }
 
 static const char *const kReasons[] = {"save_cheats", "save_editor", "integrity_unknown", "cheat_active", "cheat_used",
@@ -83,6 +91,7 @@ void boss_battle_telemetry_session_begin(void) {
 
 void boss_battle_telemetry_cheat_used(void) {
     atomic_store(&cheat_used, 1);
+    atomic_store(&stage_cheat_used, 1);
 }
 
 static int cheats_active(void) {
@@ -210,6 +219,53 @@ void boss_battle_telemetry_attempt_end(BossBattleTelemetryOutcome outcome, uint3
 void boss_battle_telemetry_attempt_abandon(void) {
     if (!now.open) return;
     close_attempt(BOSS_BATTLE_TELEMETRY_INTERRUPTED, 0, 0, 0, 0);
+}
+
+enum { STAGE_END_ACT = 5, TOWN_ROUND = 9, END_KIND_GAME_OVER = 3 };
+
+/* The stage-end kinds the game counts as a clear for its own records (the same mask Boss Battle reads). */
+static int stage_clear_kind(int kind) {
+    return kind >= 0 && kind <= 11 && (0xf07 >> kind & 1);
+}
+
+void boss_battle_telemetry_scene(int act, int round, int end_kind) {
+    if (!sink.stage_finished || !sink.new_id) return;
+    if (round < 0 || round == TOWN_ROUND) {
+        stage.open = 0;
+        return;
+    }
+    if (act != STAGE_END_ACT) {
+        if (!stage.open) {
+            stage.open = 1;
+            stage.round = round;
+            stage.save_integrity = probes.save_integrity ? probes.save_integrity() : -1;
+            stage.attempt_flags = 0;
+            atomic_store(&stage_cheat_used, 0);
+        }
+        if (cheats_active()) stage.attempt_flags |= BOSS_BATTLE_ATTEMPT_CHEAT_ACTIVE;
+        return;
+    }
+    if (!stage.open) return;
+    stage.open = 0;
+    BossBattleTelemetryStage s;
+    memset(&s, 0, sizeof(s));
+    sink.new_id(s.id);
+    s.round = round;
+    s.outcome = stage_clear_kind(end_kind)            ? BOSS_BATTLE_STAGE_CLEAR
+                : end_kind == END_KIND_GAME_OVER      ? BOSS_BATTLE_STAGE_FAIL
+                                                      : BOSS_BATTLE_STAGE_LEFT;
+    s.class_index = -1;
+    if (!probes.local_player || !probes.local_player(&s.class_index, &s.level)) s.class_index = -1, s.level = 0;
+    BossBattleTelemetryOnline online = {0};
+    s.mode = online_source && online_source(&online) && online.online && online.members > 1 ? BOSS_BATTLE_TELEMETRY_MODE_ONLINE_COOP
+                                                                                          : BOSS_BATTLE_TELEMETRY_MODE_UNKNOWN;
+    s.save_integrity = stage.save_integrity;
+    s.attempt_flags = stage.attempt_flags;
+    if (atomic_exchange(&stage_cheat_used, 0)) s.attempt_flags |= BOSS_BATTLE_ATTEMPT_CHEAT_USED;
+    s.ineligible = boss_battle_telemetry_ineligible(s.save_integrity, s.attempt_flags, 0, 1);
+    printf("Boss Battle Telemetry: stage ended id=%.8s round=%d outcome=%d end kind=%d%s\n", s.id, round, (int)s.outcome,
+           end_kind, s.ineligible ? " (not ranked)" : "");
+    sink.stage_finished(&s);
 }
 
 void boss_battle_telemetry_run_begin(void) {

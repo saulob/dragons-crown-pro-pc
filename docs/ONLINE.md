@@ -442,8 +442,8 @@ These counters keep their history; 1.6.0 only adds the cases that were missed.
 
 **Shared results (Share Boss Battle Statistics).** A launcher option on the Gameplay page, Off by default and
 independent of Online Play and of Enable Boss Battle. With it on, the game reports each Boss Battle result, solo or
-multiplayer, online or offline. It is consent to statistics only: no result is shown publicly, and a future public
-ranking will need its own, separate consent.
+multiplayer, online or offline. It is consent to statistics only: these results are never shown publicly. Public
+rankings come from Online Play (Leaderboards below), with their own consent per result.
 
 - *Connection.* Results go on their own short WebSocket sign-in with the player's online identity
   (`user/online_identity.ini`, created if missing) and `presence: false`: the player is never shown online, joins no room,
@@ -478,8 +478,9 @@ ranking will need its own, separate consent.
   still count in the general statistics, apart from clean ones. This is a signal from official clients, not anti-cheat.
 - *Time.* Fight time is the engine's simulation ticks from Playable to the outcome, at the 60 per second Boss Battle
   has always used (timing version 1). The engine runs a fixed tick rate and repeats or skips presents for other frame
-  rates (Native high refresh rate draws a tick more than once; 30 FPS presents every other one), so the same fight has the
-  same time at 30, 60, 90, 120, 144, 165, 240 FPS and Unlimited. Slowdowns slow the game and its clock together, loading
+  rates (Native high refresh rate draws a tick more than once; 30 FPS presents every other one), so by design the same
+  fight has the same time at every frame rate. The runtime test was at 60 FPS; Native High Refresh Rate times are not
+  ranked until confirmed in a real fight (Leaderboards). Slowdowns slow the game and its clock together, loading
   and transitions before Playable do not count, and in Fight All each boss's time is summed without the Inn checkpoints.
   Whether the engine still ticks while the pause menu is open is not verified; either way a pause can only add time.
   A future change of what time means gets a new timing version, and versions are never compared.
@@ -498,6 +499,147 @@ ranking will need its own, separate consent.
   running.
 - *Log lines.* `Boss Battle Telemetry: attempt started`, `result queued`, `result ineligible reason=...`, `result
   accepted`, `delivery deferred` and `delivery failed`, with the first 8 hex digits of the attempt or event id only.
+
+### Leaderboards
+
+Public rankings of the whole game on the launcher's Leaderboards page (docs/LAUNCHER.md): Players, Characters, Trophies
+and Boss Battle, plus Community and My Records. They ride the Boss Battle results pipeline above (`boss.report`, the same queue, ids and
+integrity) and the launcher's own lobby link: no second server, queue or account.
+
+**Taking part.**
+
+- *Online Play* plus *Leaderboard Participation* (Online page, right under Online play, On by default) and the
+  Leaderboards notice confirmed once (`leaderboards_notice = 3`; version 2 added stages, level, classes and the trophy
+  collection, version 3 the characters' names, classes and levels and Gold Held, so a player who confirmed an earlier
+  version is asked again). Only then is anything published.
+- *Leaderboard Participation Off* is kept per account on the lobby (`lb_participation`), sent in every hello
+  (`leaderboard_participation`) and changed live with `leaderboards.participation`. The lobby hides every published record
+  of the account from every board, Friends, Show Me, search, the ranked-player count and the trophy percentages, refuses it
+  the boards (`not_participating`, quietly: online play goes on), and stores nothing new from it. Nothing is deleted; turning
+  it back On shows the earlier records again, never anything played while it was Off. Aggregate statistics already
+  counted stay, without naming anyone.
+- *Online Play Off* stops sending and reading, and hides nothing: only Participation changes visibility.
+- The Online Play Off and Participation Off states show a yellow card on the page (Go to Online, Enable Participation);
+  My Records keeps the local records.
+- *Consent per result.* Each result carries `share` (Share Boss Battle Statistics) and `publish`, decided when it is
+  recorded; a waiting result loses a consent withdrawn before delivery and is never widened. Lote 2's shared results never
+  rank. Share Boss Battle Statistics stays independent; the page asks once (Share, recommended, or Not now) when the
+  setting was never chosen, and never overrides an explicit choice.
+
+**What is measured, and from where.**
+
+| Board | Source | Recorded |
+|---|---|---|
+| Stages Cleared, Stages Played | The game's own stage-end act (`act 5`) and its kind (`scene+0xe8`): clear mask `0xf07`, game over 3, anything else left. The same signal Boss Battle uses for its Win. | When the stage-end act begins, outside Boss Battle and outside town (round 9); a stage left without it (title, crash) counts nothing. |
+| Highest Level | The local player unit's own level and class (the player-unit tick, `dcp_party.h`) at that stage end. | With the stage. |
+| Boss Battle and All 20 Bosses | Boss Battle's results (Boss Battle statistics above). | As before. |
+| Top Trophy Hunters | The player's shared trophy collection. | At sync (below). |
+| Clean Trophy Unlocks | `TrophyService::UnlockTrophy`, the game's own unlock call (the automatic Platinum included). | When the game earns it with a clean save. |
+| Gold Held, Characters: Highest Level | The saves, read with the Editor's own `SaveModel` (Characters below). | At sync. |
+| Favorite Class | The player's own Stages Played per class (`lb_player`, All Time). | With each stage. |
+
+Not ranked, for lack of a reliable source: gold earned over time (the only gold hooks are spending paths on one build,
+so Gold Held is a balance, never a total earned), enemies defeated, score, time played (per class too), quests,
+experience, Labyrinth and Tower floors. Each stage is the player's own: co-op members count their own
+stage ends. The stage tracker needs the Boss Battle scene hook, located on six builds (not Asia/Hong Kong 1.02 and Europe 1.03).
+
+**Trophies.**
+
+- *Trophy Collection.* The launcher reads `user/trophy/<NP id>/progress_user1.txt` (all unlocked ids and times, older
+  than 1.6.0 included) and the list's grades when it is readable, and sends `leaderboards.collection` once per run when the
+  collection differs from what the lobby last accepted (`user/leaderboards_trophy_sync.txt`, per account): `np`, `format`
+  1, `total` (49 when the list cannot be read: no Trophy Key is needed), a 128-bit `mask` of the ids, known `grades` and
+  `times`. Never the Trophy Key, the trophy files, icons or a save. The lobby merges it into what the account already shared
+  (a union: an older or restored file never takes a trophy away), writes nothing when it is unchanged, and a new clean
+  unlock from the game joins it. It is what the client reports, may include old or imported trophies, and is not proof of
+  clean play.
+- *Clean Trophy Unlocks.* New unlocks reported by the game with save integrity 0 and no cheat, one per account, set and
+  trophy. Previews, Test Trophy Notification, All Four and loaded progress never reach the listener.
+- *Popularity.* For one set, of the collections' most common size: accounts whose public collection holds the trophy /
+  public collections synced (empty ones included). Never above the population; no rate without a population; players
+  who never synced are not counted at all. Total Trophy Hunters (collections with a trophy), Platinum Players, Average
+  Completion, the 10 most earned, the 5 rarest earned. The page says how many collections the shares are based on, and the
+  rarest list waits ("Not enough data yet") while every earned trophy is held by as many collections; a trophy every
+  collection holds is never listed as rare. Names and icons come from the local install; hidden trophies stay hidden.
+
+**Characters and Gold Held.**
+
+- *Source.* `launcher/character_sync.cpp` finds every SAVE0.DAT of a Pro title under `user/savedata` with the Save page's
+  discovery, parses it with the Editor's `SaveModel` (no other parser) and asks the save integrity store
+  (`SaveIntegrityFlags`) for each container's flags. Per character: name, class, level (as shown), difficulty and its
+  container's flags. Never the save, inventory, equipment, stats or a path.
+- *Identity.* The game tells saved characters apart by an 18-byte block of the record (`kCharIdentity`, compared as
+  `appearance_same_identity` does: bytes 0-5 and 8-17). The id sent is the first 32 hex digits of SHA-256 over those 16
+  bytes and the class byte, so a backup, a copy in another title, a reinstall or a second sync is the same character, and
+  a new character in a reused slot is another one. A record whose block is empty (all 0 or 0xCC) is not sent. The name,
+  class or slot are never the key. The same id in several saves is sent once: its clean copy with the highest level,
+  otherwise its highest level.
+- *Gold.* Gold belongs to a DATA slot of a save (`kDataSlotGoldOffset`, one balance shared by its 16 characters), never to
+  a character, and is never multiplied by them. **Gold Held** is the largest balance among the DATA slots, holding at least
+  one character, of the saves whose flags are 0 (clean). Without a clean save the largest balance is sent with its flags,
+  so it never ranks and a previously ranked balance leaves the board. It is the account's current balance as last synced:
+  spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented.
+- *Body.* `leaderboards.characters`: `format` 1, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
+  the game names it, `integrity` 0-3 or absent when unknown), `gold` `{amount 0-99,999,999, integrity}`. A snapshot with a
+  save that cannot be read (the game may be writing it) is never sent; a PC with no character sends nothing, so it never
+  erases what another install shared.
+- *Lobby.* The snapshot replaces the account's previous one: a deleted or replaced character leaves, an identical snapshot
+  writes nothing. A character ranks with the highest level it had while its save was clean (`clean_level`): a later
+  Editor change or cheat on that save freezes the record instead of erasing it, and a level reached afterwards never
+  ranks. Unknown integrity never counts as clean. With several installs the last synced snapshot is the account's.
+- *When.* The launcher (Online page, also when the Leaderboards page is never opened) checks the save files every minute
+  while Online Play is on and reads them only after they changed; the game process does the same every minute, once the
+  files stayed unchanged for a minute, so it also works with Show this launcher Off. Either sends only when the body
+  differs from what the lobby last accepted (`user/leaderboards_character_sync.txt`, per account) and only with Online
+  Play, Leaderboard Participation and the notice (version 3) confirmed.
+
+**Favorite Class.** Each player's class with the most Stages Played (All Time), then the most cleared, then the game's
+class order; never the highest-level character and never the community's popularity. A player without stages shows a
+dash. It is shown on the Players boards and in My Records.
+
+**Community classes.** Two breakdowns, never mixed, each a share of its own total: Most Played Classes (Stages Played per
+class by public players) and Most Created Classes (characters in public synced saves, any integrity). Time per class is not
+measured and not shown. Also Total Characters, Ranked Characters (with a clean level) and Most Played Class.
+
+**Boards.** Players: Stages Cleared, Stages Played, Highest Level (period, class, scope, search), Gold Held (All Time,
+scope, search). Characters: Highest Level (All Time, class, difficulty, scope, search by player or character name; several
+characters per player). Boss Battle: Most
+Bosses Defeated, Fastest Boss Kill, Boss Mastery and All 20 Bosses (Fight All): Fastest Clear, Most Clears, Best Progress.
+Trophies: Top Trophy Hunters (collection: platinum, gold, silver, bronze, total, completion) and Clean Trophy Unlocks.
+Periods are UTC weeks (from Monday) and months by the lobby's clock; All Time is never removed. Ties: the earlier result,
+then a fixed order. Every competitive board is Clean Play Only; the collection board says it is not. Search matches the
+saved Online name (case-insensitive) and shows real ranks.
+
+**Integrity and time.** Unchanged from Boss Battle: cheats on, used or turned off before the end, multipliers, gameplay
+Editor changes and unknown integrity keep a result off the competitive boards. This is decided by each result's own flags
+on the lobby, whatever `CLEAN_ONLINE_REQUIRED` says (Save integrity below): a player with cheats or an edited save may still
+play online where the lobby allows it and read the boards while taking part, and none of their results ranks. The shared
+trophy collection stays apart from the clean competitive boards; cosmetic changes, graphics, accessibility,
+Vulkan, resolution, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
+not rank until that timing is confirmed in a real fight. Integrity flags are a signal from official clients, not
+tamper-proof anti-cheat.
+
+**Version.** The hello's `capabilities.leaderboards` is 4 (characters, Gold Held, Favorite Class, Community classes); 3
+added Participation and the collection. A tab or board needing more says "Unsupported server version" with both numbers,
+and the launcher log has one line per sign-in (`Online: lobby <url> greeted (...): lobby protocol 1, online protocol 1,
+leaderboards capability N, this launcher uses 4`) and one per mismatch (`Leaderboards: <tab> needs leaderboards capability
+N; the lobby answered M`). A capability is read only from a greeting: a link greeted by an older lobby keeps its number,
+so while a page or a sync needs more, the launcher signs in again after 0, 4, 8 ... up to 30 minutes, which picks up a
+lobby updated in the meantime. A failed leaderboards request writes `Leaderboards: <op> answered <code>`.
+
+**Failures on the lobby.** A read that throws answers `unavailable`, logs `lobby: <op> error: <stack>` and counts
+`error:<op>:<message>` in the health keys, which the admin dashboard lists as Leaderboards Errors. Parts of an answer fail
+alone: Summary's ranked totals and Community's class figures are left out (the launcher shows a dash, never a zero) while
+the rest of the answer, and every other operation, still goes. The Durable Object's SQLite refuses a compound SELECT of
+more than 5 terms; the local SQLite of the tests enforces the same limit (`server/lobby/local/host.js`).
+
+**Lobby side.** `src/leaderboards.js`, `src/trophy_collection.js`, `src/character_snapshot.js`. Tables `lb_boss`, `lb_run`,
+`lb_player` (stages and level per period, account and class), `lb_characters` (one row per account and character id:
+name, class, level, difficulty, flags, clean level), `lb_gold` (one balance per account), `lb_trophy_sync` (one row per account and set: mask, grade counts, times),
+`lb_trophy_grades`, `lb_trophies` and `lb_trophy_hunters` (clean unlocks), `lb_participation`, plus the earlier
+`lb_events`, `lb_encounters`, `lb_pending` and `lb_notes`. A board is computed once per filter set and kept 5 to 60 s;
+totals and trophy figures 30 s; a participation change clears them. The admin dashboard shows stored and public
+collections, shared trophies, clean unlocks, platinum players, average completion, the top 10 and sync failures.
 
 ### Comms Wheel
 
@@ -603,6 +745,14 @@ restores, exports, imports (PS4, PS3), restarts and turning cheats Off keep it, 
   `capabilities.clean_online_required`. With clean online required, a `presence: true` hello is refused with
   `save_integrity_marked` for 1, 2 or 3 and `save_integrity_unknown` without the field; `presence: false` (the Connection
   test) still signs in and reads the capabilities.
+- **`CLEAN_ONLINE_REQUIRED`** (Worker variable, `"false"` in `wrangler.toml`) is only that sign-in gate: `"true"` keeps
+  saves that are not reported clean out of online play (presence), and anything else lets them in under the usual rules.
+  It never decides what ranks: the Leaderboards check every result's own flags either way (Leaderboards above).
+- **Shown as.** Clean Save (green, "Eligible for competitive leaderboards"); Editor Used, Cheats Used, Cheats & Editor Used
+  (red, "Not eligible for competitive leaderboards"); Unknown Integrity (grey, "Save integrity could not be verified"). The
+  Online page shows what the sign-in reports for the installed game's saves, the Saves page each save, My Records the
+  sign-in, Gold Held and each synced character with its own save's flags. A save that is not clean can still play online
+  where the lobby allows it; it is never shown as banned, and nothing resets a mark.
 
 This is a signal from official clients, not anti-cheat: the client is open source and can be changed to send anything.
 
@@ -739,7 +889,7 @@ lower-case hex.
 
 | op | request | answer |
 |---|---|---|
-| `hello` | `proto` 1, `game`, `account`, `secret` (64 hex), `name`, `presence` (false: launcher session, not shown online), `online_protocol`, `version`, `platform`, `relay` (optional, true: this client can use the relay), `story_session`, `boss_battle_session`, `appearance` (optional), `integrity_flags` (optional, 0-3; missing is unknown) | `account`, `name`, `friend_code`, `ip` (as the lobby sees it), `time`, `capabilities: {relay_supported, relay_max_payload, story_session, boss_battle_session, appearance, udp_endpoint, save_integrity, clean_online_required}` (absent from an older lobby) |
+| `hello` | `proto` 1, `game`, `account`, `secret` (64 hex), `name`, `presence` (false: launcher session, not shown online), `online_protocol`, `version`, `platform`, `relay` (optional, true: this client can use the relay), `story_session`, `boss_battle_session`, `appearance` (optional), `integrity_flags` (optional, 0-3; missing is unknown) | `account`, `name`, `friend_code`, `ip` (as the lobby sees it), `time`, `capabilities: {relay_supported, relay_max_payload, story_session, boss_battle_session, appearance, udp_endpoint, save_integrity, clean_online_required, boss_telemetry, leaderboards}` (absent from an older lobby) |
 | `worlds` | | `worlds: [{world, rooms, members}]` |
 | `udp` | `port` (on the address the lobby sees), `lan: [{ip, port}]` (<= 4, LAN/loopback only), `endpoint: {ip, port}` (optional, the client's public IPv4 UDP endpoint when it is on another address; port >= 1024; only to a lobby with `udp_endpoint`), `public_ip` (clients up to 1.5.0 connected over IPv6: the address `port` is on) | `ip` (as the lobby sees it), and what peers dial: `port`, `public_ip` (when an endpoint was accepted) |
 | `room.create` | `world`, `slots` (1-4), `flags`, `ints: [[id, u32]]`, `bin_int`, `bin_ext`, `member_bin: [[id, hex]]`, optional `difficulty` (`normal`, `hard`, `infernal`, `ultimate`, `unknown`, or the raw game value; any other type is `bad_request`) | `room`, `me`, `appearances` (with `appearance` declared) |
@@ -765,7 +915,15 @@ lower-case hex.
 | `incident.feedback` | `ticket`, `receipt`, `revision` (the report's `status_updated_at`), `result` (`fixed`/`not_fixed`), `launcher_version?`, `game_build?`; no `hello` needed; see Player test feedback | `ticket`, `revision`, `test_feedback`, `test_feedback_at`, or `not_found`, `stale_request`, `already_answered` |
 | `party.report` | `classes` (1-4 class numbers 0-5: Fighter, Amazon, Elf, Dwarf, Sorceress, Wizard), `host` (optional, one of `classes`); room owner only, optional (see Party statistics) | `counted` |
 | `comms.report` | `counts` (exactly 8 non-negative integers, index = Comms Wheel message id 0-7: Hello, Thanks, Good job, Follow me, Group up, Need help, Ready, Let's go); optional, see Comms Wheel statistics | - |
-| `boss.report` | `events` (1-20 Boss Battle results, format 1); any signed-in socket, `presence: false` included; needs `capabilities.boss_telemetry`; see Boss Battle statistics | `results: [{id, status: accepted/duplicate/rejected, reason?}]`, or `limit`, `unavailable` |
+| `boss.report` | `events` (1-20 Boss Battle results, format 1, each with optional `share` (default true), `publish` (default false) and `frames_per_tick` 1-8; neither consent: refused `no_consent`); any signed-in socket, `presence: false` included; needs `capabilities.boss_telemetry`; see Boss Battle statistics and Leaderboards | `results: [{id, status: accepted/duplicate/rejected, reason?}]`, or `limit`, `unavailable` |
+| `leaderboards.summary` | none; needs `capabilities.leaderboards` (3: Players, Trophies, Participation; 4: characters, Gold Held, Favorite Class) | `online_players`, `boss_battle_parties`, `ranked_players`, `ranked_boss_wins`, `stages_cleared`, `trophies_earned` (shared collections), `clean_trophy_unlocks`, `ranked_characters`, `since`, `updated`; or `limit` with `retry_ms`, `unavailable` |
+| `leaderboards.rankings` | `board` (`stages_cleared`, `stages_played`, `highest_level`, `gold_held`, `character_level`, `most_wins`, `fastest`, `mastery`, `fa_fastest`, `fa_clears`, `fa_progress`, `trophy_collection`, `trophy_hunters`), `period`, `scope`, `class`, `difficulty`, `mode`, `boss` (where the board uses them), `np` (trophy boards), `page` or `search` (1-16 characters), `find_me` | `total`, `page`, `pages`, `page_size` 20, `rows: [{rank, name, me, friend, class?, favorite? (Players boards), character?, difficulty?, amount? (Gold Held), ...}]`, `me`, `updated`; `bad_request` for a period other than `all` on `gold_held` and `character_level`; `not_participating` for an account with Leaderboard Participation off; `bad_request` for an unknown value |
+| `leaderboards.trophies` | `np` | `participants`, `hunters`, `platinum_players`, `average_completion`, `trophy_count`, `trophies: [{trophy, grade, players, ranked_unlocks, rate}]`; `not_participating` |
+| `leaderboards.community` | none | live Boss Battle Online, shared statistics, `ranked_classes`, `difficulties`, `classes_of: {characters, stages, total_characters, ranked_characters, most_played_class}` |
+| `leaderboards.me` | `np` (optional) | own ranked records, `participating`, `players` (with `favorite`), `gold {amount, integrity, rank}`, `characters [{name, class, level, difficulty, integrity, ranked_level}]`, `trophies` (clean unlocks and `collection`), notes |
+| `leaderboards.characters` | `format` 1, `characters` [{`id` (32 hex), `name` (1-16), `class`, `level` 1-255, `difficulty`?, `integrity`? 0-3}] (up to 64), `gold` {`amount` 0-99,999,999, `integrity`?} or null | `changed`, `characters`; `bad_request` (counted as `character_sync_*`), `not_participating` |
+| `leaderboards.participation` | `visible` (boolean) | `visible`; the hello's `leaderboard_participation` sets it too |
+| `leaderboards.collection` | `np`, `format` 1, `total` 1-128, `mask` (32 hex), `grades` [[id, 1-4]], `times` [[id, unix s]], `integrity` (optional) | `changed`, `count`; `bad_request` (counted as a sync failure), `not_participating` |
 
 Room (`room`): `id`, `world`, `slots`, `flags` (0x20000000 added while full), `owner`, `code` (6 characters, A-Z 2-9
 without I O 0 1), `key` (16 random bytes, hex: the peer handshake secret), `members: [{id, account, name, joined, bin, version, platform}]`,

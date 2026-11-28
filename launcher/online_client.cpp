@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "net/identity.h"
+#include "net/online_version.h"
 #include "save_integrity.h"
 
 namespace dcp {
@@ -75,6 +76,30 @@ void OnlineClient::Update(bool on, const net::OnlineConfig& config, const std::s
         Fetch(now);
     }
     SyncLobby(config.lobby_visible, now);
+    SyncParticipation(config.leaderboard_participation);
+}
+
+// Leaderboard Participation lives on the lobby per account; a change goes at once, without a new sign-in.
+void OnlineClient::SyncParticipation(bool wanted) {
+    participation_->store(wanted);
+    state_.participation_synced = told_participation_ == wanted;
+    if (state_.link != Link::kUp || participation_pending_ || state_.participation_synced || state_.leaderboards < 3) return;
+    participation_pending_ = true;
+    net::Json body = net::Json::Object();
+    body.set("visible", wanted);
+    Send("leaderboards.participation", std::move(body), Purpose::kParticipation);
+}
+
+void OnlineClient::NeedLeaderboards(int version, double now) {
+    if (state_.link != Link::kUp || state_.leaderboards >= version || now < renegotiate_at_) return;
+    std::printf("Online: lobby %s answered leaderboards capability %d, a page needs %d; signing in again in case it was "
+                "updated\n",
+                url_.c_str(), state_.leaderboards, version);
+    renegotiate_gap_ = std::min(renegotiate_gap_ * 2.0, kRenegotiateMaxSeconds);
+    renegotiate_at_ = now + renegotiate_gap_;
+    Stop();
+    state_.link = Link::kConnecting;
+    retry_at_ = 0;
 }
 
 void OnlineClient::Start(const net::OnlineConfig& config, const std::string& game, const std::string& name, double now) {
@@ -91,9 +116,10 @@ void OnlineClient::Start(const net::OnlineConfig& config, const std::string& gam
     }
     net::LobbyLink::Options options;
     options.url = url_;
-    options.hello = [identity, name, game, user_dir = user_dir_, title = title_] {
+    options.hello = [identity, name, game, user_dir = user_dir_, title = title_, participation = participation_] {
         net::Json hello = net::hello_body(identity, name, game, true);
         net::set_integrity_flags(hello, HelloIntegrityFlags(user_dir, title, ""));
+        hello.set("leaderboard_participation", participation->load());
         return hello;
     };
     link_ = std::make_unique<net::LobbyLink>(std::move(options));
@@ -105,6 +131,17 @@ void OnlineClient::Stop() {
     // A link still connecting finishes its connect timeout before it stops: not on the UI thread.
     if (link_) std::thread([link = std::shared_ptr<net::LobbyLink>(std::move(link_))] { link->stop(); }).detach();
     pending_.clear();
+    told_participation_.reset();
+    participation_pending_ = false;
+    std::map<uint32_t, Reply> calls;
+    calls.swap(calls_);
+    for (auto& [seq, reply] : calls) {
+        net::LobbyMessage lost;
+        lost.kind = net::LobbyMessage::Kind::kResponse;
+        lost.seq = seq;
+        lost.code = net::kLinkLost;
+        reply(lost);
+    }
     fetching_ = fetch_again_ = false;
     lobby_told_ = lobby_listed_ = false;
     lobby_refresh_.Reset();
@@ -167,6 +204,19 @@ void OnlineClient::Handle(const net::LobbyMessage& message, double now) {
         if (message.kind == Kind::kBack) link_->release_held();
         state_.link = Link::kUp;
         state_.friend_code = message.body["friend_code"].as_string();
+        state_.account = message.body["account"].as_string();
+        state_.leaderboards = int(message.body["capabilities"]["leaderboards"].as_int());
+        std::printf("Online: lobby %s greeted (%s): lobby protocol %d, online protocol %d, leaderboards capability %d, this "
+                    "launcher uses %d%s\n",
+                    url_.c_str(), message.kind == Kind::kBack ? "reconnected" : "first connection", net::kLobbyProtocol,
+                    net::kOnlineProtocolVersion, state_.leaderboards, kLeaderboardsFormat,
+                    state_.leaderboards < kLeaderboardsFormat ? " (older lobby: newer Leaderboards tabs report Unsupported "
+                                                                "server version)"
+                                                              : "");
+        std::fflush(stdout);
+        if (state_.leaderboards >= kLeaderboardsFormat) renegotiate_gap_ = kRenegotiateSeconds;
+        participation_pending_ = false;
+        if (state_.leaderboards >= 3) told_participation_ = participation_->load();
         fetching_ = false;
         lobby_told_ = lobby_listed_ = false;
         lobby_refresh_.Reset();
@@ -192,6 +242,12 @@ void OnlineClient::Handle(const net::LobbyMessage& message, double now) {
         }
         break;
     case Kind::kResponse:
+        if (const auto call = calls_.find(message.seq); call != calls_.end()) {
+            const Reply reply = std::move(call->second);
+            calls_.erase(call);
+            reply(message);
+            break;
+        }
         if (const auto it = pending_.find(message.seq); it != pending_.end()) {
             const Purpose purpose = it->second;
             pending_.erase(it);
@@ -243,6 +299,10 @@ void OnlineClient::Answer(Purpose purpose, const net::LobbyMessage& message, dou
     case Purpose::kLobbyAdd:
     case Purpose::kLobbyChange:
         LobbyAnswer(purpose, message, now);
+        break;
+    case Purpose::kParticipation:
+        participation_pending_ = false;
+        if (ok) told_participation_ = message.body["visible"].as_bool(true);
         break;
     }
 }
@@ -299,6 +359,12 @@ void OnlineClient::LobbyAnswer(Purpose purpose, const net::LobbyMessage& message
         break;
     default: break;
     }
+}
+
+bool OnlineClient::Call(const std::string& op, net::Json body, Reply reply) {
+    if (!link_ || state_.link != Link::kUp) return false;
+    calls_[link_->request(op, std::move(body))] = std::move(reply);
+    return true;
 }
 
 void OnlineClient::AddFriend(const std::string& code) {

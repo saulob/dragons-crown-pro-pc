@@ -3,7 +3,7 @@
 The canonical navigation icon set for the launchers. Filenames are semantic, so the folder can be copied to another
 project as it is.
 
-**Copy `SOURCES.md` with the icons.** `display.svg`, `save.svg`, `bug-report.svg` and `back.svg` require attribution, `editor.svg` is MIT, and that attribution has to
+**Copy `SOURCES.md` with the icons.** `display.svg`, `save.svg`, `bug-report.svg`, `back.svg` and `ineligible.svg` require attribution, `editor.svg` and `leaderboards.svg` are MIT, and that attribution has to
 go wherever the icon goes.
 
 ## Attribution required
@@ -15,6 +15,8 @@ go wherever the icon goes.
 | `editor.svg` | Edit 4 | Software Mansion | Software Mansion Duotone Icons | https://www.svgrepo.com/svg/505875/edit-4 | MIT License |
 | `save.svg` | Save | Konstantin Filatov | Gentlecons Interface Icons | https://www.svgrepo.com/svg/521819/save | CC Attribution License |
 | `back.svg` | Back Light | topcoat | Topcoat Icons | https://www.svgrepo.com/svg/370957/back-light | Apache License |
+| `leaderboards.svg` | Leaderboard Star | Luca Burgio | Iconoir | https://www.svgrepo.com/svg/325337/leaderboard-star | MIT License |
+| `ineligible.svg` | Error | Mariusz Ostrowski | Subway Sharp Interface Icons | https://www.svgrepo.com/svg/446183/error | CC Attribution License |
 
 `display.svg` is not CC0 and not public domain. License: https://creativecommons.org/licenses/by/
 
@@ -32,8 +34,31 @@ text, and the notice is in `packaging/licenses/THIRD-PARTY-LICENSES.txt`. It is 
 
 `editor.svg` is under the MIT License; its notice is in `packaging/licenses/THIRD-PARTY-LICENSES.txt`.
 
+`leaderboards.svg` is Iconoir's `leaderboard-star` (https://github.com/iconoir-icons/iconoir, MIT License, Copyright (c) 2021
+Luca Burgio). The SVG Repo capture said MIT; the license was checked against Iconoir's own repository on 2026-11-28, whose
+`icons/regular/leaderboard-star.svg` has the same paths. Its notice is in `packaging/licenses/THIRD-PARTY-LICENSES.txt`.
+Renamed from `leaderboard-star-svgrepo-com.svg` and drawn scaled, in the sidebar's colours; the file's contents are unchanged.
+
 `save.svg` and `editor.svg` were renamed from `save-svgrepo-com.svg` and `edit-4-svgrepo-com.svg`, and are drawn scaled, in the sidebar's
 colours. The files' contents are unchanged.
+
+`ineligible.svg` is not CC0 and not public domain: "Error" by Mariusz Ostrowski (Subway icon set,
+https://github.com/mariuszostrowski/subway), CC Attribution License, https://creativecommons.org/licenses/by/. Renamed from
+`error-svgrepo-com.svg`; drawn red as the Leaderboards' mark of an ineligible save or result. The file's contents are
+unchanged.
+
+## Public domain
+
+Variety Duotone Filled Icons by Mary Akveo (https://maryakveo.com/), marked PD License on SVG Repo (checked 2026-11-28).
+The launcher draws their two layers separately: the `primary` coin in the medal's colour and the `secondary` numeral in dark
+ink. Renamed from the downloaded names; the files' contents are unchanged.
+
+| File | Title | Source | License |
+|---|---|---|---|
+| `medal-1st.svg` | 1st Place | https://www.svgrepo.com/svg/463771/1st-place | PD License |
+| `medal-2nd.svg` | 2nd Place | https://www.svgrepo.com/svg/463772/2nd-place | PD License |
+| `medal-3rd.svg` | 3rd Place | https://www.svgrepo.com/svg/463773/3rd-place | PD License |
+| `medal.svg` | Medal 4 | https://www.svgrepo.com/svg/466308/medal-4 | PD License |
 
 ## CC0
 

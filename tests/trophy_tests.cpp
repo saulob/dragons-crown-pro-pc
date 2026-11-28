@@ -650,13 +650,30 @@ void TestPlatinum(const fs::path& base) {
         {0, 'P', false, -1, 0, "P", "p"}, {1, 'G', false, 0, 1, "A", "a"}, {2, 'B', false, 0, 1, "B", "b"},
         {3, 'B', false, 0, 0, "Base group", "c"}, {4, 'S', false, -1, 1, "Unlinked", "d"}};
     Session s(MakeGame(base, "plat-game", BuildTrp(StandardEntries(specs))), user);
+    // The Leaderboards hear each trophy the game earns, the automatic Platinum included, and nothing twice.
+    std::vector<std::pair<int, Grade>> heard;
+    std::string heard_np;
+    s.service.SetUnlockListener([&](const std::string& np, int id, Grade grade) {
+        heard_np = np;
+        heard.emplace_back(id, grade);
+    });
+    CHECK(s.service.NpCommId() == kNpId && s.service.TrophyCount() == 5);
     int32_t platinum = 5;
     CHECK(s.Unlock(3, &platinum) == 0 && platinum == kNoTrophy);
+    CHECK(s.Unlock(3, &platinum) == err::kTrophyAlreadyUnlocked);
     CHECK(s.Unlock(1, &platinum) == 0 && platinum == kNoTrophy);
     CHECK(s.Unlock(4, &platinum) == 0 && platinum == kNoTrophy);
     CHECK(s.Unlock(2, &platinum) == 0 && platinum == 0);
+    CHECK(heard_np == kNpId && heard.size() == 5 && heard[3] == std::make_pair(2, Grade::kBronze) &&
+          heard[4] == std::make_pair(0, Grade::kPlatinum));
     FlagArray flags{};
     CHECK(s.Count(flags) == 5 && (flags.bits[0] & 1u));
+    // Reading the saved progress again earns nothing.
+    Session again(MakeGame(base, "plat-game", BuildTrp(StandardEntries(specs))), user);
+    int again_heard = 0;
+    again.service.SetUnlockListener([&](const std::string&, int, Grade) { ++again_heard; });
+    FlagArray again_flags{};
+    CHECK(again.Count(again_flags) == 5 && again_heard == 0 && again.Unlock(1) == err::kTrophyAlreadyUnlocked && again_heard == 0);
     UnlockNotice notice;
     int notices = 0;
     while (s.service.TakeNotice(notice)) ++notices;

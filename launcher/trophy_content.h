@@ -22,6 +22,7 @@ struct TrophyPageContent {
     trophies::PackStatus pack = trophies::PackStatus::kNoNpBind;
     std::string np_comm_id;
     std::vector<SavedUnlock> saved_unlocks;
+    std::vector<SavedUnlock> unlocks; // every unlocked trophy, whether or not the list is readable
     trophies::TrophyView view;
 };
 

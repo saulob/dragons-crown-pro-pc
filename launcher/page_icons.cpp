@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "game_translation.h"
 
@@ -25,7 +26,8 @@ constexpr PageIconAsset kAssets[] = {
     {PageId::kHome, "home.svg", 0.88f},         {PageId::kPlay, "play.svg", 0.84f},
     {PageId::kDisplay, "display.svg", 0.90f},
     {PageId::kGraphics, "graphics.svg", 0.84f}, {PageId::kGameplay, "gameplay.svg", 0.92f},
-    {PageId::kOnline, "online.svg", 0.90f},     {PageId::kCheats, "cheats.svg", 0.92f},
+    {PageId::kOnline, "online.svg", 0.90f},     {PageId::kLeaderboards, "leaderboards.svg", 0.86f},
+    {PageId::kCheats, "cheats.svg", 0.92f},
     {PageId::kControls, "controls.svg", 0.94f}, {PageId::kTrophies, "trophies.svg", 0.86f},
     {PageId::kSave, "save.svg", 0.84f},         {PageId::kEditor, "editor.svg", 0.90f},
     {PageId::kBugReport, "bug-report.svg", 0.90f}, {PageId::kAbout, "about.svg", 0.88f},
@@ -65,7 +67,17 @@ const PageIconAsset* FindPageIcon(PageId page) {
     return found == std::end(kAssets) ? nullptr : found;
 }
 
-std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optical_scale, int pixels) {
+static bool Listed(const char* id, const char* shapes) {
+    const std::string_view wanted(id);
+    for (std::string_view rest(shapes); !rest.empty();) {
+        const size_t comma = rest.find(',');
+        if (rest.substr(0, comma) == wanted) return true;
+        rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+    }
+    return false;
+}
+
+std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optical_scale, int pixels, const char* shapes) {
     if (!svg || size == 0 || pixels <= 0 || pixels > 1024) {
         return {};
     }
@@ -84,6 +96,11 @@ std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optica
     if (!rasterizer) {
         return {};
     }
+    if (shapes) {
+        for (NSVGshape* shape = image->shapes; shape; shape = shape->next) {
+            if (!Listed(shape->id, shapes)) shape->flags &= ~NSVG_FLAGS_VISIBLE;
+        }
+    }
     const float scale = pixels * optical_scale / longest;
     const float x = (pixels - bounds.Width() * scale) * 0.5f - bounds.min_x * scale;
     const float y = (pixels - bounds.Height() * scale) * 0.5f - bounds.min_y * scale;
@@ -98,7 +115,7 @@ std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optica
 std::vector<uint8_t> RenderFileIcon(const FileIconAsset& asset, int pixels) {
     for (const TranslationFile* file = kPageIconFiles; file->name; ++file) {
         if (std::strcmp(file->name, asset.file) == 0) {
-            return RasterizeIcon(file->data, file->size, asset.optical_scale, pixels);
+            return RasterizeIcon(file->data, file->size, asset.optical_scale, pixels, asset.shapes);
         }
     }
     return {};

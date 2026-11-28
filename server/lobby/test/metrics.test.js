@@ -7,6 +7,7 @@ import { COUNTRY_HEADER, handleAdmin, internalMetricsRoute, tokenMatches, withEd
 import { PROTECTION } from '../src/abuse.js';
 import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from '../src/admin_page.js';
 import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
+import { LEADERBOARDS_TABLES } from '../src/leaderboards.js';
 import { Lobby } from '../src/lobby.js';
 import { SAMPLE_MS, countryCode, metricsDay, percentChange, platformBit, platformCategory, platformMix, sampleBucket } from '../src/metrics.js';
 import { encodeRelayFrame, roomToken } from '../src/relay.js';
@@ -237,16 +238,16 @@ test('analytics tables hold no names, accounts, addresses, Friend Codes or room 
   assert.ok(dump.includes('"BR"') && dump.includes('Windows'));
 });
 
-test('no per-session or per-player analytics table exists; story_users and the shared Boss Battle results are the named exceptions, empty without use', () => {
+test('no per-session or per-player analytics table exists; story_users, the shared Boss Battle results and the leaderboards are the named exceptions, empty without use', () => {
   const env = makeLobby();
   online(env);
   const tables = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
     .map((r) => r.name).sort();
-  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
+  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
     'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);
-  for (const table of BOSS_TELEMETRY_TABLES) assert.equal(env.host.sql.get(`SELECT COUNT(*) AS n FROM ${table}`).n, 0, table);
+  for (const table of [...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES]) assert.equal(env.host.sql.get(`SELECT COUNT(*) AS n FROM ${table}`).n, 0, table);
   const forbidden = /account|name|ip|port|code|friend|room_id|session_id|user|device|machine|hash|city|lat|lon|postal/;
   for (const table of tables.filter((t) => t.startsWith('metrics_'))) {
     for (const { name } of env.host.sql.all(`PRAGMA table_info(${table})`)) {

@@ -226,9 +226,16 @@ void HomePage::ForgetFaces() {
 
 void HomePage::Tick(bool visible) {
     stats_.Tick(SteadySeconds(), static_cast<int64_t>(std::time(nullptr)), visible);
-    if (!visible) {
-        return;
-    }
+    if (visible) WarmFaces();
+}
+
+ImTextureID HomePage::ClassFace(int class_index, int pixels) {
+    if (class_index < 0 || class_index > 5) return ImTextureID{};
+    const FaceTexture* face = Face(static_cast<CharacterClass>(class_index), pixels);
+    return face ? face->texture : ImTextureID{};
+}
+
+void HomePage::WarmFaces() {
     const bool ready = hooks_.game_ready && hooks_.game_ready();
     if (!sources_known_ || ready != sources_ready_) {
         sources_known_ = true;
@@ -481,7 +488,7 @@ void HomePage::DrawCards(trg::Ui& ui, const char* heading, const char* const* la
 }
 
 void HomePage::DrawClasses(trg::Ui& ui, ImVec2 origin, float width, float height, float density, const std::vector<home::RankedClass>& ranked,
-                           bool faces) {
+                           bool faces, bool spread) {
     const float s = ui.scale();
     const trg::Theme& theme = ui.theme();
     const ClassLayout layout = MeasureClasses(ui, width, density, ranked, faces);
@@ -499,8 +506,11 @@ void HomePage::DrawClasses(trg::Ui& ui, ImVec2 origin, float width, float height
         draw->AddText(name_font, name_size, ImVec2(left, origin.y + (height - name_size) * 0.5f), trg::Col(theme.dim), kDash);
     }
     const int pixels = int(std::lround(layout.portrait));
+    // Spread: each class centred in an equal share of the panel's width instead of packed from the left.
+    const float cell = spread ? (width - layout.pad * 2) / float(layout.columns) : layout.item_w;
+    const float inset = spread ? std::max(0.0f, std::floor((cell - (layout.item_w - 16 * s)) * 0.5f)) : 0.0f;
     for (size_t i = 0; i < ranked.size(); ++i) {
-        const float x = left + float(int(i) % layout.columns) * layout.item_w;
+        const float x = left + float(int(i) % layout.columns) * cell + inset;
         const float y = top + float(int(i) / layout.columns) * layout.item_h;
         float text_x = x;
         if (layout.portrait > 0) {
@@ -525,6 +535,16 @@ void HomePage::DrawClasses(trg::Ui& ui, ImVec2 origin, float width, float height
                       ranked[i].share.c_str());
     }
     draw->PopClipRect();
+}
+
+void HomePage::DrawClassPanel(trg::Ui& ui, const char* title, float width, const std::vector<home::RankedClass>& ranked) {
+    const float heading = FontPixels(ui.fonts().semibold, trg::layout::kTextHelp) + 4 * ui.scale();
+    const ClassLayout layout = MeasureClasses(ui, width, 1.0f, ranked, true);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    SectionLabel(ui, origin, title);
+    DrawClasses(ui, ImVec2(origin.x, origin.y + heading), width, layout.height, 1.0f, ranked, true, true);
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + heading + layout.height));
+    ImGui::Dummy(ImVec2(width, 0.0f));
 }
 
 void HomePage::DrawMonth(trg::Ui& ui, float width, float density, const std::vector<home::RankedClass>& ranked, bool faces) {

@@ -46,6 +46,11 @@ public:
     // Every frame, whichever page is open; requests start only while Home is visible.
     void Tick(bool visible);
     void Draw(trg::Ui& ui);
+    // Class faces for another page (Leaderboards): loads them as Home would; empty until they are ready.
+    void WarmFaces();
+    ImTextureID ClassFace(int class_index, int pixels);
+    // Home's MOST PLAYED CLASSES panel at the cursor, `width` wide, for another page (Leaderboards' Community).
+    void DrawClassPanel(trg::Ui& ui, const char* title, float width, const std::vector<home::RankedClass>& ranked);
 
 private:
     struct FaceTexture {
@@ -59,7 +64,7 @@ private:
     void DrawCards(trg::Ui& ui, const char* heading, const char* const* labels, const std::string* values, int count,
                    float density, float width);
     void DrawClasses(trg::Ui& ui, ImVec2 origin, float width, float height, float density,
-                     const std::vector<home::RankedClass>& ranked, bool faces);
+                     const std::vector<home::RankedClass>& ranked, bool faces, bool spread = false);
     void DrawMonth(trg::Ui& ui, float width, float density, const std::vector<home::RankedClass>& ranked, bool faces);
     const FaceTexture* Face(CharacterClass klass, int pixels);
     void ForgetFaces();

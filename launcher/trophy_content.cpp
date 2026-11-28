@@ -1,5 +1,7 @@
 #include "trophy_content.h"
 
+#include <mutex>
+
 #include "trophies/trophy_store.h"
 
 namespace fs = std::filesystem;
@@ -12,6 +14,9 @@ constexpr int kTrophyUser = 1;
 } // namespace
 
 TrophyPageContent LoadTrophyPage(const fs::path& app0, const fs::path& user_dir) {
+    // The pack is extracted on first use: the Trophies page, the Leaderboards and the trophy sync never do it at once.
+    static std::mutex loading;
+    const std::lock_guard<std::mutex> lock(loading);
     TrophyPageContent content;
     if (app0.empty()) {
         return content;
@@ -26,6 +31,7 @@ TrophyPageContent LoadTrophyPage(const fs::path& app0, const fs::path& user_dir)
     }
     trophies::TrophyStore store(trophies::TrophyDirectory(user_dir, pack.np_comm_id), pack.np_comm_id, kTrophyUser);
     store.Load();
+    for (const auto& [id, time] : store.Unlocked()) content.unlocks.push_back({id, time});
     if (const std::optional<trophies::TrophySet> set = trophies::LoadTrophySet(user_dir, pack.np_comm_id)) {
         content.view = trophies::BuildTrophyView(*set, store);
         content.state = TrophyPageState::kList;

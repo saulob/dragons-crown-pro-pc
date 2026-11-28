@@ -39,6 +39,7 @@ public:
 
     // Defaults for a missing member or a value of another type.
     int64_t as_int(int64_t def = 0) const;
+    double as_double(double def = 0) const;
     bool as_bool(bool def = false) const { return type_ == Type::kBool ? int_ != 0 : def; }
     const std::string& as_string() const;
     // A 64-bit id written as a decimal string; 0 when it is not one.
