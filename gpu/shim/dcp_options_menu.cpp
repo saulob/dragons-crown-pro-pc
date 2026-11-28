@@ -13,6 +13,7 @@
 #include "localization/ui_text.h"
 #include "dcp_ping.h"
 #include "dcp_mouse.h"
+#include "dcp_trophy_overlay.h"
 #include "runtime_pad_rumble.h"
 #include "boss_battle.h"
 #include "imgui.h"
@@ -45,7 +46,7 @@ struct PadChord {
 };
 std::map<uint32_t, PadChord> pad_chords;
 
-enum class Kind { Setting, Cheat, Info, Online };
+enum class Kind { Setting, Cheat, Info, Online, TrophyTest };
 
 struct RowRef {
     Kind kind;
@@ -63,6 +64,7 @@ struct State {
     int first = 0;
     bool focused = false;
     std::string status;
+    int trophy_test = 0; // DcpOptions::kTrophyTests
 };
 State state;
 RuntimeOnlinePage online_page;
@@ -119,6 +121,9 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 rows.push_back({Kind::Setting, size_t(setting.id)});
             }
         }
+        if (page == Page::Trophies) {
+            rows.push_back({Kind::TrophyTest, 0});
+        }
     }
     return rows;
 }
@@ -170,6 +175,7 @@ std::string Label(const RowRef& row, const CheatRows& cheats) {
     case Kind::Cheat: return dcp::Tr(cheats.view(row.index).label);
     case Kind::Info: return Hotkeys()[row.index].label;
     case Kind::Online: return dcp::Tr(online_rows[row.index].label);
+    case Kind::TrophyTest: return dcp::Tr("Test Trophy Notification");
     }
     return {};
 }
@@ -185,6 +191,9 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     case Kind::Cheat: return cheats.view(row.index).help;
     case Kind::Info: return {};
     case Kind::Online: return TranslateOnlineHelp(online_rows[row.index].help);
+    case Kind::TrophyTest:
+        return dcp::Tr("Shows a sample notification and its sound. Left and right choose the grade; A or Enter shows "
+                       "it. Nothing is unlocked or saved.");
     }
     return {};
 }
@@ -231,6 +240,14 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
     }
     case Kind::Cheat: cheats.activate(row.index, direction); break;
     case Kind::Info: break;
+    case Kind::TrophyTest:
+        if (direction != 0) {
+            state.trophy_test = dcp::menu::WrapIndex(state.trophy_test, int(std::size(DcpOptions::kTrophyTests)), direction);
+        } else {
+            state.status = DcpTrophyOverlay::RequestTest(state.trophy_test) ? "Test notification shown."
+                                                                            : "Trophy Notifications are Off.";
+        }
+        break;
     case Kind::Online:
         if (direction != 0) {
             break;
@@ -369,6 +386,11 @@ void DrawRows(const std::vector<RowRef>& rows, int visible, const CheatRows& che
             break;
         }
         case Kind::Info: value = Hotkeys()[row.index].value; break;
+        case Kind::TrophyTest:
+            value = std::string(kArrowLeft) + "  " + dcp::Tr(std::string(DcpOptions::kTrophyTests[size_t(state.trophy_test)].label)) +
+                    "  " + kArrowRight;
+            steppable = true;
+            break;
         case Kind::Online: {
             const DcpOptions::OnlineRow& online = online_rows[row.index];
             value = TranslateOnlineValue(online.value);

@@ -284,6 +284,8 @@ int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t tro
     for (const Trophy* item : earned) {
         if (!item) {
             std::printf("Trophies: trophy %d unlocked\n", trophy_id);
+            notices_.push_back({trophy_id, Grade::kUnknown, {}, np_comm_id_,
+                                np_comm_id_.empty() ? fs::path() : TrophyIconPath(user_dir_, np_comm_id_, trophy_id)});
             continue;
         }
         std::printf("Trophies: trophy %d unlocked (%s)\n", item->id, GradeName(item->grade));
@@ -410,6 +412,11 @@ int32_t TrophyService::GetUnlockState(int32_t context, int32_t handle, FlagArray
         }
     }
     return 0;
+}
+
+fs::path TrophyService::GameIcon() {
+    std::lock_guard<std::mutex> guard(lock_);
+    return np_comm_id_.empty() ? fs::path() : TrophyDirectory(user_dir_, np_comm_id_) / "Icons" / "ICON0.PNG";
 }
 
 bool TrophyService::TakeNotice(UnlockNotice& notice) {

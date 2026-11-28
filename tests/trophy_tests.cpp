@@ -1,4 +1,6 @@
+#include <atomic>
 #include <cstdio>
+#include <deque>
 #include <fcntl.h>
 #include <cstring>
 #include <filesystem>
@@ -7,14 +9,17 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "crypto.h"
 #include "dcp_png.h"
 #include "options.h"
+#include "settings.h"
 #include "trophy_content.h"
 #include "trophies/trophy_key.h"
+#include "trophies/trophy_notice.h"
 #include "trophies/trophy_data.h"
 #include "trophies/trophy_pack.h"
 #include "trophies/trophy_service.h"
@@ -916,6 +921,180 @@ void TestLauncherPieces(const fs::path& base) {
     CHECK(!DcpPng::LoadRgba((base / "fake.png").string().c_str(), image));
 }
 
+std::vector<UnlockNotice> TakeAll(TrophyService& service) {
+    std::vector<UnlockNotice> notices;
+    UnlockNotice notice;
+    while (service.TakeNotice(notice)) {
+        notices.push_back(notice);
+    }
+    return notices;
+}
+
+void TestUnlockNotices(const fs::path& base) {
+    const fs::path user = base / "notice-user";
+    WriteAll(user / "keys.json", KeyJson(kKey));
+    const fs::path app0 = MakeGame(base, "notice-game", BuildTrp(StandardEntries()));
+    {
+        Session s(app0, user);
+        int32_t platinum = 5;
+        CHECK(s.Unlock(2) == 0 && s.Unlock(3) == 0 && s.Unlock(1) == 0);
+        CHECK(s.Unlock(4, &platinum) == 0 && platinum == 0);
+        const std::vector<UnlockNotice> notices = TakeAll(s.service);
+        std::vector<int> ids;
+        for (const UnlockNotice& n : notices) {
+            ids.push_back(n.id);
+            CHECK(n.np_comm_id == kNpId && n.icon == TrophyIconPath(user, kNpId, n.id));
+        }
+        // In unlock order, and the Platinum after the trophy that completed it.
+        CHECK((ids == std::vector<int>{2, 3, 1, 4, 0}));
+        CHECK(notices.size() == 5 && notices[1].name == "Secret" && notices[3].grade == Grade::kBronze &&
+              notices[4].grade == Grade::kPlatinum && notices[4].name == "All Done");
+        CHECK(s.Unlock(2) == err::kTrophyAlreadyUnlocked && TakeAll(s.service).empty());
+        CHECK(s.service.GameIcon() == TrophyDirectory(user, kNpId) / "Icons" / "ICON0.PNG");
+    }
+    {
+        // A later session reads the earlier unlocks without announcing them again.
+        Session s(app0, user);
+        FlagArray flags{};
+        CHECK(s.Count(flags) == 5 && flags.bits[0] == 0x1F);
+        Guest g;
+        CHECK(s.service.GetGameInfo(s.context, s.handle, g.game_details, g.game_data) == 0);
+        CHECK(s.service.GetTrophyInfo(s.context, s.handle, 2, g.trophy_details, g.trophy_data) == 0);
+        CHECK(TakeAll(s.service).empty());
+        const TrophyPageContent page = LoadTrophyPage(app0, user);
+        CHECK(page.view.unlocked == 5 && TakeAll(s.service).empty());
+    }
+    {
+        // No Trophy Key: the notice carries the id and the icon, never an invented name or grade.
+        const fs::path keyless = base / "notice-keyless";
+        Session s(app0, keyless);
+        CHECK(s.Unlock(3) == 0);
+        const std::vector<UnlockNotice> notices = TakeAll(s.service);
+        CHECK(notices.size() == 1 && notices[0].id == 3 && notices[0].grade == Grade::kUnknown && notices[0].name.empty() &&
+              notices[0].np_comm_id == kNpId && notices[0].icon == TrophyIconPath(keyless, kNpId, 3));
+        notice::Notice shown;
+        shown.id = notices[0].id;
+        shown.grade = notices[0].grade;
+        CHECK(notice::DisplayName(shown) == "Trophy 3" && std::string(notice::GradeLabel(shown.grade)).empty());
+    }
+    {
+        // No game at all: still a notice, with no icon.
+        const fs::path empty_user = base / "notice-empty-user";
+        Session s(base / "notice-no-game", empty_user);
+        CHECK(s.Unlock(7) == 0);
+        const std::vector<UnlockNotice> notices = TakeAll(s.service);
+        CHECK(notices.size() == 1 && notices[0].id == 7 && notices[0].icon.empty() && notices[0].np_comm_id.empty());
+        CHECK(s.service.GameIcon().empty());
+    }
+}
+
+void TestNoticeConcurrency(const fs::path& base) {
+    std::deque<std::string> names;
+    std::vector<Spec> specs = {{0, 'P', false, -1, 0, "Platinum", "p"}};
+    for (int id = 1; id <= 40; ++id) {
+        names.push_back("Trophy number " + std::to_string(id));
+        specs.push_back({id, 'B', false, 0, 0, names.back().c_str(), "d"});
+    }
+    const fs::path user = base / "notice-many-user";
+    WriteAll(user / "keys.json", KeyJson(kKey));
+    Session s(MakeGame(base, "notice-many", BuildTrp(StandardEntries(specs))), user);
+    std::atomic<bool> producing{true};
+    std::vector<int> received;
+    std::thread presenter([&] {
+        UnlockNotice notice;
+        while (producing.load()) {
+            if (s.service.TakeNotice(notice)) {
+                received.push_back(notice.id);
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        while (s.service.TakeNotice(notice)) {
+            received.push_back(notice.id);
+        }
+    });
+    int failures = 0;
+    for (int id = 1; id <= 40; ++id) {
+        failures += s.Unlock(id) != 0;
+    }
+    producing = false;
+    presenter.join();
+    std::vector<int> expected;
+    for (int id = 1; id <= 40; ++id) {
+        expected.push_back(id);
+    }
+    expected.push_back(0);
+    CHECK(failures == 0 && received == expected);
+    UnlockNotice left;
+    CHECK(!s.service.TakeNotice(left));
+}
+
+// Previewing and testing notifications reads no progress and writes none: the queue only holds synthetic notices.
+void TestPreviewLeavesProgress(const fs::path& base) {
+    const fs::path user = base / "preview-user";
+    WriteAll(user / "keys.json", KeyJson(kKey));
+    const fs::path app0 = MakeGame(base, "preview-game", BuildTrp(StandardEntries()));
+    {
+        Session s(app0, user);
+        CHECK(s.Unlock(1) == 0);
+        TakeAll(s.service);
+    }
+    const fs::path progress = TrophyDirectory(user, kNpId) / "progress_user1.txt";
+    const std::string before = ReadAll(progress);
+    const fs::file_time_type stamp = fs::last_write_time(progress);
+    notice::Queue queue;
+    notice::Settings settings;
+    for (const Grade grade : notice::kSampleGrades) {
+        CHECK(queue.Push(notice::SampleNotice(grade, (TrophyDirectory(user, kNpId) / "Icons" / "ICON0.PNG").string())));
+    }
+    int shown = 0;
+    for (int64_t now = 0; now < 30000; now += 16) {
+        shown += queue.Advance(now, settings).started ? 1 : 0;
+    }
+    CHECK(shown == 4 && !queue.Busy());
+    CHECK(ReadAll(progress) == before && fs::last_write_time(progress) == stamp);
+    Session after(app0, user);
+    FlagArray flags{};
+    CHECK(after.Count(flags) == 5 && flags.bits[0] == 2u && TakeAll(after.service).empty());
+}
+
+void TestNoticeSettings(const fs::path& base) {
+    namespace n = notice;
+    for (const n::DefaultValue& d : n::kDefaults) {
+        bool managed = false;
+        for (const ManagedSetting& setting : ManagedSettings()) {
+            managed |= setting.key == d.key && setting.default_value == d.value;
+        }
+        CHECK(managed);
+        CHECK(IsValidSetting(d.key, d.value));
+    }
+    CHECK(!IsValidSetting(n::kPositionKey, "center") && IsValidSetting(n::kPositionKey, "bottom_left"));
+    CHECK(!IsValidSetting(n::kDurationKey, "2") && !IsValidSetting(n::kDurationKey, "11") && IsValidSetting(n::kDurationKey, "10"));
+    CHECK(!IsValidSetting(n::kSizeKey, "110") && IsValidSetting(n::kSizeKey, "125"));
+    CHECK(!IsValidSetting(n::kVolumeKey, "101") && !IsValidSetting(n::kVolumeKey, "33") && IsValidSetting(n::kVolumeKey, "0"));
+    CHECK(!IsValidSetting(n::kEnabledKey, "sometimes") && IsValidSetting(n::kSoundKey, "0"));
+
+    // An older dcp.ini without these keys, or with values the game rejects, reads as the defaults.
+    const fs::path file = base / "notice-settings" / "dcp.ini";
+    WriteAll(file, "# old file\nvsync = 1\n");
+    {
+        const LauncherSettings settings(file);
+        CHECK(settings.Get(n::kEnabledKey, "1") == "1" && settings.Get(n::kDurationKey, "5") == "5");
+    }
+    WriteAll(file, "trophy_notification_duration = 99\ntrophy_notification_position = middle\ntrophy_notification_volume = 40\n");
+    {
+        LauncherSettings settings(file);
+        CHECK(settings.Get(n::kDurationKey, "5") == "5" && settings.Get(n::kPositionKey, "top_right") == "top_right");
+        CHECK(settings.Get(n::kVolumeKey, "70") == "40");
+        settings.Set(n::kSizeKey, "150");
+        CHECK(settings.Save());
+    }
+    const std::string saved = ReadAll(file);
+    const size_t size_line = saved.find("trophy_notification_size");
+    CHECK(size_line != std::string::npos && saved.find("150", size_line) != std::string::npos &&
+          saved.find("trophy_notification_volume") != std::string::npos);
+}
+
 void TestNoEmbeddedKey() {
     const std::regex sixteen_byte_literal("(0[xX][0-9A-Fa-f]{2}[ \t]*,[ \t\r\n]*){15}0[xX][0-9A-Fa-f]{2}");
     for (const fs::directory_entry& entry : fs::directory_iterator(DCP_TROPHY_SOURCE_DIR)) {
@@ -949,6 +1128,10 @@ int main() {
     TestKeyStorage(base);
     TestKeyManagementFlow(base);
     TestLauncherPieces(base);
+    TestUnlockNotices(base);
+    TestNoticeConcurrency(base);
+    TestPreviewLeavesProgress(base);
+    TestNoticeSettings(base);
     TestNoEmbeddedKey();
 
     std::error_code ec;

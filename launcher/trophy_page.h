@@ -2,20 +2,27 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 
 #include "trg/launcher.h"
 #include "trophies/trophy_key.h"
+#include "trophies/trophy_notice.h"
 #include "trophy_content.h"
 
 namespace dcp {
+
+namespace trophies::notice {
+class SoundPlayer;
+}
 
 class LauncherHost;
 
 class TrophyPage {
 public:
-    TrophyPage(LauncherHost& host, std::filesystem::path user_dir) : host_(host), user_dir_(std::move(user_dir)) {}
+    TrophyPage(LauncherHost& host, std::filesystem::path user_dir);
+    ~TrophyPage();
 
     void SetGame(const std::filesystem::path& app0);
     void Invalidate();
@@ -23,6 +30,10 @@ public:
 
 private:
     ImTextureID Icon(int id);
+    ImTextureID Texture(const std::filesystem::path& path);
+    void DrawNotifications(trg::Ui& ui);
+    void StartPreview(int which);
+    void DrawPreview(trg::Ui& ui);
     void DrawBody(trg::Ui& ui);
     void DrawKeySetup(trg::Ui& ui, const char* title, const char* detail, const char* more);
     void DrawKeyRow(trg::Ui& ui);
@@ -54,6 +65,10 @@ private:
     std::string notice_;
     std::optional<trophies::TrophyKey> pending_key_;
     trophies::KeySource pending_source_ = trophies::KeySource::kEntered;
+    // The Preview: synthetic notices only, drawn over the launcher; it never reads or writes trophy progress.
+    trophies::notice::Queue preview_;
+    ImTextureID preview_icon_{};
+    std::unique_ptr<trophies::notice::SoundPlayer> sound_;
 };
 
 } // namespace dcp

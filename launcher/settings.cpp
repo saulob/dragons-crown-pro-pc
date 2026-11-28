@@ -24,6 +24,7 @@
 #include "net/online_version.h"
 #include "online_settings.h"
 #include "text_languages.h"
+#include "trophies/trophy_notice.h"
 #include "utf8.h"
 
 namespace dcp {
@@ -76,6 +77,12 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},
     {kUnlockUltimateTowerKey, "0"},
+    {kTrophyNotificationsKey, "1"},
+    {kTrophyNotificationPositionKey, "top_right"},
+    {kTrophyNotificationDurationKey, "5"},
+    {kTrophyNotificationSizeKey, "100"},
+    {kTrophyNotificationSoundKey, "1"},
+    {kTrophyNotificationVolumeKey, "70"},
     {kOnlineEnabledKey, "0"},
     {kOnlineNameKey, net::kDefaultOnlineName},
     {kOnlineUdpPortKey, "0"},
@@ -110,6 +117,13 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kLauncherMaximizedKey, "0"},
     {kLauncherFullscreenKey, "0"},
 };
+
+static_assert(std::string_view(kTrophyNotificationsKey) == trophies::notice::kEnabledKey &&
+              std::string_view(kTrophyNotificationPositionKey) == trophies::notice::kPositionKey &&
+              std::string_view(kTrophyNotificationDurationKey) == trophies::notice::kDurationKey &&
+              std::string_view(kTrophyNotificationSizeKey) == trophies::notice::kSizeKey &&
+              std::string_view(kTrophyNotificationSoundKey) == trophies::notice::kSoundKey &&
+              std::string_view(kTrophyNotificationVolumeKey) == trophies::notice::kVolumeKey);
 
 constexpr std::string_view kPlacementKeys[] = {kLauncherXKey,         kLauncherYKey,         kLauncherWidthKey,
                                                 kLauncherHeightKey,    kLauncherMaximizedKey, kLauncherFullscreenKey};
@@ -219,6 +233,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     }
     if (IsOnlineSetting(key)) {
         return IsValidOnlineSetting(key, value);
+    }
+    if (trophies::notice::IsSettingKey(key)) {
+        return trophies::notice::IsValidSetting(key, value);
     }
     return true;
 }

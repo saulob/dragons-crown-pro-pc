@@ -1,5 +1,8 @@
 #include "trophies/trophy_runtime.h"
 
+#include <cstring>
+#include <string>
+
 #include "trophies/trophy_service.h"
 #include "utf8.h"
 
@@ -8,6 +11,19 @@ namespace {
 dcp::trophies::TrophyService& Service() {
     static dcp::trophies::TrophyService service;
     return service;
+}
+
+void CopyNotice(const dcp::trophies::UnlockNotice &notice, TrophyRuntimeNotice *out) {
+    const auto copy = [](char *to, size_t size, const std::string &text) {
+        const size_t length = text.size() < size ? text.size() : 0;
+        std::memcpy(to, text.data(), length);
+        to[length] = '\0';
+    };
+    out->id = notice.id;
+    out->grade = static_cast<int32_t>(notice.grade);
+    copy(out->name, sizeof(out->name), notice.name);
+    copy(out->np_comm_id, sizeof(out->np_comm_id), notice.np_comm_id);
+    copy(out->icon, sizeof(out->icon), notice.icon.empty() ? std::string() : dcp::Utf8(notice.icon));
 }
 
 } // namespace
@@ -52,6 +68,25 @@ int32_t trophy_runtime_trophy_info(int32_t context, int32_t handle, int32_t trop
 
 int32_t trophy_runtime_unlock_state(int32_t context, int32_t handle, uint32_t *flags, uint32_t *count) {
     return Service().GetUnlockState(context, handle, reinterpret_cast<dcp::trophies::FlagArray *>(flags), count);
+}
+
+int trophy_runtime_take_notice(TrophyRuntimeNotice *out) {
+    dcp::trophies::UnlockNotice notice;
+    if (!out || !Service().TakeNotice(notice)) {
+        return 0;
+    }
+    CopyNotice(notice, out);
+    return 1;
+}
+
+int trophy_runtime_game_icon(char *out, int size) {
+    const std::filesystem::path icon = Service().GameIcon();
+    const std::string text = icon.empty() ? std::string() : dcp::Utf8(icon);
+    if (!out || size <= 0 || text.empty() || text.size() >= static_cast<size_t>(size)) {
+        return 0;
+    }
+    std::memcpy(out, text.c_str(), text.size() + 1);
+    return 1;
 }
 
 }

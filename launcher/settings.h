@@ -87,6 +87,13 @@ inline constexpr char kControllerCommsWheelKey[] = "controller_comms_wheel";
 // Labyrinth of Chaos, and Ultimate with Tower of Mirages, once the Stables are open (src/endgame_unlocks.h).
 inline constexpr char kUnlockLabyrinthKey[] = "unlock_labyrinth";
 inline constexpr char kUnlockUltimateTowerKey[] = "unlock_ultimate_tower";
+// Trophy notifications in the game (src/trophies/trophy_notice.h); the Trophies page and the F1 Trophies page.
+inline constexpr char kTrophyNotificationsKey[] = "trophy_notifications";
+inline constexpr char kTrophyNotificationPositionKey[] = "trophy_notification_position";
+inline constexpr char kTrophyNotificationDurationKey[] = "trophy_notification_duration";
+inline constexpr char kTrophyNotificationSizeKey[] = "trophy_notification_size";
+inline constexpr char kTrophyNotificationSoundKey[] = "trophy_notification_sound";
+inline constexpr char kTrophyNotificationVolumeKey[] = "trophy_notification_volume";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).
 inline constexpr char kAllowOverlayProgramsKey[] = "allow_overlay_programs";
 inline constexpr char kLauncherXKey[] = "launcher_x";

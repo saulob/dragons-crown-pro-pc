@@ -609,6 +609,85 @@ void TestEnableBossBattle(const fs::path& folder) {
           "the loader seeds the runtime from the file");
 }
 
+void TestTrophyNotifications(const fs::path& folder) {
+    using namespace DcpOptions;
+    namespace notice = dcp::trophies::notice;
+    const Id ids[] = {Id::TrophyNotifications, Id::TrophyPosition, Id::TrophyDuration,
+                      Id::TrophySize,          Id::TrophySound,    Id::TrophyVolume};
+    int rows = 0;
+    for (const Setting& setting : kSettings) {
+        rows += setting.page == Page::Trophies;
+    }
+    bool live = true, keyed = true, defaults_offered = true;
+    const DcpSettings::Values fresh;
+    for (const Id id : ids) {
+        const Setting& setting = SettingOf(id);
+        live = live && setting.apply == Apply::Live && setting.page == Page::Trophies && setting.feature == 0;
+        keyed = keyed && notice::IsSettingKey(setting.key);
+        defaults_offered = defaults_offered && ChoiceIndex(setting, Current(fresh, id)) >= 0;
+        for (const Choice& choice : setting.choices) {
+            keyed = keyed && notice::IsValidSetting(setting.key, choice.value);
+        }
+    }
+    Check(rows == 6 && live && keyed, "six live Trophies rows under the launcher's keys, every choice one the game accepts");
+    Check(defaults_offered, "each default is one of the row's choices");
+    Check(Current(fresh, Id::TrophyNotifications) == "1" && Current(fresh, Id::TrophyPosition) == "top_right" &&
+              Current(fresh, Id::TrophyDuration) == "5" && Current(fresh, Id::TrophySize) == "100" &&
+              Current(fresh, Id::TrophySound) == "1" && Current(fresh, Id::TrophyVolume) == "70",
+          "the game's defaults: On, Top Right, 5 s, 100%, sound On at 70%");
+    Check(SettingOf(Id::TrophyPosition).choices.size() == std::size(notice::kPositions) &&
+              SettingOf(Id::TrophyDuration).choices.size() == 8 && SettingOf(Id::TrophySize).choices.size() == 4,
+          "positions, durations 3 to 10 s and the four sizes");
+
+    const fs::path old_file = folder / "trophy_old.ini";
+    WriteFile(old_file, "# keep\nvsync = 1\n");
+    DcpSettings::Values old_values;
+    Check(DcpSettings::Read(old_file.string(), old_values) && DcpSettings::TrophyNotice(old_values).enabled &&
+              old_values.trophy_duration == 5 && old_values.trophy_volume == 70,
+          "an older dcp.ini without the keys reads as the defaults");
+
+    const fs::path bad_file = folder / "trophy_bad.ini";
+    WriteFile(bad_file, "trophy_notifications = 0\ntrophy_notification_position = sideways\n"
+                        "trophy_notification_duration = 42\ntrophy_notification_size = 90\n"
+                        "trophy_notification_sound = no\ntrophy_notification_volume = 35\n");
+    DcpSettings::Values bad;
+    Check(DcpSettings::Read(bad_file.string(), bad) && !bad.trophy_notifications && !bad.trophy_sound &&
+              bad.trophy_position == 0 && bad.trophy_duration == 5 && bad.trophy_size == 100 && bad.trophy_volume == 35,
+          "invalid values fall back to the defaults, valid ones are kept");
+
+    const fs::path file = folder / "trophy.ini";
+    WriteFile(file, "# keep\n");
+    DcpSettings::Load(file.string());
+    DcpSettings::Values& values = DcpSettings::Get();
+    Options options(values);
+    Outcome outcome = options.Choose(Id::TrophyPosition, "bottom_center");
+    Check(outcome.changed && outcome.saved && !options.RestartPending() &&
+              DcpSettings::TrophyNotice(values).position == notice::Position::kBottomCenter,
+          "a new position applies at once");
+    outcome = options.Step(Id::TrophyDuration, 1);
+    Check(outcome.changed && values.trophy_duration == 6, "durations step by one second");
+    outcome = options.Choose(Id::TrophyVolume, "35");
+    Check(outcome.changed && values.trophy_volume == 35 && DcpSettings::TrophyNotice(values).volume_percent == 35,
+          "the volume applies at once");
+    Check(!options.Choose(Id::TrophySize, "90").changed && values.trophy_size == 100, "a size that is not offered is refused");
+    outcome = options.Choose(Id::TrophyNotifications, "0");
+    Check(outcome.changed && !values.trophy_notifications, "notifications turn Off at once");
+    const std::string saved = ReadAll(file);
+    Check(Contains(saved, "trophy_notification_position = bottom_center\n") &&
+              Contains(saved, "trophy_notification_duration = 6\n") && Contains(saved, "trophy_notification_volume = 35\n") &&
+              Contains(saved, "trophy_notifications = 0\n") && Contains(saved, "# keep\n"),
+          "F1 saves under the launcher's keys and keeps the rest of the file");
+    notice::Settings defaults;
+    DcpSettings::StoreTrophyNotice(values, defaults);
+    Check(DcpSettings::UserFolder() == folder.string() || fs::path(DcpSettings::UserFolder()) == folder,
+          "the user folder is the folder of dcp.ini (the optional trophy_sound.wav)");
+
+    const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
+    Check(Contains(menu, "rows.push_back({Kind::TrophyTest, 0});") && Contains(menu, "DcpTrophyOverlay::RequestTest(state.trophy_test)"),
+          "the Trophies page ends with the Test Trophy Notification row");
+    Check(std::size(kTrophyTests) == 5 && kTrophyTests[4].value == "all", "a test of each grade and of all four");
+}
+
 void TestControllerRumble(const fs::path& folder) {
     using namespace DcpOptions;
     int rows = 0;
@@ -1176,8 +1255,8 @@ void TestPageModel() {
     const struct {
         bool online_play;
         std::vector<Page> order;
-    } cases[] = {{false, {Page::Display, Page::Graphics, Page::Gameplay, Page::Controls, Page::Cheats}},
-                 {true, {Page::Display, Page::Graphics, Page::Gameplay, Page::Online, Page::Controls}}};
+    } cases[] = {{false, {Page::Display, Page::Graphics, Page::Gameplay, Page::Trophies, Page::Controls, Page::Cheats}},
+                 {true, {Page::Display, Page::Graphics, Page::Gameplay, Page::Trophies, Page::Online, Page::Controls}}};
     for (const auto& c : cases) {
         const std::string name = c.online_play ? "Online Play" : "offline";
         const DcpOptions::PageList list = DcpOptions::VisiblePages(c.online_play);
@@ -1186,14 +1265,14 @@ void TestPageModel() {
         for (size_t i = 0; same && i < list.count; ++i) {
             same = list.pages[i] == c.order[i];
         }
-        Check(same && count == 5, (name + ": the pages and their order").c_str());
+        Check(same && count == 6, (name + ": the pages and their order").c_str());
         Check((DcpOptions::PageIndex(list, Page::Cheats) >= 0) == !c.online_play &&
                   (DcpOptions::PageIndex(list, Page::Online) >= 0) == c.online_play,
               (name + ": Cheats and Online are never both on offer").c_str());
         Check(dcp::menu::WrapIndex(0, count, -1) == count - 1 && dcp::menu::WrapIndex(count - 1, count, 1) == 0,
               (name + ": paging wraps at both ends").c_str());
         int index = 0;
-        bool visited[6] = {};
+        bool visited[7] = {};
         for (int step = 0; step < count; ++step) {
             visited[int(list.pages[size_t(index)])] = true;
             index = dcp::menu::WrapIndex(index, count, 1);
@@ -1213,7 +1292,7 @@ void TestPageModel() {
     Check(landed(online, Page::Cheats) == Page::Controls, "Cheats selected when Online Play starts moves to Controls");
     Check(landed(offline, Page::Online) == Page::Controls, "Online selected when Online Play ends moves to Controls");
     bool kept = true;
-    for (const Page page : {Page::Display, Page::Graphics, Page::Gameplay, Page::Controls}) {
+    for (const Page page : {Page::Display, Page::Graphics, Page::Gameplay, Page::Trophies, Page::Controls}) {
         kept = kept && landed(online, page) == page && landed(offline, page) == page;
     }
     Check(kept, "a page that is still on offer stays selected");
@@ -1406,7 +1485,7 @@ void TestEveryBuild() {
                       (build.cheats && !online),
                   (name + ": the Cheats page acts exactly when F10 would").c_str());
             const DcpOptions::PageList pages = DcpOptions::VisiblePages(runtime_cheats_online_locked() != 0);
-            Check(pages.count == 5 && (DcpOptions::PageIndex(pages, DcpOptions::Page::Online) >= 0) == (online != 0) &&
+            Check(pages.count == 6 && (DcpOptions::PageIndex(pages, DcpOptions::Page::Online) >= 0) == (online != 0) &&
                       (DcpOptions::PageIndex(pages, DcpOptions::Page::Cheats) >= 0) == (online == 0),
                   (name + ": Online replaces Cheats exactly when Online Play is on").c_str());
             const bool locked = runtime_cheats_online_locked() != 0;
@@ -1444,6 +1523,7 @@ void TestEveryRowIsTranslated() {
         Check(translated(setting.label) && translated(setting.help), "every Options row has Portuguese (Brazil) text");
     }
     for (const DcpOptions::Page page : {DcpOptions::Page::Display, DcpOptions::Page::Graphics, DcpOptions::Page::Gameplay,
+                                        DcpOptions::Page::Trophies,
                                         DcpOptions::Page::Online, DcpOptions::Page::Controls}) {
         Check(translated(DcpOptions::PageName(page)) && translated(DcpOptions::PageNote(page)),
               "every Options page has Portuguese (Brazil) text");
@@ -1573,6 +1653,7 @@ int main() {
     TestSkipIntro(folder);
     TestUnlockGallery(folder);
     TestJapaneseMenuButtons(folder);
+    TestTrophyNotifications(folder);
     TestControllerRumble(folder);
     TestExitGameHotkeyInfo(folder);
     TestMouseControls(folder);

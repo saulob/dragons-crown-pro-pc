@@ -314,6 +314,14 @@ target_compile_definitions(dcp-trophy-tests PRIVATE DCP_TROPHY_SOURCE_DIR="${PRO
 set_target_properties(dcp-trophy-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-trophy-tests PRIVATE -Wall -Wextra)
 
+# Trophy notifications: queue, timing, layout, drawing and the chime, headless (tools/test.ps1); not part of the default build.
+add_executable(dcp-trophy-notice-tests EXCLUDE_FROM_ALL ../tests/trophy_notice_tests.cpp)
+target_link_libraries(dcp-trophy-notice-tests PRIVATE trg_launcher_headless SDL3::SDL3)
+target_include_directories(dcp-trophy-notice-tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(dcp-trophy-notice-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+set_target_properties(dcp-trophy-notice-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-trophy-notice-tests PRIVATE -Wall -Wextra)
+
 # Focused tests of the Editor's SAVE0.DAT parsing, CRC32, validation, writing, backups and appearance sidecar; no window,
 # no game, and real saves are copied to a temporary folder before being read.
 add_executable(dcp-save-editor-tests EXCLUDE_FROM_ALL ../tests/save_editor_tests.cpp)

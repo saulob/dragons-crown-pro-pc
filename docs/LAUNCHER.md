@@ -397,6 +397,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
+| Trophies | Trophy Notifications, Notification Position, Duration, Size, Sound and Volume; Test Trophy Notification (Bronze, Silver, Gold, Platinum or All Four, a sample card that unlocks nothing) | at once |
 | Controls | Controller Rumble, Mouse Controls, Pointer Control Mode, Mouse Sensitivity | at once |
 | Controls | Japanese Menu Buttons, the hotkeys (read only) | saved now, applies at the next start |
 | Cheats (Online Play off) | the F10 menu's rows, through the same session state | session only, never saved |
@@ -1143,6 +1144,12 @@ Subtitle "Your trophies on this PC.". Shows the installed game's PlayStation tro
 the count per grade, then one row per trophy (icon, name, grade, description; unlocked rows are highlighted with their date).
 A hidden trophy that is still locked shows "Hidden Trophy" and no description. Without an installed game the page says
 "Install a supported game to view its trophies."; when the list is encrypted and no valid Trophy Key is configured it shows Enter Trophy Key and Import from shadPS4... buttons, and with a key a "Trophy Key: Configured" row with Change... and Remove. The list scrolls inside the page.
+A collapsed **Trophy Notifications** section (after the summary, or after the key setup when there is no list) holds the
+in-game notification settings: Trophy Notifications On/Off, Notification Position (combo), Notification Duration (3-10 s),
+Notification Size (75/100/125/150%), Notification Sound and Notification Volume (0-100% in 5% steps, greyed while the sound is
+Off), **Preview Notification** (Bronze, Silver, Gold, Platinum, All Four: sample cards drawn over the launcher with the chime,
+using the settings as they are on screen, before saving) and **Restore Defaults** (asks first). They are saved with the other
+settings and are also in F1 > Trophies.
 The page reads the same files the game writes. See [TROPHIES.md](TROPHIES.md).
 
 ## Bug Report

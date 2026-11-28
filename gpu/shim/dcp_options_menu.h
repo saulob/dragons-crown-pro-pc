@@ -39,8 +39,8 @@ inline std::string CommsWheelHotkeyText(const std::string& key, int controller_s
     return key + "  /  " + dcp::comms::ControllerShortcutAt(controller_shortcut).label;
 }
 
-enum class Page { Display, Graphics, Gameplay, Online, Controls, Cheats };
-inline constexpr std::array kPages{Page::Display, Page::Graphics, Page::Gameplay,
+enum class Page { Display, Graphics, Gameplay, Trophies, Online, Controls, Cheats };
+inline constexpr std::array kPages{Page::Display, Page::Graphics, Page::Gameplay, Page::Trophies,
                                    Page::Online,  Page::Controls, Page::Cheats};
 
 struct PageList {
@@ -80,6 +80,7 @@ constexpr const char* PageName(Page page) {
     case Page::Display: return "Display";
     case Page::Graphics: return "Graphics";
     case Page::Gameplay: return "Gameplay";
+    case Page::Trophies: return "Trophies";
     case Page::Online: return "Online";
     case Page::Controls: return "Controls";
     case Page::Cheats: return "Cheats";
@@ -95,6 +96,8 @@ constexpr const char* PageNote(Page page) {
         return "Renderer, render resolution and texture filtering apply after a restart.";
     case Page::Gameplay:
         return "Language and Arachnophobia Safe Mode are launcher-only.";
+    case Page::Trophies:
+        return "Changes apply at once. The Trophy Key and the trophy list are on the launcher's Trophies page.";
     case Page::Online:
         return "Online name, friends and friend requests are managed in the launcher.";
     case Page::Controls:
@@ -163,6 +166,17 @@ inline constexpr Choice kStrengths[] = {
     {"35", "35%"}, {"40", "40%"}, {"45", "45%"}, {"50", "50%"}, {"55", "55%"}, {"60", "60%"}, {"65", "65%"},
     {"70", "70%"}, {"75", "75%"}, {"80", "80%"}, {"85", "85%"}, {"90", "90%"}, {"95", "95%"}, {"100", "100%"}};
 
+inline constexpr Choice kTrophyPositions[] = {{"top_right", "Top Right"},       {"top_left", "Top Left"},
+                                              {"top_center", "Top Center"},     {"bottom_right", "Bottom Right"},
+                                              {"bottom_left", "Bottom Left"},   {"bottom_center", "Bottom Center"}};
+inline constexpr Choice kTrophyDurations[] = {{"3", "3 s"}, {"4", "4 s"}, {"5", "5 s"}, {"6", "6 s"},
+                                              {"7", "7 s"}, {"8", "8 s"}, {"9", "9 s"}, {"10", "10 s"}};
+inline constexpr Choice kTrophySizes[] = {{"75", "75%"}, {"100", "100%"}, {"125", "125%"}, {"150", "150%"}};
+
+// The Trophies page's Test Trophy Notification row: one grade, or all four in a row ending with Platinum.
+inline constexpr Choice kTrophyTests[] = {{"bronze", "Bronze"}, {"silver", "Silver"}, {"gold", "Gold"},
+                                          {"platinum", "Platinum"}, {"all", "All Four"}};
+
 inline constexpr Choice kMouseSensitivities[] = {{"25", "25%"}, {"30", "30%"}, {"35", "35%"}, {"40", "40%"}, {"45", "45%"}, {"50", "50%"}, {"55", "55%"}, {"60", "60%"}, {"65", "65%"}, {"70", "70%"}, {"75", "75%"}, {"80", "80%"}, {"85", "85%"}, {"90", "90%"}, {"95", "95%"}, {"100", "100%"}, {"105", "105%"}, {"110", "110%"}, {"115", "115%"}, {"120", "120%"}, {"125", "125%"}, {"130", "130%"}, {"135", "135%"}, {"140", "140%"}, {"145", "145%"}, {"150", "150%"}, {"155", "155%"}, {"160", "160%"}, {"165", "165%"}, {"170", "170%"}, {"175", "175%"}, {"180", "180%"}, {"185", "185%"}, {"190", "190%"}, {"195", "195%"}, {"200", "200%"}};
 
 enum class Id {
@@ -195,6 +209,12 @@ enum class Id {
     EnableBossBattle,
     UnlockLabyrinth,
     UnlockUltimateTower,
+    TrophyNotifications,
+    TrophyPosition,
+    TrophyDuration,
+    TrophySize,
+    TrophySound,
+    TrophyVolume,
 };
 
 struct Setting {
@@ -287,6 +307,18 @@ inline constexpr Setting kSettings[] = {
      "lead to the Tower of Mirages. Nothing is marked as cleared. A character on Ultimate stays on it when this is "
      "turned Off: change back to Normal at the Temple first.",
      Apply::Restart, kOffOn},
+    {Id::TrophyNotifications, Page::Trophies, "trophy_notifications", "Trophy Notifications",
+     "Shows a notification with the trophy's icon, name and grade when you earn one.", Apply::Live, kOffOn},
+    {Id::TrophyPosition, Page::Trophies, "trophy_notification_position", "Notification Position",
+     "The corner or edge of the screen where trophy notifications appear.", Apply::Live, kTrophyPositions},
+    {Id::TrophyDuration, Page::Trophies, "trophy_notification_duration", "Notification Duration",
+     "How long each trophy notification stays on screen, including its animation.", Apply::Live, kTrophyDurations},
+    {Id::TrophySize, Page::Trophies, "trophy_notification_size", "Notification Size", "The size of trophy notifications.",
+     Apply::Live, kTrophySizes},
+    {Id::TrophySound, Page::Trophies, "trophy_notification_sound", "Notification Sound",
+     "Plays a short chime when a trophy notification appears.", Apply::Live, kOffOn},
+    {Id::TrophyVolume, Page::Trophies, "trophy_notification_volume", "Notification Volume",
+     "The chime's volume, separate from the game's own volume.", Apply::Live, kStrengths},
 };
 
 constexpr const Setting& SettingOf(Id id) {
@@ -350,6 +382,13 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     case Id::EnableBossBattle: return flag(v.enable_boss_battle);
     case Id::UnlockLabyrinth: return flag(v.unlock_labyrinth);
     case Id::UnlockUltimateTower: return flag(v.unlock_ultimate_tower);
+    case Id::TrophyNotifications: return flag(v.trophy_notifications);
+    case Id::TrophyPosition:
+        return std::string(dcp::trophies::notice::PositionKey(dcp::trophies::notice::Position(v.trophy_position.load())));
+    case Id::TrophyDuration: return std::to_string(v.trophy_duration.load());
+    case Id::TrophySize: return std::to_string(v.trophy_size.load());
+    case Id::TrophySound: return flag(v.trophy_sound);
+    case Id::TrophyVolume: return std::to_string(v.trophy_volume.load());
     }
     return {};
 }
@@ -378,6 +417,17 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::MousePointerMode: v.mouse_pointer_mode = std::max(dcp_pointer_mode_from_name(std::string(value).c_str()), 0); break;
     case Id::MouseSensitivity: v.mouse_sensitivity = dcp_pointer_sensitivity_normalize(std::atoi(std::string(value).c_str())); break;
     case Id::EnableBossBattle: v.enable_boss_battle = on; break;
+    case Id::TrophyNotifications:
+    case Id::TrophyPosition:
+    case Id::TrophyDuration:
+    case Id::TrophySize:
+    case Id::TrophySound:
+    case Id::TrophyVolume: {
+        dcp::trophies::notice::Settings notice = DcpSettings::TrophyNotice(v);
+        dcp::trophies::notice::ApplySetting(notice, SettingOf(id).key, value);
+        DcpSettings::StoreTrophyNotice(v, notice);
+        break;
+    }
     case Id::AspectRatio:
     case Id::TrueUltrawide:
     case Id::Renderer:

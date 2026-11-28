@@ -25,6 +25,7 @@
 #include "dcp_settings.h"
 #include "dcp_overlay_box.h"
 #include "dcp_ping.h"
+#include "dcp_trophy_overlay.h"
 #include "runtime_cheats.h"
 #include "runtime_online_overlay.h"
 #include "imgui.h"
@@ -705,6 +706,38 @@ void Notice() {
     DrawOverlayPanel(PlaceOverlayPanel(notice_text.c_str(), corner), notice_text.c_str());
 }
 
+// The corner panels a trophy notification steps around, rounded out so the frame counter's changing width does not
+// move the card every frame.
+std::vector<dcp::trophies::notice::Rect> TrophyAvoidRects() {
+    std::vector<dcp::trophies::notice::Rect> rects;
+    const auto add = [&rects](const OverlayPanel& panel) {
+        const DcpOverlayBox::Rect& r = panel.box.rect;
+        constexpr float kGrid = 16.0f;
+        rects.push_back({std::floor(r.x0 / kGrid) * kGrid, std::floor(r.y0 / kGrid) * kGrid,
+                         std::ceil(r.x1 / kGrid) * kGrid, std::ceil(r.y1 / kGrid) * kGrid});
+    };
+    const int corner = DcpSettings::Get().overlay_corner;
+    const bool fps = FpsCounterShown();
+    if (fps) {
+        add(FpsCounterBox(OverlayText().c_str()));
+    }
+    if (PingShown()) {
+        const std::string label = DcpPing::Text(ping_readout.Shown(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+            [] { return runtime_online_peer_ping_ms(); }));
+        if (fps) {
+            const OverlayPanel first = FpsCounterBox(OverlayText().c_str());
+            add(PlaceOverlayPanel(label.c_str(), corner, &first));
+        } else {
+            add(PlaceOverlayPanel(label.c_str(), corner));
+        }
+    }
+    if (NoticeShown()) {
+        add(PlaceOverlayPanel(notice_text.c_str(), DcpOverlayBox::NoticeCorner(corner)));
+    }
+    return rects;
+}
+
 // An online room of an incompatible port version was left out or refused: long enough to read three lines.
 // "Label: value" lines keep their value; the label and the plain lines are translated.
 std::string TranslateNotice(const std::string& text) {
@@ -1100,7 +1133,8 @@ void ShowNotice(const std::string& text) {
 bool Visible() {
     const auto& s = DcpSettings::Get();
     return initialized && (loading || background_total || cheat_open || options_open || text_entry_active || choice_active ||
-                           choice_retiring || s.show_fps || PingShown() || NoticeShown() || DcpCommsWheel::Visible());
+                           choice_retiring || s.show_fps || PingShown() || NoticeShown() || DcpCommsWheel::Visible() ||
+                           DcpTrophyOverlay::Visible());
 }
 
 void SetDisplayScale(float scale) {
@@ -1167,6 +1201,7 @@ bool BeginPresent() {
     }
     PollOnlineNotice();
     PollBossBattleNotice();
+    DcpTrophyOverlay::Poll();
     return Visible();
 }
 
@@ -1187,6 +1222,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
 
     UpdateChoiceTextures();
     DcpCommsWheel::PrepareTextures();
+    DcpTrophyOverlay::PrepareTextures();
     new_frame();
     ImGui::NewFrame();
     if (loading) {
@@ -1209,6 +1245,9 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     }
     if (NoticeShown()) {
         Notice();
+    }
+    if (DcpTrophyOverlay::Visible()) {
+        DcpTrophyOverlay::Draw(io.DisplaySize.x, io.DisplaySize.y, TrophyAvoidRects());
     }
     if (text_entry_active) {
         TextEntryBox();

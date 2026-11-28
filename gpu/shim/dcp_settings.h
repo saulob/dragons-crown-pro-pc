@@ -11,6 +11,8 @@
 
 #include <SDL3/SDL_scancode.h>
 
+#include "trophies/trophy_notice.h"
+
 namespace DcpSettings {
 
 enum Feature : unsigned {
@@ -78,7 +80,30 @@ struct Values {
     std::atomic<int> comms_wheel_chord{0};
     // Whether L1 + R1 + Options held for two seconds closes the game (src/dcp_exit_shortcut.h); read at start.
     std::atomic<bool> controller_exit_shortcut{true};
+    // Trophy notifications (src/trophies/trophy_notice.h); the overlay reads them every frame.
+    std::atomic<bool> trophy_notifications{true}, trophy_sound{true};
+    std::atomic<int> trophy_position{0}, trophy_duration{5}, trophy_size{100}, trophy_volume{70};
 };
+
+inline dcp::trophies::notice::Settings TrophyNotice(const Values& v) {
+    dcp::trophies::notice::Settings s;
+    s.enabled = v.trophy_notifications;
+    s.position = dcp::trophies::notice::Position(v.trophy_position.load());
+    s.duration_seconds = v.trophy_duration;
+    s.size_percent = v.trophy_size;
+    s.sound = v.trophy_sound;
+    s.volume_percent = v.trophy_volume;
+    return s;
+}
+
+inline void StoreTrophyNotice(Values& v, const dcp::trophies::notice::Settings& s) {
+    v.trophy_notifications = s.enabled;
+    v.trophy_position = int(s.position);
+    v.trophy_duration = s.duration_seconds;
+    v.trophy_size = s.size_percent;
+    v.trophy_sound = s.sound;
+    v.trophy_volume = s.volume_percent;
+}
 
 Values& Get();
 
@@ -93,6 +118,8 @@ bool SaveDisplayMode();
 using Entries = std::vector<std::pair<std::string, std::string>>;
 /// Writes the given keys as the Options menu changes them; every other line of the file is kept.
 bool SaveEntries(const Entries& entries);
+/// The folder of the file Load() read (the user folder); empty before Load().
+std::string UserFolder();
 
 /// One "key = value" line as the launcher's settings file reads it; false for comments and other lines.
 bool ParseLine(const std::string& line, std::string& key, std::string& value);

@@ -1,6 +1,7 @@
 #include "trophy_page.h"
 
 #include <cfloat>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,8 @@
 #include "host.h"
 #include "loading_view.h"
 #include "utf8.h"
+#include "trophies/trophy_notice_draw.h"
+#include "trophies/trophy_sound.h"
 #include "trophies/trophy_store.h"
 
 namespace fs = std::filesystem;
@@ -61,7 +64,23 @@ const char* NoListReason(trophies::PackStatus status) {
     return Tr("The game's trophy pack could not be read. Install the game again.");
 }
 
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+trophies::notice::Settings NoticeSettings(const trg::SettingsStore& settings) {
+    trophies::notice::Settings result;
+    for (const trophies::notice::DefaultValue& setting : trophies::notice::kDefaults) {
+        trophies::notice::ApplySetting(result, setting.key, settings.Get(setting.key, setting.value));
+    }
+    return result;
+}
+
 } // namespace
+
+TrophyPage::TrophyPage(LauncherHost& host, fs::path user_dir) : host_(host), user_dir_(std::move(user_dir)) {}
+
+TrophyPage::~TrophyPage() = default;
 
 void TrophyPage::SetGame(const fs::path& app0) {
     if (app0 != app0_) {
@@ -72,6 +91,26 @@ void TrophyPage::SetGame(const fs::path& app0) {
 
 void TrophyPage::Invalidate() {
     content_.reset();
+}
+
+ImTextureID TrophyPage::Texture(const fs::path& path) {
+    const auto cached = icons_.find(path);
+    if (cached != icons_.end()) {
+        return cached->second;
+    }
+    ImTextureID texture{};
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(path, ec);
+    if (!ec && size > 0 && size <= kMaxIconBytes) {
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        DcpPng::Image image;
+        if (DcpPng::DecodeRgba(bytes.data(), bytes.size(), image)) {
+            texture = host_.CreateTexture(image.rgba.data(), image.width, image.height);
+        }
+    }
+    icons_[path] = texture;
+    return texture;
 }
 
 ImTextureID TrophyPage::Icon(int id) {
@@ -118,12 +157,14 @@ void TrophyPage::Draw(trg::Ui& ui) {
     icons_budget_ = kIconsPerFrame;
     DrawBody(ui);
     DrawModals(ui);
+    DrawPreview(ui);
 }
 
 void TrophyPage::DrawBody(trg::Ui& ui) {
     switch (content_->state) {
     case TrophyPageState::kNoGame:
         ui.Paragraph("Install a supported game to view its trophies.");
+        DrawNotifications(ui);
         return;
     case TrophyPageState::kNoList:
         if (content_->pack == trophies::PackStatus::kKeyMissing) {
@@ -137,6 +178,7 @@ void TrophyPage::DrawBody(trg::Ui& ui) {
             ui.StatusCard(trg::Status::kAttention, "Trophy list unavailable", NoListReason(content_->pack));
         }
         DrawSavedUnlocks(ui);
+        DrawNotifications(ui);
         return;
     case TrophyPageState::kList:
         break;
@@ -145,6 +187,7 @@ void TrophyPage::DrawBody(trg::Ui& ui) {
         DrawKeyRow(ui);
     }
     DrawSummary(ui);
+    DrawNotifications(ui);
     const float width = ImGui::GetContentRegionAvail().x;
     for (const trophies::TrophyRow& row : content_->view.rows) {
         ImGui::PushID(row.id);
@@ -444,6 +487,109 @@ void TrophyPage::DrawRow(trg::Ui& ui, const trophies::TrophyRow& row, float widt
         draw->AddText(fonts.semibold, 12 * s, ImVec2(text_x, end.y - 19 * s), trg::Col(theme.accent), date.c_str());
     }
     draw->PopClipRect();
+}
+
+} // namespace dcp
+
+namespace dcp {
+
+void TrophyPage::DrawNotifications(trg::Ui& ui) {
+    namespace notice = trophies::notice;
+    if (!ui.Section("Trophy Notifications", false)) {
+        return;
+    }
+    ui.Toggle("Trophy Notifications",
+              "Shows a notification with the trophy's icon, name and grade while you play, when you earn one.",
+              notice::kEnabledKey, true);
+    std::vector<trg::Option> positions;
+    for (const notice::PositionChoice& choice : notice::kPositions) {
+        positions.push_back({std::string(choice.key), std::string(choice.label)});
+    }
+    ui.Combo("Notification Position", "The corner or edge of the screen where trophy notifications appear.",
+             notice::kPositionKey, "top_right", positions);
+    ui.SliderInt("Notification Duration", "How long each notification stays on screen, including its animation.",
+                 notice::kDurationKey, 5, notice::kMinDurationSeconds, notice::kMaxDurationSeconds, "%d s");
+    std::vector<trg::Option> sizes;
+    for (const int size : notice::kSizes) {
+        sizes.push_back({std::to_string(size), std::to_string(size) + "%"});
+    }
+    ui.Choice("Notification Size", "The size of trophy notifications.", notice::kSizeKey, "100", sizes, 4);
+    ui.Toggle("Notification Sound", "Plays a short chime when a trophy notification appears.", notice::kSoundKey, true);
+    ImGui::BeginDisabled(!ui.settings().GetBool(notice::kSoundKey, true));
+    ui.SliderInt("Notification Volume", "The chime's volume, separate from the game's own volume.", notice::kVolumeKey,
+                 70, 0, 100, "%d%%", notice::kVolumeStep);
+    ImGui::EndDisabled();
+    ui.Row("Preview Notification",
+           "Shows a sample notification and its sound here. Nothing is unlocked or saved, and trophy progress is never read.");
+    for (int i = 0; i < 4; ++i) {
+        if (i > 0) {
+            ImGui::SameLine();
+        }
+        if (ImGui::Button(Tr(notice::GradeLabel(notice::kSampleGrades[i])))) {
+            StartPreview(i);
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(Tr("All Four"))) {
+        StartPreview(4);
+    }
+    if (ui.ConfirmRow("Restore Defaults", "Puts the trophy notification settings back to their defaults.",
+                      "Restore Defaults", "Put the trophy notification settings back to their defaults?", "Restore")) {
+        for (const notice::DefaultValue& setting : notice::kDefaults) {
+            ui.settings().Set(setting.key, std::string(setting.value));
+        }
+        ui.SetStatus("Trophy notification settings restored.");
+    }
+    ui.EndRows();
+    ui.Spacer(6);
+}
+
+void TrophyPage::StartPreview(int which) {
+    namespace notice = trophies::notice;
+    std::string icon;
+    if (content_ && !content_->np_comm_id.empty()) {
+        icon = Utf8(trophies::TrophyDirectory(user_dir_, content_->np_comm_id) / "Icons" / "ICON0.PNG");
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (which == i || which == 4) {
+            preview_.Push(notice::SampleNotice(notice::kSampleGrades[i], icon));
+        }
+    }
+}
+
+void TrophyPage::DrawPreview(trg::Ui& ui) {
+    namespace notice = trophies::notice;
+    if (!preview_.Busy()) {
+        return;
+    }
+    notice::Settings settings = NoticeSettings(ui.settings());
+    settings.enabled = true;
+    const notice::Queue::Step step = preview_.Advance(NowMs(), settings);
+    if (!step.notice) {
+        return;
+    }
+    if (step.started) {
+        preview_icon_ = step.notice->icon.empty() ? ImTextureID{} : Texture(PathFromUtf8(step.notice->icon));
+        if (settings.sound) {
+            if (!sound_) {
+                sound_ = std::make_unique<notice::SoundPlayer>(true);
+                sound_->SetCustomFile(Utf8(user_dir_ / notice::kCustomSoundFile));
+            }
+            sound_->Play(notice::VolumeGain(settings));
+        }
+    }
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const notice::Rect area{viewport->Pos.x, viewport->Pos.y, viewport->Pos.x + viewport->Size.x,
+                            viewport->Pos.y + viewport->Size.y};
+    notice::Notice shown = *step.notice;
+    shown.name = Tr(shown.name);
+    const char* grade = notice::GradeLabel(shown.grade);
+    ImFont* font = ui.fonts().semibold;
+    const notice::Card card =
+        notice::PrepareCard(font, area, settings, shown, Tr(notice::kEarnedText), *grade ? Tr(grade) : "");
+    const ImTextureRef texture(preview_icon_);
+    notice::DrawCard(ImGui::GetForegroundDrawList(), font, card, step.frame,
+                     preview_icon_ != ImTextureID{} ? &texture : nullptr);
 }
 
 } // namespace dcp

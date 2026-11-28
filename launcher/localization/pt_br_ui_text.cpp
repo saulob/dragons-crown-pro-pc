@@ -1380,6 +1380,43 @@ This online service accepts only saves never used with gameplay cheats or gamepl
 This online service accepts only saves whose integrity status is known, and it could not be read for your save. The Saves page shows the state of your save.	Este serviço online aceita apenas saves com status de integridade conhecido, e ele não pôde ser lido para o seu save. A página Saves mostra o estado do seu save.
 This online service accepts only clean saves.	Este serviço online aceita apenas saves limpos.
 Gameplay cheats or Editor changes were used with this save.	Trapaças de jogabilidade ou alterações do Editor foram usadas com este save.
-This game could not report the save's integrity status.	Este jogo não conseguiu informar o status de integridade do save.)PTBR";
+This game could not report the save's integrity status.	Este jogo não conseguiu informar o status de integridade do save.
+Changes apply at once. The Trophy Key and the trophy list are on the launcher's Trophies page.	As alterações valem na hora. A Chave de Troféus e a lista de troféus ficam na página Troféus do launcher.
+Trophy Notifications	Notificações de troféus
+Notification Position	Posição da notificação
+Notification Duration	Duração da notificação
+Notification Size	Tamanho da notificação
+Notification Sound	Som da notificação
+Notification Volume	Volume da notificação
+Shows a notification with the trophy's icon, name and grade when you earn one.	Mostra uma notificação com o ícone, o nome e a categoria do troféu quando você conquista um.
+Shows a notification with the trophy's icon, name and grade while you play, when you earn one.	Mostra uma notificação com o ícone, o nome e a categoria do troféu durante o jogo, quando você conquista um.
+The corner or edge of the screen where trophy notifications appear.	O canto ou a borda da tela onde as notificações de troféus aparecem.
+How long each trophy notification stays on screen, including its animation.	Quanto tempo cada notificação de troféu fica na tela, incluindo a animação.
+How long each notification stays on screen, including its animation.	Quanto tempo cada notificação fica na tela, incluindo a animação.
+The size of trophy notifications.	O tamanho das notificações de troféus.
+Plays a short chime when a trophy notification appears.	Toca um som curto quando uma notificação de troféu aparece.
+The chime's volume, separate from the game's own volume.	O volume do som, separado do volume do próprio jogo.
+Test Trophy Notification	Testar notificação de troféu
+Shows a sample notification and its sound. Left and right choose the grade; A or Enter shows it. Nothing is unlocked or saved.	Mostra uma notificação de exemplo com o som. Esquerda e direita escolhem a categoria; A ou Enter a mostra. Nada é desbloqueado nem salvo.
+Test notification shown.	Notificação de teste exibida.
+Trophy Notifications are Off.	As notificações de troféus estão desligadas.
+All Four	Todas as quatro
+Top Right	Superior direito
+Top Left	Superior esquerdo
+Top Center	Superior central
+Bottom Right	Inferior direito
+Bottom Left	Inferior esquerdo
+Bottom Center	Inferior central
+Preview Notification	Pré-visualizar notificação
+Shows a sample notification and its sound here. Nothing is unlocked or saved, and trophy progress is never read.	Mostra aqui uma notificação de exemplo com o som. Nada é desbloqueado nem salvo, e o progresso dos troféus nunca é lido.
+Restore Defaults	Restaurar padrões
+Puts the trophy notification settings back to their defaults.	Volta as configurações de notificação de troféus aos valores padrão.
+Put the trophy notification settings back to their defaults?	Voltar as configurações de notificação de troféus aos valores padrão?
+Trophy notification settings restored.	Configurações de notificação de troféus restauradas.
+Trophy earned!	Troféu conquistado!
+Bronze Trophy (Preview)	Troféu de Bronze (Prévia)
+Silver Trophy (Preview)	Troféu de Prata (Prévia)
+Gold Trophy (Preview)	Troféu de Ouro (Prévia)
+Platinum Trophy (Preview)	Troféu de Platina (Prévia))PTBR";
 
 } // namespace dcp::localization

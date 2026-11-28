@@ -34,7 +34,7 @@ struct FlagArray {
     uint32_t bits[4];
 };
 
-// The trophy a game has just earned, for the in-game notice.
+// The trophy a game has just earned, for the in-game notice. kUnknown grade and no name: the list is not readable.
 struct UnlockNotice {
     int id = 0;
     Grade grade = Grade::kBronze;
@@ -60,6 +60,8 @@ public:
     int32_t GetUnlockState(int32_t context, int32_t handle, FlagArray* flags, uint32_t* count);
 
     bool TakeNotice(UnlockNotice& notice);
+    // The game's ICON0.PNG from its trophy pack, for previews; empty before Configure or without a pack.
+    std::filesystem::path GameIcon();
 
 private:
     struct Context {
