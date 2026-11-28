@@ -200,7 +200,11 @@ void TestSettingsTable() {
     for (const Choice& rate : SettingOf(Id::FrameRate).choices) {
         Check(DcpFramePacing::ParseFrameRate(std::string(rate.value)) == std::stoi(std::string(rate.value)),
               "every frame rate choice is a mode the video core accepts");
+        Check(std::string(rate.label).find("Experimental") == std::string::npos, "frame rate choices carry no Experimental");
     }
+    Check(std::string(SettingOf(Id::FrameRate).choices[1].label) == "60 FPS (Original)" &&
+              std::string(SettingOf(Id::FrameRate).choices[7].label) == "Unlimited",
+          "frame rate labels");
     Check(SettingOf(Id::TextureFiltering).choices.size() == DcpGraphics::Anisotropy.size(),
           "texture filtering offers the video core's values");
 }

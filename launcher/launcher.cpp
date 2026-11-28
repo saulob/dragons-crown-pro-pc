@@ -169,9 +169,11 @@ constexpr char kAnisotropyHelp[] =
     "Sharper textures on floors and walls seen at an angle. Game uses the game's own filtering.";
 constexpr char kTextLanguageHelp[] = "Language used by game menus and subtitles.";
 constexpr char kFrameRateHelp[] =
-    "60 FPS is the original game rate. 30 shows every second frame. Faster targets show the last frame again until the "
-    "next one: the game still makes 60 new frames a second, so game speed and motion are unchanged. Unlimited repeats "
-    "as often as the display allows, up to 480 a second.";
+    "60 FPS is the original game rate. 30 shows every second frame. 120 and faster draw extra frames between the "
+    "game's own on supported game builds: game speed, animation timing and online play stay as they were, and "
+    "characters, scenery and the camera move more smoothly. 144 and 165 draw 120, Unlimited up to 240, as far as the "
+    "display allows with VSync on. They need more CPU and GPU power. 90, and game builds without support, show the "
+    "last frame again instead. Applies the next time the game starts.";
 constexpr char kShowFpsTitleHelp[] = "Shows the frame rate in the window title: Dragon's Crown Pro | FPS: 60.00";
 constexpr char kShowResolutionTitleHelp[] =
     "Shows the game's render resolution in the window title: Dragon's Crown Pro | 1920x1080";

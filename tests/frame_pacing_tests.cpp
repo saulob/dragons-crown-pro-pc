@@ -319,8 +319,67 @@ void TestModeName() {
     CHECK(Pacing::ModeName(0) == "Unlimited" && Pacing::ModeName(144) == "144");
 }
 
-// The game's own pacing stays as it was: the vblank is a steady 60 Hz and nothing in the guest is hooked for the
-// Frame rate.
+// Native frames: whole multiples of the 59.94 Hz tick, bounded by a VSync display; 90 keeps the repeats.
+void TestNativeFramesPerTick() {
+    for (const int fps : {30, 60, 45, -1, 90}) {
+        CHECK(Pacing::NativeFramesPerTick(fps) == 1);
+        CHECK(Pacing::NativeFramesPerTick(fps, true, 144.0) == 1);
+    }
+    CHECK(Pacing::NativeFramesPerTick(120) == 2 && Pacing::NativeFramesPerTick(144) == 2);
+    CHECK(Pacing::NativeFramesPerTick(165) == 2 && Pacing::NativeFramesPerTick(240) == 4);
+    CHECK(Pacing::NativeFramesPerTick(0) == Pacing::kMaxNativeFramesPerTick && Pacing::kMaxNativeFramesPerTick == 4);
+    CHECK(Pacing::NativeFramesPerTick(120, true, 60.0) == 1 && Pacing::NativeFramesPerTick(0, true, 59.94) == 1);
+    CHECK(Pacing::NativeFramesPerTick(120, true, 119.88) == 2 && Pacing::NativeFramesPerTick(240, true, 143.856) == 2);
+    CHECK(Pacing::NativeFramesPerTick(0, true, 240.0) == 4 && Pacing::NativeFramesPerTick(0, true, 165.0) == 2);
+    CHECK(Pacing::NativeFramesPerTick(240, true, 180.0) == 3);
+    // VSync off on a 60 Hz display still draws them, so the throughput can be measured.
+    CHECK(Pacing::NativeFramesPerTick(120, false, 60.0) == 2);
+    // The presentation stays the repeat path until the loader has installed the hooks.
+    CHECK(Pacing::NativeFrames() == 1 && !Pacing::PresentsNativeFrames());
+}
+
+// With native frames the host shows the game's own flips as they come, one waiting for the presenter at most, and
+// repeats nothing; the frame rate readouts count only frames the game rendered.
+void TestNativePresentationWiring() {
+    const std::string driver = ReadSource("gpu/shadps4/core/libraries/videoout/driver.cpp");
+    CHECK(Contains(driver, "return native ? 0u : DcpFramePacing::RepeatCadenceHz(target_fps, vsync, display_hz);"));
+    CHECK(InOrder(driver, "main_port.vblank_cv.notify_all();", "while (native && main_port.is_open"));
+    CHECK(InOrder(driver, "while (native && main_port.is_open", "receive_native_request(tick_deadline)"));
+    CHECK(InOrder(driver, "receive_native_request(tick_deadline)", "limiter.Enabled() && main_port.is_open"));
+    CHECK(InOrder(driver, "presenter_waiting = swap_queue.FlipQueued();", "if (!presenter_waiting && !requests.empty()) {"));
+    CHECK(InOrder(driver, "requests.push({", "request_cv.notify_one();"));
+    CHECK(InOrder(driver, "void VideoOutDriver::Flip(const Request& req) {", "g_flips_taken.fetch_add(1"));
+    CHECK(InOrder(driver, "void VideoOutDriver::RepeatLastFrame() {", "g_repeats.fetch_add(1"));
+    CHECK(Contains(driver, "\"Presentation: native_frames_per_tick=%d guest_flip_fps=%.2f present_fps=%.2f repeated_fps=%.2f \""));
+    CHECK(Contains(ReadSource("gpu/shim/dcpgpu.cpp"),
+                   "DcpFramePacing::g_native_frames = std::clamp(frames_per_tick, 1, DcpFramePacing::kMaxNativeFramesPerTick);"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp"),
+                   "if (!is_reusing_frame && is_game_frame) {\n            DcpOverlay::LogPresent();"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_opengl/gl_presenter.cpp"),
+                   "const bool new_game_frame = is_game_frame && !is_reusing_frame;"));
+    const std::string overlay = ReadSource("gpu/shim/dcp_overlay.cpp");
+    CHECK(InOrder(overlay, "void LogPresent() {", "frame_ms_avg = frame_ms_avg == 0.0f ? ms"));
+    CHECK(!InOrder(overlay, "bool BeginPresent() {", "frame_ms_avg ="));
+}
+
+// The frame rate, pacing and presentation summaries are always written; no environment variable turns them on, and the
+// costly per-draw diagnostics stay compiled out.
+void TestTelemetryNeedsNoVariable() {
+    const std::string driver = ReadSource("gpu/shadps4/core/libraries/videoout/driver.cpp");
+    CHECK(InOrder(driver, "void VideoOutDriver::Flip(const Request& req) {", "    ReportFrameRate();\n"));
+    CHECK(InOrder(driver, "    ReportFrameRate();\n", "if constexpr (DcpStats::enabled) {"));
+    CHECK(InOrder(driver, "void VideoOutDriver::ReportFrameRate() {", "if (window < 5.0) {"));
+    CHECK(InOrder(driver, "if (window < 5.0) {", "\"Presentation: native_frames_per_tick=%d guest_flip_fps=%.2f present_fps=%.2f"));
+    CHECK(InOrder(driver, "\"Presentation: native_frames_per_tick", "\"Frame pacing: %.1f FPS, median %.2f ms"));
+    CHECK(Contains(ReadSource("gpu/shim/dcp_toggles.h"), "inline constexpr bool enabled = false;"));
+    for (const char* path : {"gpu/shadps4/core/libraries/videoout/driver.cpp", "gpu/shim/dcp_toggles.h", "src/native_frames.c",
+                             "tools/test.ps1", "tools/build.sh", "docs/GRAPHICS.md", "docs/LAUNCHER.md", "README.md"}) {
+        CHECK(!Contains(ReadSource(path), "DCP_FRAME_STATS"));
+    }
+}
+
+// The game's own pacing stays as it was: the vblank is a steady 60 Hz, the loader never reads the Frame rate itself,
+// and the native frame hooks only touch the render thread (tests/native_frames_tests.cpp).
 void TestGamePacingIsUntouched() {
     const std::string emulator = ReadSource("gpu/shim/core/emulator_settings.h");
     CHECK(Contains(emulator, "u32 GetVblankFrequency() { return 60; }"));
@@ -363,6 +422,9 @@ int main() {
     TestSlotNearestTheTick();
     TestParseFrameRate();
     TestModeName();
+    TestNativeFramesPerTick();
+    TestNativePresentationWiring();
+    TestTelemetryNeedsNoVariable();
     TestGamePacingIsUntouched();
     TestWiring();
     if (g_failures) {

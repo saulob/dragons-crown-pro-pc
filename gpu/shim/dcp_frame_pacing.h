@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The Frame rate setting as presentation timing: which guest flips reach the screen and how often the last frame is
-// shown again between two flips. The game's own pacing (a 59.94 Hz tick that also builds the frame) is never changed.
+// The Frame rate setting as presentation timing: which guest flips reach the screen, how many frames the game's render
+// thread draws per simulation tick on a build with the native frame hooks (src/native_frames.h), and otherwise how
+// often the last frame is shown again between two flips. The game's simulation tick (59.94 Hz) is never changed.
 // Kept apart from VideoOutDriver so it is testable without a Vulkan presenter.
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -82,6 +84,35 @@ constexpr unsigned RepeatCadenceHz(int setting, bool vsync = false, double displ
     const int hz = EffectiveRenderHz(setting, vsync, display_hz);
     const int cadence = hz == 0 ? kUnlimitedCadenceHz : std::min(hz, kUnlimitedCadenceHz);
     return cadence > kGameHz ? static_cast<unsigned>(cadence) : 0u;
+}
+
+// The game's simulation tick (its limiter divides a second by this).
+inline constexpr double kTickHz = 59.94;
+inline constexpr int kMaxNativeFramesPerTick = 4;
+
+// Frames the render thread draws per simulation tick for this setting: the tick's own one plus interpolated ones
+// before it. Only whole multiples of the tick give evenly spaced frames, so 90 stays at 1 (repeats) and 144/165 draw 2.
+constexpr int NativeFramesPerTick(int setting, bool vsync = false, double display_hz = 0.0) {
+    if (!IsHighRate(setting)) {
+        return 1;
+    }
+    const int hz = EffectiveRenderHz(setting, vsync, display_hz);
+    if (hz == 0) {
+        return kMaxNativeFramesPerTick;
+    }
+    return std::clamp(static_cast<int>(hz / kTickHz + 0.02), 1, kMaxNativeFramesPerTick);
+}
+
+// Frames per tick the running game draws: 1 until the loader installed the native frame hooks.
+inline std::atomic<int> g_native_frames{1};
+
+inline int NativeFrames() {
+    return g_native_frames.load(std::memory_order_relaxed);
+}
+
+// The host shows the game's flips as they come and never repeats one.
+inline bool PresentsNativeFrames() {
+    return NativeFrames() > 1;
 }
 
 // 30 keeps the 60 Hz vblank and presents every second flip; all flips are still consumed.

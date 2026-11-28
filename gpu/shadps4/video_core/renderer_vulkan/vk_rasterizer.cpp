@@ -397,7 +397,7 @@ bool Rasterizer::OnStageA() const {
 }
 
 namespace {
-/// Stage A: cycles waited per drain site (DCP_FRAME_STATS), keyed by function name and line.
+/// Stage A: cycles waited per drain site (stall diagnostics), keyed by function name and line.
 std::unordered_map<const char*, std::unordered_map<u32, u64>> drain_sites;
 } // namespace
 

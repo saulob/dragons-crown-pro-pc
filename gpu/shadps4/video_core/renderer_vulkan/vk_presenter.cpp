@@ -805,7 +805,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         PresentUltrawideSideMask(cmdbuf, swapchain.ImageView(), blit.dstOffsets[1].x - blit.dstOffsets[0].x,
                                  blit.dstOffsets[1].y - blit.dstOffsets[0].y, blit.dstOffsets[0].x,
                                  blit.dstOffsets[0].y);
-        DcpOverlay::LogPresent();
+        if (!is_reusing_frame && is_game_frame) {
+            DcpOverlay::LogPresent();
+        }
         if (overlay) {
             DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
         }

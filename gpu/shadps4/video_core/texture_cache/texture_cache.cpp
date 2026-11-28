@@ -1496,7 +1496,7 @@ void TextureCache::GarbageCollectImages() {
         configure(true);
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
     }
-    // dcp: evictions under memory pressure, at most every 5 s (DCP_FRAME_STATS or not).
+    // dcp: evictions under memory pressure, at most every 5 s (always).
     if (pressured || gc_downloads != 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {

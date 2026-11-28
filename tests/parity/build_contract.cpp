@@ -36,6 +36,7 @@
 #include "latin_glyphs.h"
 #include "lzcnt_compat.h"
 #include "menu_buttons.h"
+#include "native_frames.h"
 #include "network_access.h"
 #include "party_hook.h"
 #include "runtime_cheats.h"
@@ -159,6 +160,7 @@ Subject MakeSubject(const GameBuild& build, const GameBuild& layout, uint64_t sh
     fixture_boss_battle(fx, key.c_str(), TextChangedSite(fx));
     fixture_item_attack_cap(fx, key.c_str());
     fixture_kraken(fx, key.c_str());
+    fixture_native_frames(fx, key.c_str());
     fixture_skip_intro(fx, key.c_str());
     fixture_skip_offers(fx, key.c_str());
     fixture_gallery(fx, key.c_str());
@@ -397,6 +399,10 @@ bool Endgame(Run& run) {
     return installed;
 }
 
+bool NativeFrames(Run& run) {
+    return native_frames_install(run.image, run.size, run.entry, run.key, 2, run.stubs, native_frames_stub_bytes()) == 1;
+}
+
 bool Kraken(Run& run) {
     return kraken_fix_install(run.image, run.size, run.entry, run.key, run.stubs, kraken_fix_stub_bytes()) == 1;
 }
@@ -528,6 +534,8 @@ const std::vector<Feature>& Features() {
         {"Endgame unlocks", Endgame, TableOrSignature, kNone},
         {"Kraken fix", Kraken,
          [](const GameBuild& b) { return fixture_lists_kraken(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
+        {"Native frames", NativeFrames,
+         [](const GameBuild& b) { return fixture_lists_native_frames(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
         {"Touchscreen mode", Touch, Shared, kNone, fixture_touch},
         {"Default messages", DefaultMessages, Shared, kOptional, fixture_default_messages},
         {"Appearance Editor hooks", Appearance, Shared, kNone, fixture_appearance},
@@ -823,6 +831,7 @@ constexpr Installer kInstallers[] = {
     {"latin_glyphs_install", "Text fonts"},
     {"lzcnt_compat_install", "LZCNT compatibility"},
     {"menu_buttons_install", "Menu Buttons (Western)"},
+    {"native_frames_install", "Native frames"},
     {"party_hook_install_located", "Party hooks"},
     {"runtime_cheat_hooks_install", "Cheats"},
     {"runtime_cheat_hooks_install_located", "Cheats"},
@@ -915,6 +924,7 @@ void CheckMetadata() {
         Check(boss_battle_build_listed(key.c_str()) + boss_battle_build_searched(key.c_str()) == 1, key + " has one Boss Battle path");
         Check(fixture_lists_item_attack_cap(key.c_str()) >= 0 && fixture_lists_kraken(key.c_str()) >= 0,
               key + " is in the item attack cap and Kraken tables");
+        Check(fixture_lists_native_frames(key.c_str()) >= 0, key + " is in the native frames table");
         Check(build.cheats && build.voice_language && build.true_ultrawide && build.exit_game && build.unlock_gallery &&
                   build.boss_battle && build.xbox_prompts && !RestrictedToNativeResolution(&build),
               key + " has every capability flag");

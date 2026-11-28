@@ -37,7 +37,7 @@ void ShowNotice(const std::string& text);
 /// Whether anything is drawn this frame.
 bool Visible();
 
-/// Counts a presented game frame (the frame rate in the window title).
+/// Counts a presented frame the game rendered, not a repeat (the window title and the frame counter).
 void LogPresent();
 u64 PresentedFrames();
 

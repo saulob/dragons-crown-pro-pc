@@ -111,6 +111,7 @@ private:
     };
 
     void Flip(const Request& req);
+    void ReportFrameRate(); ///< present thread
     void DrawBlankFrame(); // Video port out not open
     void DrawLastFrame();  // Used when there is no flip request
     void RepeatLastFrame(); // Frame rate above 60: the last frame again between two flips
@@ -129,6 +130,7 @@ private:
     std::jthread swap_thread; ///< before present_thread: destroyed after it
 
     std::mutex mutex;
+    std::condition_variable request_cv; ///< a flip request was queued (native frames wait on it)
     VideoOutPort main_port{};
     std::jthread present_thread;
     std::queue<Request> requests;

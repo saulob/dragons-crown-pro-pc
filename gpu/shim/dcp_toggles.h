@@ -1,6 +1,6 @@
 // Video core optimizations that can be switched off at run time for diagnosis: a debugger sets bits of
-// runtime_disabled_optimizations (runtime_memory.c), which stays 0 otherwise. Also the counters behind
-// DCP_FRAME_STATS.
+// runtime_disabled_optimizations (runtime_memory.c), which stays 0 otherwise. Also the counters behind the
+// developer stall diagnostics.
 #pragma once
 #include <atomic>
 #include <csetjmp>
@@ -68,7 +68,7 @@ inline bool Disabled(std::uint64_t bit) {
 namespace DcpStats {
 /// Guest writes caught by page protection.
 inline std::atomic<std::uint64_t> tracker_faults{0};
-/// Stall diagnostics (DCP_FRAME_STATS): per-frame deltas printed for frames over 40 ms.
+/// Stall diagnostics: per-frame deltas printed for frames over 40 ms.
 inline std::atomic<std::uint64_t> images_registered{0};
 inline std::atomic<std::uint64_t> image_upload_bytes{0};
 inline std::atomic<std::uint64_t> buffer_upload_bytes{0};
@@ -79,11 +79,9 @@ inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};
 inline std::atomic<std::uint64_t> t_resident{0}, t_protect{0}, t_image_create{0}, t_refresh{0},
     t_staging{0}, t_host_wait{0}, t_copy{0}, copy_bytes{0}, t_read_faults{0}, read_faults{0},
     t_write_faults{0}, t_copy_cpu{0}, copy_sys_us{0}, copy_minflt{0}, t_gc{0}, t_readback_wait{0};
-/// Diagnostics are collected only with DCP_FRAME_STATS=1.
-inline const bool enabled = [] {
-    const char* env = std::getenv("DCP_FRAME_STATS");
-    return env && env[0] == '1';
-}();
+/// The per-draw stall diagnostics cost time on the GPU thread, so they are compiled in but off; the frame rate,
+/// pacing and presentation summaries (driver.cpp) are always on.
+inline constexpr bool enabled = false;
 struct Timer {
     std::atomic<std::uint64_t>& total;
     std::chrono::steady_clock::time_point start =

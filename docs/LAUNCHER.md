@@ -738,19 +738,28 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   The former `dcp_japanese_npc_voices` is read only while
   `voice_language` is absent: 1 resolves to Japanese, anything else to Game Default; the launcher and the F1 Options
   write only `voice_language`.
-- **Frame rate** (30 FPS, 60 FPS (Original), 90, 120, 144, 165, 240 FPS, Unlimited; `frame_rate`, 60 FPS (Original) by
-  default; applied at start, every build) sets how often frames reach the window. 60 is the game's own rate. 30 FPS
-  shows every second frame. The game makes one frame per logic tick at 59.94 Hz, builds that frame's draw lists inside
-  the last tick of the frame and holds itself to that rate, so nothing is changed in the game and a faster target does
-  not make it faster: the video core keeps the 60 Hz vblank and, between two of the game's flips, shows the last frame
-  again at the target rate (`RepeatLastFrame`, scheduled by the limiter in `gpu/shim/dcp_frame_pacing.h`). The extra
-  frames repeat the last logic step, so motion is as smooth as at 60 FPS; there is no interpolation. Unlimited repeats
-  as often as the display allows, up to 480 a second. With VSync on, presentations never go past the display's refresh
-  rate, and a display at 60 Hz or less has nothing to repeat. Frame rate in title and the frame counter count every
-  presentation. The log has the frame rate in its `Settings:` lines and `VideoOut: vblank ... frame rate ... repeat cadence ...
-  VSync ...`.
-- **Frame rate in title**: `Dragon's Crown Pro | FPS: 60.00`, measured from the presented game frames, refreshed about once
-  a second on the window thread.
+- **Frame rate** (30 FPS, 60 FPS (Original), 90, 120, 144, 165, 240 FPS and Unlimited; `frame_rate`,
+  60 FPS (Original) by default; applied at start) sets how many frames reach the window. 60 is the game's own rate and
+  30 FPS shows every second frame; neither changes the game. The game simulates at 59.94 Hz and builds each tick's draw
+  lists for its render thread, which draws them through four workers and flips once. At 120 and faster, on a supported
+  build (`src/native_frames.h`: all eight; CUSA10209 1.02 and CUSA10487 1.03 by signature only), that render thread
+  draws each tick 2 or 4 times: first frames between the previous tick and this one, then the tick's own frame, half a
+  tick (8.3 ms) later than at 60. The extra frames are the game's own draws of the tick's lists, with every model part
+  that exists in both ticks (characters, enemies, scenery, the camera's view of them) at its interpolated screen
+  transform; sprite animation keeps the game's own 60 Hz cadence, and anything new, teleported, mirrored, hidden or
+  behind a camera cut is drawn as the tick has it. The simulation, input, audio, NP callbacks, network and saves run
+  as at 60. 144 and 165 draw 120, 240 draws 240, Unlimited up to 240; with VSync on the display's refresh bounds it, so a
+  60 Hz display draws once per tick. A machine that cannot draw the frames in time draws once per tick until it can.
+  90, and any build or display without native frames, keeps the previous behavior: the video core shows the last frame
+  again at the target rate (`RepeatLastFrame`). Frame rate in title and the frame counter count only frames the game
+  rendered, never repeats. The log has the frame rate in its `Settings:` lines, `VideoOut: vblank ... frame rate ...
+  repeat cadence ... VSync ...`, `Native frames: on (...)` or `Native frames: unavailable for ...`, and, always and
+  without any setting, every 5 seconds a `Presentation: ... guest_flip_fps=... present_fps=... repeated_fps=...` and a
+  `Frame pacing: ... FPS, median ... p99 ...` line, plus with native frames a `Native frames: simulation_hz=...
+  scene_render_fps=... interpolated_fps=... frames_per_tick=... late_ticks=... budget_fallbacks=... snapshot_fallbacks=...
+  camera_cuts=... tick_drift_ms=...` line.
+- **Frame rate in title**: `Dragon's Crown Pro | FPS: 60.00`, measured from the presented frames the game rendered,
+  refreshed about once a second on the window thread.
 - **Render resolution in title**: `Dragon's Crown Pro | 1920x1080`, the render resolution of the game's presented image (not the
   window size). It follows a change of the game's resolution while it runs.
 - **Frame counter**: the video core's corner readout (`show_fps`).

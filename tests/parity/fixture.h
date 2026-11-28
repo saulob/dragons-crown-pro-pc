@@ -50,6 +50,7 @@ void fixture_boss_battle(Fx *fx, const char *layout, uint64_t text_changed);
 void fixture_room_leave(Fx *fx, uint64_t room_wish);
 void fixture_item_attack_cap(Fx *fx, const char *layout);
 void fixture_kraken(Fx *fx, const char *layout);
+void fixture_native_frames(Fx *fx, const char *layout);
 void fixture_skip_intro(Fx *fx, const char *layout);
 void fixture_skip_offers(Fx *fx, const char *layout);
 void fixture_gallery(Fx *fx, const char *layout);
@@ -72,6 +73,7 @@ void fixture_menu_buttons_again(Fx *fx);
 /* 1 when the source's own table lists the build, 0 when it only searches. */
 int fixture_lists_item_attack_cap(const char *game);
 int fixture_lists_kraken(const char *game);
+int fixture_lists_native_frames(const char *game);
 
 #ifdef __cplusplus
 }

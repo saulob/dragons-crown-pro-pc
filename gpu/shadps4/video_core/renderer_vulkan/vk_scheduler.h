@@ -861,7 +861,7 @@ public:
         return !(is_rendering && render_state == state);
     }
 
-    /// CommandBuffer() calls that waited for a recording thread (DCP_FRAME_STATS).
+    /// CommandBuffer() calls that waited for a recording thread (stall diagnostics).
     static inline std::atomic<u64> direct_recordings{0};
 
     /// Returns the current command buffer tick.

@@ -729,7 +729,8 @@ void TestEnvironmentVariables() {
         }
     }
     CHECK(files > 400);
-    CHECK(std::find(names.begin(), names.end(), "DCP_FRAME_STATS") != names.end()); // the scan sees the reads
+    CHECK(std::find(names.begin(), names.end(), "DCP_INPUT_LATENCY_TRACE") != names.end()); // the scan sees the reads
+    CHECK(std::find(names.begin(), names.end(), "DCP_FRAME_STATS") == names.end()); // the summaries need no variable
     for (const std::string& path : inherited) {
         std::printf("GOW3_ name in %s\n", path.c_str());
     }
@@ -3934,6 +3935,10 @@ void TestFrameRate(const fs::path& base) {
     CHECK(WrittenValue(ReadAll(file), kFrameRateKey, "144"));
     CHECK(FrameRateLabel(0) == "Unlimited" && FrameRateLabel(60) == "60 FPS (Original)");
     CHECK(FrameRateLabel(30) == "30 FPS" && FrameRateLabel(240) == "240 FPS");
+    for (const int fps : {30, 90, 120, 144, 165, 240, 0}) {
+        CHECK(FrameRateLabel(fps).find("Experimental") == std::string::npos);
+        CHECK(FrameRateLabel(fps) == (fps ? std::to_string(fps) + " FPS" : std::string("Unlimited")));
+    }
 }
 
 // True Ultrawide: off unless saved on, only for shapes wider than 16:9, and it widens the six horizontal extent loads of

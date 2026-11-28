@@ -13,6 +13,7 @@
 #include <boost/asio/io_context.hpp>
 #include "common/polyfill_thread.h"
 #include "dcp_copy_pool.h"
+#include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
 #include "dcp_overlay.h"
 #include "dcp_renderer.h"
@@ -355,6 +356,20 @@ extern "C" void dcpgpu_set_controller_rumble(int enabled) {
 
 extern "C" int dcpgpu_controller_exit_shortcut(void) {
     return DcpSettings::Get().controller_exit_shortcut ? 1 : 0;
+}
+
+extern "C" int dcpgpu_native_frames_target(void) {
+    const auto& settings = DcpSettings::Get();
+    return DcpFramePacing::NativeFramesPerTick(settings.frame_rate.load(), settings.vsync.load(),
+                                               settings.display_refresh_hz.load());
+}
+
+extern "C" int dcpgpu_native_frames_allowed(void) {
+    return DcpFramePacing::PresentsNativeFrames() ? dcpgpu_native_frames_target() : 1;
+}
+
+extern "C" void dcpgpu_native_frames_activate(int frames_per_tick) {
+    DcpFramePacing::g_native_frames = std::clamp(frames_per_tick, 1, DcpFramePacing::kMaxNativeFramesPerTick);
 }
 
 extern "C" int dcpgpu_latency_trace_enabled(void) {

@@ -103,8 +103,8 @@ std::vector<ImTextureData*> choice_textures, choice_retired;
 std::atomic<bool> choice_retiring{false};
 float base_scale = 1.0f;
 
-// Present rate for the FPS counter.
-std::chrono::steady_clock::time_point last_present{};
+// Rate of the game's rendered frames for the FPS counter; the present interval drives the overlay itself.
+std::chrono::steady_clock::time_point last_present{}, last_game_frame{};
 float frame_ms_avg = 0.0f;
 DcpPing::Readout ping_readout; // present thread
 
@@ -1141,8 +1141,15 @@ u64 PresentedFrames() {
     return presented_frames.load(std::memory_order_relaxed);
 }
 
+// The FPS readouts count frames the game rendered, never a repeat of the last one.
 void LogPresent() {
     presented_frames.fetch_add(1, std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+    const float ms = std::chrono::duration<float, std::milli>(now - last_game_frame).count();
+    last_game_frame = now;
+    if (ms > 0.0f && ms < 1000.0f) {
+        frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
+    }
 }
 
 namespace {
@@ -1151,14 +1158,9 @@ float last_interval_ms = 0.0f;
 
 // Everything that runs every presented frame; false when nothing is on screen.
 bool BeginPresent() {
-    // Present interval for the FPS readout (measured also while nothing is drawn).
     const auto now = std::chrono::steady_clock::now();
-    const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
+    last_interval_ms = std::chrono::duration<float, std::milli>(now - last_present).count();
     last_present = now;
-    last_interval_ms = ms;
-    if (ms > 0.0f && ms < 1000.0f) {
-        frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
-    }
     PollChoiceInput();
     if (!PingShown()) {
         ping_readout.Reset();

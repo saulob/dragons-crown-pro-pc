@@ -414,7 +414,7 @@ PipelineCache::~PipelineCache() {
     FinishCompilations();
 }
 
-// dcp: shader/pipeline compile time on the GPU thread, reported by DCP_FRAME_STATS.
+// dcp: shader/pipeline compile time on the GPU thread, reported by the stall diagnostics.
 std::atomic<u64> g_dcp_compile_ns;
 std::atomic<u32> g_dcp_compiles;
 std::atomic<u64> g_dcp_capture_ns, g_dcp_async_ns, g_dcp_compile_wait_ns;

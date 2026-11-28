@@ -367,14 +367,15 @@ Frame* Presenter::PrepareLastFrame() {
     return last_frame.load(std::memory_order_acquire);
 }
 
-void Presenter::Present(VideoCore::PresentFrame* present_frame, bool, bool is_game_frame) {
+void Presenter::Present(VideoCore::PresentFrame* present_frame, bool is_reusing_frame, bool is_game_frame) {
     if (pending_shows.load(std::memory_order_relaxed) >= MaxPendingShows) {
         return;
     }
     pending_shows.fetch_add(1, std::memory_order_relaxed);
     auto* frame = static_cast<Frame*>(present_frame);
-    liverpool->SendCommand([this, frame, is_game_frame] {
-        Show(*frame, is_game_frame);
+    const bool new_game_frame = is_game_frame && !is_reusing_frame;
+    liverpool->SendCommand([this, frame, new_game_frame] {
+        Show(*frame, new_game_frame);
         pending_shows.fetch_sub(1, std::memory_order_relaxed);
     });
 }

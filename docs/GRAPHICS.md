@@ -11,8 +11,9 @@ nor the environment can undo them (`tests/launcher_tests.cpp` checks this).
 | ATLUS logo and fairies flickering | Draws skipped while their new graphics pipeline compiled asynchronously | `PipelineCache::AsyncCompilation()` is always false: a new pipeline is built before its draw |
 
 Also fixed: the GPU command thread stays at most one frame ahead of the GPU (`Presenter::PrepareFrame`), and the VideoOut
-vblank is a steady 60 Hz with no frame limit, the game's own pacing (the Frame rate setting never changes it, see
-docs/LAUNCHER.md).
+vblank is a steady 60 Hz with no frame limit, the game's own pacing (the Frame rate setting never changes it; its
+native frames are extra draws of the render thread, see docs/LAUNCHER.md). The log always has a frame rate,
+frame pacing and presentation summary every 5 seconds, with no variable to set.
 
 The first one was found with window captures and frame-difference measurements on the title screen: disabling the workers
 alone removed the rectangles, while the Vulkan recording thread, the draw pipeline and the present thread did not change
@@ -232,7 +233,6 @@ Off unless set to `1` (or a value), never written to `dcp.ini`, and none changes
 | `DCP_VK_MARKERS` | Vulkan debug labels for graphics debuggers |
 | `DCP_DUMP_SHADERS` | Shader dumps under `user\shader\dumps` |
 | `DCP_GPU_LOG` | Video core log level: `trace`, `debug`, `info`, `warning` (default), `error` |
-| `DCP_FRAME_STATS` | Frame rate, pacing and stall causes every 5 seconds |
 | `DCP_GPU_PROFILE` | GPU time per render pass and dispatch every 5 seconds |
 | `DCP_INPUT_LATENCY_TRACE=1` | Input and presentation delays, one log line each every 5 seconds |
 | `DCP_PERF_DIAG`, `DCP_RECORDER_TRACE`, `DCP_DCB_STATS`, `DCP_WARN_META_TEXTURE` | Wait, recorder, command buffer and metadata diagnostics |

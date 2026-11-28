@@ -81,6 +81,20 @@ uint64_t dcpgpu_latency_press_ns(void);
 void dcpgpu_ultrawide_side_mask(int wanted);
 /* One title menu update (the menu cursor, -1 when the scene is not the title's); presenter telemetry. */
 void dcpgpu_debug_title_tick(int cursor);
+
+/* Native high refresh rate (src/native_frames.h). The frames per simulation tick the Frame rate setting asks for at
+ * start (1: none), and now with the live VSync; the loader activates the native presentation once the hooks are in. */
+int dcpgpu_native_frames_target(void);
+int dcpgpu_native_frames_allowed(void);
+void dcpgpu_native_frames_activate(int frames_per_tick);
+
+/* What the host presenter did with the game's flips so far. */
+typedef struct {
+    uint64_t flips;    /* guest flips taken */
+    uint64_t shown;    /* of which presented (30 FPS retires every second one) */
+    uint64_t repeats;  /* presentations of the last frame again */
+} DcpPresentCounts;
+void dcpgpu_present_counts(DcpPresentCounts *out);
 #ifdef __cplusplus
 }
 #endif

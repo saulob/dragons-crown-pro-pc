@@ -152,7 +152,7 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/runtime_integrity.c src/discord_presence.cpp ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/runtime_integrity.c src/discord_presence.cpp ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
@@ -365,6 +365,15 @@ target_include_directories(dcp-kraken-fix-tests PRIVATE src)
 target_compile_definitions(dcp-kraken-fix-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-kraken-fix-tests PRIVATE -Wall -Wextra)
 
+# Focused tests of the native high refresh rate hooks: transform interpolation, the per-tick schedule, a simulated main
+# thread, render thread and workers over long runs, and the sites in synthetic and local boot images (tools/test.ps1).
+add_executable(dcp-native-frames-tests EXCLUDE_FROM_ALL tests/native_frames_tests.cpp src/native_frames.c src/guest_hook.c)
+set_target_properties(dcp-native-frames-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-native-frames-tests PRIVATE src)
+target_compile_definitions(dcp-native-frames-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-native-frames-tests PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(dcp-native-frames-tests PRIVATE Threads::Threads)
+
 # Focused tests of the PS Vita Direct Touch pointer: the touchscreen mode setting, the option-read sites in every local boot
 # image, the mode while the screen is touched, the screen-to-surface mapping and every refusal (tools/test.ps1); not part of
 # the default build.
@@ -448,6 +457,7 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     src/party_hook.cpp src/comms_text.c
     tests/parity/build_contract.cpp tests/parity/fixture.cpp tests/parity/scan_fixture.cpp
     tests/parity/boss_battle_fixture.c tests/parity/item_attack_cap_fixture.c tests/parity/kraken_fixture.c
+    tests/parity/native_frames_fixture.c
     tests/parity/skip_intro_fixture.c tests/parity/skip_offers_fixture.c tests/parity/gallery_fixture.c
     tests/parity/menu_buttons_fixture.c tests/parity/endgame_fixture.c tests/parity/system_type_fixture.c
     tests/parity/exit_game_fixture.c tests/parity/ultrawide_fixture.c tests/parity/touch_fixture.c tests/parity/appearance_fixture.c
@@ -456,7 +466,7 @@ set_target_properties(dcp-build-parity-tests PROPERTIES CXX_STANDARD 20 CXX_STAN
 target_include_directories(dcp-build-parity-tests PRIVATE src launcher tests/parity)
 target_compile_definitions(dcp-build-parity-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-build-parity-tests PRIVATE -Wall -Wextra)
-target_link_libraries(dcp-build-parity-tests PRIVATE dcp_launcher_core)
+target_link_libraries(dcp-build-parity-tests PRIVATE dcp_launcher_core Threads::Threads)
 if(NOT WIN32)
     target_link_libraries(dcp-build-parity-tests PRIVATE m)
 endif()

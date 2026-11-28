@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <vector>
@@ -24,6 +26,7 @@
 #include "dcp_startup_watch.h"
 #include "dcp_toggles.h"
 #include "dcp_overlay.h"
+#include "dcpgpu.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -53,6 +56,17 @@ extern std::atomic<u32> g_dcp_pending_draws;
 namespace Libraries::VideoOut {
 
 static std::atomic<u32> g_trace_flip_waits;
+static std::atomic<u64> g_flips_taken, g_flips_shown, g_repeats;
+
+} // namespace Libraries::VideoOut
+
+extern "C" void dcpgpu_present_counts(DcpPresentCounts* out) {
+    out->flips = Libraries::VideoOut::g_flips_taken.load(std::memory_order_relaxed);
+    out->shown = Libraries::VideoOut::g_flips_shown.load(std::memory_order_relaxed);
+    out->repeats = Libraries::VideoOut::g_repeats.load(std::memory_order_relaxed);
+}
+
+namespace Libraries::VideoOut {
 
 // Swap thread.
 static void TracePresent(std::chrono::steady_clock::time_point submitted) {
@@ -355,9 +369,59 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
     return 0;
 }
 
+// Always on: guest flip rate, frame pacing and what the host presented, one summary every 5 seconds. Each flip only
+// stores its interval in a fixed buffer.
+void VideoOutDriver::ReportFrameRate() {
+    using Clock = std::chrono::steady_clock;
+    constexpr std::size_t kMaxIntervals = 4096;
+    static Clock::time_point window_start = Clock::now(), last = window_start;
+    static std::array<double, kMaxIntervals> intervals;
+    static std::size_t count;
+    static u64 frames;
+    static u64 last_taken, last_shown, last_repeats;
+    const auto now = Clock::now();
+    if (count < kMaxIntervals) {
+        intervals[count++] = std::chrono::duration<double, std::milli>(now - last).count();
+    }
+    last = now;
+    ++frames;
+    const double window = std::chrono::duration<double>(now - window_start).count();
+    if (window < 5.0) {
+        return;
+    }
+    const u64 taken = g_flips_taken.load(), shown = g_flips_shown.load(), repeats = g_repeats.load();
+    std::printf("Presentation: native_frames_per_tick=%d guest_flip_fps=%.2f present_fps=%.2f repeated_fps=%.2f "
+                "host_present_fps=%.2f\n",
+                DcpFramePacing::NativeFrames(), (taken - last_taken) / window, (shown - last_shown) / window,
+                (repeats - last_repeats) / window, (shown - last_shown + repeats - last_repeats) / window);
+    last_taken = taken, last_shown = shown, last_repeats = repeats;
+    if (count > 2) {
+        std::sort(intervals.begin(), intervals.begin() + count);
+        double sum = 0, sq = 0;
+        u32 spikes = 0;
+        const double median = intervals[count / 2];
+        for (std::size_t i = 0; i < count; ++i) {
+            sum += intervals[i];
+            sq += intervals[i] * intervals[i];
+            spikes += intervals[i] > 1.5 * median;
+        }
+        const double mean = sum / count;
+        std::printf("Frame pacing: %.1f FPS, median %.2f ms, stddev %.2f ms, p99 %.2f ms, worst %.2f ms, "
+                    "%u frames over 1.5x median\n",
+                    frames / window, median, std::sqrt(std::max(0.0, sq / count - mean * mean)),
+                    intervals[std::min(count - 1, count * 99 / 100)], intervals[count - 1], spikes);
+    }
+    std::fflush(stdout);
+    count = 0;
+    frames = 0;
+    window_start = now;
+}
+
 void VideoOutDriver::Flip(const Request& req) {
     const bool present =
         DcpFramePacing::PresentsFlip(DcpSettings::Get().frame_rate.load(), flips_consumed++);
+    g_flips_taken.fetch_add(1, std::memory_order_relaxed);
+    g_flips_shown.fetch_add(present ? 1 : 0, std::memory_order_relaxed);
     // Update HDR status before presenting, then present the frame on the swap thread.
     DcpStartupWatch::Mark(DcpStartupWatch::FlipTaken);
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr, submitted = req.submitted, present] {
@@ -375,9 +439,10 @@ void VideoOutDriver::Flip(const Request& req) {
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
 
-    // DCP_FRAME_STATS=1: flip rate, frame time spread and stall causes, every 5 seconds.
-    static const bool frame_stats = DcpStats::enabled;
-    if (frame_stats) {
+    ReportFrameRate();
+
+    // Developer stall diagnostics (DcpStats::enabled): flip rate, frame time spread and stall causes, every 5 seconds.
+    if constexpr (DcpStats::enabled) {
         using Clock = std::chrono::steady_clock;
         static Clock::time_point window_start = Clock::now(), last = window_start;
         static u32 frames;
@@ -662,6 +727,7 @@ void VideoOutDriver::DrawLastFrame() {
 }
 
 void VideoOutDriver::RepeatLastFrame() {
+    g_repeats.fetch_add(1, std::memory_order_relaxed);
     RunPresenter([this] {
         const auto frame = presenter->PrepareLastFrame();
         if (frame != nullptr) {
@@ -751,6 +817,7 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         });
         DcpStartupWatch::SetGauge(DcpStartupWatch::PendingFlips, requests.size());
     }
+    request_cv.notify_one();
     DcpStartupWatch::Mark(DcpStartupWatch::FlipPrepared);
 }
 
@@ -766,11 +833,14 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     const double display_hz = DcpSettings::Get().display_refresh_hz;
     const bool gamescope = DcpPresent::GamescopeSession();
     bool vsync = DcpSettings::Get().vsync;
-    DcpFramePacing::FrameLimiter limiter{DcpFramePacing::RepeatCadenceHz(target_fps, vsync, display_hz),
-                                         std::chrono::steady_clock::now()};
+    bool native = DcpFramePacing::PresentsNativeFrames();
+    // Native frames are the game's own extra flips: nothing is repeated between them.
+    const auto repeat_cadence = [&] {
+        return native ? 0u : DcpFramePacing::RepeatCadenceHz(target_fps, vsync, display_hz);
+    };
+    DcpFramePacing::FrameLimiter limiter{repeat_cadence(), std::chrono::steady_clock::now()};
     const std::string cadence_text =
-        limiter.Enabled() ? std::to_string(DcpFramePacing::RepeatCadenceHz(target_fps, vsync, display_hz)) + " FPS"
-                          : "none";
+        limiter.Enabled() ? std::to_string(repeat_cadence()) + " FPS" : "none";
     std::printf("VideoOut: vblank %u Hz, frame rate %s, repeat cadence %s, VSync %s\n",
                 EmulatorSettings.GetVblankFrequency(), DcpFramePacing::ModeName(target_fps).c_str(),
                 cadence_text.c_str(), vsync ? "on" : "off");
@@ -788,15 +858,45 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
         return {};
     };
+    // The next flip of this tick once the presenter has none waiting, so a slow display cannot queue frames up.
+    const auto receive_native_request = [this](std::chrono::steady_clock::time_point deadline) -> Request {
+        while (std::chrono::steady_clock::now() < deadline) {
+            bool presenter_waiting;
+            {
+                std::scoped_lock lk{swap_mutex};
+                presenter_waiting = swap_queue.FlipQueued();
+            }
+            std::unique_lock lk{mutex};
+            if (!presenter_waiting && !requests.empty()) {
+                const auto request = requests.front();
+                requests.pop();
+                DcpStartupWatch::SetGauge(DcpStartupWatch::PendingFlips, requests.size());
+                return request;
+            }
+            const auto wake = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::microseconds(250));
+            if (presenter_waiting) {
+                lk.unlock();
+                std::this_thread::sleep_until(wake);
+            } else {
+                request_cv.wait_until(lk, wake, [this] { return !requests.empty(); });
+            }
+        }
+        return {};
+    };
 
     while (!token.stop_requested()) {
         timer.Start();
         DcpStartupWatch::Mark(DcpStartupWatch::Vblank);
         const auto tick_start = std::chrono::steady_clock::now();
-        if (const bool vsync_now = DcpSettings::Get().vsync; vsync_now != vsync) {
+        const bool vsync_now = DcpSettings::Get().vsync, native_now = DcpFramePacing::PresentsNativeFrames();
+        if (vsync_now != vsync || native_now != native) {
+            if (native_now != native) {
+                std::printf("VideoOut: native frames, %d per simulation tick; nothing is repeated\n",
+                            DcpFramePacing::NativeFrames());
+            }
             vsync = vsync_now;
-            limiter = DcpFramePacing::FrameLimiter{DcpFramePacing::RepeatCadenceHz(target_fps, vsync, display_hz),
-                                                   tick_start};
+            native = native_now;
+            limiter = DcpFramePacing::FrameLimiter{repeat_cadence(), tick_start};
         }
         const auto tick_deadline = tick_start + vblank_period;
 
@@ -856,8 +956,18 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             main_port.vblank_cv.notify_all();
         }
 
-        // Frame rate above 60: the game makes one new frame per vblank, so the slots left before the next one
-        // show the last frame again.
+        // Native frames: the game's render thread flips again during the tick; each flip is shown as it comes.
+        while (native && main_port.is_open && !token.stop_requested()) {
+            const auto request = receive_native_request(tick_deadline);
+            if (!request) {
+                break;
+            }
+            Flip(request);
+            FRAME_END;
+        }
+
+        // Frame rate above 60 without native frames: the game makes one new frame per vblank, so the slots left
+        // before the next one show the last frame again.
         while (limiter.Enabled() && main_port.is_open && !token.stop_requested()) {
             const auto slot = limiter.NextSlot();
             if (DcpFramePacing::SlotBelongsToNextTick(slot, tick_deadline, limiter.Period(), gamescope)) {

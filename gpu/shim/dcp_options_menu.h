@@ -258,7 +258,8 @@ inline constexpr Setting kSettings[] = {
     {Id::MouseSensitivity, Page::Controls, "mouse_pointer_sensitivity", "Mouse Sensitivity",
      "Controls how fast mouse movement moves the game's pointer.", Apply::Live, kMouseSensitivities},
     {Id::FrameRate, Page::Gameplay, "frame_rate", "Frame rate",
-     "60 FPS is the original game rate. Faster targets show the last frame again; game speed does not change.",
+     "60 FPS is the original game rate. 120 and faster draw extra frames between the game's own on supported game "
+     "builds; game speed and animation timing do not change. 90 shows the last frame again.",
      Apply::Restart, kFrameRates},
     {Id::FrameRateInTitle, Page::Gameplay, "show_fps_title", "Frame rate in title",
      "Shows the frame rate in the window title.", Apply::Live, kOffOn},
