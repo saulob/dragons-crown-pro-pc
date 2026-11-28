@@ -124,8 +124,9 @@ configuration.
 `usr/bin/dragons_crown_pro` with `DT_RPATH=$ORIGIN/../lib` finds the bundled libraries (SDL3, FreeType, libpng, OpenSSL's
 libcrypto, fmt, Zydis, xxHash and their dependencies); no `LD_LIBRARY_PATH` is set, so programs the launcher starts
 (`zenity`, `xdg-open`) are not affected. glibc, the Vulkan loader and drivers, X11/Wayland and the audio libraries come
-from the system. The Vulkan loader must support Vulkan 1.3: Ubuntu 20.04's own `libvulkan1` (1.2.131) does not, and
-the launcher still opens, and Play explains the problem in a dialog of the launcher's own (no `zenity` or other helper)
+from the system. The Vulkan loader must support at least Vulkan 1.1; with a 1.2 loader, such as Ubuntu 20.04's own
+`libvulkan1` (1.2.131), the game can only use the experimental Vulkan 1.2 level (Renderer Auto or Vulkan 1.2,
+docs/GRAPHICS.md), which needs a driver with the listed extensions. Without a usable loader or card the launcher still opens, and Play explains the problem in a dialog of the launcher's own (no `zenity` or other helper)
 and stays open, so a driver can be installed and Play pressed again. When the launcher is not shown (**Show this
 launcher** off, `--dcp-skip-launcher`) the same text appears in a small window and the program exits with status 1.
 Without any `libvulkan.so.1` it cannot start at all.

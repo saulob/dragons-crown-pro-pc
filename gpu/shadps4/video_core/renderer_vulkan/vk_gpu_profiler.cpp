@@ -14,6 +14,11 @@ void GpuProfiler::Init(const Instance& instance, Scheduler& scheduler) {
     if (!env || env[0] != '1' || instance_ptr) {
         return;
     }
+    // Host query resets are core in 1.2 and VK_EXT_host_query_reset on the 1.1 profile.
+    if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkResetQueryPool) {
+        std::printf("GPU profiler: unavailable without host query reset\n");
+        return;
+    }
     instance_ptr = new GpuProfiler(instance, scheduler);
 }
 

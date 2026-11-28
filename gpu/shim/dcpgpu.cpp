@@ -49,6 +49,7 @@ int32_t* runtime_errno(void);
 void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate);
 // dcp_gpu_list.cpp
 int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, size_t advice_size);
+int dcp_vulkan_profile_blocks(void);
 // runtime_log.c
 void runtime_log_flush(void);
 void runtime_log_mark_clean_exit(void);
@@ -196,13 +197,19 @@ extern "C" int dcpgpu_available(void) {
 static void SelectRenderer() {
     const auto choice = DcpRenderer::Choice(DcpSettings::Get().renderer.load());
     char cause[320] = "", advice[320] = "";
+    // A Vulkan level forced by DCP_VULKAN_PROFILE keeps Vulkan: the renderer then reports what it lacks.
     const bool vulkan_usable = choice != DcpRenderer::Auto ||
-                               dcp_check_vulkan(cause, sizeof(cause), advice, sizeof(advice));
+                               dcp_check_vulkan(cause, sizeof(cause), advice, sizeof(advice)) ||
+                               dcp_vulkan_profile_blocks();
     const auto resolution = DcpRenderer::Resolve(choice, vulkan_usable, cause);
     DcpRenderer::SetActive(resolution.backend);
     std::printf("Renderer: selected %s, active %s\n",
                 std::string(DcpRenderer::ChoiceKeys[choice]).c_str(),
                 DcpRenderer::BackendName(resolution.backend));
+    if (resolution.backend == DcpRenderer::Backend::Vulkan) {
+        std::printf("Renderer: Vulkan level requested %s\n",
+                    std::string(VulkanCompat::ProfileName(DcpRenderer::VulkanProfile(choice))).c_str());
+    }
     if (!resolution.fallback_reason.empty()) {
         std::printf("Renderer: Auto fell back to OpenGL: %s\n", resolution.fallback_reason.c_str());
     }

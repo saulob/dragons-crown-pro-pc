@@ -158,9 +158,9 @@ The launcher's Bug Report page sends a report only when you press Send report: y
 ## What you need
 
 - Windows 10 (version 1903 or newer) or Windows 11, 64-bit
-- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, on an X11 or Wayland desktop, with glibc 2.31 or newer and a Vulkan 1.3 loader (`libvulkan.so.1`) and graphics driver (see [Linux and Steam Deck](#linux-and-steam-deck)). The game has been run on Ubuntu 24.04 (WSL2), and community testers report it working on Bazzite (KDE Plasma, Wayland, AMD RADV) and on a Steam Deck LCD; other distributions that are new enough may work
+- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, on an X11 or Wayland desktop, with glibc 2.31 or newer and a Vulkan loader (`libvulkan.so.1`) and graphics driver of at least Vulkan 1.1 (see [Linux and Steam Deck](#linux-and-steam-deck)). The game has been run on Ubuntu 24.04 (WSL2), and community testers report it working on Bazzite (KDE Plasma, Wayland, AMD RADV) and on a Steam Deck LCD; other distributions that are new enough may work
 - A processor with **AVX**: Intel Core 2nd generation (Sandy Bridge), AMD FX or newer. The game's PS4 code runs directly on it; LZCNT, MOVBE and BMI1, which some of these lack, are handled in software. On a processor without LZCNT, the USA 1.01 and Asia and Hong Kong 1.02 builds start only when their LZCNT instructions are exactly the ones of the other builds, which the game checks at start
-- A graphics card and driver with **Vulkan 1.3**, `VK_EXT_robustness2`, `VK_KHR_push_descriptor` and `VK_EXT_vertex_attribute_divisor` on either platform (tested on an NVIDIA GeForce RTX 4070 and Intel UHD Graphics 730 on Windows)
+- A graphics card and driver with **Vulkan 1.3**, `VK_EXT_robustness2`, `VK_KHR_push_descriptor` and `VK_EXT_vertex_attribute_divisor` on either platform (tested on an NVIDIA GeForce RTX 4070 and Intel UHD Graphics 730 on Windows). **Experimental:** cards limited to Vulkan 1.2 or 1.1 can use the Renderer's Vulkan 1.2 or Vulkan 1.1 option when they offer the extensions listed in [docs/GRAPHICS.md](docs/GRAPHICS.md#vulkan-compatibility); these profiles are not yet verified on such cards, and Vulkan 1.1 or 1.2 alone is not enough
 - **Your own legally obtained Dragon's Crown Pro package**: a decrypted PS4 `.pkg` file of this exact game version, and about 6 GB of free space for the installed game:
 
 | | |
@@ -265,7 +265,7 @@ The launcher opens before the game. Your choices are saved to `user\dcp.ini`. To
 - **Sharpening** (AMD RCAS) and **Sharpening strength**
 
 ### Graphics
-- **Renderer**: Vulkan (the default and the supported renderer), or experimental OpenGL, Direct3D 11 (Windows) or Auto. The experimental renderers render only part of the game's features; see [docs/GRAPHICS.md](docs/GRAPHICS.md)
+- **Renderer**: Auto (recommended, the default) picks the best renderer and Vulkan version the system supports; Vulkan 1.3 is the standard renderer; Vulkan 1.2 and Vulkan 1.1 (experimental) are for older graphics cards and drivers, can be slower and still need specific hardware features, and the row marks the levels your card cannot run; OpenGL and Direct3D 11 (Windows) are experimental and render only part of the game's features. Applies the next time the game starts. If the game does not start on an older card, see [docs/GRAPHICS.md](docs/GRAPHICS.md#vulkan-compatibility) and include the game log of a start on Auto in the report
 - **Render resolution**: Native (1080p) 1920×1080, 480p 854×480, 720p 1280×720, 1440p 2560×1440, 1800p 3200×1800 or 4K 3840×2160. 1440p and above need a powerful graphics card.
 - **Anti-aliasing**: Off or SMAA
 - **Texture filtering**: Game, 2x, 4x, 8x or 16x

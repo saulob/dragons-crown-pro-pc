@@ -26,6 +26,12 @@ public:
         return *Common::Singleton<DataBase>::Instance();
     }
 
+    /// dcp: a suffix of the game's cache folder (each Vulkan compatibility profile keeps its own
+    /// SPIR-V); set before Open().
+    static void SetNamespace(std::string suffix);
+    /// dcp: `<user>/cache/<serial><namespace>`.
+    [[nodiscard]] static std::filesystem::path Folder();
+
     void Open();
     void Close();
     [[nodiscard]] bool IsOpened() const {

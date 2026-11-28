@@ -6,6 +6,7 @@
 #include <span>
 #include <unordered_map>
 
+#include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
@@ -21,8 +22,9 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace Vulkan {
 
-/// The device meets the renderer's Vulkan version, extension and feature requirements.
-bool IsDeviceUsable(vk::PhysicalDevice physical);
+/// The device can run the renderer with the requested compatibility profile (Auto: any profile).
+bool IsDeviceUsable(vk::PhysicalDevice physical, u32 loader_version, u32 instance_version,
+                    const Compat::Request& request);
 
 class Instance {
 public:
@@ -332,6 +334,17 @@ public:
         return properties.apiVersion;
     }
 
+    /// The version the renderer uses the device as: the device's own on the Vulkan 1.3 profile,
+    /// the profile's on 1.2 and 1.1.
+    u32 EffectiveApiVersion() const {
+        return compat.Modern() ? properties.apiVersion : compat.api_version;
+    }
+
+    /// The compatibility profile and the paths it selected.
+    const VulkanCompat::Decision& GetCompatDecision() const {
+        return compat;
+    }
+
     /// Returns the vendor name reported from Vulkan.
     std::string_view GetVendorName() const {
         return vendor_name;
@@ -518,10 +531,24 @@ private:
     /// Gets the supported feature flags for a format.
     [[nodiscard]] vk::FormatFeatureFlags2 GetFormatFeatureFlags(vk::Format format) const;
 
+    /// dcp: the extensions, features and queue the selected profile needs, enabled on `physical_device`.
+    bool CreateCompatDevice(std::span<const char* const> extensions, const vk::DeviceQueueCreateInfo& queue,
+                            const struct CompatFeatures& reported);
+    /// Dispatcher, fallbacks, queues and allocator of the created device.
+    bool FinishDevice(std::span<const char* const> enabled_extensions, bool calibrated_timestamps);
+    void LogCompatibility() const;
+
 private:
     vk::UniqueInstance instance;
     vk::PhysicalDevice physical_device;
     vk::UniqueDevice device;
+    /// dcp: declared after `device`, so the fallback objects go before the device does.
+    std::unique_ptr<Compat::Runtime> compat_runtime;
+    Compat::Request request;
+    VulkanCompat::DeviceInfo device_info;
+    VulkanCompat::Decision compat;
+    u32 loader_version{};
+    u32 instance_version{};
     vk::PhysicalDeviceProperties properties;
     vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::PhysicalDeviceVulkan11Properties vk11_props;

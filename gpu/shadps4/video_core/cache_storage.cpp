@@ -135,19 +135,30 @@ void ReportCorrupt(const std::filesystem::path& path) {
 
 } // namespace
 
+namespace {
+std::string g_namespace;
+} // namespace
+
+void DataBase::SetNamespace(std::string suffix) {
+    g_namespace = std::move(suffix);
+}
+
+std::filesystem::path DataBase::Folder() {
+    using namespace Common::FS;
+    return GetUserPath(PathType::CacheDir) /
+           (std::string(Common::ElfInfo::Instance().GameSerial()) + g_namespace);
+}
+
 void DataBase::Open() {
     if (opened) {
         return;
     }
 
-    const auto& game_info = Common::ElfInfo::Instance();
-
     using namespace Common::FS;
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_zero_struct(&zip_ar);
 
-        cache_path = GetUserPath(PathType::CacheDir) /
-                     std::filesystem::path{game_info.GameSerial()}.replace_extension(".zip");
+        cache_path = std::filesystem::path{Folder()}.replace_extension(".zip");
 
         if (!mz_zip_reader_init_file(&zip_ar, cache_path.string().c_str(),
                                      MZ_ZIP_FLAG_READ_ALLOW_WRITING) ||
@@ -158,7 +169,7 @@ void DataBase::Open() {
             mz_zip_writer_init_file(&zip_ar, cache_path.string().c_str(), 0);
         }
     } else {
-        cache_path = GetUserPath(PathType::CacheDir) / game_info.GameSerial();
+        cache_path = Folder();
         std::error_code error;
         std::filesystem::create_directories(cache_path, error);
         RemoveLeftoverTemps(cache_path);

@@ -11,11 +11,9 @@ namespace Shader::Backend::SPIRV {
 
 using Sirit::Id;
 
-constexpr u32 SPIRV_VERSION_1_5 = 0x00010500;
-
 struct DiscardShaderEmitter : public Sirit::Module {
-    explicit DiscardShaderEmitter(const std::array<Shader::OutputMap, 3>& outputs)
-        : Sirit::Module{SPIRV_VERSION_1_5} {
+    explicit DiscardShaderEmitter(const std::array<Shader::OutputMap, 3>& outputs, u32 spirv_version)
+        : Sirit::Module{spirv_version} {
         void_id = TypeVoid();
         bool_id = TypeBool();
         float_id = TypeFloat(32);
@@ -114,8 +112,8 @@ private:
     std::vector<std::tuple<u8, u8>> clip_locations;
 };
 
-std::vector<u32> EmitDiscardFragmentShader(std::array<Shader::OutputMap, 3> outputs) {
-    DiscardShaderEmitter ctx{outputs};
+std::vector<u32> EmitDiscardFragmentShader(std::array<Shader::OutputMap, 3> outputs, u32 spirv_version) {
+    DiscardShaderEmitter ctx{outputs, spirv_version};
     ctx.EmitDiscardShader();
     return ctx.Assemble();
 }

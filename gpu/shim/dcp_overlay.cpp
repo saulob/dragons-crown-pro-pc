@@ -776,7 +776,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
-        instance.ApiVersion(),
+        instance.EffectiveApiVersion(),
         [](const char* name, void* user) {
             return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(
                 *static_cast<const vk::Instance*>(user), name);
@@ -785,7 +785,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 
     const VkFormat color_format = static_cast<VkFormat>(format);
     ImGui_ImplVulkan_InitInfo info{};
-    info.ApiVersion = instance.ApiVersion();
+    info.ApiVersion = instance.EffectiveApiVersion();
     info.Instance = vk_instance;
     info.PhysicalDevice = instance.GetPhysicalDevice();
     info.Device = instance.GetDevice();
@@ -795,12 +795,20 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.DescriptorPoolSize = 128;
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
-    info.UseDynamicRendering = true;
-    info.PipelineInfoMain.PipelineRenderingCreateInfo = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
-        .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &color_format,
-    };
+    // ImGui creates its pipeline outside the dispatcher, so the render pass fallback hands it the pass.
+    const Vulkan::Compat::Runtime* compat = Vulkan::Compat::Active();
+    const vk::RenderPass render_pass =
+        compat ? compat->CompatibleRenderPass(std::span{&format, 1}, vk::Format::eUndefined) : vk::RenderPass{};
+    info.UseDynamicRendering = !render_pass;
+    if (render_pass) {
+        info.PipelineInfoMain.RenderPass = render_pass;
+    } else {
+        info.PipelineInfoMain.PipelineRenderingCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+            .colorAttachmentCount = 1,
+            .pColorAttachmentFormats = &color_format,
+        };
+    }
     if (!ImGui_ImplVulkan_Init(&info)) {
         std::printf("Overlay: ImGui Vulkan backend init failed\n");
         ImGui::DestroyContext();

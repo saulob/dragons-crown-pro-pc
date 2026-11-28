@@ -19,14 +19,17 @@ class WindowSDL;
 namespace Vulkan {
 
 constexpr u32 TargetVulkanApiVersion = VK_API_VERSION_1_3;
+/// dcp: the oldest Vulkan the compatibility profiles run on.
+constexpr u32 MinimumVulkanApiVersion = VK_API_VERSION_1_1;
 
 vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& emu_window);
 
+/// dcp: `api_version` is the version the instance requests (0: the loader's own).
 vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool enable_validation,
-                                  bool enable_crash_diagnostic);
+                                  bool enable_crash_diagnostic, u32 api_version = 0);
 
 // dcp: a bare instance for asking what Vulkan offers; loads its commands like CreateInstance.
-vk::ResultValue<vk::UniqueInstance> CreateProbeInstance();
+vk::ResultValue<vk::UniqueInstance> CreateProbeInstance(u32 api_version);
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance);
 

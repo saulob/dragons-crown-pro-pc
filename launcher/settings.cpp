@@ -18,6 +18,7 @@
 #include "dcp_resolution.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
+#include "../gpu/shim/dcp_renderer.h"
 #include "game_files.h"
 #include "game_process.h"
 #include "net/online_version.h"
@@ -231,6 +232,40 @@ bool IsLauncherPlacementSetting(std::string_view key) {
     return false;
 }
 
+// Removes every active `key = value` line, keeping all other lines as they are.
+static bool DropSettingLines(const std::filesystem::path& path, std::string_view key) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    std::string kept, line;
+    bool dropped = false;
+    while (std::getline(in, line)) {
+        std::string_view text = line;
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        const size_t equals = text.find('=');
+        std::string_view name = text.substr(0, equals);
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) {
+            name.remove_suffix(1);
+        }
+        if (equals != std::string_view::npos && !text.starts_with('#') && name == key) {
+            dropped = true;
+            continue;
+        }
+        kept += line;
+        kept += '\n';
+    }
+    in.close();
+    if (!dropped) {
+        return true;
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << kept;
+    return bool(out.flush());
+}
+
 LauncherSettings::LauncherSettings(std::filesystem::path file) : file_(std::move(file)) {
     true_value = "1";
     false_value = "0";
@@ -241,6 +276,13 @@ LauncherSettings::LauncherSettings(std::filesystem::path file) : file_(std::move
         }
     }
     pending_ = saved_;
+    // Renderer and Vulkan Compatibility were two settings: read them as the one Renderer choice.
+    legacy_renderer_ = stored.Has(DcpRenderer::LegacyVulkanCompatibilityKey);
+    if (legacy_renderer_ || stored.Has(kRendererKey)) {
+        migrated_renderer_ = DcpRenderer::ChoiceKeys[DcpRenderer::Migrate(
+            stored.Get(kRendererKey), stored.Get(DcpRenderer::LegacyVulkanCompatibilityKey))];
+        pending_[kRendererKey] = migrated_renderer_;
+    }
 }
 
 std::string LauncherSettings::Get(std::string_view key, std::string_view def) const {
@@ -263,7 +305,7 @@ bool LauncherSettings::Save() {
             changes.emplace(key, value);
         }
     }
-    if (changes.empty()) {
+    if (changes.empty() && !legacy_renderer_) {
         return true;
     }
     if (!WriteFile(changes)) {
@@ -305,7 +347,21 @@ bool LauncherSettings::WriteFile(const Values& changes) {
     for (const auto& [key, value] : changes) {
         file.Set(key, value);
     }
-    return file.Save();
+    const bool fold = legacy_renderer_ && !changes.contains(kRendererKey);
+    if (fold) {
+        file.Set(kRendererKey, migrated_renderer_);
+    }
+    if (!file.Save()) {
+        return false;
+    }
+    if (legacy_renderer_ && !DropSettingLines(file_, DcpRenderer::LegacyVulkanCompatibilityKey)) {
+        return false;
+    }
+    if (fold) {
+        saved_[kRendererKey] = migrated_renderer_;
+    }
+    legacy_renderer_ = false;
+    return true;
 }
 
 std::string FrameRateLabel(int fps) {

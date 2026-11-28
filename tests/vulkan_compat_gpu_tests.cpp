@@ -1,0 +1,630 @@
+// Headless Vulkan execution of the compatibility fallbacks on this machine's GPU (no window, no surface): each scenario
+// caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote.
+// Validation layer errors fail a scenario when the layer is installed; no usable device reports SKIPPED.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_compat_device.h"
+
+#include "compat_fill_frag.h"
+#include "compat_fill_vert.h"
+#include "compat_store_comp.h"
+
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
+
+void assert_fail_impl() {
+    std::fflush(nullptr);
+    std::abort();
+}
+
+[[noreturn]] void unreachable_impl() {
+    std::fflush(nullptr);
+    std::abort();
+}
+
+namespace {
+
+using namespace VulkanCompat;
+
+int g_checks = 0;
+int g_failures = 0;
+int g_validation_errors = 0;
+
+#define CHECK(cond)                                                      \
+    do {                                                                 \
+        ++g_checks;                                                      \
+        if (!(cond)) {                                                   \
+            std::printf("FAIL line %d: %s\n", __LINE__, #cond);          \
+            ++g_failures;                                                \
+        }                                                                \
+    } while (0)
+
+VKAPI_ATTR vk::Bool32 VKAPI_CALL OnValidation(vk::DebugUtilsMessageSeverityFlagBitsEXT severity,
+                                              vk::DebugUtilsMessageTypeFlagsEXT,
+                                              const vk::DebugUtilsMessengerCallbackDataEXT* data, void*) {
+    if (severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) {
+        ++g_validation_errors;
+        std::printf("VALIDATION: %s\n", data->pMessage ? data->pMessage : "");
+    }
+    return VK_FALSE;
+}
+
+struct Scenario {
+    const char* name;
+    Profile profile;
+    Overrides overrides;
+};
+
+bool HasLayer(const char* name) {
+    const auto [result, layers] = vk::enumerateInstanceLayerProperties();
+    if (result != vk::Result::eSuccess) {
+        return false;
+    }
+    for (const auto& layer : layers) {
+        if (std::strcmp(layer.layerName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+u32 FindMemory(vk::PhysicalDevice physical, u32 bits, vk::MemoryPropertyFlags flags) {
+    const auto properties = physical.getMemoryProperties();
+    for (u32 i = 0; i < properties.memoryTypeCount; ++i) {
+        if ((bits & (1u << i)) && (properties.memoryTypes[i].propertyFlags & flags) == flags) {
+            return i;
+        }
+    }
+    return ~0u;
+}
+
+struct Image {
+    vk::Image image;
+    vk::DeviceMemory memory;
+    vk::ImageView view;
+};
+
+struct Buffer {
+    vk::Buffer buffer;
+    vk::DeviceMemory memory;
+    void* mapped = nullptr;
+};
+
+class Gpu {
+public:
+    Gpu(vk::PhysicalDevice physical_, vk::Device device_, u32 family_)
+        : physical{physical_}, device{device_}, queue{device_.getQueue(family_, 0)} {}
+
+    Image MakeImage(vk::Format format, vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect) {
+        Image out;
+        const vk::ImageCreateInfo info = {
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {kSize, kSize, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = usage,
+        };
+        out.image = device.createImage(info).value;
+        const auto requirements = device.getImageMemoryRequirements(out.image);
+        out.memory = device
+                         .allocateMemory({.allocationSize = requirements.size,
+                                          .memoryTypeIndex = FindMemory(physical, requirements.memoryTypeBits,
+                                                                        vk::MemoryPropertyFlagBits::eDeviceLocal)})
+                         .value;
+        CHECK(device.bindImageMemory(out.image, out.memory, 0) == vk::Result::eSuccess);
+        out.view = device
+                       .createImageView({.image = out.image,
+                                         .viewType = vk::ImageViewType::e2D,
+                                         .format = format,
+                                         .subresourceRange = {aspect, 0, 1, 0, 1}})
+                       .value;
+        return out;
+    }
+
+    Buffer MakeBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage) {
+        Buffer out;
+        out.buffer = device.createBuffer({.size = size, .usage = usage}).value;
+        const auto requirements = device.getBufferMemoryRequirements(out.buffer);
+        out.memory = device
+                         .allocateMemory({.allocationSize = requirements.size,
+                                          .memoryTypeIndex = FindMemory(physical, requirements.memoryTypeBits,
+                                                                        vk::MemoryPropertyFlagBits::eHostVisible |
+                                                                            vk::MemoryPropertyFlagBits::eHostCoherent)})
+                         .value;
+        CHECK(device.bindBufferMemory(out.buffer, out.memory, 0) == vk::Result::eSuccess);
+        out.mapped = device.mapMemory(out.memory, 0, size).value;
+        std::memset(out.mapped, 0, size);
+        return out;
+    }
+
+    void Destroy(Image& image) {
+        device.destroyImageView(image.view);
+        device.destroyImage(image.image);
+        device.freeMemory(image.memory);
+    }
+
+    void Destroy(Buffer& buffer) {
+        device.unmapMemory(buffer.memory);
+        device.destroyBuffer(buffer.buffer);
+        device.freeMemory(buffer.memory);
+    }
+
+    vk::ShaderModule Module(std::span<const u32> code) {
+        return device.createShaderModule({.codeSize = code.size_bytes(), .pCode = code.data()}).value;
+    }
+
+    static constexpr u32 kSize = 32;
+    vk::PhysicalDevice physical;
+    vk::Device device;
+    vk::Queue queue;
+};
+
+void Barrier(vk::CommandBuffer cmd, vk::Image image, vk::ImageAspectFlags aspect, vk::ImageLayout from,
+             vk::ImageLayout to, vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+             vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access) {
+    const vk::ImageMemoryBarrier2 barrier = {
+        .srcStageMask = src_stage,
+        .srcAccessMask = src_access,
+        .dstStageMask = dst_stage,
+        .dstAccessMask = dst_access,
+        .oldLayout = from,
+        .newLayout = to,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {aspect, 0, 1, 0, 1},
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+}
+
+/// Rendering through dynamic rendering calls (emulated or aliased), then a readback.
+void TestRendering(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick, vk::Format depth_format) {
+    const vk::Device device = gpu.device;
+    Image color = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                                vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                                vk::ImageAspectFlagBits::eColor);
+    Image depth = gpu.MakeImage(depth_format, vk::ImageUsageFlagBits::eDepthStencilAttachment,
+                                vk::ImageAspectFlagBits::eDepth);
+    Buffer readback = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferDst);
+
+    const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eFragment, .size = 16};
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
+    const vk::ShaderModule vert = gpu.Module(COMPAT_FILL_VERT);
+    const vk::ShaderModule frag = gpu.Module(COMPAT_FILL_FRAG);
+    const vk::PipelineShaderStageCreateInfo stages[] = {
+        {.stage = vk::ShaderStageFlagBits::eVertex, .module = vert, .pName = "main"},
+        {.stage = vk::ShaderStageFlagBits::eFragment, .module = frag, .pName = "main"},
+    };
+    const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    const vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
+    const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
+    const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone, .lineWidth = 1.0f};
+    const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+    const vk::PipelineDepthStencilStateCreateInfo depth_state{
+        .depthTestEnable = true, .depthWriteEnable = true, .depthCompareOp = vk::CompareOp::eAlways};
+    const vk::PipelineColorBlendAttachmentState blend{.colorWriteMask = vk::ColorComponentFlagBits::eR |
+                                                                        vk::ColorComponentFlagBits::eG |
+                                                                        vk::ColorComponentFlagBits::eB |
+                                                                        vk::ColorComponentFlagBits::eA};
+    const vk::PipelineColorBlendStateCreateInfo blending{.attachmentCount = 1, .pAttachments = &blend};
+    const vk::DynamicState dynamic_states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = dynamic_states};
+    const vk::Format color_format = vk::Format::eR8G8B8A8Unorm;
+    const vk::PipelineRenderingCreateInfo rendering_ci{
+        .colorAttachmentCount = 1, .pColorAttachmentFormats = &color_format, .depthAttachmentFormat = depth_format};
+    const vk::GraphicsPipelineCreateInfo pipeline_ci{
+        .pNext = &rendering_ci,
+        .stageCount = 2,
+        .pStages = stages,
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &assembly,
+        .pViewportState = &viewport,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_state,
+        .pColorBlendState = &blending,
+        .pDynamicState = &dynamic,
+        .layout = layout,
+    };
+    const auto [pipeline_result, pipeline] = device.createGraphicsPipeline({}, pipeline_ci);
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    Barrier(cmd, color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite);
+    Barrier(cmd, depth.image, vk::ImageAspectFlagBits::eDepth, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eDepthAttachmentOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests,
+            vk::AccessFlagBits2::eDepthStencilAttachmentWrite);
+
+    const auto pass = [&](vk::AttachmentLoadOp load, vk::Rect2D scissor, const float (&rgba)[4]) {
+        const vk::RenderingAttachmentInfo color_attachment{
+            .imageView = color.view,
+            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .loadOp = load,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = {.color = {.float32 = std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f}}},
+        };
+        const vk::RenderingAttachmentInfo depth_attachment{
+            .imageView = depth.view,
+            .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
+            .loadOp = load,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = {.depthStencil = {.depth = 1.0f}},
+        };
+        cmd.beginRendering({.renderArea = {{0, 0}, {Gpu::kSize, Gpu::kSize}},
+                            .layerCount = 1,
+                            .colorAttachmentCount = 1,
+                            .pColorAttachments = &color_attachment,
+                            .pDepthAttachment = &depth_attachment});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+        cmd.setViewport(0, vk::Viewport{0, 0, float(Gpu::kSize), float(Gpu::kSize), 0.0f, 1.0f});
+        cmd.setScissor(0, scissor);
+        cmd.pushConstants(layout, vk::ShaderStageFlagBits::eFragment, 0, 16, rgba);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    };
+    const u32 half = Gpu::kSize / 2;
+    pass(vk::AttachmentLoadOp::eClear, {{0, 0}, {half, Gpu::kSize}}, {0.0f, 1.0f, 0.0f, 1.0f});
+    // A barrier between the passes, as the renderer records one between render target changes.
+    Barrier(cmd, color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+            vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentRead);
+    pass(vk::AttachmentLoadOp::eLoad, {{int(half), 0}, {half, half}}, {0.0f, 0.0f, 1.0f, 1.0f});
+    Barrier(cmd, color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+            vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+            vk::AccessFlagBits2::eTransferRead);
+    cmd.copyImageToBuffer(color.image, vk::ImageLayout::eTransferSrcOptimal, readback.buffer,
+                          vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                              .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+    const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                     .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                     .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    CHECK(cmd.end() == vk::Result::eSuccess);
+
+    ++tick;
+    const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &tick};
+    const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                .commandBufferCount = 1,
+                                .pCommandBuffers = &cmd,
+                                .signalSemaphoreCount = 1,
+                                .pSignalSemaphores = &timeline};
+    CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+    const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+    CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+    const auto* pixels = static_cast<const u8*>(readback.mapped);
+    const auto pixel = [&](u32 x, u32 y) {
+        const u8* p = pixels + (y * Gpu::kSize + x) * 4;
+        return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3];
+    };
+    CHECK(pixel(3, 20) == 0x00ff00ffu);  // first pass: drawn
+    CHECK(pixel(28, 28) == 0xff0000ffu); // first pass: cleared, then loaded and kept
+    CHECK(pixel(28, 3) == 0x0000ffffu);  // second pass: drawn over the loaded contents
+    CHECK(pixel(3, 3) == 0x00ff00ffu);   // first pass kept through the second
+
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(vert);
+    device.destroyShaderModule(frag);
+    device.destroyPipelineLayout(layout);
+    device.freeCommandBuffers(pool, cmd);
+    gpu.Destroy(color);
+    gpu.Destroy(depth);
+    gpu.Destroy(readback);
+}
+
+/// Push descriptor calls (emulated or native) on one command buffer recorded twice.
+void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    const vk::Device device = gpu.device;
+    const vk::DescriptorSetLayoutBinding binding{.binding = 0,
+                                                 .descriptorType = vk::DescriptorType::eStorageBuffer,
+                                                 .descriptorCount = 1,
+                                                 .stageFlags = vk::ShaderStageFlagBits::eCompute};
+    const vk::DescriptorSetLayout set_layout =
+        device
+            .createDescriptorSetLayout({.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+                                        .bindingCount = 1,
+                                        .pBindings = &binding})
+            .value;
+    const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute, .size = 4};
+    const vk::PipelineLayout layout = device
+                                          .createPipelineLayout({.setLayoutCount = 1,
+                                                                 .pSetLayouts = &set_layout,
+                                                                 .pushConstantRangeCount = 1,
+                                                                 .pPushConstantRanges = &push})
+                                          .value;
+    const vk::ShaderModule module = gpu.Module(COMPAT_STORE_COMP);
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"}, .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+    Buffer outputs[2] = {gpu.MakeBuffer(256, vk::BufferUsageFlagBits::eStorageBuffer),
+                         gpu.MakeBuffer(256, vk::BufferUsageFlagBits::eStorageBuffer)};
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+
+    for (u32 round = 0; round < 2; ++round) {
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        for (u32 i = 0; i < 2; ++i) {
+            const vk::DescriptorBufferInfo info{.buffer = outputs[i].buffer, .range = VK_WHOLE_SIZE};
+            const vk::WriteDescriptorSet write{.dstBinding = 0,
+                                               .descriptorCount = 1,
+                                               .descriptorType = vk::DescriptorType::eStorageBuffer,
+                                               .pBufferInfo = &info};
+            cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, write);
+            const u32 base = 1000 * (round + 1) + 100 * i;
+            cmd.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, 4, &base);
+            cmd.dispatch(1, 1, 1);
+        }
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                         .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+        for (u32 i = 0; i < 2; ++i) {
+            const auto* values = static_cast<const u32*>(outputs[i].mapped);
+            const u32 base = 1000 * (round + 1) + 100 * i;
+            CHECK(values[0] == base && values[63] == base + 63);
+        }
+    }
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(outputs[0]);
+    gpu.Destroy(outputs[1]);
+}
+
+void TestBufferRequirements(Gpu& gpu) {
+    const vk::BufferCreateInfo info{.size = 1 << 20,
+                                    .usage = vk::BufferUsageFlagBits::eStorageBuffer |
+                                             vk::BufferUsageFlagBits::eTransferDst};
+    const vk::DeviceBufferMemoryRequirements query{.pCreateInfo = &info};
+    const vk::MemoryRequirements by_info = gpu.device.getBufferMemoryRequirements(query).memoryRequirements;
+    const vk::Buffer buffer = gpu.device.createBuffer(info).value;
+    const vk::MemoryRequirements by_buffer = gpu.device.getBufferMemoryRequirements(buffer);
+    gpu.device.destroyBuffer(buffer);
+    CHECK(by_info.size == by_buffer.size && by_info.alignment == by_buffer.alignment &&
+          by_info.memoryTypeBits == by_buffer.memoryTypeBits);
+}
+
+/// The features and extensions the scenario's operations need, with the profile's own structures.
+bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 family, vk::Device& device) {
+    std::vector<const char*> extensions;
+    for (const std::string& extension : decision.extensions) {
+        extensions.push_back(extension.c_str());
+    }
+    const float priority = 1.0f;
+    const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+    vk::PhysicalDeviceFeatures2 base{};
+    vk::PhysicalDeviceVulkan12Features v12{.separateDepthStencilLayouts = true, .timelineSemaphore = true};
+    vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{.timelineSemaphore = true};
+    vk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures layouts{.separateDepthStencilLayouts = true};
+    vk::PhysicalDeviceDynamicRenderingFeatures rendering{.dynamicRendering = true};
+    vk::PhysicalDeviceSynchronization2Features sync2{.synchronization2 = true};
+    void** tail = &base.pNext;
+    const auto add = [&](auto& next) {
+        *tail = &next;
+        tail = &next.pNext;
+    };
+    if (decision.api_version >= Api12) {
+        add(v12);
+    } else {
+        add(timeline);
+        add(layouts);
+    }
+    if (decision.rendering == RenderingPath::Khr) {
+        add(rendering);
+    }
+    if (decision.sync == SyncPath::Khr) {
+        add(sync2);
+    }
+    const vk::DeviceCreateInfo info{.pNext = &base,
+                                    .queueCreateInfoCount = 1,
+                                    .pQueueCreateInfos = &queue,
+                                    .enabledExtensionCount = u32(extensions.size()),
+                                    .ppEnabledExtensionNames = extensions.data()};
+    auto [result, created] = physical.createDevice(info);
+    if (result != vk::Result::eSuccess) {
+        std::printf("  device creation failed: %s\n", vk::to_string(result).c_str());
+        return false;
+    }
+    device = created;
+    return true;
+}
+
+enum class Outcome { Pass, Fail, Skip };
+
+Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
+    const int failures_before = g_failures;
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"));
+    const u32 loader_version = Vulkan::Compat::LoaderVersion();
+    const u32 instance_version = InstanceApiFor(scenario.profile, loader_version);
+    if (loader_version < VK_API_VERSION_1_1) {
+        std::printf("  SKIPPED: Vulkan loader %u.%u\n", ApiMajor(loader_version), ApiMinor(loader_version));
+        return Outcome::Skip;
+    }
+    const char* validation = "VK_LAYER_KHRONOS_validation";
+    const bool validate = std::getenv("DCP_VULKAN_TEST_NO_VALIDATION") == nullptr && HasLayer(validation);
+    const char* debug_utils = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    const vk::ApplicationInfo app{.pApplicationName = "dcp-vulkan-compat-gpu-tests", .apiVersion = instance_version};
+    const auto [instance_result, instance] = vk::createInstance({.pApplicationInfo = &app,
+                                                                 .enabledLayerCount = validate ? 1u : 0u,
+                                                                 .ppEnabledLayerNames = &validation,
+                                                                 .enabledExtensionCount = validate ? 1u : 0u,
+                                                                 .ppEnabledExtensionNames = &debug_utils});
+    if (instance_result != vk::Result::eSuccess) {
+        std::printf("  SKIPPED: no Vulkan instance (%s)\n", vk::to_string(instance_result).c_str());
+        return Outcome::Skip;
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
+    vk::DebugUtilsMessengerEXT messenger{};
+    if (validate) {
+        messenger = instance
+                        .createDebugUtilsMessengerEXT(
+                            {.messageSeverity = vk::DebugUtilsMessageSeverityFlagBitsEXT::eError,
+                             .messageType = vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation |
+                                            vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral,
+                             .pfnUserCallback = &OnValidation})
+                        .value;
+    }
+    g_validation_errors = 0;
+
+    Outcome outcome = Outcome::Skip;
+    vk::PhysicalDevice chosen{};
+    // The first hardware device, else a software one.
+    for (const vk::PhysicalDevice physical : instance.enumeratePhysicalDevices().value) {
+        if (!chosen) {
+            chosen = physical;
+        }
+        if (physical.getProperties().deviceType != vk::PhysicalDeviceType::eCpu) {
+            chosen = physical;
+            break;
+        }
+    }
+    if (!chosen) {
+        std::printf("  SKIPPED: no Vulkan device\n");
+    } else {
+        const DeviceInfo info = Vulkan::Compat::QueryDeviceInfo(chosen, loader_version, instance_version);
+        const Decision decision = Evaluate(info, scenario.profile, scenario.overrides);
+        std::printf("  device %s (Vulkan %u.%u), validation %s\n  %s\n", info.name.c_str(),
+                    ApiMajor(info.device_version), ApiMinor(info.device_version), validate ? "on" : "not installed",
+                    Summary(decision).c_str());
+        if (decision.supported) {
+            // The profile's property structures report float controls exactly as the device's own structure does.
+            vk::PhysicalDeviceFloatControlsProperties direct{};
+            vk::PhysicalDeviceProperties2 base{.pNext = &direct};
+            chosen.getProperties2(&base);
+            const auto compat = Vulkan::Compat::QueryProperties(chosen, info, decision).vk12;
+            CHECK(compat.shaderDenormFlushToZeroFloat32 == direct.shaderDenormFlushToZeroFloat32);
+            CHECK(compat.shaderDenormPreserveFloat32 == direct.shaderDenormPreserveFloat32);
+            CHECK(compat.shaderRoundingModeRTZFloat32 == direct.shaderRoundingModeRTZFloat32);
+            CHECK(compat.shaderSignedZeroInfNanPreserveFloat32 == direct.shaderSignedZeroInfNanPreserveFloat32);
+            CHECK(compat.denormBehaviorIndependence == direct.denormBehaviorIndependence);
+            std::printf("  float controls: fp32 denorm flush %u, preserve %u, rtz %u\n",
+                        u32(direct.shaderDenormFlushToZeroFloat32), u32(direct.shaderDenormPreserveFloat32),
+                        u32(direct.shaderRoundingModeRTZFloat32));
+        }
+        u32 family = ~0u;
+        const auto families = chosen.getQueueFamilyProperties();
+        for (u32 i = 0; i < families.size(); ++i) {
+            if (families[i].queueFlags & vk::QueueFlagBits::eGraphics) {
+                family = i;
+            }
+        }
+        vk::Device device{};
+        if (!decision.supported) {
+            std::printf("  SKIPPED: the device cannot run this profile\n");
+        } else if (CreateDevice(chosen, decision, family, device)) {
+            VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
+            {
+                Vulkan::Compat::Runtime runtime{decision, device,
+                                                {.geometry_shader = bool(chosen.getFeatures().geometryShader),
+                                                 .tessellation_shader = bool(chosen.getFeatures().tessellationShader)}};
+                runtime.Install();
+                Gpu gpu{chosen, device, family};
+                const vk::SemaphoreTypeCreateInfo timeline_type{.semaphoreType = vk::SemaphoreType::eTimeline};
+                const vk::Semaphore timeline = device.createSemaphore({.pNext = &timeline_type}).value;
+                const vk::CommandPool pool =
+                    device.createCommandPool({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+                                              .queueFamilyIndex = family})
+                        .value;
+                u64 tick = 0;
+                vk::Format depth_format = vk::Format::eD32Sfloat;
+                if (!(chosen.getFormatProperties(depth_format).optimalTilingFeatures &
+                      vk::FormatFeatureFlagBits::eDepthStencilAttachment)) {
+                    depth_format = vk::Format::eD16Unorm;
+                }
+                TestRendering(gpu, pool, timeline, tick, depth_format);
+                TestDescriptors(gpu, pool, timeline, tick);
+                TestBufferRequirements(gpu);
+                CHECK(device.waitIdle() == vk::Result::eSuccess);
+                device.destroyCommandPool(pool);
+                device.destroySemaphore(timeline);
+            }
+            device.destroy();
+            outcome = Outcome::Pass;
+        } else {
+            CHECK(false);
+        }
+    }
+    if (messenger) {
+        instance.destroyDebugUtilsMessengerEXT(messenger);
+    }
+    instance.destroy();
+    if (g_validation_errors) {
+        std::printf("  %d validation error(s)\n", g_validation_errors);
+        g_failures += g_validation_errors;
+    }
+    if (outcome == Outcome::Pass && g_failures != failures_before) {
+        outcome = Outcome::Fail;
+    }
+    return outcome;
+}
+
+} // namespace
+
+int main() {
+    vk::detail::DynamicLoader loader;
+    if (!loader.success()) {
+        std::printf("vulkan compat gpu tests: SKIPPED (no Vulkan loader)\n");
+        return 0;
+    }
+    const Scenario scenarios[] = {
+        {"vulkan12-render-pass-legacy-sync-descriptor-sets", Profile::Vulkan12, ParseOverrides("all")},
+        {"vulkan11-render-pass-legacy-sync-descriptor-sets", Profile::Vulkan11, ParseOverrides("all")},
+        {"vulkan12-extensions", Profile::Vulkan12, {}},
+        {"vulkan11-extensions", Profile::Vulkan11, {}},
+    };
+    int passed = 0, failed = 0, skipped = 0;
+    for (const Scenario& scenario : scenarios) {
+        std::printf("scenario %s\n", scenario.name);
+        switch (Run(scenario, loader)) {
+        case Outcome::Pass:
+            ++passed;
+            std::printf("GROUP|vulkan-compat-gpu-%s|PASS\n", scenario.name);
+            break;
+        case Outcome::Fail:
+            ++failed;
+            std::printf("GROUP|vulkan-compat-gpu-%s|FAIL\n", scenario.name);
+            break;
+        case Outcome::Skip:
+            ++skipped;
+            std::printf("GROUP|vulkan-compat-gpu-%s|SKIPPED\n", scenario.name);
+            break;
+        }
+    }
+    std::printf("vulkan compat gpu tests: %d scenarios, %d passed, %d failed, %d skipped; %d checks, %d failed\n",
+                int(std::size(scenarios)), passed, failed, skipped, g_checks, g_failures);
+    return failed || g_failures ? 1 : 0;
+}

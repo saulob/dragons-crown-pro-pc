@@ -7,6 +7,7 @@
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
 
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/color_to_ms_depth_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/ms_image_blit_frag.h"
@@ -250,10 +251,10 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
 
 void BlitHelper::CreateShaders() {
     const auto device = instance.GetDevice();
-    fs_tri_vertex = Vulkan::CompileSPV(FS_TRI_VERT, device);
-    color_to_ms_depth_frag = Vulkan::CompileSPV(COLOR_TO_MS_DEPTH_FRAG, device);
-    src_msaa_copy_frag = Vulkan::CompileSPV(MS_IMAGE_BLIT_MSAA_FRAG, device);
-    src_non_msaa_copy_frag = Vulkan::CompileSPV(MS_IMAGE_BLIT_FRAG, device);
+    fs_tri_vertex = Vulkan::CompileSPV(HOST_SHADER(FS_TRI_VERT), device);
+    color_to_ms_depth_frag = Vulkan::CompileSPV(HOST_SHADER(COLOR_TO_MS_DEPTH_FRAG), device);
+    src_msaa_copy_frag = Vulkan::CompileSPV(HOST_SHADER(MS_IMAGE_BLIT_MSAA_FRAG), device);
+    src_non_msaa_copy_frag = Vulkan::CompileSPV(HOST_SHADER(MS_IMAGE_BLIT_FRAG), device);
 }
 
 void BlitHelper::CreatePipelineLayouts() {

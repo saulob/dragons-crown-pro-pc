@@ -46,15 +46,19 @@ set(SHADER_HEADERS "")
 file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${SHADER_SRC}/*.glsl ${SHADER_SRC}/fsr/*.h ${SHADER_SRC}/smaa/*.hlsl)
 function(add_host_shader FILENAME SHADER_NAME)
     set(OUT ${SHADER_DIR}/${SHADER_NAME}.h)
+    set(OUT_COMPAT ${SHADER_DIR}/${SHADER_NAME}_compat.h)
     string(TOUPPER ${SHADER_NAME} SYMBOL)
     set(DEFINES ${ARGN})
     list(TRANSFORM DEFINES PREPEND "-D")
-    add_custom_command(OUTPUT ${OUT}
+    # Each header also holds <SYMBOL>_COMPAT, the Vulkan 1.1 (SPIR-V 1.3) build the compatibility profiles load.
+    add_custom_command(OUTPUT ${OUT} ${OUT_COMPAT}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
+        COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.1 -o ${OUT_COMPAT} --vn ${SYMBOL}_COMPAT ${DEFINES} ${SHADER_SRC}/${FILENAME}
+        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT_COMPAT}" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
         COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.3 -o ${OUT} --vn ${SYMBOL} ${DEFINES} ${SHADER_SRC}/${FILENAME}
-        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
-        DEPENDS ${SHADER_SRC}/${FILENAME} ${SHADER_INCLUDES} VERBATIM)
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${OUT} PARENT_SCOPE)
+        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" "-DCOMPAT_HEADER=${SHADER_NAME}_compat.h" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
+        DEPENDS ${SHADER_SRC}/${FILENAME} ${SHADER_INCLUDES} ${SHADER_SRC}/AddShaderHeaderInclude.cmake VERBATIM)
+    set(SHADER_HEADERS ${SHADER_HEADERS} ${OUT} ${OUT_COMPAT} PARENT_SCOPE)
 endfunction()
 add_host_shader(color_to_ms_depth.frag color_to_ms_depth_frag)
 add_host_shader(ms_image_blit.frag ms_image_blit_frag)

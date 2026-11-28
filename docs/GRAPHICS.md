@@ -18,6 +18,51 @@ The first one was found with window captures and frame-difference measurements o
 alone removed the rectangles, while the Vulkan recording thread, the draw pipeline and the present thread did not change
 them. The same worker code exists in the other ports of this lineage (docs/REFERENCES.md).
 
+## Vulkan compatibility
+
+One Vulkan renderer serves three levels, chosen with the **Renderer** setting (`renderer` in `dcp.ini`: `vulkan13`,
+`vulkan12`, `vulkan11`, or `auto`, which takes the highest level the selected card supports and OpenGL only when no level
+runs). A level chosen by name is used as is: when the card lacks something, Play stops with what is missing, and nothing
+switches to another level or renderer. The decision is made once, before the device is created
+(`gpu/shim/dcp_vulkan_compat.h`, shared by the launcher probe and the renderer).
+
+| Profile | Device | Instead of Vulkan 1.3 core | Status |
+|---|---|---|---|
+| Vulkan 1.3 | Vulkan 1.3, `VK_KHR_push_descriptor` | (the original renderer, unchanged) | supported |
+| Vulkan 1.2 | Vulkan 1.2; `VK_EXT_extended_dynamic_state`, `VK_EXT_extended_dynamic_state2`, `VK_EXT_shader_demote_to_helper_invocation`; features `timelineSemaphore`, `bufferDeviceAddress`, `separateDepthStencilLayouts`, `uniformBufferStandardLayout`, `samplerMirrorClampToEdge`, `drawIndirectCount`, `shaderDrawParameters`, sparse buffers on the graphics queue | `VK_KHR_dynamic_rendering`, else render passes; `VK_KHR_synchronization2`, else 1.0 barriers; push descriptors, else descriptor sets; `VK_KHR_maintenance4`, else a probe buffer; SPIR-V 1.5 | experimental |
+| Vulkan 1.1 | Vulkan 1.1; the 1.2 list as extensions: `VK_KHR_timeline_semaphore`, `VK_KHR_buffer_device_address`, `VK_KHR_create_renderpass2`, `VK_KHR_separate_depth_stencil_layouts`, `VK_KHR_uniform_buffer_standard_layout`, `VK_KHR_sampler_mirror_clamp_to_edge`, `VK_KHR_draw_indirect_count`, `VK_KHR_spirv_1_4`, `VK_KHR_shader_float_controls` | as 1.2 (dynamic rendering also needs `VK_KHR_depth_stencil_resolve`); SPIR-V 1.4 | experimental |
+
+Every profile also needs `VK_KHR_swapchain`, `VK_EXT_robustness2` (`robustBufferAccess2`, `robustImageAccess2`,
+`nullDescriptor`) and `VK_EXT_vertex_attribute_divisor` (`vertexAttributeInstanceRateDivisor`). The 1.2 and 1.1 profiles
+are verified headless on a modern GPU with the fallbacks forced (below), not yet on a GPU that is really limited to them:
+reporting Vulkan 1.1 or 1.2 is not enough for a card to run the game. Missing features the shaders assume
+(`shaderInt8`, `shaderInt16`, `shaderInt64`, 8- and 16-bit storage, `scalarBlockLayout` for 96-bit textures) are
+logged as warnings on every profile.
+
+How the fallbacks work (`renderer_vulkan/vk_compat_device.cpp`, installed only on 1.2 and 1.1): promoted commands point at
+their extension entry points; without dynamic rendering, `vkCmdBeginRendering` begins a cached single-subpass render
+pass (layouts kept, load and store operations as given, an aspect the rendering leaves out loaded and stored back) with a
+framebuffer destroyed with its image views, and pipelines get a compatible pass; without synchronization2 each barrier
+becomes `vkCmdPipelineBarrier` calls, one per stage pair, with copy/blit/clear stages as transfer and unknown 64-bit
+flags widened, never dropped; without push descriptors the host passes' pushes allocate from per-command-buffer pools
+reset when that command buffer begins again (its earlier work is then finished), and the game's pipelines use their
+descriptor heap. Host shaders exist as a Vulkan 1.3 and a Vulkan 1.1 build (`<NAME>_COMPAT`). The shader and pipeline
+cache of 1.2 and 1.1 lives in `user\cache\<serial>-vk12` or `-vk11`; the 1.3 cache keeps its folder.
+
+The Float32 denorm flushing warning some drivers log on a cold shader cache is the driver's own answer
+(`shaderDenormFlushToZeroFloat32` false, on the RTX 4070 with every level, 1.3 included), not a missing structure.
+
+The log shows the requested choice (`Renderer: selected <choice>, active <backend>`, `Renderer: Vulkan level requested ...`),
+then the decision (`GPU: Vulkan compatibility: requested ..., loader ..., instance ..., device ...` and
+`profile=... rendering=... sync=... descriptors=... spirv=... compat_extensions=[...]`), the launcher log a line per card
+(`vulkan probe card N api=... auto=... vulkan13=... vulkan12=... vulkan11=...`). A report about an older card is most
+useful with the game log of one start on Auto.
+
+For development only, never saved: `DCP_VULKAN_PROFILE=vulkan12` (or `vulkan11`, `vulkan13`, `auto`) replaces the
+Vulkan level the Renderer setting names (with Renderer on OpenGL or Direct3D 11 it has no effect) and caps the instance to that version, and `DCP_VULKAN_FALLBACKS=render_pass,legacy_sync,descriptor_sets` (or `all`)
+forces those fallbacks on the 1.2 and 1.1 profiles even where the extension exists. `tests/vulkan_compat_gpu_tests.cpp`
+runs the fallbacks headless on the machine's GPU; `tools/test.ps1 -VulkanCompatibility` runs it with the other suites.
+
 ## Presentation
 
 Every frame, on the GPU command thread: the game's display buffer, at the render resolution, goes through **SMAA 1x**
@@ -47,7 +92,7 @@ out of the free queue while it shows it, so the GPU thread can neither draw into
 Where this backend came from, and what it does not use, is in [opengl-renderer.md](opengl-renderer.md).
 
 Vulkan is the renderer of the game: the default, and the reference for every behaviour on this page. The launcher's
-**Renderer** setting (`renderer` in `dcp.ini`: `vulkan`, `auto`, `opengl` or, on Windows, `d3d11`, see docs/LAUNCHER.md) selects it at start; the
+**Renderer** setting (`renderer` in `dcp.ini`: `auto`, `vulkan13`, `vulkan12`, `vulkan11`, `opengl` or, on Windows, `d3d11`, see docs/LAUNCHER.md) selects it at start; the
 Options menu (F1) saves the same setting and it applies the next time the game starts, since a running game cannot change its
 renderer.
 `dcpgpu_init` (`gpu/shim/dcpgpu.cpp`) resolves the setting through `gpu/shim/dcp_renderer.h`, and the factory in

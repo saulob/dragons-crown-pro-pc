@@ -781,10 +781,13 @@ void TestRendererRow(const fs::path& folder) {
     Check(std::string(setting.key) == "renderer" && setting.page == Page::Graphics && setting.apply == Apply::Restart &&
               setting.feature == 0,
           "Renderer is a restart-required Graphics row on every build");
-    const size_t renderers = DcpRenderer::Direct3D11Available ? 4 : 3;
+    const size_t renderers = DcpRenderer::Direct3D11Available ? 6 : 5;
     Check(setting.choices.size() == renderers && setting.choices[0].value == "auto" &&
-              setting.choices[1].value == "vulkan" && setting.choices[2].value == "opengl",
-          "Renderer offers Auto, Vulkan, OpenGL, and Direct3D 11 only on Windows");
+              setting.choices[0].label == "Auto (Recommended)" && setting.choices[1].value == "vulkan13" &&
+              setting.choices[2].value == "vulkan12" && setting.choices[2].label == "Vulkan 1.2 (Experimental)" &&
+              setting.choices[3].value == "vulkan11" && setting.choices[3].label == "Vulkan 1.1 (Experimental)" &&
+              setting.choices[4].value == "opengl" && setting.choices[4].label == "OpenGL (Experimental)",
+          "Renderer offers Auto, Vulkan 1.3, 1.2 and 1.1, OpenGL, and Direct3D 11 only on Windows");
     const std::string launcher = Source("launcher/settings.h");
     for (const Choice& choice : setting.choices) {
         Check(DcpRenderer::ChoiceKeys[size_t(DcpRenderer::ParseChoice(choice.value))] == choice.value,
@@ -792,17 +795,51 @@ void TestRendererRow(const fs::path& folder) {
         Check(Contains(launcher, "{\"" + std::string(choice.value) + "\","), "every renderer choice is the launcher's");
     }
 
+    // A file from before Renderer and Vulkan Compatibility were merged: any write folds the retired key into
+    // renderer, keeping the Vulkan level it named.
+    const fs::path legacy = folder / "renderer_legacy.ini";
+    WriteFile(legacy, "# keep\nrenderer = vulkan\nvulkan_compatibility = vulkan12\nvsync = 1\n");
+    DcpSettings::Load(legacy.string());
+    Check(DcpSettings::Get().renderer == DcpRenderer::Vulkan12 && Options(DcpSettings::Get()).Shown(Id::Renderer) == "vulkan12",
+          "the menu shows the Vulkan level the old file asked for");
+    Check(DcpSettings::SaveEntries({{"vsync", "0"}}), "an unrelated setting saves");
+    const std::string folded = ReadAll(legacy);
+    Check(Contains(folded, "renderer = vulkan12\n") && !Contains(folded, "vulkan_compatibility") &&
+              Contains(folded, "vsync = 0\n") && Contains(folded, "# keep\n"),
+          "the retired key becomes renderer = vulkan12 and its line goes");
+    WriteFile(legacy, "renderer = auto\nvulkan_compatibility = vulkan11\n");
+    DcpSettings::Load(legacy.string());
+    Options legacy_options(DcpSettings::Get());
+    legacy_options.Choose(Id::Renderer, "opengl");
+    const std::string chosen = ReadAll(legacy);
+    Check(Contains(chosen, "renderer = opengl\n") && !Contains(chosen, "vulkan_compatibility"),
+          "choosing a renderer drops the retired key and keeps the choice");
+    for (const char* legacy_renderer : {"opengl", "d3d11"}) {
+        WriteFile(legacy, std::string("renderer = ") + legacy_renderer + "\nvulkan_compatibility = vulkan12\n");
+        DcpSettings::Values kept;
+        Check(DcpSettings::Read(legacy.string(), kept) &&
+                  kept.renderer == (std::string(legacy_renderer) == "opengl" || DcpRenderer::Direct3D11Available
+                                        ? DcpRenderer::ParseChoice(legacy_renderer)
+                                        : DcpRenderer::Auto),
+              "OpenGL and Direct3D 11 stay as the old file named them");
+    }
+    WriteFile(legacy, "renderer = vulkan9\n");
+    DcpSettings::Values invalid;
+    Check(DcpSettings::Read(legacy.string(), invalid) && invalid.renderer == DcpRenderer::Auto, "an invalid renderer is Auto");
+    DcpSettings::Values defaults;
+    Check(defaults.renderer == DcpRenderer::Auto, "Auto is the default");
+
     const fs::path file = folder / "renderer.ini";
-    WriteFile(file, "# keep\nrenderer = vulkan\nfuture_setting = 1\n");
+    WriteFile(file, "# keep\nrenderer = vulkan13\nfuture_setting = 1\n");
     DcpSettings::Load(file.string());
     DcpSettings::Values& live = DcpSettings::Get();
     Options options(live);
-    Check(options.Shown(Id::Renderer) == "vulkan", "the menu shows the renderer the file names");
+    Check(options.Shown(Id::Renderer) == "vulkan13", "the menu shows the renderer the file names");
 
     const Outcome outcome = options.Choose(Id::Renderer, "opengl");
     Check(outcome.changed && outcome.saved && options.Pending(Id::Renderer) && options.RestartPending(),
           "choosing a renderer saves it and waits for the restart");
-    Check(live.renderer == DcpRenderer::Vulkan && options.Shown(Id::Renderer) == "opengl",
+    Check(live.renderer == DcpRenderer::Vulkan13 && options.Shown(Id::Renderer) == "opengl",
           "the running renderer is left alone");
     const std::string text = ReadAll(file);
     Check(Contains(text, "renderer = opengl\n") && Contains(text, "# keep\n") && Contains(text, "future_setting = 1\n"),
@@ -813,19 +850,26 @@ void TestRendererRow(const fs::path& folder) {
 
     DcpSettings::Values untouched;
     ApplyLive(untouched, Id::Renderer, "opengl");
-    Check(untouched.renderer == DcpRenderer::Vulkan, "nothing switches the renderer live");
+    Check(untouched.renderer == DcpRenderer::Auto, "nothing switches the renderer live");
 #ifdef _WIN32
-    Check(setting.choices[3].value == "d3d11" && setting.choices[3].label == "Direct3D 11 (experimental)",
+    Check(setting.choices[5].value == "d3d11" && setting.choices[5].label == "Direct3D 11 (Experimental)",
           "Direct3D 11 is named in full");
     const Outcome direct3d = options.Choose(Id::Renderer, "d3d11");
     Check(direct3d.changed && direct3d.saved && options.RestartPending(), "Direct3D 11 waits for the restart too");
-    Check(live.renderer == DcpRenderer::Vulkan, "and leaves the running renderer alone");
+    Check(live.renderer == DcpRenderer::Vulkan13, "and leaves the running renderer alone");
     DcpSettings::Values restarted_d3d11;
     Check(Contains(ReadAll(file), "renderer = d3d11\n") && DcpSettings::Read(file.string(), restarted_d3d11) &&
               restarted_d3d11.renderer == DcpRenderer::Direct3D11,
           "the same key holds it");
 #endif
-    options.Choose(Id::Renderer, "vulkan");
+    for (const char* level : {"vulkan12", "vulkan11"}) {
+        const Outcome chosen_level = options.Choose(Id::Renderer, level);
+        DcpSettings::Values restarted_level;
+        Check(chosen_level.saved && options.RestartPending() && DcpSettings::Read(file.string(), restarted_level) &&
+                  DcpRenderer::ChoiceKeys[restarted_level.renderer] == level,
+              "a Vulkan level saves under renderer and waits for the restart");
+    }
+    options.Choose(Id::Renderer, "vulkan13");
     Check(!options.Pending(Id::Renderer) && !options.RestartPending(), "choosing the running renderer clears the wait");
     const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
     Check(!Contains(menu, "renderer") && !Contains(menu, "Renderer"), "the menu code has no renderer switch of its own");

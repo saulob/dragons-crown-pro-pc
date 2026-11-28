@@ -48,6 +48,7 @@
 #include "dcp_ping.h"
 #include "dcp_png.h"
 #include "dcp_settings.h"
+#include "dcp_vulkan_compat.h"
 #include "dcp_title.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
@@ -3225,18 +3226,20 @@ void TestLauncherStartup() {
     CHECK(host.find("dcp_gpu_probe") == std::string::npos && host.find("vk::") == std::string::npos);
 
     // The probe never reaches the renderer's asserting instance, and leaves the shared dispatcher as it found it.
-    CHECK(list.find("CreateInstance(Frontend") == std::string::npos && list.find("CreateProbeInstance()") != std::string::npos);
+    CHECK(list.find("CreateInstance(Frontend") == std::string::npos &&
+          list.find("CreateProbeInstance(instance_version_)") != std::string::npos);
     CHECK(list.find("ASSERT") == std::string::npos && list.find("UNREACHABLE") == std::string::npos);
     CHECK(list.find("saved_(VULKAN_HPP_DEFAULT_DISPATCHER)") != std::string::npos);
     CHECK(list.find("VULKAN_HPP_DEFAULT_DISPATCHER = saved_;") != std::string::npos);
     CHECK(list.find("instance_.reset();") < list.find("VULKAN_HPP_DEFAULT_DISPATCHER = saved_;"));
     CHECK(list.find("g_loader.reset") == std::string::npos && list.find("std::mutex") != std::string::npos);
-    CHECK(list.find("DcpVulkanProbe::Run(source, Vulkan::TargetVulkanApiVersion)") != std::string::npos);
+    CHECK(list.find("DcpVulkanProbe::Run(source, Vulkan::MinimumVulkanApiVersion)") != std::string::npos);
     CHECK(list.find("dcp_check_vulkan") != std::string::npos && list.find("DcpVulkanProbe::Describe(report") != std::string::npos);
     const std::string probe_instance =
-        Between(platform, "vk::ResultValue<vk::UniqueInstance> CreateProbeInstance() {", "vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback");
+        Between(platform, "vk::ResultValue<vk::UniqueInstance> CreateProbeInstance(u32 api_version) {",
+                "vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback");
     CHECK(!probe_instance.empty() && probe_instance.find("ASSERT") == std::string::npos);
-    CHECK(platform.find("ASSERT_MSG(available_version >= TargetVulkanApiVersion") != std::string::npos);
+    CHECK(platform.find("ASSERT_MSG(available_version >= MinimumVulkanApiVersion") != std::string::npos);
 
     // A card list that could not be made leaves the saved card alone.
     const std::string normalize = Between(app, "void NormalizeGraphicsCard() {", "PromptStyle InstalledPrompts() const {");
@@ -3244,7 +3247,7 @@ void TestLauncherStartup() {
     CHECK(DcpGraphics::ResolveGpuByName({}, "AMD Radeon RX 580") == -1);
     CHECK(app.find("Tr(GraphicsCardsProblem(cards_))") != std::string::npos);
     const std::string ptbr = ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp");
-    for (const char* text : {"No graphics card found", "Vulkan is not available on this system", "This system does not support Vulkan 1.3",
+    for (const char* text : {"No graphics card found", "Vulkan is not available on this system", "This system does not support Vulkan 1.1",
                              "Graphics card detection is off in software recovery mode",
                              "Graphics card detection was skipped (it did not finish last time)"}) {
         CHECK(ptbr.find(std::string("\n") + text + "\t") != std::string::npos);
@@ -3277,7 +3280,12 @@ void TestLauncherStartup() {
     CHECK(header.find("const char *launcher_renderer;") != std::string::npos && header.find("int dcp_launcher_renderer_known(") != std::string::npos);
     const std::string requested = Between(app, "std::string RequestedRenderer(", "class LauncherApp {");
     CHECK(requested.find("settings") == std::string::npos && requested.find("Set(") == std::string::npos);
-    CHECK(app.find("settings_.Set(kRendererKey") == std::string::npos && app.find("SetBool(kRendererKey") == std::string::npos);
+    // The game's Renderer is saved only by its own row, with one of its choices; the launcher's renderer never is.
+    const size_t renderer_set = app.find("settings_.Set(kRendererKey");
+    CHECK(renderer_set != std::string::npos && app.find("settings_.Set(kRendererKey", renderer_set + 1) == std::string::npos);
+    CHECK(Between(app, "void RendererRow(trg::Ui& ui) {", "void MonitorCombo() {").find(
+              "settings_.Set(kRendererKey, std::string(choice.key));") != std::string::npos);
+    CHECK(app.find("SetBool(kRendererKey") == std::string::npos);
     const std::vector<std::string> game = GameProcessArguments({"--launcher", "--launcher-renderer", "software", "--user", "u"}, "");
     CHECK((game == std::vector<std::string>{"--user", "u", kGameProcessArgument}));
 
@@ -3290,20 +3298,22 @@ void TestLauncherStartup() {
     CHECK(host.find("renderer trying=") < host.find("OpenRenderer(options, geometry, name)"));
     CHECK(list.find("SummaryLine(report)") != std::string::npos);
 
-    // The game's renderer setting is the same list, default and Auto policy as before.
+    // The game's renderer setting: one list of renderers and Vulkan levels, Auto by default and the only fallback.
     std::vector<std::string> keys;
     for (const RendererChoice& choice : kRendererChoices) {
         keys.emplace_back(choice.key);
     }
 #ifdef _WIN32
-    CHECK((keys == std::vector<std::string>{"auto", "vulkan", "opengl", "d3d11"}));
+    CHECK((keys == std::vector<std::string>{"auto", "vulkan13", "vulkan12", "vulkan11", "opengl", "d3d11"}));
 #else
-    CHECK((keys == std::vector<std::string>{"auto", "vulkan", "opengl"}));
+    CHECK((keys == std::vector<std::string>{"auto", "vulkan13", "vulkan12", "vulkan11", "opengl"}));
 #endif
-    CHECK(std::string(kRendererKey) == "renderer" && std::string(kDefaultRenderer) == "vulkan");
+    CHECK(std::string(kRendererKey) == "renderer" && std::string(kDefaultRenderer) == "auto");
     CHECK(DcpRenderer::Resolve(DcpRenderer::Auto, false, "no Vulkan").backend == DcpRenderer::Backend::OpenGL);
     CHECK(DcpRenderer::Resolve(DcpRenderer::Auto, true, "").backend == DcpRenderer::Backend::Vulkan);
-    CHECK(DcpRenderer::Resolve(DcpRenderer::Vulkan, false, "no Vulkan").backend == DcpRenderer::Backend::Vulkan);
+    for (const DcpRenderer::Choice level : {DcpRenderer::Vulkan13, DcpRenderer::Vulkan12, DcpRenderer::Vulkan11}) {
+        CHECK(DcpRenderer::Resolve(level, false, "no Vulkan").backend == DcpRenderer::Backend::Vulkan);
+    }
     CHECK(DcpRenderer::Resolve(DcpRenderer::OpenGL, false, "").backend == DcpRenderer::Backend::OpenGL);
     CHECK(DcpRenderer::Resolve(DcpRenderer::Direct3D11, false, "").backend == DcpRenderer::Backend::Direct3D11);
 }
@@ -4092,16 +4102,17 @@ void TestTrueUltrawide(const fs::path& base) {
 // Presentation only fits the finished frame into the window: its own key and default, Letterbox unless Stretch is chosen,
 // and no change to the render target or the aspect ratio.
 void TestRenderer(const fs::path& base) {
-    CHECK(std::string(kRendererKey) == "renderer" && std::string(kDefaultRenderer) == "vulkan");
-    bool managed = false;
+    CHECK(std::string(kRendererKey) == "renderer" && std::string(kDefaultRenderer) == "auto");
+    bool managed = false, retired = false;
     for (const ManagedSetting& setting : ManagedSettings()) {
-        managed |= setting.key == kRendererKey && setting.default_value == "vulkan";
+        managed |= setting.key == kRendererKey && setting.default_value == "auto";
+        retired |= setting.key == "vulkan_compatibility";
     }
-    CHECK(managed);
-    for (const char* value : {"auto", "vulkan", "opengl"}) {
+    CHECK(managed && !retired);
+    for (const char* value : {"auto", "vulkan13", "vulkan12", "vulkan11", "opengl"}) {
         CHECK(IsValidSetting(kRendererKey, value));
     }
-    for (const char* invalid : {"", "OpenGL", "direct3d", "D3D11"}) {
+    for (const char* invalid : {"", "OpenGL", "direct3d", "D3D11", "vulkan", "Auto", "vulkan10", "vulkan14", "vulkan 1.2"}) {
         CHECK(!IsValidSetting(kRendererKey, invalid));
     }
 #ifdef _WIN32
@@ -4112,13 +4123,110 @@ void TestRenderer(const fs::path& base) {
     const fs::path file = base / "renderer" / "dcp.ini";
     fs::remove_all(file.parent_path());
     fs::create_directories(file.parent_path());
-    CHECK(LauncherSettings(file).Get(kRendererKey, kDefaultRenderer) == "vulkan");
+    CHECK(LauncherSettings(file).Get(kRendererKey, kDefaultRenderer) == "auto");
+    for (const char* value : {"opengl", "vulkan12", "vulkan11", "vulkan13", "auto"}) {
+        {
+            LauncherSettings settings(file);
+            settings.Set(kRendererKey, value);
+            CHECK(settings.Save());
+        }
+        CHECK(LauncherSettings(file).Get(kRendererKey, kDefaultRenderer) == value);
+        DcpSettings::Values game;
+        CHECK(DcpSettings::Read(file.string(), game) && DcpRenderer::ChoiceKeys[game.renderer] == value);
+    }
+}
+
+// A dcp.ini written while Renderer and Vulkan Compatibility were two settings reads as the one Renderer choice in the
+// launcher and the game alike, and the launcher's next save leaves renderer alone in the file.
+void TestRendererMigration(const fs::path& base) {
+    struct Case {
+        const char* file;
+        const char* expected;
+    };
+    std::vector<Case> cases = {
+        {"renderer=vulkan\n", "auto"},
+        {"renderer=auto\n", "auto"},
+        {"renderer=vulkan\nvulkan_compatibility=auto\n", "auto"},
+        {"renderer=vulkan\nvulkan_compatibility=vulkan13\n", "vulkan13"},
+        {"renderer=vulkan\nvulkan_compatibility=vulkan12\n", "vulkan12"},
+        {"renderer=vulkan\nvulkan_compatibility=vulkan11\n", "vulkan11"},
+        {"vulkan_compatibility=vulkan12\nrenderer=auto\n", "vulkan12"},
+        {"vulkan_compatibility=vulkan11\n", "vulkan11"},
+        {"renderer=opengl\nvulkan_compatibility=vulkan12\n", "opengl"},
+        {"renderer=vulkan\nvulkan_compatibility=vulkan9\n", "auto"},
+        {"renderer=vulkan9\n", "auto"},
+        {"renderer=vulkan12\n", "vulkan12"},
+        {"renderer=vulkan11\nvulkan_compatibility=vulkan13\n", "vulkan11"},
+    };
+#ifdef _WIN32
+    cases.push_back({"renderer=d3d11\nvulkan_compatibility=vulkan11\n", "d3d11"});
+    cases.push_back({"renderer=direct3d11\n", "d3d11"});
+#else
+    cases.push_back({"renderer=d3d11\nvulkan_compatibility=vulkan11\n", "auto"});
+    cases.push_back({"renderer=direct3d11\n", "auto"});
+#endif
+    const fs::path file = base / "renderer_migration" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    fs::create_directories(file.parent_path());
+    for (const Case& test : cases) {
+        WriteAll(file, std::string("# keep\n") + test.file + "vsync=0\n");
+        DcpSettings::Values game;
+        CHECK(DcpSettings::Read(file.string(), game) && DcpRenderer::ChoiceKeys[game.renderer] == test.expected);
+        {
+            LauncherSettings settings(file);
+            CHECK(settings.Get(kRendererKey, kDefaultRenderer) == test.expected);
+            CHECK(settings.Save());
+        }
+        const std::string saved = ReadAll(file);
+        const bool had_renderer = std::string(test.file).find("renderer=") != std::string::npos;
+        if (had_renderer || std::string(test.file).find("vulkan_compatibility") != std::string::npos) {
+            const bool migrated = saved.find(std::string("renderer = ") + test.expected) != std::string::npos ||
+                                  saved.find(std::string("renderer=") + test.expected + "\n") != std::string::npos;
+            if (!migrated) {
+                std::printf("renderer migration: %s -> %s, file:\n%s\n", test.file, test.expected, saved.c_str());
+            }
+            CHECK(migrated);
+        }
+        CHECK(saved.find("vulkan_compatibility") == std::string::npos);
+        CHECK(saved.find("# keep\n") != std::string::npos && saved.find("vsync=0") != std::string::npos);
+        DcpSettings::Values after;
+        CHECK(DcpSettings::Read(file.string(), after) && DcpRenderer::ChoiceKeys[after.renderer] == test.expected);
+        CHECK(LauncherSettings(file).Get(kRendererKey, kDefaultRenderer) == test.expected);
+    }
+    // A change made in the launcher wins over the retired key it replaces.
+    WriteAll(file, "renderer=vulkan\nvulkan_compatibility=vulkan11\n");
     {
         LauncherSettings settings(file);
         settings.Set(kRendererKey, "opengl");
         CHECK(settings.Save());
     }
-    CHECK(LauncherSettings(file).Get(kRendererKey, kDefaultRenderer) == "opengl");
+    const std::string changed = ReadAll(file);
+    CHECK(changed.find("vulkan_compatibility") == std::string::npos && LauncherSettings(file).Get(kRendererKey) == "opengl");
+    // SaveNow of another key also folds the retired key, never dropping the Vulkan level it named.
+    WriteAll(file, "renderer=vulkan\nvulkan_compatibility=vulkan12\n");
+    {
+        LauncherSettings settings(file);
+        CHECK(settings.SaveNow({{std::string(kVSyncKey), "0"}}));
+    }
+    DcpSettings::Values now;
+    CHECK(DcpSettings::Read(file.string(), now) && now.renderer == DcpRenderer::Vulkan12);
+    CHECK(ReadAll(file).find("vulkan_compatibility") == std::string::npos);
+    fs::remove_all(file.parent_path());
+
+    const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t renderer = launcher.find("RendererRow(ui);");
+    const size_t card = launcher.find("ui.Row(\"Graphics card\"");
+    const size_t vsync = launcher.find("ui.Toggle(\"VSync\"");
+    CHECK(renderer != std::string::npos && renderer < card && card < vsync);
+    CHECK(launcher.find("Vulkan Compatibility") == std::string::npos);
+    const std::string ptbr = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    CHECK(ptbr.find("\nVulkan Compatibility\t") == std::string::npos);
+    for (const char* text : {"Auto (Recommended)", "Vulkan 1.2 (Experimental)", "Vulkan 1.1 (Experimental)",
+                             "OpenGL (Experimental)", "(not supported)", "Auto uses %s on this graphics card.",
+                             "This graphics card cannot use %s. Missing: %s.",
+                             "Auto uses OpenGL: no graphics card here can run the Vulkan renderer."}) {
+        CHECK(ptbr.find(std::string("\n") + text + "\t") != std::string::npos);
+    }
 }
 
 void TestPresentation(const fs::path& base) {
@@ -4328,7 +4436,7 @@ void TestGraphicsCard(const fs::path& base) {
     CHECK(requested != std::string::npos && resolved != std::string::npos && requested < resolved);
     CHECK(instance.find("GPU: requested %s is not available") != std::string::npos);
     CHECK(instance.find("GPU: selection Automatic") == std::string::npos);
-    CHECK(instance.find("IsDeviceUsable(physical)") != std::string::npos);
+    CHECK(instance.find("IsDeviceUsable(physical, loader_version, instance_version, request)") != std::string::npos);
 }
 
 void TestLauncherWanted() {
@@ -12666,6 +12774,7 @@ int main(int argc, char** argv) {
     TestFrameRate(base);
     TestPresentation(base);
     TestRenderer(base);
+    TestRendererMigration(base);
     TestGraphicsQuality(base);
     TestGraphicsCard(base);
     TestLauncherWanted();

@@ -8,6 +8,7 @@
 
 #include "common/assert.h"
 #include "core/emulator_settings.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/smaa_blend_frag.h"
 #include "video_core/host_shaders/smaa_blend_vert.h"
 #include "video_core/host_shaders/smaa_edges_frag.h"
@@ -204,11 +205,11 @@ void SmaaPass::Create(vk::Device device_, VmaAllocator allocator_) {
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_constants,
     }));
-    pipelines[0] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_EDGES_VERT, SMAA_EDGES_FRAG,
+    pipelines[0] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_EDGES_VERT), HOST_SHADER(SMAA_EDGES_FRAG),
                                         vk::Format::eR8G8Unorm, "smaa edges");
-    pipelines[1] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_WEIGHTS_VERT,
-                                        SMAA_WEIGHTS_FRAG, vk::Format::eR8G8B8A8Unorm, "smaa weights");
-    pipelines[2] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_BLEND_VERT, SMAA_BLEND_FRAG,
+    pipelines[1] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_WEIGHTS_VERT),
+                                        HOST_SHADER(SMAA_WEIGHTS_FRAG), vk::Format::eR8G8B8A8Unorm, "smaa weights");
+    pipelines[2] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_BLEND_VERT), HOST_SHADER(SMAA_BLEND_FRAG),
                                         ColorFormat, "smaa blend");
 }
 

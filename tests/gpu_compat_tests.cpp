@@ -311,7 +311,8 @@ void TestRendererUsesRoutes() {
     CHECK(Contains(pipeline, ".pNext = attach_mixed_samples ? &mixed_samples : nullptr"));
 
     const std::string instance = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
-    CHECK(Contains(instance, "feature_chain.get<vk::PhysicalDeviceProvokingVertexFeaturesEXT>().provokingVertexLast &&\n        add_extension(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)"));
+    CHECK(Contains(instance, "reported.provoking_vertex = feature_chain.get<vk::PhysicalDeviceProvokingVertexFeaturesEXT>();"));
+    CHECK(Contains(instance, "reported.provoking_vertex.provokingVertexLast &&\n        add_extension(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)"));
     CHECK(Contains(instance, "add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);\n        if (!attachment_feedback_loop) {\n            // We want both extensions so remove the first if the second isn't available\n            enabled_extensions.pop_back();"));
 
     const std::string scheduler = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h");

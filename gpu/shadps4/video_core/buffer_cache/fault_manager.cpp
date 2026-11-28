@@ -9,6 +9,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/fault_buffer_process_comp.h"
 
 namespace VideoCore {
@@ -58,7 +59,7 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
         .dataSize = sizeof(spec_data),
         .pData = spec_data.data(),
     };
-    const auto module = Vulkan::CompileSPV(FAULT_BUFFER_PROCESS_COMP, device);
+    const auto module = Vulkan::CompileSPV(HOST_SHADER(FAULT_BUFFER_PROCESS_COMP), device);
     Vulkan::SetObjectName(device, module, "Fault Buffer Parser");
 
     const vk::PipelineShaderStageCreateInfo shader_ci = {

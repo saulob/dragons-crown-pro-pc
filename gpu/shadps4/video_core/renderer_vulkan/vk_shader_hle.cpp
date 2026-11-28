@@ -8,6 +8,7 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/buffer_multi_copy_comp.h"
 #include "dcp_toggles.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
@@ -72,7 +73,7 @@ static bool MultiCopy(Rasterizer& rasterizer, const VideoCore::Buffer* src,
             .pushConstantRangeCount = 1,
             .pPushConstantRanges = &range,
         }));
-        const auto module = CompileSPV(BUFFER_MULTI_COPY_COMP, device);
+        const auto module = CompileSPV(HOST_SHADER(BUFFER_MULTI_COPY_COMP), device);
         p.pipeline = Check(device.createComputePipelineUnique(
             {}, vk::ComputePipelineCreateInfo{
                     .stage = {.stage = vk::ShaderStageFlagBits::eCompute,

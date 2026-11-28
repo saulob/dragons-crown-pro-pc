@@ -268,6 +268,10 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     ctx.AddCapability(spv::Capability::Int64);
     ctx.AddCapability(spv::Capability::StorageBuffer8BitAccess);
     ctx.AddCapability(spv::Capability::StorageBuffer16BitAccess);
+    // dcp: extensions SPIR-V 1.5 made core, for the Vulkan 1.1 profile's SPIR-V 1.4.
+    if (profile.supported_spirv < 0x00010500) {
+        ctx.AddExtension("SPV_KHR_8bit_storage");
+    }
     if (info.uses_fp16) {
         ctx.AddCapability(spv::Capability::Float16);
     }
@@ -353,11 +357,18 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     }
     if (stage == SwStage::Vertex || stage == SwStage::TessellationControl ||
         stage == SwStage::TessellationEval) {
-        if (info.stores.GetAny(IR::Attribute::RenderTargetIndex)) {
-            ctx.AddCapability(spv::Capability::ShaderLayer);
-        }
-        if (info.stores.GetAny(IR::Attribute::ViewportIndex)) {
-            ctx.AddCapability(spv::Capability::ShaderViewportIndex);
+        const bool writes_layer = info.stores.GetAny(IR::Attribute::RenderTargetIndex);
+        const bool writes_viewport = info.stores.GetAny(IR::Attribute::ViewportIndex);
+        if (profile.supported_spirv < 0x00010500 && (writes_layer || writes_viewport)) {
+            ctx.AddExtension("SPV_EXT_shader_viewport_index_layer");
+            ctx.AddCapability(spv::Capability::ShaderViewportIndexLayerEXT);
+        } else {
+            if (writes_layer) {
+                ctx.AddCapability(spv::Capability::ShaderLayer);
+            }
+            if (writes_viewport) {
+                ctx.AddCapability(spv::Capability::ShaderViewportIndex);
+            }
         }
     } else if (stage == SwStage::Geometry && info.stores.GetAny(IR::Attribute::ViewportIndex)) {
         ctx.AddCapability(spv::Capability::MultiViewport);
@@ -425,6 +436,9 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::OriginUpperLeft);
         }
         if (info.has_discard) {
+            if (ctx.profile.supported_spirv < 0x00010600) {
+                ctx.AddExtension("SPV_EXT_demote_to_helper_invocation");
+            }
             ctx.AddCapability(spv::Capability::DemoteToHelperInvocation);
         }
         if (info.stores.GetAny(IR::Attribute::Depth)) {

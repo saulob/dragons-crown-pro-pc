@@ -376,7 +376,7 @@ void TestGraphicsCards() {
         const GraphicsCards cards =
             DetectGraphicsCards(false, marker, nullptr, [] { return Answer(probe::Status::ApiTooOld, {}); });
         CHECK(cards.state == GraphicsCards::State::kProbed && cards.names.empty() && !fs::exists(marker));
-        CHECK(std::string(GraphicsCardsProblem(cards)) == "This system does not support Vulkan 1.3");
+        CHECK(std::string(GraphicsCardsProblem(cards)) == "This system does not support Vulkan 1.1");
     }
     {
         const GraphicsCards cards =

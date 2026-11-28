@@ -12,6 +12,7 @@
 
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
+#include "video_core/cache_storage.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_blend_rewrite.h"
@@ -34,6 +35,11 @@ namespace {
 using Clock = std::chrono::steady_clock;
 u64 NsSince(Clock::time_point start) {
     return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+}
+
+/// The auxiliary shaders are written as SPIR-V 1.5; the Vulkan 1.1 profile takes them as 1.4.
+u32 AuxSpirvVersion(const Shader::Profile& profile) {
+    return std::min<u32>(profile.supported_spirv, 0x00010500);
 }
 
 std::string DescribeKey(const GraphicsPipelineKey& key, std::span<const vk::Format> color_formats,
@@ -229,7 +235,7 @@ GraphicsPipeline::GraphicsPipeline(
         const auto type = is_quad_list ? AuxShaderType::QuadListTCS : AuxShaderType::RectListTCS;
         if (!preloading) {
             const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
-            sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info);
+            sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info, AuxSpirvVersion(profile));
         }
         mask_tcs_module = CompileSPV(sdata.tcs, instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -249,7 +255,7 @@ GraphicsPipeline::GraphicsPipeline(
         if (!preloading) {
             const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
             sdata.tes = Shader::Backend::SPIRV::EmitAuxilaryTessShader(
-                AuxShaderType::PassthroughTES, fs_info);
+                AuxShaderType::PassthroughTES, fs_info, AuxSpirvVersion(profile));
         }
         mask_tes_module = CompileSPV(sdata.tes, instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -269,7 +275,7 @@ GraphicsPipeline::GraphicsPipeline(
         if (!preloading) {
             const auto& vs = runtime_infos[static_cast<u32>(Shader::SwStage::Vertex)].hw.vs;
 
-            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs);
+            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs, AuxSpirvVersion(profile));
         }
         mask_fragment_module = CompileSPV(sdata.fragment, instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -462,8 +468,7 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
-    const auto binary_directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
-        Common::ElfInfo::Instance().GameSerial() / "pipeline-binaries";
+    const auto binary_directory = Storage::DataBase::Folder() / "pipeline-binaries";
     const auto create = [&](const vk::GraphicsPipelineCreateInfo& info, std::string_view pass) {
         auto [result, pipe] =
             CreateCachedGraphicsPipeline(device, pipeline_cache, info, key,

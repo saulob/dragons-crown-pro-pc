@@ -122,20 +122,25 @@ inline constexpr Choice kPointerModes[] = {{"hold", "Hold"}, {"always_on", "Alwa
 inline constexpr Choice kVoiceLanguages[] = {{"default", "Game Default"}, {"english", "English"}, {"japanese", "Japanese"}};
 inline constexpr Choice kHiddenShown[] = {{"0", "Hidden"}, {"1", "Shown"}};
 inline constexpr Choice kRenderers[] = {
-    {"auto", "Auto"},
-    {"vulkan", "Vulkan"},
-    {"opengl", "OpenGL (experimental)"},
+    {"auto", "Auto (Recommended)"},
+    {"vulkan13", "Vulkan 1.3"},
+    {"vulkan12", "Vulkan 1.2 (Experimental)"},
+    {"vulkan11", "Vulkan 1.1 (Experimental)"},
+    {"opengl", "OpenGL (Experimental)"},
 #ifdef _WIN32
-    {"d3d11", "Direct3D 11 (experimental)"},
+    {"d3d11", "Direct3D 11 (Experimental)"},
 #endif
 };
 #ifdef _WIN32
 inline constexpr char kRendererHelp[] =
-    "Vulkan is the supported renderer. OpenGL and Direct3D 11 are experimental. Direct3D 11 is intended mainly for "
-    "Windows systems where Vulkan or OpenGL has problems. Auto uses OpenGL only when Vulkan cannot run.";
+    "Auto picks the best renderer and Vulkan version. Vulkan 1.3 is the standard renderer; Vulkan 1.2 and 1.1 are "
+    "experimental modes for older cards and drivers, can be slower and need specific hardware features. OpenGL and "
+    "Direct3D 11 are experimental and render only part of the game.";
 #else
 inline constexpr char kRendererHelp[] =
-    "Vulkan is the supported renderer. OpenGL is experimental. Auto uses OpenGL only when Vulkan cannot run.";
+    "Auto picks the best renderer and Vulkan version. Vulkan 1.3 is the standard renderer; Vulkan 1.2 and 1.1 are "
+    "experimental modes for older cards and drivers, can be slower and need specific hardware features. OpenGL is "
+    "experimental and renders only part of the game.";
 #endif
 inline constexpr Choice kRenderResolutions[] = {{"native", "Native (1080p)"}, {"480p", "480p"},   {"720p", "720p"},
                                                 {"1440p", "1440p"},           {"1800p", "1800p"}, {"4K", "4K"}};

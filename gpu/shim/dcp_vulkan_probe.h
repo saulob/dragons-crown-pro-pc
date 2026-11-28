@@ -3,10 +3,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include "dcp_vulkan_compat.h"
 
 namespace DcpVulkanProbe {
 
@@ -36,7 +39,18 @@ enum class InstanceOutcome { Created, IncompatibleDriver, Failed };
 
 struct Device {
     std::string name;
+    /// Auto finds a compatibility profile the device can run.
     bool usable = false;
+    /// Bit p: VulkanCompat::Profile(p) runs on the device (bit 0: Auto).
+    unsigned profiles = 0;
+    int auto_profile = 0;
+    uint32_t device_version = 0;
+    /// What each profile lacks on the device, comma-separated; [0] is what Auto lacks.
+    std::array<std::string, 4> missing{};
+
+    bool Supports(VulkanCompat::Profile profile) const {
+        return profiles & (1u << unsigned(profile));
+    }
 };
 
 /// The system under test: the real Vulkan loader in the shim, a scripted one in the tests. Every failure is a return
@@ -159,15 +173,64 @@ inline Problem Describe(const Report& report, uint32_t required) {
                 "Update your graphics driver and Vulkan runtime, and try again."};
     case Status::NoDriver:
         return {"No Vulkan graphics driver was found.", "Install or update your graphics driver and try again."};
-    case Status::NoUsableDevice:
-        return {"No graphics card here supports Vulkan " + VersionText(required) + " with the features the game needs.",
-                kUpdate};
+    case Status::NoUsableDevice: {
+        std::string cause =
+            "No graphics card here supports Vulkan " + VersionText(required) + " with the features the game needs.";
+        if (!report.devices.empty() && !report.devices.front().missing[0].empty()) {
+            cause += " Missing on " + report.devices.front().name + ": " + report.devices.front().missing[0] + ".";
+        }
+        return {cause, kUpdate};
+    }
     case Status::VersionQueryFailed:
     case Status::InstanceFailed:
     case Status::EnumerationFailed:
         break;
     }
     return {"Vulkan could not be started (error " + std::to_string(report.code) + ").", kUpdate};
+}
+
+/// Whether an explicitly chosen compatibility profile can run here.
+struct ProfileCheck {
+    bool ok = true;
+    std::string device;
+    std::string missing;
+};
+
+/// The game takes the named card when it runs the profile, else any card that does; the reason
+/// names the saved card (or the first one) when none does.
+inline ProfileCheck CheckProfile(const Report& report, VulkanCompat::Profile profile, const std::string& preferred) {
+    ProfileCheck check;
+    if (profile == VulkanCompat::Profile::Auto || report.devices.empty()) {
+        return check;
+    }
+    for (const Device& device : report.devices) {
+        if (device.Supports(profile)) {
+            return check;
+        }
+    }
+    const Device* shown = &report.devices.front();
+    for (const Device& device : report.devices) {
+        if (device.name == preferred) {
+            shown = &device;
+            break;
+        }
+    }
+    check.ok = false;
+    check.device = shown->name;
+    check.missing = shown->missing[size_t(profile)];
+    return check;
+}
+
+inline Problem DescribeProfile(const ProfileCheck& check, VulkanCompat::Profile profile) {
+    if (check.ok) {
+        return {};
+    }
+    std::string cause = check.device + " cannot use Vulkan Compatibility " +
+                        std::string(VulkanCompat::ProfileName(profile)) + ".";
+    if (!check.missing.empty()) {
+        cause += " Missing: " + check.missing + ".";
+    }
+    return {cause, "Set Vulkan Compatibility to Auto in the Graphics settings, or update your graphics driver."};
 }
 
 /// One log line: the outcome of the probe, never a device name.

@@ -127,13 +127,18 @@ constexpr char kGraphicsCardHelp[] =
     "card is used.";
 #ifdef _WIN32
 constexpr char kRendererHelp[] =
-    "Vulkan is the supported renderer. OpenGL and Direct3D 11 are experimental and render only part of the game's "
-    "features. Direct3D 11 is intended mainly for Windows systems where Vulkan or OpenGL has problems. Auto uses Vulkan, "
-    "and OpenGL when this system cannot run Vulkan. It takes effect the next time the game starts.";
+    "Auto picks the best renderer and Vulkan version this system supports. Vulkan 1.3 is the standard renderer for "
+    "modern graphics cards. Vulkan 1.2 and 1.1 are experimental modes for older graphics cards and drivers: they can be "
+    "slower and still need specific hardware features, so not every Vulkan 1.2 or 1.1 card can run them. OpenGL and "
+    "Direct3D 11 are experimental alternatives that render only part of the game's features. A choice other than Auto "
+    "is used as is: when it cannot run, the game says what is missing. Takes effect the next time the game starts.";
 #else
 constexpr char kRendererHelp[] =
-    "Vulkan is the supported renderer. OpenGL is experimental and renders only part of the game's features. Auto uses "
-    "Vulkan, and OpenGL when this system cannot run Vulkan. It takes effect the next time the game starts.";
+    "Auto picks the best renderer and Vulkan version this system supports. Vulkan 1.3 is the standard renderer for "
+    "modern graphics cards. Vulkan 1.2 and 1.1 are experimental modes for older graphics cards and drivers: they can be "
+    "slower and still need specific hardware features, so not every Vulkan 1.2 or 1.1 card can run them. OpenGL is an "
+    "experimental alternative that renders only part of the game's features. A choice other than Auto is used as is: "
+    "when it cannot run, the game says what is missing. Takes effect the next time the game starts.";
 #endif
 constexpr char kMonitorHelp[] = "The display the game opens on.";
 constexpr char kVSyncHelp[] = "On prevents tearing. Off allows it, for the lowest latency and G-Sync/FreeSync.";
@@ -1217,11 +1222,7 @@ private:
         ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
                   kTrueUltrawideKey, false, "Off", "On");
         ImGui::EndDisabled();
-        std::vector<trg::Option> renderers;
-        for (const RendererChoice& choice : kRendererChoices) {
-            renderers.push_back({std::string(choice.key), std::string(choice.name)});
-        }
-        ui.Combo("Renderer", kRendererHelp, kRendererKey, kDefaultRenderer, renderers);
+        RendererRow(ui);
         ui.Row("Graphics card", kGraphicsCardHelp);
         GraphicsCardCombo();
         ui.Toggle("VSync", kVSyncHelp, kVSyncKey, true, "Off", "On");
@@ -1273,6 +1274,42 @@ private:
             for (const std::string& name : gpu_names_) {
                 if (ImGui::Selectable(name.c_str(), name == current) && name != current) {
                     settings_.Set(kGraphicsCardKey, name);
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+
+    void RendererRow(trg::Ui& ui) {
+        const std::string saved = settings_.Get(kRendererKey, kDefaultRenderer);
+        const std::string saved_card = settings_.Get(kGraphicsCardKey);
+        const CardProfiles* card = cards_.Selected(saved_card);
+        const auto label = [&](const RendererChoice& choice) {
+            std::string text = Tr(std::string(choice.name).c_str());
+            if (RendererUnsupported(card, DcpRenderer::ParseChoice(choice.key))) {
+                text += std::string(" ") + Tr("(not supported)");
+            }
+            return text;
+        };
+        const RendererChoice* current = &kRendererChoices[0];
+        for (const RendererChoice& choice : kRendererChoices) {
+            if (choice.key == saved) {
+                current = &choice;
+            }
+        }
+        ui.RowLeft("Renderer", kRendererHelp);
+        const RendererNote note = RendererRowNote(cards_, saved_card, DcpRenderer::ParseChoice(current->key));
+        if (*note.format) {
+            char line[384];
+            std::snprintf(line, sizeof(line), Tr(note.format), note.profile.c_str(), note.missing.c_str());
+            ui.Help(line);
+        }
+        ui.RowControl();
+        if (ImGui::BeginCombo("##renderer", label(*current).c_str())) {
+            for (const RendererChoice& choice : kRendererChoices) {
+                const bool selected = &choice == current;
+                if (ImGui::Selectable(label(choice).c_str(), selected) && !selected) {
+                    settings_.Set(kRendererKey, std::string(choice.key));
                 }
             }
             ImGui::EndCombo();

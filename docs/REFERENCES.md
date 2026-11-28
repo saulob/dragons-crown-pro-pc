@@ -81,3 +81,15 @@ the inherited runtime lacks, 104 are Gnm/VideoOut (video core), 22 Font/FontFt, 
 Names present in a reference's code: medievil 158 of 259, uncharted 109, gow3 109, gr2 37, iss 39, tlg 12. The
 **101 that no medievil/uncharted/gow3 code names**: Font 20, NpTus 18, NpMatching2 17, Rudp 17, NpScore 7, NpManager 4,
 NpUtility 3, NpWebApi 3, Rtc 3, FontFt 2 and a few singles. libSceFont has a FreeType implementation in gr2_pc.
+
+## Vulkan compatibility profiles
+
+What the Vulkan 1.2 and 1.1 profiles (docs/GRAPHICS.md) were checked against. No code was copied.
+
+| Source | Revision | Used for |
+|---|---|---|
+| shadPS4 (local clone, `git log`) | `35d629a7` (2024-07-12, "Downgrade Vulkan requirement to 1.2 with extensions"), reverted by `aeee7706` (2025-04-23, #2827) | upstream once ran on 1.2 with `VK_KHR_dynamic_rendering`, maintenance4 and demote as extensions, still requiring them; the profiles go further with fallbacks |
+| KhronosGroup/Vulkan-ExtensionLayer, `layers/synchronization2.cpp` | `704ae9437adfc8ae16d5c23b2ea34e9d0f9f3b12` | the synchronization2 to 1.0 stage and access mapping (`ConvertPipelineStageMask`, `ConvertAccessMask`), compared with `vk_compat_sync.h` |
+| doitsujin/dxvk | tag `v1.10.3`, `57740c6ac9c62f3f26c4b5237d7edf3c40797941` | the Vulkan 1.1 design: render passes cached by formats and operations, framebuffers tied to their views |
+| KhronosGroup/Vulkan-Docs | `d4e43a045c9aaaaee930bf6d0ca404a3ee389ba8` | render pass compatibility, extension promotion, which feature and property structures a version may query |
+| GPUOpen VulkanMemoryAllocator | `0f1a757da579831283413295cc7f3b47eb521c77` | `vulkanApiVersion` set to the profile's version |

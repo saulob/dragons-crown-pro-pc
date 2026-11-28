@@ -5,6 +5,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/depth_resample_frag.h"
 #include "video_core/host_shaders/depth_stencil_resample_frag.h"
 #include "video_core/host_shaders/depth_stencil_bits_frag.h"
@@ -294,15 +295,15 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
 }
 void SceneTargets::CreateResampleResources() {
     const auto device = instance.GetDevice();
-    fs_tri_vert = vk::UniqueShaderModule(CompileSPV(FS_TRI_VERT, device), device);
-    depth_frag = vk::UniqueShaderModule(CompileSPV(DEPTH_RESAMPLE_FRAG, device), device);
+    fs_tri_vert = vk::UniqueShaderModule(CompileSPV(HOST_SHADER(FS_TRI_VERT), device), device);
+    depth_frag = vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_RESAMPLE_FRAG), device), device);
     if (instance.IsShaderStencilExportSupported() && !force_stencil_bits) {
         depth_stencil_frag =
-            vk::UniqueShaderModule(CompileSPV(DEPTH_STENCIL_RESAMPLE_FRAG, device), device);
+            vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_STENCIL_RESAMPLE_FRAG), device), device);
     }
     if (!depth_stencil_frag) {
         stencil_bits_frag =
-            vk::UniqueShaderModule(CompileSPV(DEPTH_STENCIL_BITS_FRAG, device), device);
+            vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_STENCIL_BITS_FRAG), device), device);
     }
     const std::array bindings{
         vk::DescriptorSetLayoutBinding{0, vk::DescriptorType::eSampledImage, 1,

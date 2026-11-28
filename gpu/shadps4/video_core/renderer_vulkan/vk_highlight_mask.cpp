@@ -6,6 +6,7 @@
 #include <boost/container/static_vector.hpp>
 
 #include "character_highlight_draw.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/character_highlight_outline_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
@@ -59,8 +60,8 @@ CharacterHighlightMask::CharacterHighlightMask(const Instance& instance_, Schedu
             .pPushConstantRanges = &push_constants,
         }));
 
-    vertex_module = vk::UniqueShaderModule{CompileSPV(FS_TRI_VERT, device)};
-    fragment_module = vk::UniqueShaderModule{CompileSPV(CHARACTER_HIGHLIGHT_OUTLINE_FRAG, device)};
+    vertex_module = vk::UniqueShaderModule{CompileSPV(HOST_SHADER(FS_TRI_VERT), device)};
+    fragment_module = vk::UniqueShaderModule{CompileSPV(HOST_SHADER(CHARACTER_HIGHLIGHT_OUTLINE_FRAG), device)};
 }
 
 CharacterHighlightMask::~CharacterHighlightMask() {

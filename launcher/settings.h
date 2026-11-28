@@ -33,7 +33,7 @@ inline constexpr char kDefaultAspectRatio[] = "16:9";
 // Widens the scene's horizontal view (Hor+) for the aspect ratios wider than 16:9 (dcp_true_ultrawide_scale).
 inline constexpr char kTrueUltrawideKey[] = "true_ultrawide";
 inline constexpr char kGraphicsCardKey[] = "graphics_card";
-// Which renderer runs the game (gpu/shim/dcp_renderer.h, the same keys); read when the game starts.
+// Which renderer and Vulkan level run the game (gpu/shim/dcp_renderer.h, the same keys); read when the game starts.
 inline constexpr char kRendererKey[] = "renderer";
 inline constexpr char kAntiAliasingKey[] = "smaa";
 inline constexpr char kAnisotropyKey[] = "anisotropy";
@@ -117,14 +117,16 @@ struct RendererChoice {
 };
 
 inline constexpr RendererChoice kRendererChoices[] = {
-    {"auto", "Auto"},
-    {"vulkan", "Vulkan"},
-    {"opengl", "OpenGL (experimental)"},
+    {"auto", "Auto (Recommended)"},
+    {"vulkan13", "Vulkan 1.3"},
+    {"vulkan12", "Vulkan 1.2 (Experimental)"},
+    {"vulkan11", "Vulkan 1.1 (Experimental)"},
+    {"opengl", "OpenGL (Experimental)"},
 #ifdef _WIN32
-    {"d3d11", "Direct3D 11 (experimental)"},
+    {"d3d11", "Direct3D 11 (Experimental)"},
 #endif
 };
-inline constexpr char kDefaultRenderer[] = "vulkan";
+inline constexpr char kDefaultRenderer[] = "auto";
 
 using Values = std::map<std::string, std::string, std::less<>>;
 
@@ -167,6 +169,9 @@ private:
     std::filesystem::path file_;
     Values saved_;
     Values pending_;
+    // The file still holds the retired vulkan_compatibility key; the next write folds it into renderer.
+    bool legacy_renderer_ = false;
+    std::string migrated_renderer_;
 };
 
 // Online Play keeps every saved cheat Off, both multipliers included. True when a setting changed (pending until Save).

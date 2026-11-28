@@ -147,6 +147,36 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     }
 }
 
+// A file still holding the retired vulkan_compatibility key: its choice moves into renderer (unless `entries` sets
+// renderer itself) and its line goes, so the two can never disagree again.
+void FoldLegacyRenderer(std::vector<std::string>& lines, Entries& entries) {
+    std::string renderer, legacy;
+    bool has_legacy = false;
+    for (const std::string& line : lines) {
+        std::string key, value;
+        if (ParseLine(line, key, value)) {
+            if (key == "renderer") {
+                renderer = value;
+            } else if (key == DcpRenderer::LegacyVulkanCompatibilityKey) {
+                legacy = value;
+                has_legacy = true;
+            }
+        }
+    }
+    if (!has_legacy) {
+        return;
+    }
+    std::erase_if(lines, [](const std::string& line) {
+        std::string key, value;
+        return ParseLine(line, key, value) && key == DcpRenderer::LegacyVulkanCompatibilityKey;
+    });
+    const bool sets_renderer =
+        std::any_of(entries.begin(), entries.end(), [](const auto& entry) { return entry.first == "renderer"; });
+    if (!sets_renderer) {
+        entries.emplace_back("renderer", std::string(DcpRenderer::ChoiceKeys[DcpRenderer::Migrate(renderer, legacy)]));
+    }
+}
+
 // Every line holding one of `entries` is rewritten in place and missing ones are appended; all other lines stay.
 bool WriteEntries(const Entries& entries) {
     std::scoped_lock lock{file_mutex};
@@ -164,21 +194,23 @@ bool WriteEntries(const Entries& entries) {
     } else {
         lines.assign(std::begin(FileHeader), std::end(FileHeader));
     }
-    std::vector<bool> written(entries.size(), false);
+    Entries all = entries;
+    FoldLegacyRenderer(lines, all);
+    std::vector<bool> written(all.size(), false);
     for (std::string& line : lines) {
         std::string key, value;
         if (!ParseLine(line, key, value)) {
             continue;
         }
-        for (size_t i = 0; i < entries.size(); ++i) {
-            if (entries[i].first == key) {
-                line = key + " = " + entries[i].second;
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (all[i].first == key) {
+                line = key + " = " + all[i].second;
                 written[i] = true;
             }
         }
     }
     bool header = false;
-    for (size_t i = 0; i < entries.size(); ++i) {
+    for (size_t i = 0; i < all.size(); ++i) {
         if (written[i]) {
             continue;
         }
@@ -189,7 +221,7 @@ bool WriteEntries(const Entries& entries) {
             lines.emplace_back("# Set in the game");
             header = true;
         }
-        lines.push_back(entries[i].first + " = " + entries[i].second);
+        lines.push_back(all[i].first + " = " + all[i].second);
     }
     std::error_code ec;
     if (file_path.has_parent_path()) {
@@ -260,11 +292,25 @@ bool Read(const std::string& path, Values& values) {
     if (!in) {
         return false;
     }
+    std::string renderer, legacy;
+    bool has_renderer = false;
     for (std::string line; std::getline(in, line);) {
         std::string key, value;
-        if (ParseLine(line, key, value)) {
+        if (!ParseLine(line, key, value)) {
+            continue;
+        }
+        if (key == "renderer") {
+            renderer = value;
+            has_renderer = true;
+        } else if (key == DcpRenderer::LegacyVulkanCompatibilityKey) {
+            legacy = value;
+            has_renderer = true;
+        } else {
             Set(values, key, value);
         }
+    }
+    if (has_renderer) {
+        values.renderer = DcpRenderer::Migrate(renderer, legacy);
     }
     return true;
 }

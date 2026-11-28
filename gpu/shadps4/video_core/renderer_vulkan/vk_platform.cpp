@@ -13,6 +13,7 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 #include <fmt/ranges.h>
@@ -269,7 +270,7 @@ static void LogAvailableLayers() {
 }
 
 vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool enable_validation,
-                                  bool enable_crash_diagnostic) {
+                                  bool enable_crash_diagnostic, u32 api_version) {
     LOG_INFO(Render_Vulkan, "Creating vulkan instance");
 
 #if defined(__APPLE__)
@@ -294,10 +295,11 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
             : vk::ResultValue(vk::Result::eSuccess, VK_API_VERSION_1_0);
     ASSERT_MSG(available_version_result == vk::Result::eSuccess,
                "Failed to query Vulkan API version: {}", vk::to_string(available_version_result));
-    ASSERT_MSG(available_version >= TargetVulkanApiVersion,
+    ASSERT_MSG(available_version >= MinimumVulkanApiVersion,
                "Vulkan {}.{} is required, but only {}.{} is supported by instance!",
-               VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
+               VK_VERSION_MAJOR(MinimumVulkanApiVersion), VK_VERSION_MINOR(MinimumVulkanApiVersion),
                VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
+    const u32 requested_version = api_version ? std::min(api_version, available_version) : available_version;
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
@@ -307,7 +309,7 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "shadPS4 Vulkan",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = available_version,
+        .apiVersion = requested_version,
     };
 
     const std::string extensions_string = fmt::format("{}", fmt::join(extensions, ", "));
@@ -317,9 +319,10 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     // dcp: the game's instance only; the launcher's device list is headless.
     if (window_type != Frontend::WindowSystemType::Headless) {
         LogAvailableLayers();
-        std::printf("GPU: Vulkan instance %u.%u.%u, layers requested: %s, extensions: %s\n",
+        std::printf("GPU: Vulkan loader %u.%u.%u, instance %u.%u, layers requested: %s, extensions: %s\n",
                     VK_API_VERSION_MAJOR(available_version), VK_API_VERSION_MINOR(available_version),
-                    VK_API_VERSION_PATCH(available_version),
+                    VK_API_VERSION_PATCH(available_version), VK_API_VERSION_MAJOR(requested_version),
+                    VK_API_VERSION_MINOR(requested_version),
                     layers.empty() ? "none" : layers_string.c_str(), extensions_string.c_str());
     }
 
@@ -475,8 +478,8 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
 }
 
 // dcp: init(Instance) must run in this file, the only one that defines VK_USE_PLATFORM_*.
-vk::ResultValue<vk::UniqueInstance> CreateProbeInstance() {
-    const vk::ApplicationInfo application{.apiVersion = TargetVulkanApiVersion};
+vk::ResultValue<vk::UniqueInstance> CreateProbeInstance(u32 api_version) {
+    const vk::ApplicationInfo application{.apiVersion = api_version};
     auto created = vk::createInstanceUnique({.pApplicationInfo = &application});
     if (created.result == vk::Result::eSuccess) {
         VULKAN_HPP_DEFAULT_DISPATCHER.init(*created.value);

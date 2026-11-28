@@ -108,14 +108,16 @@ written to `dcp.ini`, and is not passed to the game process. Software recovery m
 the Graphics card row says detection is off; every other setting, including **Renderer**, can be changed and saved normally. A
 shortcut with the option (Properties > Target on Windows, Launch Options on Steam) keeps the mode between starts.
 
-**Game renderer.** `renderer` in `user\dcp.ini` is `vulkan` (the default and the supported renderer), `auto`, `opengl` or, on Windows,
-`d3d11`; `auto` uses Vulkan and OpenGL when this system cannot run Vulkan. OpenGL and Direct3D 11 are experimental and render only
-part of the game's features. The launcher's Graphics page and the Renderer row stay available without Vulkan, the saved renderer
+**Game renderer.** `renderer` in `user\dcp.ini` is `auto` (the default), `vulkan13`, `vulkan12`, `vulkan11`, `opengl` or, on
+Windows, `d3d11`; `auto` uses the highest Vulkan level a card can run, and OpenGL when none can. Vulkan 1.2 and 1.1 are
+experimental, as are OpenGL and Direct3D 11, which render only part of the game's features. The launcher's Graphics page and the Renderer row stay available without Vulkan, the saved renderer
 and graphics card are never replaced because the probe failed, and **Renderer** takes effect the next time the game starts.
 
 **Vulkan probe.** `dcp_gpu_probe` (`gpu/shim/dcp_gpu_list.cpp`, logic in `gpu/shim/dcp_vulkan_probe.h`) asks for the loader, its
 entry points, the instance version, a bare instance and the physical devices, one step at a time, and reports the first that
-fails: loader missing, Vulkan older than 1.3, no driver, instance or enumeration error, or no usable card. Nothing in it asserts
+fails: loader missing, Vulkan older than 1.1, no driver, instance or enumeration error, or no usable card. Each card is judged
+for every Vulkan level (`gpu/shim/dcp_vulkan_compat.h`, the renderer's own rules); a card is usable when Auto finds one. Play
+stops when a Vulkan level chosen by name runs on no card, naming the card and what it lacks. Nothing in it asserts
 or ends the process for what Vulkan lacks. It leaves the shared Vulkan dispatcher as it found it, keeps the loader module
 mapped, and runs once, after the launcher window is shown and has drawn its first frames (at least three frames and half a
 second), so the pause it causes falls on a complete page. A driver that ends the process inside the probe cannot be caught by a
@@ -500,15 +502,22 @@ vertex descriptor validation and the 10% stick dead zone are not exposed.
   every supported build; on CUSA10454 1.01, CUSA10209 1.02 and CUSA10487 1.03 its sites are found by signature, and if any of them does
   not resolve the feature stays off and the log says which.
 - **Monitor**: `Display N`, the primary display first, then SDL's order; the same list creates the game window.
-- **Renderer**: Vulkan (the default), Auto, OpenGL (experimental) or, on Windows, Direct3D 11 (experimental). Auto uses
-  Vulkan and falls back to OpenGL when this system cannot run Vulkan; a renderer chosen by name starts or fails as itself.
-  Saved as `renderer=vulkan`, `auto`, `opengl` or `d3d11` in `dcp.ini`; a missing or unknown value is Vulkan, and so is
-  `d3d11` on Linux. It takes effect the next time the game starts, and the log shows
-  `Renderer: selected <setting>, active <backend>`. See docs/GRAPHICS.md for what OpenGL does not render yet, and
-  docs/d3d11-renderer.md for Direct3D 11.
+- **Renderer**: Auto (Recommended, the default), Vulkan 1.3, Vulkan 1.2 (Experimental), Vulkan 1.1 (Experimental),
+  OpenGL (Experimental) or, on Windows, Direct3D 11 (Experimental). Auto takes the highest Vulkan level the selected card
+  runs and OpenGL only when none runs; any other choice starts or fails as itself (Play stops and says what is missing).
+  The Vulkan levels the card cannot run are marked `(not supported)`, and the line under the row names the level Auto
+  uses or what a chosen level lacks. Saved as `renderer=auto`, `vulkan13`, `vulkan12`, `vulkan11`, `opengl` or `d3d11`;
+  a missing or unknown value is Auto, and so is `d3d11` on Linux. It takes effect the next time the game starts, and the
+  log shows `Renderer: selected <setting>, active <backend>`. The Options menu (F1) offers the same list. See
+  docs/GRAPHICS.md for the Vulkan levels and what OpenGL does not render yet, and docs/d3d11-renderer.md for Direct3D 11.
+
+  Files written while Vulkan Compatibility was a setting of its own keep what they asked for: `renderer=vulkan` or `auto`
+  with `vulkan_compatibility=vulkan13`, `vulkan12` or `vulkan11` becomes that level, with `auto` (or none) it becomes
+  Auto, and `opengl` and `d3d11` stay as they are (`direct3d11` reads as `d3d11`). The game reads the old pair directly;
+  the next save of the launcher or the Options menu writes the one `renderer` value and removes `vulkan_compatibility`.
 - **Graphics card**: each Vulkan device the renderer can use (the launcher enumerates them without creating
-  a device; a device must meet the renderer's Vulkan version, extension and robustness2 requirements), by its exact Vulkan
-  name. The first listed device is the default. A name that is not there any more, or not usable, falls back to the first
+  a device; a device must meet the requirements of at least one Vulkan level, docs/GRAPHICS.md), by its
+  exact Vulkan name. The first listed device is the default. A name that is not there any more, or not usable, falls back to the first
   usable device, and the launcher saves that name when you press Play. The game's log shows `GPU: selected <name>`, then
   `GPU: Vulkan device <name>`. It is the game's device; the launcher's own window is drawn separately (Direct3D 11, then SDL's software renderer, on Windows; SDL's first working renderer, then software, on Linux). Without usable Vulkan the row says so and the saved card is kept.
 - **VSync**: On is FIFO (the stable default). Off uses Mailbox, else Immediate.
