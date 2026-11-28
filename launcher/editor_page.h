@@ -109,6 +109,8 @@ private:
     void DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look);
     void DrawDifficulty(trg::Ui& ui, const CharacterView& character, bool changed);
     void DrawCustom(trg::Ui& ui, const CharacterView& character, CustomLook look);
+    void DrawLooksNotice(trg::Ui& ui, const CustomLook& look);
+    void LogLooks(const char* event) const;
     void DrawAllColorsRandom(trg::Ui& ui, CharacterClass klass, CustomLook look);
     void DrawResetCustom(trg::Ui& ui, CustomLook look);
 
@@ -186,7 +188,7 @@ private:
     std::optional<SaveEdit> edit_;
     CustomStore custom_saved_;
     CustomStore custom_working_;
-    std::string custom_error_;
+    std::string logged_availability_; // the last Appearance availability written to the log
     CharacterOverrideStore override_saved_;
     CharacterOverrideStore override_working_;
     std::string selected_part_;

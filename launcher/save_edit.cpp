@@ -100,21 +100,25 @@ SaveEdit::Result SaveEdit::Apply() {
 
 namespace {
 
+// The file's bytes before Apply; nothing when it is missing or is not a readable regular file (a folder in its place: on
+// Linux an ifstream opens a folder and throws on the first read). The stores refuse to write over such a path anyway.
 std::optional<std::vector<uint8_t>> Snapshot(const std::filesystem::path& path) {
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return std::nullopt;
+    if (!std::filesystem::is_regular_file(path, ec)) return std::nullopt;
     std::ifstream in(path, std::ios::binary);
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (!in.is_open()) return std::nullopt;
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) return std::nullopt;
+    return bytes;
 }
 
 bool Restore(const std::filesystem::path& path, const std::optional<std::vector<uint8_t>>& previous) {
     std::error_code ec;
     if (!previous) {
-        std::filesystem::remove(path, ec);
-        return !std::filesystem::exists(path, ec);
+        if (std::filesystem::is_regular_file(path, ec)) std::filesystem::remove(path, ec); // never a folder
+        return !std::filesystem::is_regular_file(path, ec);
     }
-    CustomStore store(path);
-    return store.Parse(*previous) && store.Save();
+    return RestoreCustomStoreBytes(path, *previous); // byte for byte: even a file this build could not read goes back as it was
 }
 
 bool RestoreOverrides(const std::filesystem::path& path, const std::optional<std::vector<uint8_t>>& previous) {
@@ -157,6 +161,12 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
         if (outcome.custom_written) {
             ok &= Restore(saved.path(), prev_custom);
             outcome.custom_written = false;
+            // The looks file is again what it was before this Apply (or, if putting it back failed, what was written):
+            // both stores learn its real state from the disk, so a recovered or unreadable file is never taken for one
+            // this build wrote, and the next Apply keeps its copy and its checks.
+            const std::filesystem::path copy = working.report().copy;
+            working.RefreshFileState(copy);
+            saved.RefreshFileState(copy);
         }
         if (outcome.override_written) {
             ok &= RestoreOverrides(override_saved->path(), prev_override);
@@ -205,7 +215,7 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
     if (custom_dirty) {
         CustomStore reread(saved.path());
         if (reread.Load() && reread == working) {
-            saved = working;
+            saved = working; // its file state too: a recovered store is now one this build wrote
         } else {
             outcome.custom_failed = true;
         }

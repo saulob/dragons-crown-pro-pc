@@ -106,8 +106,10 @@ void EditorPage::Refresh() {
         edit_.emplace(saves_[chosen], BackupFolder(user_dir_));
         if (!kept) selected_slot_ = FirstPopulatedSlot(edit_->working());
     }
-    custom_error_ = custom_saved_.Load() ? std::string() : custom_saved_.error();
+    // Whatever the file holds, the Editor edits: the looks that could be read are kept and the others never block it.
+    custom_saved_.Load();
     custom_working_ = custom_saved_;
+    LogLooks("loaded");
     override_saved_.Load();
     override_working_ = override_saved_;
     confirm_reset_custom_ = false;
@@ -173,6 +175,11 @@ void EditorPage::SelectCharacter(int character) {
     SyncNameBuffer();
 }
 
+void EditorPage::LogLooks(const char* event) const {
+    for (const std::string& line : custom_saved_.DescribeLoad()) std::printf("Editor appearance (%s): %s\n", event, line.c_str());
+    std::fflush(stdout);
+}
+
 void EditorPage::ApplyChanges(trg::Ui& ui) {
     if (!PrepareInventorySave(ui)) {
         return;
@@ -180,6 +187,7 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
     if (!dirty()) {
         return;
     }
+    const bool looks_changed = !(custom_working_ == custom_saved_);
     const ApplyOutcome outcome =
         [&] {
             CharacterOverrideStore override_next = override_working_;
@@ -199,6 +207,13 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         typing_.End();
         KeepSearchMatchingSavedItem();
         if (edit_ && selected_save_ >= 0) saves_[selected_save_].model = edit_->persisted();
+        if (looks_changed) {
+            std::printf("Editor appearance: saved %zu look(s), store %s\n", custom_saved_.entries().size(),
+                        CustomStoreStateName(custom_saved_.report().state));
+            if (!custom_saved_.report().copy.empty()) {
+                std::printf("Editor appearance: the original store was kept as %s\n", custom_saved_.report().copy.string().c_str());
+            }
+        }
         custom_working_ = custom_saved_;
         override_working_ = override_saved_;
         confirm_reset_custom_ = false;
@@ -206,8 +221,18 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         ui.SetStatus(Tr("Changes applied."), 4.0);
         return;
     }
+    if (looks_changed && outcome.rolled_back) LogLooks("rolled back");
     if (outcome.custom_failed) {
-        ui.SetStatus(Tr("Could not write the custom appearance; nothing was applied."), 8.0);
+        std::printf("Editor appearance: save failed, store %s: %s\n", CustomStoreStateName(custom_working_.report().state),
+                    custom_working_.error().c_str());
+        const CustomStoreState state = custom_working_.report().state;
+        if (state == CustomStoreState::kUnreadable) {
+            ui.SetStatus(Tr("Saved looks could not be read. Use Keep a Copy and Start New on the Appearance page, then Apply Changes."), 10.0);
+        } else if (state == CustomStoreState::kNoAccess) {
+            ui.SetStatus(Tr("Saved looks could not be opened, so the changes were not saved."), 8.0);
+        } else {
+            ui.SetStatus(Tr("Could not write the custom appearance; nothing was applied."), 8.0);
+        }
         return;
     }
     if (outcome.override_failed) {
@@ -1131,11 +1156,38 @@ void EditorPage::DrawAppearance(trg::Ui& ui) {
     const ImVec2 identity_size = IdentitySize(ui, identity);
     DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, identity_size.y);
     ImGui::Dummy(identity_size);
-    if (!custom_error_.empty()) {
-        ui.Help(Tr("Saved custom looks could not be read."));
-    }
+    DrawLooksNotice(ui, look);
     DrawCustom(ui, character, look);
     ImGui::EndTable();
+}
+
+// What the saved looks file holds, in one short line, and the one action a decision needs.
+void EditorPage::DrawLooksNotice(trg::Ui& ui, const CustomLook& look) {
+    const AppearanceAvailability available = AppearanceAvailabilityOf(true, true, true, custom_working_.report().state);
+    switch (available.notice) {
+    case LooksNotice::kNone: break;
+    case LooksNotice::kRecovered:
+        ui.Help(Tr("Some saved looks could not be read; the others were kept. Apply Changes keeps a copy of the old file first."));
+        break;
+    case LooksNotice::kSetAside: ui.Help(Tr("A copy of the old looks was kept. Apply Changes saves the new ones.")); break;
+    case LooksNotice::kNoAccess: ui.Help(Tr("Saved looks could not be opened, so changes to them cannot be saved now.")); break;
+    case LooksNotice::kUnreadable:
+        ui.Help(Tr("Saved looks could not be read. You can still edit; to save, keep a copy of the old file and start new looks."));
+        if (ImGui::Button(Tr("Keep a Copy and Start New"))) {
+            if (custom_saved_.SetAside()) {
+                custom_working_.AdoptFileState(custom_saved_);
+                LogLooks("set aside");
+                ui.SetStatus(Tr("A copy of the old looks was kept. Apply Changes saves the new ones."), 6.0);
+            } else {
+                std::printf("Editor appearance: could not set the store aside: %s\n", custom_saved_.error().c_str());
+                ui.SetStatus(Tr("Could not keep a copy of the old looks; nothing was changed."), 8.0);
+            }
+        }
+        break;
+    }
+    if (look.KeepsCostume()) {
+        ui.Help(Tr("This look keeps a costume from another launcher version. Edits here change the original outfit."));
+    }
 }
 
 std::optional<PixelBox> EditorPage::PreviewCrop(CharacterClass klass, int color) {
@@ -1206,8 +1258,16 @@ void EditorPage::DrawBaseColor(trg::Ui& ui, const CharacterView& character, Cust
 
 void EditorPage::DrawCustom(trg::Ui& ui, const CharacterView& character, CustomLook look) {
     DrawBaseColor(ui, character, look);
-    const bool editable = character.color_valid() && custom_error_.empty() && art_ && art_->Regions(character.klass) &&
-                          !CustomPartsOf(character.klass).empty();
+    // The saved looks file never decides what can be edited: only the character and the game's art do.
+    const AppearanceAvailability available =
+        AppearanceAvailabilityOf(character.color_valid(), art_ && art_->Regions(character.klass),
+                                 !CustomPartsOf(character.klass).empty(), custom_working_.report().state);
+    if (const std::string line = DescribeAvailability(character.klass, available, custom_working_.report().state);
+        line != logged_availability_) {
+        std::printf("Editor appearance: %s\n", line.c_str());
+        logged_availability_ = line;
+    }
+    const bool editable = available.controls;
     if (!editable) {
         ui.EndRows();
         return;

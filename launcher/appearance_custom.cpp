@@ -19,7 +19,6 @@ namespace dcp {
 namespace {
 
 constexpr uint32_t kMagic = 0x41434344; // "DCCA"
-constexpr uint32_t kVersion = 2;
 constexpr uint32_t kRegionMagic = 0x4D524344; // "DCRM"
 
 void Put32(std::vector<uint8_t>& out, uint32_t value) {
@@ -53,13 +52,36 @@ public:
         return true;
     }
     bool done() const { return at_ == bytes_.size(); }
+    size_t at() const { return at_; }
+    size_t left() const { return bytes_.size() - at_; }
 
 private:
     std::span<const uint8_t> bytes_;
     size_t at_ = 0;
 };
 
-std::optional<CustomKey> ParseKey(const std::string& text) {
+// A whole decimal number of at most `digits` digits, nothing else.
+std::optional<int> Decimal(std::string_view text, size_t digits) {
+    if (text.empty() || text.size() > digits) return std::nullopt;
+    int value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') return std::nullopt;
+        value = value * 10 + (c - '0');
+    }
+    return value;
+}
+
+bool Printable(std::string_view text) {
+    return !text.empty() && std::all_of(text.begin(), text.end(), [](char c) { return c > ' ' && c < 127; });
+}
+
+// The key as CustomKey::Text writes it; anything else (an unknown class, a slot the save cannot have) is refused rather
+// than read as some other character.
+std::optional<CustomKey> ParseKey(const std::string& text, std::string* why = nullptr) {
+    const auto refuse = [&](std::string reason) -> std::optional<CustomKey> {
+        if (why) *why = std::move(reason);
+        return std::nullopt;
+    };
     std::vector<std::string> fields;
     size_t start = 0;
     for (size_t i = 0; i <= text.size(); ++i) {
@@ -68,18 +90,41 @@ std::optional<CustomKey> ParseKey(const std::string& text) {
             start = i + 1;
         }
     }
-    if (fields.size() != 5) return std::nullopt;
+    if (fields.size() != 5) return refuse("character key has " + std::to_string(fields.size()) + " fields, not 5");
+    if (!Printable(fields[0]) || !Printable(fields[1])) return refuse("character key has an empty or unprintable title or folder");
+    const std::optional<int> data_slot = Decimal(fields[2], 2), character_slot = Decimal(fields[3], 3), klass = Decimal(fields[4], 1);
+    if (!data_slot || size_t(*data_slot) >= kDataSlotCount) return refuse("DATA slot '" + fields[2] + "' is not 0 to 2");
+    if (!character_slot || size_t(*character_slot) >= kCharacterCount) return refuse("character slot '" + fields[3] + "' is not 0 to 15");
+    if (!klass || *klass > int(CharacterClass::kWizard)) return refuse("class '" + fields[4] + "' is not 0 to 5");
     CustomKey key;
     key.title_id = fields[0];
     key.save_dir = fields[1];
-    try {
-        key.data_slot = std::stoi(fields[2]);
-        key.character_slot = std::stoi(fields[3]);
-        key.klass = ClassFromId(uint8_t(std::stoi(fields[4])));
-    } catch (...) {
-        return std::nullopt;
-    }
+    key.data_slot = *data_slot;
+    key.character_slot = *character_slot;
+    key.klass = ClassFromId(uint8_t(*klass));
     return key;
+}
+
+std::string Hex(size_t value) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "0x%zx", value);
+    return text;
+}
+
+uint64_t Fnv1a(std::span<const uint8_t> bytes) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (const uint8_t b : bytes) hash = (hash ^ b) * 0x100000001b3ull;
+    return hash;
+}
+
+std::optional<std::vector<uint8_t>> ReadBytes(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) return std::nullopt;
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return std::nullopt;
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) return std::nullopt;
+    return bytes;
 }
 
 template <typename Visit>
@@ -538,93 +583,321 @@ std::filesystem::path CustomStorePath(const std::filesystem::path& user_dir) {
     return user_dir / "character_appearance.dat";
 }
 
+namespace {
+
+void PutParts(std::vector<uint8_t>& out, const std::vector<PartLook>& parts) {
+    const size_t count = std::min<size_t>(parts.size(), 255);
+    out.push_back(uint8_t(count));
+    for (size_t i = 0; i < count; ++i) {
+        const PartLook& part = parts[i];
+        PutText(out, part.key);
+        out.push_back(uint8_t((part.color ? 1 : 0) | (part.hidden ? 2 : 0)));
+        const Rgb color = part.color.value_or(Rgb{});
+        out.insert(out.end(), {color.r, color.g, color.b});
+    }
+}
+
+bool ReadParts(Cursor& in, std::vector<PartLook>& parts) {
+    uint8_t count = 0;
+    if (!in.U8(count)) return false;
+    for (uint8_t p = 0; p < count; ++p) {
+        PartLook part;
+        uint8_t flags = 0;
+        Rgb color;
+        if (!in.Text(part.key) || !in.U8(flags) || !in.U8(color.r) || !in.U8(color.g) || !in.U8(color.b)) return false;
+        if (flags & 1) part.color = color;
+        part.hidden = (flags & 2) != 0;
+        if (part.key == "headgear") continue; // the separate Headgear switch no longer exists
+        parts.push_back(std::move(part));
+    }
+    return true;
+}
+
+// One record as written, before its values are checked: false when the file ends inside it.
+bool ReadRecord(Cursor& in, uint32_t version, std::string& key_text, CustomLook& look) {
+    uint8_t enabled = 0;
+    if (!in.Text(key_text) || !in.U8(enabled) || !in.U8(look.base) || !ReadParts(in, look.parts)) return false;
+    look.enabled = enabled != 0;
+    if (version != kCustomStoreCostumeVersion) return true;
+    uint8_t kept = 0;
+    if (!in.Text(look.costume) || !in.U8(kept)) return false;
+    for (uint8_t w = 0; w < kept; ++w) {
+        CostumeColors colors;
+        if (!in.Text(colors.costume) || !in.U8(colors.variant) || !ReadParts(in, colors.parts)) return false;
+        look.wardrobe.push_back(std::move(colors));
+    }
+    return true;
+}
+
+bool SameBytes(const std::filesystem::path& path, std::span<const uint8_t> bytes) {
+    const std::optional<std::vector<uint8_t>> read = ReadBytes(path);
+    return read && read->size() == bytes.size() && std::equal(read->begin(), read->end(), bytes.begin());
+}
+
+} // namespace
+
+const char* CustomStoreStateName(CustomStoreState state) {
+    switch (state) {
+    case CustomStoreState::kMissing: return "missing";
+    case CustomStoreState::kRead: return "read";
+    case CustomStoreState::kRecovered: return "recovered";
+    case CustomStoreState::kUnreadable: return "unreadable";
+    case CustomStoreState::kNoAccess: return "no-access";
+    case CustomStoreState::kSetAside: return "set-aside";
+    }
+    return "unknown";
+}
+
 std::vector<uint8_t> CustomStore::Serialize() const {
+    // Version 2 while no look keeps a costume, so every launcher reads the file; version 3 keeps the costumes.
+    const bool costumes = std::any_of(entries_.begin(), entries_.end(), [](const auto& entry) { return entry.second.KeepsCostume(); });
     std::vector<uint8_t> out;
     Put32(out, kMagic);
-    Put32(out, kVersion);
+    Put32(out, costumes ? kCustomStoreCostumeVersion : kCustomStoreVersion);
     Put32(out, uint32_t(entries_.size()));
     for (const auto& [key, look] : entries_) {
         PutText(out, key.Text());
         out.push_back(look.enabled ? 1 : 0);
         out.push_back(look.base);
-        out.push_back(uint8_t(look.parts.size()));
-        for (const PartLook& part : look.parts) {
-            PutText(out, part.key);
-            out.push_back(uint8_t((part.color ? 1 : 0) | (part.hidden ? 2 : 0)));
-            const Rgb color = part.color.value_or(Rgb{});
-            out.insert(out.end(), {color.r, color.g, color.b});
+        PutParts(out, look.parts);
+        if (!costumes) continue;
+        PutText(out, look.costume);
+        const size_t kept = std::min<size_t>(look.wardrobe.size(), 255);
+        out.push_back(uint8_t(kept));
+        for (size_t w = 0; w < kept; ++w) {
+            PutText(out, look.wardrobe[w].costume);
+            out.push_back(look.wardrobe[w].variant);
+            PutParts(out, look.wardrobe[w].parts);
         }
     }
     return out;
 }
 
 bool CustomStore::Parse(std::span<const uint8_t> bytes) {
+    entries_.clear();
+    error_.clear();
+    original_.clear();
+    report_ = CustomStoreReport{};
+    report_.file_size = bytes.size();
+    const auto finish = [&](CustomStoreState state) {
+        report_.state = state;
+        report_.loaded = entries_.size();
+        if (state != CustomStoreState::kRead) {
+            original_.assign(bytes.begin(), bytes.end());
+            error_ = report_.problems.empty() ? std::string("appearance store could not be read") : report_.problems.front();
+        }
+        return state == CustomStoreState::kRead;
+    };
+    // Garbage that happens to parse as records would print a line each: the log keeps the first ones and a count.
+    constexpr size_t kProblemLines = 32;
+    size_t unlisted = 0;
+    const auto note = [&](std::string problem) {
+        if (report_.problems.size() < kProblemLines) report_.problems.push_back(std::move(problem));
+        else ++unlisted;
+    };
+    // A file with no byte holds no look: nothing to keep, nothing to lose.
+    if (bytes.empty()) {
+        report_.problems.push_back("the file is empty");
+        return finish(CustomStoreState::kRecovered);
+    }
     Cursor in(bytes);
     uint32_t magic = 0, version = 0, count = 0;
-    if (!in.U32(magic) || magic != kMagic || !in.U32(version) || !in.U32(count)) {
-        error_ = "unrecognized appearance data";
-        return false;
+    if (!in.U32(magic) || magic != kMagic) {
+        char found[16] = "none";
+        if (bytes.size() >= 4) std::snprintf(found, sizeof(found), "%08x", unsigned(magic));
+        report_.problems.push_back("not an appearance store (magic " + std::string(found) + ", expected 41434344 \"DCCA\")");
+        return finish(CustomStoreState::kUnreadable);
     }
-    if (version != kVersion) {
-        error_ = "customization file version " + std::to_string(version) + " is not supported";
-        return false;
+    if (!in.U32(version) || !in.U32(count)) {
+        report_.problems.push_back("the header is cut short (" + std::to_string(bytes.size()) + " bytes)");
+        return finish(CustomStoreState::kUnreadable);
     }
-    std::vector<std::pair<CustomKey, CustomLook>> entries;
+    report_.version = version;
+    report_.declared = count;
+    if (version != kCustomStoreVersion && version != kCustomStoreCostumeVersion) {
+        report_.problems.push_back("store version " + std::to_string(version) + " is not one this launcher reads (2 or 3)");
+        return finish(CustomStoreState::kUnreadable);
+    }
     for (uint32_t i = 0; i < count; ++i) {
+        const size_t at = in.at();
+        const std::string where = "record " + std::to_string(i + 1) + " at offset " + Hex(at);
         std::string key_text;
-        uint8_t enabled = 0, base = 0, parts = 0;
-        if (!in.Text(key_text) || !in.U8(enabled) || !in.U8(base) || !in.U8(parts)) {
-            error_ = "customization file is truncated";
-            return false;
+        CustomLook look;
+        if (!ReadRecord(in, version, key_text, look)) {
+            // Records have no length of their own: past a cut nothing can be placed without guessing.
+            if (unlisted) report_.problems.push_back(std::to_string(unlisted) + " more record(s) left out");
+            report_.lost = count - i;
+            report_.problems.push_back(where + ": cut short (the file ends at " + Hex(bytes.size()) + "); " +
+                                       std::to_string(report_.lost) + " record(s) from here could not be read");
+            return finish(CustomStoreState::kRecovered);
         }
-        const std::optional<CustomKey> key = ParseKey(key_text);
-        if (!key || base >= kNativeColorCount) {
-            error_ = "customization file has a malformed entry";
-            return false;
+        std::string why;
+        const std::optional<CustomKey> key = ParseKey(key_text, &why);
+        if (!key) {
+            ++report_.skipped;
+            note(where + ": left out, " + why);
+            continue;
         }
-        CustomLook look{enabled != 0, base, {}};
-        for (uint8_t p = 0; p < parts; ++p) {
-            PartLook part;
-            uint8_t flags = 0;
-            Rgb color;
-            if (!in.Text(part.key) || !in.U8(flags) || !in.U8(color.r) || !in.U8(color.g) || !in.U8(color.b)) {
-                error_ = "customization file is truncated";
-                return false;
-            }
-            if (flags & 1) part.color = color;
-            part.hidden = (flags & 2) != 0;
-            if (part.key == "headgear") continue; // the separate Headgear switch no longer exists
-            look.parts.push_back(std::move(part));
+        if (look.base >= kNativeColorCount) {
+            ++report_.skipped;
+            note(where + " (" + key_text + "): left out, base color " + std::to_string(look.base) + " is not 0 to " +
+                 std::to_string(kNativeColorCount - 1));
+            continue;
         }
-        entries.emplace_back(*key, std::move(look));
+        if (std::any_of(entries_.begin(), entries_.end(), [&](const auto& entry) { return entry.first == *key; })) {
+            ++report_.skipped;
+            note(where + " (" + key_text + "): left out, the same character as an earlier record");
+            continue;
+        }
+        entries_.emplace_back(*key, std::move(look));
     }
+    if (unlisted) report_.problems.push_back(std::to_string(unlisted) + " more record(s) left out");
     if (!in.done()) {
-        error_ = "customization file has trailing data";
-        return false;
+        report_.problems.push_back(std::to_string(in.left()) + " byte(s) after the last record at offset " + Hex(in.at()) +
+                                   " were not read");
     }
-    entries_ = std::move(entries);
-    error_.clear();
-    return true;
+    return finish(report_.problems.empty() ? CustomStoreState::kRead : CustomStoreState::kRecovered);
 }
 
 bool CustomStore::Load() {
     entries_.clear();
     error_.clear();
+    original_.clear();
+    report_ = CustomStoreReport{};
     std::error_code ec;
-    if (!std::filesystem::exists(path_, ec)) return true;
-    std::ifstream in(path_, std::ios::binary);
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return Parse(bytes);
+    const bool exists = std::filesystem::exists(path_, ec);
+    if (ec) {
+        report_.state = CustomStoreState::kNoAccess;
+        report_.problems.push_back("the file could not be checked: " + ec.message());
+        error_ = report_.problems.back();
+        return false;
+    }
+    if (!exists) return true;
+    const std::optional<std::vector<uint8_t>> bytes = ReadBytes(path_);
+    if (!bytes) {
+        report_.state = CustomStoreState::kNoAccess;
+        report_.problems.push_back("the file exists but could not be read");
+        error_ = report_.problems.back();
+        return false;
+    }
+    return Parse(*bytes);
+}
+
+bool CustomStore::Writable() const {
+    return report_.state != CustomStoreState::kUnreadable && report_.state != CustomStoreState::kNoAccess;
+}
+
+std::filesystem::path CustomStoreCopyPath(const std::filesystem::path& store, std::span<const uint8_t> bytes) {
+    char hash[24];
+    std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(Fnv1a(bytes)));
+    return store.parent_path() / (store.stem().string() + ".kept-" + hash + store.extension().string());
+}
+
+// The original, byte for byte, beside the store; a copy of the same bytes already there is reused.
+bool CustomStore::KeepCopy() const {
+    if (original_.empty()) return true; // an empty file: there is nothing to keep
+    if (!report_.copy.empty() && SameBytes(report_.copy, original_)) return true;
+    const std::filesystem::path copy = CustomStoreCopyPath(path_, original_);
+    std::error_code ec;
+    if (std::filesystem::exists(copy, ec) && SameBytes(copy, original_)) {
+        report_.copy = copy;
+        return true;
+    }
+    if (std::filesystem::exists(copy, ec) || !WriteAtomic(copy, original_) || !SameBytes(copy, original_)) {
+        error_ = "could not keep a copy of the original at " + copy.string();
+        return false;
+    }
+    report_.copy = copy;
+    return true;
+}
+
+bool CustomStore::SetAside() {
+    if (report_.state != CustomStoreState::kUnreadable) return report_.state == CustomStoreState::kSetAside;
+    if (!KeepCopy()) return false;
+    report_.state = CustomStoreState::kSetAside;
+    error_.clear();
+    return true;
+}
+
+void CustomStore::AdoptFileState(const CustomStore& other) {
+    report_ = other.report_;
+    original_ = other.original_;
+    error_ = other.error_;
+}
+
+bool CustomStore::RefreshFileState(const std::filesystem::path& known_copy) const {
+    CustomStore disk(path_);
+    disk.Load();
+    std::filesystem::path copy = !report_.copy.empty() ? report_.copy : known_copy;
+    report_ = disk.report_;
+    original_ = disk.original_;
+    error_ = disk.error_;
+    // The copy is a fact about the file's past, which the file itself no longer shows; it is kept while it still holds
+    // the bytes it was made of.
+    if (report_.copy.empty() && !copy.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(copy, ec)) report_.copy = copy;
+    }
+    return disk.entries_ == entries_;
 }
 
 bool CustomStore::Save() const {
-    if (!error_.empty()) return false; // never replace a file this version could not read
+    if (!Writable()) {
+        error_ = "the store on disk could not be read, so it is not replaced";
+        return false;
+    }
+    const bool replaces = report_.state == CustomStoreState::kRecovered || report_.state == CustomStoreState::kSetAside;
+    if (replaces) {
+        // The file must still be the one read: another launcher may have written it since.
+        if (!SameBytes(path_, original_)) {
+            error_ = "the store changed on disk since it was read";
+            return false;
+        }
+        if (!KeepCopy()) return false;
+    }
     std::error_code ec;
+    bool written = false;
     if (entries_.empty()) {
         std::filesystem::remove(path_, ec);
-        return !std::filesystem::exists(path_, ec);
+        written = !std::filesystem::exists(path_, ec);
+    } else {
+        written = WriteAtomic(path_, Serialize());
     }
-    return WriteAtomic(path_, Serialize());
+    if (!written) {
+        error_ = "could not write " + path_.string();
+        return false;
+    }
+    error_.clear();
+    if (replaces) {
+        // From here the file is one this build wrote: later saves replace it like any other.
+        report_.state = CustomStoreState::kRead;
+        report_.problems.clear();
+        report_.skipped = report_.lost = 0;
+    }
+    return true;
+}
+
+std::vector<std::string> CustomStore::DescribeLoad() const {
+    std::vector<std::string> lines;
+    std::string head = std::string("store ") + CustomStoreStateName(report_.state) + ": " + path_.string();
+    if (report_.state != CustomStoreState::kMissing && report_.state != CustomStoreState::kNoAccess) {
+        head += ", " + std::to_string(report_.file_size) + " bytes, version " + std::to_string(report_.version) + ", " +
+                std::to_string(report_.declared) + " record(s) declared, " + std::to_string(report_.loaded) + " loaded, " +
+                std::to_string(report_.skipped) + " left out, " + std::to_string(report_.lost) + " unreachable";
+    }
+    lines.push_back(head);
+    if (report_.version == kCustomStoreCostumeVersion) {
+        const size_t costumes = size_t(std::count_if(entries_.begin(), entries_.end(), [](const auto& e) { return e.second.KeepsCostume(); }));
+        lines.push_back("version 3 read: " + std::to_string(costumes) + " look(s) keep a costume this build does not draw; "
+                        "it is kept and written back");
+    }
+    for (const std::string& problem : report_.problems) lines.push_back(problem);
+    if (!report_.copy.empty()) lines.push_back("copy of the original kept: " + report_.copy.string());
+    return lines;
+}
+
+bool RestoreCustomStoreBytes(const std::filesystem::path& path, std::span<const uint8_t> bytes) {
+    return WriteAtomic(path, std::vector<uint8_t>(bytes.begin(), bytes.end())) && SameBytes(path, bytes);
 }
 
 std::optional<CustomLook> CustomStore::Get(const CustomKey& key) const {
@@ -637,7 +910,7 @@ std::optional<CustomLook> CustomStore::Get(const CustomKey& key) const {
 void CustomStore::Set(const CustomKey& key, const CustomLook& look) {
     CustomLook tidy = look;
     tidy.Tidy();
-    const bool empty = !tidy.enabled && tidy.parts.empty();
+    const bool empty = !tidy.enabled && tidy.parts.empty() && !tidy.KeepsCostume();
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
         if (it->first == key) {
             if (empty) entries_.erase(it);
@@ -664,6 +937,10 @@ std::vector<std::string> DescribeCustomChanges(const CustomStore& before, const 
                 lines.push_back("Custom part " + label + " colour #" + hex);
             }
             if (part.hidden) lines.push_back("Custom part " + label + " hidden");
+        }
+        if (look.KeepsCostume()) {
+            lines.push_back("Costume kept " + (look.costume.empty() ? std::string("(original)") : look.costume) + ", " +
+                            std::to_string(look.wardrobe.size()) + " costume colour set(s)");
         }
     }
     for (const auto& [key, look] : before.entries()) {

@@ -419,16 +419,42 @@ InventoryLayout LayoutInventory(float width, float gap, float scale) {
     return layout;
 }
 
+// A costume another launcher put on stays with the look through every edit, so that launcher finds it again.
 CustomLook EditableLook(const std::optional<CustomLook>& stored, uint8_t base) {
     if (stored && stored->enabled) return *stored;
-    return CustomLook{true, base, {}};
+    CustomLook look{true, base, {}};
+    if (stored) {
+        look.costume = stored->costume;
+        look.wardrobe = stored->wardrobe;
+    }
+    return look;
 }
 
 CustomLook StorableLook(CustomLook look) {
     look.Tidy();
-    if (look.OverrideCount() == 0) return CustomLook{false, look.base, {}};
+    if (!look.HasData()) return CustomLook{false, look.base, {}};
     look.enabled = true;
     return look;
+}
+
+AppearanceAvailability AppearanceAvailabilityOf(bool color_valid, bool regions_ready, bool has_parts, CustomStoreState store) {
+    AppearanceAvailability available;
+    available.controls = color_valid && regions_ready && has_parts;
+    available.saves = store != CustomStoreState::kUnreadable && store != CustomStoreState::kNoAccess;
+    switch (store) {
+    case CustomStoreState::kRecovered: available.notice = LooksNotice::kRecovered; break;
+    case CustomStoreState::kUnreadable: available.notice = LooksNotice::kUnreadable; break;
+    case CustomStoreState::kSetAside: available.notice = LooksNotice::kSetAside; break;
+    case CustomStoreState::kNoAccess: available.notice = LooksNotice::kNoAccess; break;
+    case CustomStoreState::kMissing:
+    case CustomStoreState::kRead: break;
+    }
+    return available;
+}
+
+std::string DescribeAvailability(CharacterClass klass, const AppearanceAvailability& available, CustomStoreState store) {
+    return std::string(ClassName(klass)) + " controls " + (available.controls ? "shown" : "unavailable") + ", saving " +
+           (available.saves ? "available" : "blocked") + ", store " + CustomStoreStateName(store);
 }
 
 std::string PartVisibilityLabel(std::string_view label, std::string_view part) {

@@ -494,8 +494,9 @@ extern "C" const char* dcp_custom_appearance(const char* image_dir, const char* 
     CustomStore store(CustomStorePath(user));
     std::vector<std::string> notes;
     std::vector<CustomInstance> planned;
-    if (store.Load()) planned = PlanCustomInstances(store, DiscoverSaves(user, build->title_id), build->title_id, notes);
-    else notes.push_back(store.error());
+    // The looks that could be read are drawn even when others could not; this process never writes the store.
+    if (!store.Load()) notes.push_back("appearance store " + std::string(CustomStoreStateName(store.report().state)) + ": " + store.error());
+    if (!store.entries().empty()) planned = PlanCustomInstances(store, DiscoverSaves(user, build->title_id), build->title_id, notes);
     const std::filesystem::path archive = PathFromUtf8(app0) / "DRACRO.CPK";
     CharacterArtSources sources = ArtSourcesOf(PathFromUtf8(app0), build->regional_archive);
     sources.cache_dir = EditorCacheDir(user);

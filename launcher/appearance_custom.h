@@ -101,11 +101,24 @@ struct PartLook {
     bool operator==(const PartLook&) const = default;
 };
 
+// The colours a launcher with costumes (store version 3) chose for one costume. This build draws no costume: it keeps
+// them as read so the file goes back to that launcher unchanged.
+struct CostumeColors {
+    std::string costume;
+    uint8_t variant = 0;
+    std::vector<PartLook> parts;
+    bool operator==(const CostumeColors&) const = default;
+};
+
 struct CustomLook {
     bool enabled = false; // Custom chosen; disabled keeps the edits but shows the native preset
     uint8_t base = 0;     // the native preset the edits are drawn over
-    std::vector<PartLook> parts;
+    std::vector<PartLook> parts; // the original outfit's; the only colours this build draws and edits
+    std::string costume = {};    // the costume another launcher put on, kept as read (empty: the original outfit)
+    std::vector<CostumeColors> wardrobe = {}; // that launcher's per-costume colours, kept as read
     bool operator==(const CustomLook&) const = default;
+    bool KeepsCostume() const { return !costume.empty() || !wardrobe.empty(); }
+    bool HasData() const { return OverrideCount() > 0 || KeepsCostume(); } // an override or a kept costume
     const PartLook* Find(std::string_view key) const;
     PartLook& Edit(std::string_view key);
     void Tidy(); // drops parts left with no change
@@ -131,14 +144,59 @@ struct CustomKey {
     std::string Text() const;
 };
 
-// user/character_appearance.dat. Written atomically; an unreadable or newer file is never overwritten.
+// Store versions: 2 (every launcher since the Appearance Editor) and 3 (2 plus the costume and wardrobe of each look,
+// written by the Summer Collection launchers only when a look has one).
+inline constexpr uint32_t kCustomStoreVersion = 2;
+inline constexpr uint32_t kCustomStoreCostumeVersion = 3;
+
+// What reading user/character_appearance.dat found.
+enum class CustomStoreState {
+    kMissing,    // no file: nothing customised yet
+    kRead,       // every record read
+    kRecovered,  // the readable records are kept; others were left out (see the problems)
+    kUnreadable, // not a store this build can read (another format, a newer version, a cut header): nothing kept
+    kNoAccess,   // the file is there but could not be read
+    kSetAside,   // was unreadable; a copy was kept and a new store replaces it on the next save
+};
+const char* CustomStoreStateName(CustomStoreState state);
+
+struct CustomStoreReport {
+    CustomStoreState state = CustomStoreState::kMissing;
+    uint32_t version = 0;   // the header's, 0 without one
+    uint32_t declared = 0;  // records the header names
+    size_t loaded = 0;      // records kept
+    size_t skipped = 0;     // whole records left out because their values are invalid
+    size_t lost = 0;        // records that could not be reached (after a cut or garbled record)
+    size_t file_size = 0;
+    std::vector<std::string> problems; // "record 3 at offset 0x5c: base color 7 is out of range", in file order
+    std::filesystem::path copy;         // the copy of the original kept before replacing it, once made
+    bool Recovered() const { return state == CustomStoreState::kRecovered; }
+};
+
+// user/character_appearance.dat. Written atomically. A store with records this build could not read keeps a copy of the
+// original before the first write that replaces it; an unreadable one is never overwritten until SetAside() kept that
+// copy. Load() and Parse() keep every record they can read whatever else is wrong in the file.
 class CustomStore {
 public:
     explicit CustomStore(std::filesystem::path path) : path_(std::move(path)) {}
-    bool Load();
-    bool Save() const;
+    bool Load();       // true when every record was read (or there is no file)
+    bool Save() const; // false, writing nothing, when the original could not be kept or the store may not replace it
     const std::filesystem::path& path() const { return path_; }
-    const std::string& error() const { return error_; }
+    const std::string& error() const { return error_; } // why the last Load/Parse/Save fell short; empty when it did not
+    const CustomStoreReport& report() const { return report_; }
+    // Whether Save may write: always, but for an unreadable or inaccessible file not set aside.
+    bool Writable() const;
+    // For an unreadable store: keeps a copy of the file beside it, then lets the next save start a new store. A copy
+    // already made is reused. False, changing nothing, when the copy could not be made.
+    bool SetAside();
+    // Takes the file state of `other` (what was read, the copy kept) and keeps this store's entries: the working copy of
+    // the Editor follows the saved one after a recovery.
+    void AdoptFileState(const CustomStore& other);
+    // Reads the file on disk again for what it is (missing, read, recovered, unreadable...) and keeps the looks in
+    // memory as they are: after an Apply was rolled back, the file is the one before it, not one this build wrote. A copy
+    // of an original already kept stays known (`known_copy` names one another store made). True when the file holds
+    // exactly these looks.
+    bool RefreshFileState(const std::filesystem::path& known_copy = {}) const;
 
     std::optional<CustomLook> Get(const CustomKey& key) const;
     void Set(const CustomKey& key, const CustomLook& look); // an empty, disabled look removes the entry
@@ -146,15 +204,27 @@ public:
     bool operator==(const CustomStore& other) const { return entries_ == other.entries_; }
 
     std::vector<uint8_t> Serialize() const;
-    bool Parse(std::span<const uint8_t> bytes);
+    bool Parse(std::span<const uint8_t> bytes); // true when every record was read; the readable ones are kept anyway
+    // One line per fact of the last load, for the log.
+    std::vector<std::string> DescribeLoad() const;
 
 private:
+    bool KeepCopy() const;
     std::filesystem::path path_;
     std::vector<std::pair<CustomKey, CustomLook>> entries_;
     mutable std::string error_;
+    mutable CustomStoreReport report_;
+    // The file as read, when it was not fully read: what the kept copy holds. Like the report, it describes the file,
+    // not the looks, so a rollback can correct it on a store the Editor holds as const.
+    mutable std::vector<uint8_t> original_;
 };
 
 std::filesystem::path CustomStorePath(const std::filesystem::path& user_dir);
+// Where the copy of an original holding `bytes` is kept: beside the store, named by the bytes, so the same original is
+// kept once (character_appearance.kept-<hash>.dat).
+std::filesystem::path CustomStoreCopyPath(const std::filesystem::path& store, std::span<const uint8_t> bytes);
+// Puts back bytes a store held before (a rollback): written as they were, never re-encoded.
+bool RestoreCustomStoreBytes(const std::filesystem::path& path, std::span<const uint8_t> bytes);
 
 // One log line per saved look that changes between two stores.
 std::vector<std::string> DescribeCustomChanges(const CustomStore& before, const CustomStore& after);

@@ -946,7 +946,15 @@ The Editor has unapplied changes. Use Apply Changes or Discard Changes on the Ed
 Asset unavailable	Arte indisponível
 Reset Part	Restaurar parte
 Hiding it can show areas the game never paints.	Esconder pode mostrar áreas que o jogo nunca pinta.
-Saved custom looks could not be read.	Não foi possível ler as aparências personalizadas salvas.
+Some saved looks could not be read; the others were kept. Apply Changes keeps a copy of the old file first.	Algumas aparências salvas não puderam ser lidas; as demais foram mantidas. Aplicar alterações guarda antes uma cópia do arquivo antigo.
+Saved looks could not be read. You can still edit; to save, keep a copy of the old file and start new looks.	Não foi possível ler as aparências salvas. Você ainda pode editar; para salvar, guarde uma cópia do arquivo antigo e comece novas aparências.
+Keep a Copy and Start New	Guardar cópia e começar de novo
+A copy of the old looks was kept. Apply Changes saves the new ones.	Uma cópia das aparências antigas foi guardada. Aplicar alterações salva as novas.
+Could not keep a copy of the old looks; nothing was changed.	Não foi possível guardar uma cópia das aparências antigas; nada foi alterado.
+Saved looks could not be opened, so changes to them cannot be saved now.	Não foi possível abrir as aparências salvas; por isso, as alterações nelas não podem ser salvas agora.
+Saved looks could not be read. Use Keep a Copy and Start New on the Appearance page, then Apply Changes.	Não foi possível ler as aparências salvas. Use Guardar cópia e começar de novo na página Aparência e depois Aplicar alterações.
+Saved looks could not be opened, so the changes were not saved.	Não foi possível abrir as aparências salvas; por isso, as alterações não foram salvas.
+This look keeps a costume from another launcher version. Edits here change the original outfit.	Esta aparência mantém um traje de outra versão do launcher. As edições aqui alteram o traje original.
 Armor	Armadura
 Engraved Trim	Acabamento gravado
 Crest	Brasão

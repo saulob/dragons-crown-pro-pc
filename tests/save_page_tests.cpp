@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "appearance_custom.h"
+#include "appearance_store_fixture.h"
 #include "editor_model.h"
 #include "file_browser.h"
 #include "game_profile.h"
@@ -3888,6 +3890,103 @@ struct Group {
     std::function<void()> run;
 };
 
+// The Appearance Editor after every way a save arrives (DCP appearance store regression): the saved looks file is never
+// touched by an import or a restore, the looks of other characters, regions and builds stay as they were, and the
+// arriving character, which has no look of its own, is customised, applied and found again after a restart.
+void TestAppearanceAfterArrivals(const fs::path& base) {
+    const std::vector<uint8_t> store_bytes = fixture::SummerStoreV3().bytes; // synthetic, version 3 with costumes
+    CustomStore expected(fs::path("unused"));
+    CHECK(expected.Parse(store_bytes) && expected.entries().size() == 7);
+    const fs::path root = base / "appearance_sources";
+    const Bytes ps3_plain = MakePs3Plain(), v38_plain = MakePs3V38();
+    WritePs3SaveFolder(root / "ps3" / "BLUS30767-AUTO_0-", MakePs3Fixture(ps3_plain, 9));
+    WriteBytes(root / "rpcs3_36" / "BLJM61041-AUTO_0-" / "SAVE0.DAT", ps3_plain);
+    WriteBytes(root / "rpcs3_38" / "BLUS30767-AUTO_0-" / "SAVE0.DAT", v38_plain);
+    WriteBytes(root / "rpcs3_38" / "BLUS30767-AUTO_0-" / "PARAM.SFO", SyntheticSfo({{"SAVEDATA_DIRECTORY", "BLUS30767-AUTO_0-"}}));
+    Bytes ps4 = MakeSave(7);
+    WriteBytes(root / "ps4" / "SAVE0.DAT", ps4);
+    const struct {
+        const char* name;
+        std::function<SaveOpResult(const fs::path& user, const DiscoveredSave& destination)> arrive;
+    } arrivals[] = {
+        {"Import PS4 Save", [&](const fs::path& user, const DiscoveredSave& d) { return CommitImportPlan(PlanImport(root / "ps4" / "SAVE0.DAT", d, ImportMode::kPs4), d, BackupFolder(user)); }},
+        {"Import PS3 Save (layout 36, encrypted)", [&](const fs::path& user, const DiscoveredSave& d) { return CommitImportPlan(PlanImport(root / "ps3", d, ImportMode::kPs3), d, BackupFolder(user)); }},
+        {"Import RPCS3 layout 36", [&](const fs::path& user, const DiscoveredSave& d) { return CommitImportPlan(PlanImport(root / "rpcs3_36" / "BLJM61041-AUTO_0-", d, ImportMode::kPs3), d, BackupFolder(user)); }},
+        {"Import RPCS3 layout 38", [&](const fs::path& user, const DiscoveredSave& d) { return CommitImportPlan(PlanImport(root / "rpcs3_38" / "BLUS30767-AUTO_0-", d, ImportMode::kPs3), d, BackupFolder(user)); }},
+        {"Import Backup (Asia/Hong Kong backup into USA)", [&](const fs::path& user, const DiscoveredSave& d) {
+             const BackupInfo other = WriteBackupFiles(BackupFolder(user), 40, "CUSA10209", "SAVEDATA00", MakeSave(4));
+             return CommitImportPlan(PlanBackupImport(other, d), d, BackupFolder(user));
+         }},
+        {"Restore Backup", [&](const fs::path& user, const DiscoveredSave& d) {
+             const BackupInfo own = WriteBackupFiles(BackupFolder(user), 41, "CUSA10454", "SAVEDATA00", MakeSave(5));
+             return RestoreToSave(own, d, BackupFolder(user));
+         }},
+    };
+    int index = 0;
+    for (const auto& arrival : arrivals) {
+        const fs::path user = base / ("appearance_user_" + std::to_string(index++));
+        fs::remove_all(user);
+        WriteBytes(SaveFile(user, "CUSA10454", "SAVEDATA00"), MakeSave(1));
+        WriteBytes(CustomStorePath(user), store_bytes);
+        const DiscoveredSave destination = Only(user);
+        const SaveOpResult arrived = arrival.arrive(user, destination);
+        if (!arrived.ok) std::printf("%s: %s\n", arrival.name, arrived.error.c_str());
+        CHECK(arrived.ok);
+        CHECK(ReadBytes(CustomStorePath(user)) == store_bytes); // no import or restore writes the looks
+
+        // The Editor after the arrival: every look read, the arriving character has none and is edited from its native look.
+        CustomStore saved(CustomStorePath(user));
+        CHECK(saved.Load() && saved.report().state == CustomStoreState::kRead && saved == expected);
+        const std::vector<DiscoveredSave> saves = DiscoverProSaves(user, "CUSA10454");
+        CHECK(saves.size() == 1);
+        if (saves.size() != 1) continue;
+        SaveEdit edit(saves.front(), BackupFolder(user));
+        const CharacterView* character = edit.working().Character(0, 0);
+        CHECK(character != nullptr);
+        if (!character) continue;
+        if (!character->color_valid()) {
+            // A colour value the game has no art for (the synthetic PS3 saves leave it unset): Base Color alone is offered
+            // until one is picked, whatever the store holds. Apply refuses a save with any such character, so each one
+            // gets a colour first, as the page asks; the look is written with those save edits.
+            CHECK(!AppearanceAvailabilityOf(false, true, true, saved.report().state).controls);
+            for (int slot = 0; slot < int(kDataSlotCount); ++slot) {
+                for (int index = 0; index < int(kCharacterCount); ++index) {
+                    const CharacterView* other = edit.working().Character(slot, index);
+                    if (other && other->present && !other->color_valid()) CHECK(edit.working().SetColor(slot, index, 1));
+                }
+            }
+            character = edit.working().Character(0, 0);
+            CHECK(character && character->color_valid());
+            if (!character || !character->color_valid()) continue;
+        }
+        const CustomKey key{"CUSA10454", "SAVEDATA00", 0, 0, character->klass};
+        CHECK(!saved.Get(key));
+        const AppearanceAvailability available = AppearanceAvailabilityOf(character->color_valid(), true,
+                                                                          !CustomPartsOf(character->klass).empty(), saved.report().state);
+        CHECK(available.controls && available.saves && available.notice == LooksNotice::kNone);
+        CustomLook look = EditableLook(saved.Get(key), character->color);
+        CHECK(look.enabled && look.OverrideCount() == 0);
+        const std::span<const CustomPart> parts = CustomPartsOf(character->klass);
+        look.SetPartColor(parts.front().key, Rgb{12, 200, 99});
+        look.SetPartHidden(parts.back().key, true);
+        CustomStore working = saved;
+        working.Set(key, StorableLook(look));
+        const ApplyOutcome applied = ApplyAll(&edit, working, saved);
+        if (!applied.ok()) std::printf("%s: Apply failed, save result %d\n", arrival.name, int(applied.save));
+        CHECK(applied.ok() && applied.custom_written);
+
+        // After a restart: the new look and the seven earlier ones, costumes included, the file still version 3.
+        CustomStore restarted(CustomStorePath(user));
+        CHECK(restarted.Load() && restarted.entries().size() == 8 && restarted.report().version == kCustomStoreCostumeVersion);
+        for (const auto& [kept_key, kept_look] : expected.entries()) CHECK(restarted.Get(kept_key) == kept_look);
+        const std::optional<CustomLook> found = restarted.Get(key);
+        CHECK(found && found->active() && found->Find(parts.front().key) && found->Find(parts.front().key)->color == (Rgb{12, 200, 99}));
+        CHECK(found && found->Find(parts.back().key) && found->Find(parts.back().key)->hidden);
+        // Another region's character in the same place is a different key: it does not take this look.
+        CHECK(!restarted.Get(CustomKey{"CUSA10209", "SAVEDATA00", 0, 0, character->klass}));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3928,6 +4027,7 @@ int main(int argc, char** argv) {
         {"save-page-backup-import", [&] { TestBackupImport(base); }},
         {"save-page-choosers", [&] { TestImportChoosers(base); TestRenamedSaveSources(base); }},
         {"save-page-backup-localization", [] { TestBackupLocalization(); }},
+        {"save-page-appearance", [&] { TestAppearanceAfterArrivals(base); }},
     };
     for (const Group& group : groups) {
         const int checks = g_checks, failures = g_failures;

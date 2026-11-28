@@ -355,8 +355,23 @@ private:
 
 // The Appearance page always edits a custom look: the stored one while enabled, else no override over `base`.
 CustomLook EditableLook(const std::optional<CustomLook>& stored, uint8_t base);
-// What an edited look is stored as: with no override it is no entry, so the character stays its native preset.
+// What an edited look is stored as: with no override (and no kept costume) it is no entry, so the character stays its
+// native preset.
 CustomLook StorableLook(CustomLook look);
+
+// What the Appearance page shows about the saved looks file, above the controls.
+enum class LooksNotice { kNone, kRecovered, kUnreadable, kSetAside, kNoAccess };
+// The Appearance page of one character. The controls depend only on the character and the game's art: whatever the saved
+// looks file holds, a character the art can draw is always edited from its stored look or its native one. `saves` says
+// whether Apply Changes may write the looks.
+struct AppearanceAvailability {
+    bool controls = false; // Selected Part, Part Color, Random, Reset Part, Part Visibility, All Colors Random, Reset Custom
+    bool saves = false;
+    LooksNotice notice = LooksNotice::kNone;
+};
+AppearanceAvailability AppearanceAvailabilityOf(bool color_valid, bool regions_ready, bool has_parts, CustomStoreState store);
+// One log line: the character's class, what the page offers and why.
+std::string DescribeAvailability(CharacterClass klass, const AppearanceAvailability& available, CustomStoreState store);
 // "Part Visibility (Hair)", or the bare label when no part is selected.
 std::string PartVisibilityLabel(std::string_view label, std::string_view part);
 

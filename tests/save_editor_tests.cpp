@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <random>
 #include <set>
+#include <span>
+#include <tuple>
 #include <cstring>
 
 #include <filesystem>
@@ -40,6 +42,7 @@
 #include "appearance_hooks.h"
 #include "appearance_loader.h"
 #include "appearance_runtime.h"
+#include "appearance_store_fixture.h"
 #include "build_scan.h"
 #include "character_art.h"
 #include "cpk_fixture.h"
@@ -1327,6 +1330,602 @@ void TestCustomStore(const fs::path& base) {
     std::vector<uint8_t> truncated = store.Serialize();
     truncated.resize(truncated.size() - 2);
     CHECK(!CustomStore(path).Parse(truncated));
+}
+
+std::vector<uint8_t> SaveWithCharacters(const std::vector<std::vector<int>>& rows, bool identities);
+
+// ---- Appearance store regression (editor-appearance-store): a store this build cannot fully read never takes the
+// Appearance controls away, never loses the looks it can read, and is never replaced before a copy of it is kept.
+
+std::vector<uint8_t> SummerStore() {
+    return fixture::SummerStoreV3().bytes;
+}
+
+std::string HexOffset(size_t value) {
+    char text[24];
+    std::snprintf(text, sizeof(text), "0x%zx", value);
+    return text;
+}
+
+std::vector<uint8_t> FileBytes(const fs::path& path) {
+    std::vector<uint8_t> bytes;
+    return ReadBytes(path, bytes) ? bytes : std::vector<uint8_t>{};
+}
+
+// A store of the given version holding raw records: each is the key text, enabled, base, then its parts.
+struct RawRecord {
+    std::string key;
+    uint8_t base = 0;
+    std::vector<std::pair<std::string, uint8_t>> parts; // key, flags (colour 10,20,30)
+};
+std::vector<uint8_t> RawStore(uint32_t version, const std::vector<RawRecord>& records, uint32_t declared = UINT32_MAX) {
+    std::vector<uint8_t> out = {'D', 'C', 'C', 'A'};
+    const auto put32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i))); };
+    const auto text = [&](const std::string& t) { out.push_back(uint8_t(t.size())); out.insert(out.end(), t.begin(), t.end()); };
+    put32(version);
+    put32(declared == UINT32_MAX ? uint32_t(records.size()) : declared);
+    for (const RawRecord& record : records) {
+        text(record.key);
+        out.push_back(1);
+        out.push_back(record.base);
+        out.push_back(uint8_t(record.parts.size()));
+        for (const auto& [key, flags] : record.parts) {
+            text(key);
+            out.insert(out.end(), {flags, 10, 20, 30});
+        }
+        if (version == kCustomStoreCostumeVersion) {
+            text("");
+            out.push_back(0);
+        }
+    }
+    return out;
+}
+
+fs::path FreshStoreUser(const fs::path& base, const char* name) {
+    const fs::path user = base / "appearance_store" / name;
+    fs::remove_all(user);
+    fs::create_directories(user);
+    return user;
+}
+
+bool Contains(const std::vector<std::string>& lines, std::string_view text) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+}
+
+// A version 3 store as the Summer Collection launchers write it (synthetic, the shape of the one reported), read whole and
+// written back byte for byte.
+void TestSummerStoreReads() {
+    const fixture::SyntheticStore synthetic = fixture::SummerStoreV3();
+    const std::vector<uint8_t>& bytes = synthetic.bytes;
+    CHECK(synthetic.records.size() == 7 && bytes.size() > synthetic.records.back());
+    CustomStore store(fs::path("unused"));
+    CHECK(store.Parse(bytes)); // was: "customization file version 3 is not supported", every look and control lost
+    const CustomStoreReport& report = store.report();
+    CHECK(report.state == CustomStoreState::kRead && report.version == 3 && report.declared == 7 && report.loaded == 7);
+    CHECK(report.skipped == 0 && report.lost == 0 && report.problems.empty() && store.error().empty() && store.Writable());
+    CHECK(store.entries().size() == 7);
+    const CustomKey elf{"CUSA10454", "SAVEDATA00", 1, 3, CharacterClass::kElf};
+    const CustomKey fighter{"CUSA10454", "SAVEDATA00", 0, 6, CharacterClass::kFighter};
+    const CustomKey sorceress_jp{"CUSA07001", "SAVEDATA00", 1, 2, CharacterClass::kSorceress};
+    const std::optional<CustomLook> hood = store.Get(elf);
+    CHECK(hood && hood->enabled && hood->base == 2 && hood->Find("hood") && hood->Find("hood")->hidden && !hood->KeepsCostume());
+    const std::optional<CustomLook> armour = store.Get(fighter);
+    CHECK(armour && armour->base == 1 && armour->parts.size() == 4 && armour->Find("crest_accent") &&
+          armour->Find("crest_accent")->color == (Rgb{0x21, 0x84, 0xc6}) && !armour->Find("crest_accent")->hidden);
+    CHECK(armour && armour->Find("helmet") && armour->Find("helmet")->hidden && !armour->Find("helmet")->color);
+    CHECK(armour && armour->Find("horns") && armour->Find("horns")->hidden);
+    CHECK(armour && armour->Find("shield_accent") && armour->Find("shield_accent")->color == (Rgb{0xe0, 0x7a, 0x10}));
+    const std::optional<CustomLook> hair = store.Get(sorceress_jp);
+    CHECK(hair && hair->base == 3 && hair->Find("hair") && hair->Find("hair")->color == (Rgb{0x3c, 0x50, 0xd8}));
+    size_t summer = 0;
+    for (const auto& [key, look] : store.entries()) {
+        if (look.costume == "summer") {
+            ++summer;
+            CHECK(key.title_id == "CUSA10209" && look.enabled && look.parts.empty());
+        }
+    }
+    CHECK(summer == 4);
+    for (const auto& [klass, slot, base] : {std::tuple{CharacterClass::kSorceress, 7, 0}, {CharacterClass::kFighter, 8, 4},
+                                            {CharacterClass::kAmazon, 9, 1}, {CharacterClass::kElf, 10, 2}}) {
+        const std::optional<CustomLook> look = store.Get(CustomKey{"CUSA10209", "SAVEDATA00", 0, slot, klass});
+        CHECK(look && look->costume == "summer" && look->base == base);
+    }
+    // The colours one costume keeps while it is worn: read and kept as they are.
+    const std::optional<CustomLook> kept = store.Get(CustomKey{"CUSA10209", "SAVEDATA00", 0, 8, CharacterClass::kFighter});
+    CHECK(kept && kept->wardrobe.size() == 1 && kept->wardrobe[0].costume == "summer" && kept->wardrobe[0].variant == 1);
+    CHECK(kept && kept->wardrobe.size() == 1 && kept->wardrobe[0].parts.size() == 1 && kept->wardrobe[0].parts[0].key == "top" &&
+          kept->wardrobe[0].parts[0].color == (Rgb{0x5a, 0xa0, 0x3c}));
+    CHECK(store.Serialize() == bytes); // nothing of the costumes is lost on the way back
+    const std::vector<std::string> log = store.DescribeLoad();
+    CHECK(Contains(log, "store read") && Contains(log, "version 3") && Contains(log, "7 loaded") && Contains(log, "4 look(s) keep a costume"));
+}
+
+// The Appearance controls follow the character and the art alone; the store only decides whether Apply can write.
+void TestAppearanceAvailability() {
+    using enum CustomStoreState;
+    for (const CharacterClass klass : kCharacterClasses) {
+        const bool parts = !CustomPartsOf(klass).empty();
+        CHECK(parts);
+        for (const CustomStoreState state : {kMissing, kRead, kRecovered, kUnreadable, kNoAccess, kSetAside}) {
+            const AppearanceAvailability available = AppearanceAvailabilityOf(true, true, parts, state);
+            CHECK(available.controls); // the regression: a store error left Base Color alone
+            CHECK(available.saves == (state != kUnreadable && state != kNoAccess));
+            const std::string line = DescribeAvailability(klass, available, state);
+            CHECK(line.find("controls shown") != std::string::npos && line.find(CustomStoreStateName(state)) != std::string::npos);
+        }
+        CHECK(!AppearanceAvailabilityOf(false, true, parts, kRead).controls); // an invalid colour value has no art to edit
+        CHECK(!AppearanceAvailabilityOf(true, false, parts, kRead).controls); // the game's art could not be read
+    }
+    CHECK(AppearanceAvailabilityOf(true, true, true, kRecovered).notice == LooksNotice::kRecovered);
+    CHECK(AppearanceAvailabilityOf(true, true, true, kUnreadable).notice == LooksNotice::kUnreadable);
+    CHECK(AppearanceAvailabilityOf(true, true, true, kSetAside).notice == LooksNotice::kSetAside);
+    CHECK(AppearanceAvailabilityOf(true, true, true, kNoAccess).notice == LooksNotice::kNoAccess);
+    CHECK(AppearanceAvailabilityOf(true, true, true, kRead).notice == LooksNotice::kNone);
+    CHECK(AppearanceAvailabilityOf(true, true, true, kMissing).notice == LooksNotice::kNone);
+}
+
+void TestStoreMissingEmptyAndValid(const fs::path& base) {
+    // No file: nothing customised yet, every save allowed.
+    const fs::path user = FreshStoreUser(base, "missing");
+    CustomStore missing(CustomStorePath(user));
+    CHECK(missing.Load() && missing.report().state == CustomStoreState::kMissing && missing.Writable() && missing.entries().empty());
+    const CustomKey key{"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kDwarf};
+    CustomLook look = EditableLook(missing.Get(key), 2);
+    CHECK(look.enabled && look.base == 2 && look.OverrideCount() == 0);
+    look.SetPartColor("beard", Rgb{1, 2, 3});
+    missing.Set(key, StorableLook(look));
+    CHECK(missing.Save() && FileBytes(CustomStorePath(user)).size() > 12);
+    CustomStore reread(CustomStorePath(user));
+    CHECK(reread.Load() && reread == missing && reread.report().version == kCustomStoreVersion); // no costume: version 2
+
+    // An empty file holds no look: read as recovered, saved over without a copy (there is nothing to keep).
+    const fs::path empty_user = FreshStoreUser(base, "empty");
+    WriteBytes(CustomStorePath(empty_user), {});
+    CustomStore empty(CustomStorePath(empty_user));
+    CHECK(!empty.Load() && empty.report().state == CustomStoreState::kRecovered && empty.Writable() && empty.entries().empty());
+    CHECK(Contains(empty.report().problems, "the file is empty"));
+    empty.Set(key, StorableLook(look));
+    CHECK(empty.Save() && empty.report().state == CustomStoreState::kRead && empty.report().copy.empty());
+    CustomStore empty_reread(CustomStorePath(empty_user));
+    CHECK(empty_reread.Load() && empty_reread.Get(key) == StorableLook(look));
+
+    // A valid version 2 store: read whole, written back byte for byte.
+    const std::vector<uint8_t> v2 = FileBytes(CustomStorePath(user));
+    CustomStore valid(fs::path("unused"));
+    CHECK(valid.Parse(v2) && valid.Serialize() == v2 && valid.report().state == CustomStoreState::kRead);
+}
+
+void TestStoreUnreadable(const fs::path& base) {
+    const CustomKey key{"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kWizard};
+    const std::vector<uint8_t> summer = SummerStore();
+    std::vector<uint8_t> newer = summer;
+    newer[4] = 9; // a version no launcher of ours wrote
+    std::vector<uint8_t> foreign = summer;
+    foreign[0] = 'X';
+    const std::vector<uint8_t> cut_header(summer.begin(), summer.begin() + 7);
+    for (const auto& [name, bytes, reason] : {std::tuple{"newer", newer, "store version 9 is not one this launcher reads"},
+                                              std::tuple{"foreign", foreign, "not an appearance store"},
+                                              std::tuple{"cut-header", cut_header, "the header is cut short"}}) {
+        const fs::path user = FreshStoreUser(base, name);
+        const fs::path path = CustomStorePath(user);
+        WriteBytes(path, bytes);
+        CustomStore saved(path);
+        CHECK(!saved.Load() && saved.report().state == CustomStoreState::kUnreadable && !saved.Writable());
+        CHECK(saved.entries().empty() && Contains(saved.report().problems, reason) && Contains(saved.DescribeLoad(), reason));
+        // Editing goes on: the look starts from the character's native colour and all its controls are offered.
+        const AppearanceAvailability available = AppearanceAvailabilityOf(true, true, true, saved.report().state);
+        CHECK(available.controls && !available.saves && available.notice == LooksNotice::kUnreadable);
+        CustomStore working = saved;
+        CustomLook look = EditableLook(working.Get(key), 1);
+        look.SetPartColor("robe", Rgb{9, 9, 9});
+        working.Set(key, StorableLook(look));
+        // Apply Changes refuses to replace what it could not read and says so; the file is untouched.
+        ApplyOutcome refused = ApplyAll(nullptr, working, saved);
+        CHECK(!refused.ok() && refused.custom_failed && !refused.custom_written && FileBytes(path) == bytes);
+        CHECK(!working.error().empty() && !(working == saved)); // still pending, never reported saved
+
+        // The copy cannot be made (its place is taken): nothing changes.
+        const fs::path copy = CustomStoreCopyPath(path, bytes);
+        fs::create_directories(copy);
+        CustomStore blocked = saved;
+        CHECK(!blocked.SetAside() && blocked.report().state == CustomStoreState::kUnreadable && !blocked.error().empty());
+        CHECK(FileBytes(path) == bytes);
+        fs::remove_all(copy);
+
+        // Keep a Copy and Start New: the original is kept byte for byte, then Apply writes the new store.
+        CHECK(saved.SetAside() && saved.report().state == CustomStoreState::kSetAside && saved.report().copy == copy);
+        CHECK(FileBytes(copy) == bytes && FileBytes(path) == bytes);
+        CHECK(saved.SetAside() && FileBytes(copy) == bytes); // a second time reuses the same copy
+        working.AdoptFileState(saved);
+        CHECK(working.Writable() && working.Get(key)); // the pending edit survived
+        const ApplyOutcome applied = ApplyAll(nullptr, working, saved);
+        CHECK(applied.ok() && applied.custom_written && saved == working && saved.report().state == CustomStoreState::kRead);
+        CHECK(FileBytes(copy) == bytes);
+        CustomStore restarted(path);
+        CHECK(restarted.Load() && restarted.Get(key) && restarted.Get(key)->Find("robe")->color == (Rgb{9, 9, 9}));
+        // Later Applies write normally.
+        CustomStore next = saved;
+        look.SetPartHidden("hood", true);
+        next.Set(key, StorableLook(look));
+        CHECK(ApplyAll(nullptr, next, saved).ok());
+        CHECK(restarted.Load() && restarted.Get(key)->Find("hood") && restarted.Get(key)->Find("hood")->hidden);
+    }
+}
+
+void TestStoreRecovery(const fs::path& base) {
+    // Cut inside the last record: the six records before it are kept and one is reported unreachable.
+    std::vector<uint8_t> truncated = SummerStore();
+    truncated.resize(truncated.size() - 3);
+    CustomStore cut(fs::path("unused"));
+    CHECK(!cut.Parse(truncated) && cut.report().state == CustomStoreState::kRecovered && cut.Writable());
+    CHECK(cut.entries().size() == 6 && cut.report().loaded == 6 && cut.report().lost == 1 && cut.report().declared == 7);
+    const std::vector<size_t> records = fixture::SummerStoreV3().records;
+    CHECK(Contains(cut.report().problems, "record 7 at offset " + HexOffset(records[6]) + ": cut short"));
+    // Bytes past the declared records: every record is kept and the extra bytes are reported.
+    std::vector<uint8_t> trailing = SummerStore();
+    trailing.insert(trailing.end(), {1, 2, 3, 4, 5});
+    CustomStore extra(fs::path("unused"));
+    CHECK(!extra.Parse(trailing) && extra.report().state == CustomStoreState::kRecovered && extra.entries().size() == 7);
+    CHECK(Contains(extra.report().problems, "5 byte(s) after the last record at offset " + HexOffset(SummerStore().size())));
+
+    // Invalid records between valid ones are left out one by one; the others are read.
+    const std::vector<uint8_t> mixed = RawStore(kCustomStoreVersion, {
+        {"CUSA10454|SAVEDATA00|0|0|1", 0, {{"hair", 1}}},
+        {"CUSA10454|SAVEDATA00|0|1|1", 9, {{"hair", 1}}},         // base colour out of range
+        {"CUSA10454|SAVEDATA00|0|2|7", 0, {{"hair", 1}}},         // no class 7
+        {"CUSA10454|SAVEDATA00|5|0|1", 0, {{"hair", 1}}},         // no DATA slot 5
+        {"CUSA10454|SAVEDATA00|0|3x|1", 0, {{"hair", 1}}},        // not a number
+        {"CUSA10454|SAVEDATA00|0|0", 0, {{"hair", 1}}},           // four fields
+        {"CUSA10454|SAVEDATA00|0|0|1", 2, {{"tattoo", 2}}},       // the same character again
+        {"CUSA07001|SAVEDATA00|1|4|3", 4, {{"beard", 1}, {"headgear", 2}}}, // an old key: dropped, the record kept
+    });
+    CustomStore partial(fs::path("unused"));
+    CHECK(!partial.Parse(mixed) && partial.report().state == CustomStoreState::kRecovered);
+    CHECK(partial.entries().size() == 2 && partial.report().skipped == 6 && partial.report().lost == 0);
+    const std::optional<CustomLook> amazon = partial.Get({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon});
+    CHECK(amazon && amazon->Find("hair") && !amazon->Find("tattoo")); // the first record wins over its duplicate
+    const std::optional<CustomLook> dwarf = partial.Get({"CUSA07001", "SAVEDATA00", 1, 4, CharacterClass::kDwarf});
+    CHECK(dwarf && dwarf->parts.size() == 1 && dwarf->Find("beard") && !dwarf->Find("headgear"));
+    for (const char* reason : {"base color 9 is not 0 to 4", "class '7' is not 0 to 5", "DATA slot '5' is not 0 to 2",
+                               "character slot '3x' is not 0 to 15", "has 4 fields, not 5", "the same character as an earlier record"}) {
+        CHECK(Contains(partial.report().problems, reason));
+    }
+    CHECK(Contains(partial.DescribeLoad(), "store recovered") && Contains(partial.DescribeLoad(), "6 left out"));
+    // A file of garbage that parses as records lists the first problems and counts the rest.
+    std::vector<RawRecord> junk(100, RawRecord{"x", 0, {}});
+    CustomStore noisy(fs::path("unused"));
+    CHECK(!noisy.Parse(RawStore(kCustomStoreVersion, junk)) && noisy.report().skipped == 100 && noisy.report().problems.size() == 33);
+    // A count larger than the records: the ones there are kept.
+    CustomStore overcounted(fs::path("unused"));
+    CHECK(!overcounted.Parse(RawStore(kCustomStoreVersion, {{"CUSA10454|SAVEDATA00|0|0|1", 0, {{"hair", 1}}}}, 50)));
+    CHECK(overcounted.entries().size() == 1 && overcounted.report().lost == 49);
+
+    // Saving a recovered store keeps a copy of the original first, then writes the readable looks with the edit.
+    const fs::path user = FreshStoreUser(base, "recovered");
+    const fs::path path = CustomStorePath(user);
+    WriteBytes(path, truncated);
+    CustomStore saved(path);
+    CHECK(!saved.Load() && saved.report().Recovered() && saved.entries().size() == 6);
+    const CustomKey key{"CUSA10454", "SAVEDATA00", 1, 2, CharacterClass::kSorceress};
+    CustomStore working = saved;
+    CustomLook look = EditableLook(working.Get(key), 3);
+    look.SetPartColor("hair", Rgb{250, 0, 0});
+    working.Set(key, StorableLook(look));
+    // The copy cannot be made: nothing is written.
+    const fs::path copy = CustomStoreCopyPath(path, truncated);
+    fs::create_directories(copy);
+    CHECK(!ApplyAll(nullptr, working, saved).ok() && FileBytes(path) == truncated && working.error().find("copy") != std::string::npos);
+    fs::remove_all(copy);
+    // Another launcher wrote the file since it was read: not replaced.
+    WriteBytes(path, SummerStore());
+    CHECK(!ApplyAll(nullptr, working, saved).ok() && FileBytes(path) == SummerStore() && !fs::exists(copy));
+    WriteBytes(path, truncated);
+    const ApplyOutcome applied = ApplyAll(nullptr, working, saved);
+    CHECK(applied.ok() && applied.custom_written && FileBytes(copy) == truncated);
+    CHECK(saved.report().state == CustomStoreState::kRead && saved.report().copy == copy);
+    CustomStore restarted(path);
+    CHECK(restarted.Load() && restarted.entries().size() == 7 && restarted.Get(key) == StorableLook(look));
+    for (const auto& [kept, kept_look] : cut.entries()) CHECK(restarted.Get(kept) == kept_look);
+    CHECK(restarted.report().version == kCustomStoreCostumeVersion); // the costumes it read are written back
+    // A second Apply on the same Editor: written like any other, no new copy.
+    CustomStore again = saved;
+    look.SetPartHidden("hat", true);
+    again.Set(key, StorableLook(look));
+    CHECK(ApplyAll(nullptr, again, saved).ok() && restarted.Load() && restarted.Get(key)->Find("hat")->hidden);
+    size_t copies = 0;
+    for (const auto& entry : fs::directory_iterator(user)) copies += entry.path().filename().string().find(".kept-") != std::string::npos;
+    CHECK(copies == 1);
+}
+
+void TestStoreAccessFailures(const fs::path& base) {
+    // The store cannot be read (here: a folder in its place). Editing goes on; Apply says it could not save the looks.
+    const fs::path user = FreshStoreUser(base, "no_access");
+    const fs::path path = CustomStorePath(user);
+    fs::create_directories(path);
+    CustomStore saved(path);
+    CHECK(!saved.Load() && saved.report().state == CustomStoreState::kNoAccess && !saved.Writable() && !saved.SetAside());
+    const AppearanceAvailability available = AppearanceAvailabilityOf(true, true, true, saved.report().state);
+    CHECK(available.controls && !available.saves && available.notice == LooksNotice::kNoAccess);
+    CustomStore working = saved;
+    const CustomKey key{"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kElf};
+    CustomLook look = EditableLook(std::nullopt, 0);
+    look.SetPartColor("hood", Rgb{4, 5, 6});
+    working.Set(key, StorableLook(look));
+    const ApplyOutcome blocked = ApplyAll(nullptr, working, saved);
+    CHECK(!blocked.ok() && blocked.custom_failed && !blocked.custom_written && fs::is_directory(path) && !(working == saved));
+
+    // The store cannot be written (its temporary file's place is taken): the original stays, nothing reports saved.
+    const fs::path write_user = FreshStoreUser(base, "no_write");
+    const fs::path store_path = CustomStorePath(write_user);
+    WriteBytes(store_path, SummerStore());
+    CustomStore readable(store_path);
+    CHECK(readable.Load());
+    CustomStore edited = readable;
+    edited.Set(key, StorableLook(look));
+    fs::create_directories(fs::path(store_path.string() + ".tmp") / "occupied");
+    const ApplyOutcome outcome = ApplyAll(nullptr, edited, readable);
+    CHECK(!outcome.ok() && outcome.custom_failed && FileBytes(store_path) == SummerStore() && !(edited == readable));
+    CHECK(edited.error().find("could not write") != std::string::npos);
+    fs::remove_all(fs::path(store_path.string() + ".tmp"));
+    CHECK(ApplyAll(nullptr, edited, readable).ok() && readable == edited);
+}
+
+// Every Appearance action of every class keeps the costume another launcher put on, and Apply / Discard / reopen behave.
+void TestStoreEditorActions(const fs::path& base) {
+    const fs::path user = FreshStoreUser(base, "actions");
+    const fs::path path = CustomStorePath(user);
+    WriteBytes(path, SummerStore());
+    CustomStore saved(path);
+    CHECK(saved.Load());
+    std::mt19937 random(7);
+    for (const CharacterClass klass : kCharacterClasses) {
+        const std::span<const CustomPart> parts = CustomPartsOf(klass);
+        CHECK(!parts.empty());
+        const CustomKey key{"CUSA10209", "SAVEDATA00", 1, int(klass), klass};
+        const std::optional<CustomLook> summer = CustomLook{true, 1, {}, "summer", {CostumeColors{"summer", 2, {PartLook{"top", Rgb{1, 1, 1}, false}}}}};
+        CustomStore working = saved;
+        working.Set(key, *summer);
+        CHECK(saved.Get(key) == std::nullopt && working.Get(key) == summer);
+        // Base Color, Part Color, Random, Hidden, Reset Part, All Colors Random, Reset Custom on every part.
+        CustomLook look = EditableLook(working.Get(key), 1);
+        CHECK(look.costume == "summer" && look.wardrobe == summer->wardrobe);
+        look.base = 4;
+        for (const CustomPart& part : parts) {
+            look.SetPartColor(part.key, NextRandomColor(random, std::nullopt));
+            look.SetPartHidden(part.key, true);
+        }
+        CHECK(look.OverrideCount() == parts.size());
+        look.ResetPart(parts.front().key);
+        CHECK(look.OverrideCount() == parts.size() - 1 && !look.Find(parts.front().key));
+        look.RandomizeColors(klass, random);
+        CHECK(look.OverrideCount() == parts.size() && look.Find(parts.back().key)->hidden);
+        working.Set(key, StorableLook(look));
+        CHECK(working.Get(key)->costume == "summer" && working.Get(key)->base == 4);
+        look.ResetOverrides();
+        working.Set(key, StorableLook(look));
+        const std::optional<CustomLook> reset = working.Get(key);
+        CHECK(reset && reset->OverrideCount() == 0 && reset->costume == "summer" && reset->wardrobe == summer->wardrobe);
+        // A disabled stored look keeps its costume when edited.
+        CustomLook disabled = *summer;
+        disabled.enabled = false;
+        CHECK(EditableLook(disabled, 0).costume == "summer" && EditableLook(disabled, 0).enabled);
+        // Apply, then a reopened Editor and a restarted launcher find the look and every other one.
+        look.SetPartColor(parts.back().key, Rgb{33, 66, 99});
+        working.Set(key, StorableLook(look));
+        CHECK(ApplyAll(nullptr, working, saved).ok() && saved == working);
+        CustomStore reopened(path);
+        CHECK(reopened.Load() && reopened == saved && reopened.report().version == kCustomStoreCostumeVersion);
+        CHECK(reopened.Get(key)->Find(parts.back().key)->color == (Rgb{33, 66, 99}) && reopened.Get(key)->costume == "summer");
+        // Discard: the working copy goes back to the saved one and nothing is written.
+        const std::vector<uint8_t> before = FileBytes(path);
+        CustomStore discarded = saved;
+        look.SetPartColor(parts.back().key, Rgb{0, 0, 0});
+        discarded.Set(key, StorableLook(look));
+        CHECK(!(discarded == saved));
+        discarded = saved;
+        CHECK(discarded == saved && FileBytes(path) == before);
+    }
+    // The seven looks of the reported file are all still there, untouched.
+    CustomStore original(fs::path("unused"));
+    CHECK(original.Parse(SummerStore()));
+    CustomStore final_store(path);
+    CHECK(final_store.Load() && final_store.entries().size() == 7 + kCharacterClasses.size());
+    for (const auto& [key, look] : original.entries()) CHECK(final_store.Get(key) == look);
+    // Slots, DATA slots, builds and classes are separate characters.
+    const CustomKey base_key{"CUSA10454", "SAVEDATA00", 0, 6, CharacterClass::kFighter};
+    CHECK(final_store.Get(base_key).has_value());
+    for (const CustomKey& other : {CustomKey{"CUSA10454", "SAVEDATA00", 0, 5, CharacterClass::kFighter},
+                                   CustomKey{"CUSA10454", "SAVEDATA00", 1, 6, CharacterClass::kFighter},
+                                   CustomKey{"CUSA10209", "SAVEDATA00", 0, 6, CharacterClass::kFighter},
+                                   CustomKey{"CUSA10454", "SAVEDATA01", 0, 6, CharacterClass::kFighter},
+                                   CustomKey{"CUSA10454", "SAVEDATA00", 0, 6, CharacterClass::kAmazon}}) {
+        CHECK(!final_store.Get(other));
+    }
+}
+
+// A failed Apply puts the store back byte for byte, even a version 3 file with costumes.
+void TestStoreRollback(const fs::path& base) {
+    const fs::path user = FreshStoreUser(base, "rollback");
+    const SaveModel model = ModelWithColors({{1, 0}, {4, 2}});
+    const fs::path save = WriteEditableSave(user, std::vector<uint8_t>(model.bytes().begin(), model.bytes().end()));
+    WriteBytes(CustomStorePath(user), SummerStore());
+    CustomStore saved(CustomStorePath(user));
+    CHECK(saved.Load());
+    SaveEdit edit = OpenEdit(user);
+    CustomStore working = saved;
+    CustomLook look = EditableLook(std::nullopt, 0);
+    look.SetPartColor("hair", Rgb{5, 5, 5});
+    working.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, StorableLook(look));
+    CHECK(edit.working().SetColor(0, 0, 3));
+    fs::remove(save); // the save is gone: its write fails after the looks were written
+    const ApplyOutcome outcome = ApplyAll(&edit, working, saved);
+    CHECK(!outcome.ok() && outcome.rolled_back && FileBytes(CustomStorePath(user)) == SummerStore());
+
+    // A recovered store goes back as it was too, cut record and all, though this build could not read it whole; the
+    // copy it kept before replacing it stays.
+    std::vector<uint8_t> cut = SummerStore();
+    cut.resize(cut.size() - 3);
+    WriteEditableSave(user, std::vector<uint8_t>(model.bytes().begin(), model.bytes().end()));
+    WriteBytes(CustomStorePath(user), cut);
+    CustomStore recovered(CustomStorePath(user));
+    CHECK(!recovered.Load() && recovered.report().Recovered());
+    SaveEdit second = OpenEdit(user);
+    CustomStore pending = recovered;
+    pending.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, StorableLook(look));
+    CHECK(second.working().SetColor(0, 0, 3));
+    fs::remove(save);
+    const ApplyOutcome undone = ApplyAll(&second, pending, recovered);
+    CHECK(!undone.ok() && undone.rolled_back && FileBytes(CustomStorePath(user)) == cut);
+    const fs::path copy = CustomStoreCopyPath(CustomStorePath(user), cut);
+    CHECK(FileBytes(copy) == cut);
+    // The Editor sees the file as it really is again: recovered, with its problems and the copy already kept. The
+    // working copy wrote the file before the rollback, so it is the one that must not keep calling it read.
+    for (const CustomStore* store : {&pending, &recovered}) {
+        CHECK(store->report().state == CustomStoreState::kRecovered && store->report().lost == 1 && store->report().loaded == 6);
+        CHECK(store->report().copy == copy && !store->report().problems.empty() && !store->error().empty());
+        CHECK(Contains(store->DescribeLoad(), "store recovered") && Contains(store->DescribeLoad(), "copy of the original kept"));
+    }
+    CHECK(AppearanceAvailabilityOf(true, true, true, pending.report().state).notice == LooksNotice::kRecovered);
+    CHECK(pending.Get({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}).has_value()); // the edit is still pending
+    CHECK(!(pending == recovered) && recovered.entries().size() == 6);
+    // So the next Apply checks the file again before replacing it: another launcher wrote it meanwhile, it is not replaced.
+    WriteEditableSave(user, std::vector<uint8_t>(model.bytes().begin(), model.bytes().end()));
+    WriteBytes(CustomStorePath(user), SummerStore());
+    const ApplyOutcome changed = ApplyAll(nullptr, pending, recovered);
+    CHECK(!changed.ok() && changed.custom_failed && FileBytes(CustomStorePath(user)) == SummerStore());
+    CHECK(pending.error().find("changed on disk") != std::string::npos);
+    // With the original back in place, the retry keeps the copy it made and writes the readable looks with the edit.
+    WriteBytes(CustomStorePath(user), cut);
+    SaveEdit third = OpenEdit(user);
+    CHECK(third.working().SetColor(0, 0, 3));
+    const ApplyOutcome retried = ApplyAll(&third, pending, recovered);
+    CHECK(retried.ok() && retried.custom_written && FileBytes(copy) == cut);
+    CHECK(recovered.report().state == CustomStoreState::kRead && recovered.report().copy == copy);
+    CustomStore after_retry(CustomStorePath(user));
+    CHECK(after_retry.Load() && after_retry.entries().size() == 7 && after_retry == pending);
+
+    // A file set aside (unreadable, its copy kept) and then rolled back is unreadable again: saving needs Keep a Copy and
+    // Start New once more, which reuses the copy already made.
+    std::vector<uint8_t> newer = SummerStore();
+    newer[4] = 9;
+    WriteBytes(CustomStorePath(user), newer);
+    CustomStore unreadable(CustomStorePath(user));
+    CHECK(!unreadable.Load() && unreadable.SetAside());
+    const fs::path aside = CustomStoreCopyPath(CustomStorePath(user), newer);
+    CustomStore fresh = unreadable;
+    fresh.AdoptFileState(unreadable);
+    fresh.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, StorableLook(look));
+    SaveEdit fourth = OpenEdit(user);
+    CHECK(fourth.working().SetColor(0, 0, 2));
+    fs::remove(save);
+    const ApplyOutcome aside_undone = ApplyAll(&fourth, fresh, unreadable);
+    CHECK(!aside_undone.ok() && aside_undone.rolled_back && FileBytes(CustomStorePath(user)) == newer && FileBytes(aside) == newer);
+    for (const CustomStore* store : {&fresh, &unreadable}) {
+        CHECK(store->report().state == CustomStoreState::kUnreadable && !store->Writable() && store->report().copy == aside);
+    }
+    CHECK(AppearanceAvailabilityOf(true, true, true, fresh.report().state).notice == LooksNotice::kUnreadable);
+    CHECK(AppearanceAvailabilityOf(true, true, true, fresh.report().state).controls); // still editable
+    const ApplyOutcome blocked = ApplyAll(nullptr, fresh, unreadable);
+    CHECK(!blocked.ok() && blocked.custom_failed && FileBytes(CustomStorePath(user)) == newer);
+    CHECK(unreadable.SetAside() && unreadable.report().copy == aside && FileBytes(aside) == newer);
+    fresh.AdoptFileState(unreadable);
+    CHECK(ApplyAll(nullptr, fresh, unreadable).ok() && unreadable.report().state == CustomStoreState::kRead);
+    size_t copies = 0;
+    for (const auto& entry : fs::directory_iterator(user)) copies += entry.path().filename().string().find(".kept-") != std::string::npos;
+    CHECK(copies == 2); // the recovered original and the unreadable one, each kept once
+
+    // No file before the Apply: rolled back to no file, and both stores say so.
+    const fs::path empty_user = FreshStoreUser(base, "rollback_missing");
+    const fs::path empty_save = WriteEditableSave(empty_user, std::vector<uint8_t>(model.bytes().begin(), model.bytes().end()));
+    CustomStore none(CustomStorePath(empty_user));
+    CHECK(none.Load() && none.report().state == CustomStoreState::kMissing);
+    CustomStore first_look = none;
+    first_look.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, StorableLook(look));
+    SaveEdit fifth = OpenEdit(empty_user);
+    CHECK(fifth.working().SetColor(0, 0, 2));
+    fs::remove(empty_save);
+    const ApplyOutcome none_undone = ApplyAll(&fifth, first_look, none);
+    CHECK(!none_undone.ok() && none_undone.rolled_back && !fs::exists(CustomStorePath(empty_user)));
+    CHECK(first_look.report().state == CustomStoreState::kMissing && none.report().state == CustomStoreState::kMissing);
+}
+
+// The game process draws the looks it can read even when others in the file are not readable.
+void TestStoreRuntime(const fs::path& base) {
+    const fs::path user = FreshStoreUser(base, "runtime");
+    WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 3}}, true));
+    const std::vector<uint8_t> partial = RawStore(kCustomStoreVersion, {
+        {"CUSA10454|SAVEDATA00|0|0|1", 3, {{"hair", 1}}},
+        {"CUSA10454|SAVEDATA00|0|1|1", 9, {{"hair", 1}}},
+    });
+    WriteBytes(CustomStorePath(user), partial);
+    CustomStore store(CustomStorePath(user));
+    CHECK(!store.Load() && store.entries().size() == 1);
+    std::vector<std::string> notes;
+    const std::vector<CustomInstance> planned = PlanCustomInstances(store, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
+    CHECK(planned.size() == 1 && planned[0].key.character_slot == 0);
+    CHECK(FileBytes(CustomStorePath(user)) == partial); // the game never writes the store
+#ifdef DCP_SOURCE_DIR
+    const std::string runtime = ReadSource("launcher/appearance_runtime.cpp");
+    CHECK(runtime.find("if (store.Load()) planned") == std::string::npos);
+    CHECK(runtime.find("if (!store.entries().empty()) planned = PlanCustomInstances(") != std::string::npos);
+#endif
+}
+
+// The Appearance page itself: no store state gates the controls, the notice and its action are on the page, every new
+// text has its Portuguese row, and the log names what was read and what the page offers.
+void TestStorePage() {
+#ifdef DCP_SOURCE_DIR
+    const std::string page = ReadSource("launcher/editor_page.cpp");
+    const std::string header = ReadSource("launcher/editor_page.h");
+    CHECK(page.find("custom_error_") == std::string::npos && header.find("custom_error_") == std::string::npos);
+    const std::string custom = FunctionBody(page, "void EditorPage::DrawCustom(");
+    CHECK(custom.find("AppearanceAvailabilityOf(") != std::string::npos && custom.find("const bool editable = available.controls;") != std::string::npos);
+    CHECK(custom.find("error()") == std::string::npos && custom.find("Writable()") == std::string::npos);
+    const std::string appearance = FunctionBody(page, "void EditorPage::DrawAppearance(");
+    CHECK(appearance.find("DrawLooksNotice(ui, look);") < appearance.find("DrawCustom(ui, character, look);"));
+    const std::string notice = FunctionBody(page, "void EditorPage::DrawLooksNotice(");
+    CHECK(notice.find("custom_saved_.SetAside()") < notice.find("custom_working_.AdoptFileState(custom_saved_)"));
+    const std::string refresh = FunctionBody(page, "void EditorPage::Refresh(");
+    CHECK(refresh.find("custom_saved_.Load();") < refresh.find("custom_working_ = custom_saved_;") && refresh.find("LogLooks(\"loaded\")") != std::string::npos);
+    const std::string apply = FunctionBody(page, "void EditorPage::ApplyChanges(");
+    CHECK(apply.find("Editor appearance: saved") != std::string::npos && apply.find("Editor appearance: save failed") != std::string::npos);
+    CHECK(apply.find("if (looks_changed && outcome.rolled_back) LogLooks(\"rolled back\");") != std::string::npos);
+    const std::string rollback = ReadSource("launcher/save_edit.cpp");
+    CHECK(rollback.find("working.RefreshFileState(copy);") < rollback.find("saved.RefreshFileState(copy);"));
+    CHECK(page.find("Saved custom looks could not be read.") == std::string::npos);
+    const std::string portuguese = ReadSource("launcher/localization/pt_br_ui_text.cpp");
+    size_t texts = 0;
+    for (const std::string& body : {notice, apply}) {
+        for (size_t at = body.find("Tr(\""); at != std::string::npos; at = body.find("Tr(\"", at + 4)) {
+            const size_t end = body.find("\")", at + 4);
+            const std::string english = body.substr(at + 4, end - at - 4);
+            if (english.find("Saved looks") == std::string::npos && english.find("copy") == std::string::npos &&
+                english.find("costume") == std::string::npos && english.find("Copy") == std::string::npos) continue;
+            ++texts;
+            if (portuguese.find("\n" + english + "\t") == std::string::npos) std::printf("no Portuguese row: %s\n", english.c_str());
+            CHECK(portuguese.find("\n" + english + "\t") != std::string::npos);
+        }
+    }
+    CHECK(texts >= 9);
+    CHECK(portuguese.find("\nKeep a Copy and Start New\tGuardar c\xC3\xB3pia e come\xC3\xA7" "ar de novo\n") != std::string::npos);
+    localization::SetActiveLanguage("brazilian_portuguese");
+    CHECK(std::string(Tr("Keep a Copy and Start New")) == "Guardar c\xC3\xB3pia e come\xC3\xA7" "ar de novo");
+    localization::SetActiveLanguage("english");
+    CHECK(std::string(Tr("Keep a Copy and Start New")) == "Keep a Copy and Start New");
+#endif
+}
+
+void TestAppearanceStore(const fs::path& base) {
+    TestSummerStoreReads();
+    TestAppearanceAvailability();
+    TestStoreMissingEmptyAndValid(base);
+    TestStoreUnreadable(base);
+    TestStoreRecovery(base);
+    TestStoreAccessFailures(base);
+    TestStoreEditorActions(base);
+    TestStoreRollback(base);
+    TestStoreRuntime(base);
+    TestStorePage();
 }
 
 void TestApplyAll(const fs::path& base) {
@@ -8280,6 +8879,7 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
              TestAppearanceHandlers();
              TestAppearanceStubs();
          }),
+        SingleUnit("editor-appearance-store", 1, [=] { TestAppearanceStore(base); }),
         SingleUnit("editor-looks", 1,
          [=] {
              TestCustomOverrideModel(base);
@@ -8609,6 +9209,8 @@ int main(int argc, char** argv) {
         selected = {"appearance-translation"};
     } else if (mode == "localization") {
         selected = {"editor-localization"};
+    } else if (mode == "appearance-store") {
+        selected = {"editor-appearance-store"};
     } else if (mode == "release") {
         for (const EditorGroup& group : EditorGroups(base, source)) selected.insert(group.name);
     } else if (mode == "quick") {
@@ -8623,7 +9225,7 @@ int main(int argc, char** argv) {
         fs::remove_all(base);
         return 0;
     } else if (mode != "all") {
-        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-translation [synthetic] | units]\n"
+        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | appearance-translation [synthetic] | units]\n"
                     "DCP_TEST_JOBS=N runs the release units in N processes at a time.\n");
         return 2;
     }
