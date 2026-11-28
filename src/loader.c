@@ -36,6 +36,7 @@
 #include "boss_battle_online.h"
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
+#include "boss_battle_telemetry.h"
 #include "cyrillic_glyphs.h"
 #include "hangul_glyphs.h"
 #include "latin_glyphs.h"
@@ -109,6 +110,13 @@ static void native_frames_sleep(uint64_t ns) {
 }
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+
+/* A cheat changed gameplay: the boss fight in progress can no longer rank, and the campaign save (never its isolated
+ * copy) is marked. */
+static void cheat_used(void) {
+    boss_battle_telemetry_cheat_used();
+    runtime_integrity_cheat_used();
+}
 /* For failures after the GPU threads started: exit() would run destructors under them. */
 static void fail_running(const char *message) { fprintf(stderr, "ERROR: %s\n", message); runtime_log_flush(); _exit(1); }
 static uint64_t read64(FILE *f) {
@@ -906,7 +914,7 @@ int main(int argc, char **argv) {
         runtime_cheats_set_player_observer(character_highlight_observe_unit);
     }
     runtime_cheats_set_online(runtime_online_play_enabled());
-    runtime_cheats_set_use_sink(runtime_integrity_cheat_used);
+    runtime_cheats_set_use_sink(cheat_used);
     runtime_online_set_integrity_source(runtime_integrity_hello_flags);
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
                          dcp_saved_movement_speed(settings_file), dcp_saved_damage_taken(settings_file),
@@ -1315,6 +1323,7 @@ int main(int argc, char **argv) {
     boss_battle_set_enabled(dcp_enable_boss_battle(settings_file));
     boss_battle_set_save_guard(runtime_savedata_isolate,runtime_savedata_release);
     boss_battle_record_configure(user_dir);
+    boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file));
     boss_battle_online_set_room_handoff(early_story_session_room_handoff);
     boss_battle_install(image,size,entry,known_build ? build_key : NULL,online_play,early_story_located ? &early_story_sites : NULL,
                         image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area,

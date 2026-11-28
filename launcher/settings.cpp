@@ -73,6 +73,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kTutorialSkipOfferKey, "0"},
     {kUnlockGalleryKey, "0"},
     {kEnableBossBattleKey, "0"},
+    {kShareBossBattleStatisticsKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},
@@ -582,6 +583,12 @@ extern "C" int dcp_enable_boss_battle(const char* settings_file) {
     return settings.GetBool(kEnableBossBattleKey, false) ? 1 : 0;
 }
 
+extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kShareBossBattleStatisticsKey, false) ? 1 : 0;
+}
+
 extern "C" unsigned dcp_endgame_unlocks(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
@@ -680,7 +687,8 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     const bool ultimate_tower = run ? (run->endgame_unlocks & 2u) != 0 : settings.GetBool(kUnlockUltimateTowerKey, false);
     line(std::string("Skip Intro ") + OnOff(intro) + ", Japanese Menu Buttons " + OnOff(buttons) + ", Story Skip Offer " + OnOff(story) + ", Tutorial Skip Offer " +
          OnOff(tutorial) + ", Unlock Gallery " + OnOff(gallery) + ", Boss Battle " +
-         OnOff(settings.GetBool(kEnableBossBattleKey, false)) + ", Unlock Labyrinth of Chaos " + OnOff(labyrinth) +
+         OnOff(settings.GetBool(kEnableBossBattleKey, false)) + ", Share Boss Battle Statistics " +
+         OnOff(settings.GetBool(kShareBossBattleStatisticsKey, false)) + ", Unlock Labyrinth of Chaos " + OnOff(labyrinth) +
          ", Unlock Ultimate + Tower of Mirages " + OnOff(ultimate_tower) +
          ", overlay programs " +
          (kSeparateGameProcessAvailable ? OnOff(settings.GetBool(kAllowOverlayProgramsKey, false)) : "unsupported"));

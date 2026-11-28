@@ -78,11 +78,12 @@ add_subdirectory(gpu)
 add_subdirectory(launcher)
 
 set(DCP_RUNTIME_SOURCES
-    src/boss_battle.c
+    src/boss_battle.c src/boss_battle_telemetry.c
     src/boss_battle_campaign.c
     src/boss_battle_hook.c
     src/boss_battle_online.c
     src/boss_battle_record.cpp
+    src/boss_battle_telemetry_sender.cpp src/boss_battle_telemetry_service.cpp
     src/boss_battle_text.c
     src/comms_bridge.cpp
     src/comms_session.cpp
@@ -262,7 +263,7 @@ add_executable(dcp-endgame-unlocks-tests EXCLUDE_FROM_ALL tests/endgame_unlocks_
 target_include_directories(dcp-endgame-unlocks-tests PRIVATE src)
 target_compile_definitions(dcp-endgame-unlocks-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-endgame-unlocks-tests PRIVATE -Wall -Wextra -Werror)
-add_executable(dcp-boss-battle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_campaign.c
+add_executable(dcp-boss-battle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
     src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c src/latin_glyphs.c
     src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
@@ -272,7 +273,7 @@ target_compile_definitions(dcp-boss-battle-tests PRIVATE DCP_SOURCE_DIR="${CMAKE
 target_compile_options(dcp-boss-battle-tests PRIVATE -Wall -Wextra -Werror)
 # The Boss Battle visitor lifecycle alone, on the same fixture: own page, Network Menu, join, Inn rebuild, page back,
 # guest seat, host 2 of 2, first start followed (tools/test.ps1).
-add_executable(dcp-boss-battle-visitor-lifecycle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c
+add_executable(dcp-boss-battle-visitor-lifecycle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
     src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
@@ -282,7 +283,7 @@ target_compile_definitions(dcp-boss-battle-visitor-lifecycle-tests PRIVATE DCP_S
     BOSS_BATTLE_VISITOR_LIFECYCLE)
 target_compile_options(dcp-boss-battle-visitor-lifecycle-tests PRIVATE -Wall -Wextra -Werror)
 # The handoff from a Boss Battle visit back to normal online play on the same fixture: page closed, room kept, seats.
-add_executable(dcp-boss-battle-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c
+add_executable(dcp-boss-battle-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
     src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
@@ -291,7 +292,7 @@ target_include_directories(dcp-boss-battle-handoff-tests PRIVATE src launcher)
 target_compile_definitions(dcp-boss-battle-handoff-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}" BOSS_BATTLE_HANDOFF)
 target_compile_options(dcp-boss-battle-handoff-tests PRIVATE -Wall -Wextra -Werror)
 # The same handoff with the real Early Story session and room-wish code: who keeps the shared room after the visit.
-add_executable(dcp-boss-battle-early-story-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c
+add_executable(dcp-boss-battle-early-story-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
     src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c)
@@ -308,7 +309,14 @@ add_executable(dcp-boss-battle-record-tests EXCLUDE_FROM_ALL tests/boss_battle_r
 set_target_properties(dcp-boss-battle-record-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-boss-battle-record-tests PRIVATE src launcher)
 target_compile_options(dcp-boss-battle-record-tests PRIVATE -Wall -Wextra -Werror)
-add_executable(dcp-boss-battle-menu-tests EXCLUDE_FROM_ALL tests/boss_battle_menu_tests.cpp src/boss_battle.c
+# Share Boss Battle Statistics: events, per-attempt integrity, the delivery queue and its retries; no network, no game.
+add_executable(dcp-boss-battle-telemetry-tests EXCLUDE_FROM_ALL tests/boss_battle_telemetry_tests.cpp
+    src/boss_battle_telemetry.c src/boss_battle_telemetry_sender.cpp)
+set_target_properties(dcp-boss-battle-telemetry-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-boss-battle-telemetry-tests PRIVATE src launcher)
+target_compile_options(dcp-boss-battle-telemetry-tests PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(dcp-boss-battle-telemetry-tests PRIVATE dcp_net)
+add_executable(dcp-boss-battle-menu-tests EXCLUDE_FROM_ALL tests/boss_battle_menu_tests.cpp src/boss_battle.c src/boss_battle_telemetry.c
     src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c src/latin_glyphs.c)
 set_target_properties(dcp-boss-battle-menu-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-boss-battle-menu-tests PRIVATE gpu/shim src launcher)
@@ -322,7 +330,7 @@ target_compile_options(dcp-default-message-tests PRIVATE -Wall -Wextra -Werror)
 # Focused tests of Boss Battle Online: the session rules, room isolation, host authority and the Inn hooks on fakes
 # (tools/test.ps1); not part of the default build.
 add_executable(dcp-boss-battle-online-tests EXCLUDE_FROM_ALL tests/boss_battle_online_tests.c src/boss_battle_online.c
-    src/boss_battle.c src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c
+    src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c
     src/cyrillic_glyphs.c src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/network_access.c src/network_hint.c
     src/online_prompt.c src/early_story_online.c src/early_story_session.c)
 set_target_properties(dcp-boss-battle-online-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -451,7 +459,7 @@ endif()
 # default build.
 add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.cpp src/cheat_hooks.cpp
     src/runtime_cheats.cpp src/guest_hook.c src/isa_emulate.c src/lzcnt_compat.c src/startup_save_hook.c src/exit_game_text.c
-    src/title_layout.c src/voice_hooks.c src/boss_battle.c src/boss_battle_campaign.c
+    src/title_layout.c src/voice_hooks.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
     src/boss_battle_record.cpp src/boss_battle_text.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c
     src/party_hook.cpp src/comms_text.c

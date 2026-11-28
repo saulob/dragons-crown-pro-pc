@@ -2527,6 +2527,21 @@ void TestEnableBossBattleSettings(const fs::path& base) {
     CHECK(loader.find("boss_battle_set_enabled(dcp_enable_boss_battle(settings_file));") != std::string::npos);
     CHECK(loader.find("boss_battle_set_save_guard(runtime_savedata_isolate,runtime_savedata_release);") != std::string::npos);
     CHECK(loader.find("exit_game_set_row_gate") == std::string::npos);
+
+    // Share Boss Battle Statistics: its own consent, Off by default, independent of Online Play and of Enable Boss Battle.
+    managed = 0;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        managed += setting.key == kShareBossBattleStatisticsKey && setting.default_value == "0";
+    }
+    CHECK(managed == 1 && std::string(kShareBossBattleStatisticsKey) == "share_boss_battle_statistics");
+    CHECK(dcp_share_boss_battle_statistics(nullptr) == 0 && dcp_share_boss_battle_statistics(file.string().c_str()) == 0);
+    WriteAll(file, "share_boss_battle_statistics = 1\nonline_enabled = 0\n");
+    CHECK(dcp_share_boss_battle_statistics(file.string().c_str()) == 1 && dcp_enable_boss_battle(file.string().c_str()) == 0);
+    const size_t share = launcher.find("ui.Toggle(\"Share Boss Battle Statistics\", kShareBossBattleStatisticsHelp, "
+                                       "kShareBossBattleStatisticsKey, false, \"Off\",");
+    CHECK(share != std::string::npos && share > row);
+    CHECK(loader.find("boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file));") !=
+          std::string::npos);
 }
 
 void TestUnlockGallerySettings(const fs::path& base) {
@@ -3682,7 +3697,7 @@ void TestSettingsSummary(const fs::path& base) {
     CHECK(has("Settings: Render resolution 2560x1080 (native), aspect ratio 21:9 Ultrawide, True Ultrawide off (requested on)\n"));
     CHECK(has("Settings: Menu & Subtitles English, Voice Language Japanese, Arachnophobia Safe Mode on\n"));
     CHECK(has("Settings: Skip Intro off, Japanese Menu Buttons off, Story Skip Offer on, Tutorial Skip Offer off, Unlock Gallery on,"));
-    CHECK(has(", Boss Battle off, Unlock Labyrinth of Chaos off, Unlock Ultimate + Tower of Mirages on, overlay programs "));
+    CHECK(has(", Boss Battle off, Share Boss Battle Statistics off, Unlock Labyrinth of Chaos off, Unlock Ultimate + Tower of Mirages on, overlay programs "));
     for (const char* secret : {"SecretName", "friend", "Friend", "account", "secret", "token", "DCP_DASHBOARD_TOKEN", "lobby"}) {
         CHECK(!has(secret));
     }

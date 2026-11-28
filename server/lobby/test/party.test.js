@@ -8,6 +8,7 @@ import { PROTECTION } from '../src/abuse.js';
 import { SAMPLE_MS, metricsDay } from '../src/metrics.js';
 import { MAX_PARTY, PARTY_CLASSES, PARTY_COMPOSITIONS, PARTY_DIMENSIONS, PARTY_ROWS_PER_DAY, PARTY_VALUES, parsePartyReport,
   partyCounts } from '../src/party.js';
+import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
 import { ROOM, makeLobby } from './harness.js';
 
 const REPO = join(import.meta.dirname, '..', '..', '..');
@@ -309,7 +310,7 @@ test('the hello answer is unchanged: no capability announces party reports', () 
   const env = makeLobby();
   const reply = env.connect().hello(GAME);
   assert.deepEqual(reply.capabilities, { relay_supported: true, relay_max_payload: 1200, story_session: true, boss_battle_session: true, appearance: true,
-    udp_endpoint: true, save_integrity: true, clean_online_required: false });
+    udp_endpoint: true, save_integrity: true, clean_online_required: false, boss_telemetry: 1 });
   assert.deepEqual(Object.keys(reply).sort(), ['account', 'capabilities', 'code', 'friend_code', 'ip', 'name', 're', 'time']);
 });
 
@@ -387,9 +388,9 @@ test('analytics hold no player, account, address, room or save information after
   }
   const tables = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
     .map((r) => r.name).sort();
-  assert.deepEqual(tables, ['accounts', 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
+  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
-    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users']);
+    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);
   assert.deepEqual(env.host.sql.all('PRAGMA table_info(metrics_daily_dimensions)').map((c) => c.name),
     ['day', 'dimension', 'value', 'count']);
@@ -399,7 +400,8 @@ test('the signature that stops repeats lives in the connection only: no SQL colu
   const env = makeLobby();
   const a = hosting(env);
   report(a, { classes: [0, 1, 2], host: 0 });
-  const columns = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table'`).flatMap((t) =>
+  const columns = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+    .filter((t) => !BOSS_TELEMETRY_TABLES.includes(t.name)).flatMap((t) =>
     env.host.sql.all(`PRAGMA table_info(${t.name})`).map((c) => c.name));
   assert.ok(!columns.some((c) => /class|character|signature|^party$/i.test(c)), columns.join());
   assert.ok(a.conn.attachment().party);

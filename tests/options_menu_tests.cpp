@@ -835,7 +835,7 @@ void TestLauncherParity() {
         "online_stun",
         "online_connection_test_port",
         "show_ping",
-        "show_in_lobby", "early_story_online",
+        "show_in_lobby", "early_story_online", "share_boss_battle_statistics",
         "dcp_japanese_npc_voices",
         "controller_exit_shortcut",
         "controller_character_highlight",

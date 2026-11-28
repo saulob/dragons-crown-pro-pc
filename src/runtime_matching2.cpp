@@ -437,6 +437,7 @@ void ClearRoom() {
         g.socket->disable_relay();
     }
     g.room = 0;
+    boss_battle_online_set_room_id(0);
     g.me = g.owner = 0;
     g.members.clear();
     g.signals.clear();
@@ -447,6 +448,7 @@ void ClearRoom() {
 uint8_t* JoinResponse(Block& b, const Json& body, PrivateStates& states) {
     const Json& room = body["room"];
     g.room = room["id"].as_u64();
+    boss_battle_online_set_room_id(g.room);
     g.me = uint16_t(body["me"].as_int());
     g.owner = uint16_t(room["owner"].as_int());
     g.key = KeyOf(room["key"].as_string());

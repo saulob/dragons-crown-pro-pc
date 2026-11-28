@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "boss_battle_telemetry.h"
+
 typedef enum { VISIT_OFF, VISIT_PROMPT, VISIT_OFFLINE, VISIT_ONLINE, VISIT_ENDED } Visit;
 typedef enum { START_NONE, START_WAITING, START_READY, START_FAILED } StartGate;
 
@@ -44,6 +46,24 @@ static int guest_seat(void) {
 
 static int boss_seat(void) {
     return atomic_load(&in_room) && atomic_load(&room_boss);
+}
+
+static atomic_ullong room_id;
+
+void boss_battle_online_set_room_id(uint64_t room) {
+    atomic_store(&room_id, room);
+}
+
+int boss_battle_online_telemetry_view(BossBattleTelemetryOnline *out) {
+    memset(out, 0, sizeof(*out));
+    const uint64_t room = atomic_load(&room_id);
+    out->online = boss_battle_online_selected() && boss_seat() && room != 0;
+    out->members = atomic_load(&members);
+    out->role = !out->online ? BOSS_BATTLE_TELEMETRY_ROLE_NONE
+              : atomic_load(&is_owner) ? BOSS_BATTLE_TELEMETRY_ROLE_HOST : BOSS_BATTLE_TELEMETRY_ROLE_GUEST;
+    const uint32_t start = atomic_load(&is_owner) ? s.own.sequence : s.taken_sequence;
+    if (out->online) snprintf(out->encounter, sizeof(out->encounter), "%016llx%08x", (unsigned long long)room, (unsigned)start);
+    return 1;
 }
 
 BossBattleOnlineState boss_battle_online_state(void) {

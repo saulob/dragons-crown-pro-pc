@@ -16,12 +16,20 @@ export const BOSS_USAGE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS boss_users (account TEXT PRIMARY KEY)`,
 ];
 
+const stateBytes = (hex) => (typeof hex === 'string' && /^[0-9a-f]{16}$/i.test(hex) ? hex.match(/../g).map((b) => parseInt(b, 16)) : null);
+
 // The boss of a host state that is an encounter being started or fought, else -1.
 export function activeBoss(hex) {
-  if (typeof hex !== 'string' || !/^[0-9a-f]{16}$/i.test(hex)) return -1;
-  const bytes = hex.match(/../g).map((b) => parseInt(b, 16));
+  const bytes = stateBytes(hex);
+  if (!bytes) return -1;
   const active = bytes[0] === STATE_FORMAT && (bytes[1] === PHASE_STARTING || bytes[1] === PHASE_FIGHTING);
   return active && bytes[3] < BOSS_NAMES.length ? bytes[3] : -1;
+}
+
+// The host's start number (little-endian u32): every boss start, each Fight All boss included, gets a new one.
+export function stateSequence(hex) {
+  const bytes = stateBytes(hex);
+  return bytes ? (bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)) >>> 0 : -1;
 }
 
 export class BossUsage {
@@ -42,10 +50,11 @@ export class BossUsage {
     this.sql.run('INSERT OR IGNORE INTO boss_users (account) VALUES (?)', account);
   }
 
-  // A play is a state that starts or fights a boss after one that was not that same boss.
+  // A play is a state that starts or fights a boss after one that was not that same start: another boss, no boss, or
+  // the same boss under a new start number (chosen again).
   notePublished(before, after) {
     const boss = activeBoss(after);
-    if (boss < 0 || activeBoss(before) === boss) return;
+    if (boss < 0 || (activeBoss(before) === boss && stateSequence(before) === stateSequence(after))) return;
     this.sql.run('INSERT INTO boss_plays (boss, plays) VALUES (?, 1) ON CONFLICT(boss) DO UPDATE SET plays = plays + 1', boss);
   }
 

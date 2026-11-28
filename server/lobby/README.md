@@ -124,6 +124,67 @@ owner cleared the attribute stops counting.
   the 10 playing-now-first, then most recent users, with a live `active` entry (`role`, connected `members`, room
   `age_ms`).
 
+### Boss Battle on the dashboard
+
+`/admin/api/summary` carries `boss`: the Boss Battle Online room counters (`since`, `live`, `totals`, `top`, unchanged in
+meaning; docs/ONLINE.md, Boss Battle statistics) plus `telemetry` and `stats_write_failures` (statistics writes that
+failed since the object last started; each is also logged as `lobby: metrics error` and counted as the
+`stats_write_failed` diagnostic).
+
+**`boss.report`** (any signed-in socket, `presence: false` included; hello advertises `capabilities.boss_telemetry: 1`):
+
+```
+{"op": "boss.report", "seq": 3, "events": [{"id": "<32 hex>", "kind": "attempt", "format": 1, "boss": "kraken", ...}]}
+```
+
+Each event is checked on its own and answered `accepted`, `duplicate` (already stored: the client forgets it) or
+`rejected` with a reason (`bad_id`, `format`, `malformed`, `unknown_boss`, `expired`). The account is always the
+socket's. The lobby only lowers eligibility: it adds `integrity_unknown`, `save_cheats`, `save_editor`, `timing_unknown`,
+`timing_implausible` or `other` from the event's own fields, never removes a reason. A lobby without this request answers
+`bad_request`; the game then keeps its results for a later retry.
+
+**Tables** (all `CREATE TABLE IF NOT EXISTS`, so no Wrangler migration; `boss_plays`, `boss_parties` and `boss_users` are
+untouched):
+
+| Table | Holds | Kept |
+|---|---|---|
+| `boss_events` | one row per accepted result: account, server receive time, boss, class, difficulty, mode, players, role, outcome, time, timing version, integrity, eligibility and reasons, run, encounter key, late, version | 90 days (deduplication window and period figures) |
+| `boss_totals` | counts per kind, boss, class, difficulty, mode, integrity, eligibility and outcome; Fight All progress | always |
+| `boss_reason_totals` | ineligible attempts per reason | always |
+| `boss_players`, `boss_player_bosses` | first and last result per account, solo and multiplayer flags; which bosses each account played | always |
+| `boss_encounters`, `boss_encounter_members` | online fights by key: boss, players, reporters, won; each reporter's eligibility | 90 days |
+| `boss_encounter_totals` | online fights started and won per boss | always |
+| `boss_records`, `boss_run_records` | best eligible boss time and wins per account, boss, solo or multiplayer, class, difficulty and timing version; Fight All best progress and clear time | always |
+| `boss_telemetry_health` | received, accepted, duplicate, rejected (per reason), late and per client version, per UTC day | 30 days |
+
+Indexes cover the period queries (`received`), an account's results and the future leaderboards (boss, eligibility,
+outcome, timing, time). Old rows go in passes of 500 at most, once an hour, on the alarm the lobby already runs.
+
+**Cost.** An accepted result is about a dozen row writes (the event and its three indexes, the totals, the player, the
+player's boss, a record for an eligible win, the encounter rows online) plus a few health rows per request; a duplicate
+is one read. Nothing is written per frame or heartbeat. A dashboard load runs a handful of aggregate reads over at most
+90 days of events.
+
+**`telemetry`** in the summary: `since` (first start of a lobby with these tables; nothing before it exists), `now`,
+`timing`, `hardest_min_sample` (20) and `periods.day`, `.week`, `.month` (from `boss_events`) and `.all` (from the totals),
+each with `players` (`unique`, `solo` = solo or solo with NPCs, `multi` = local or online co-op; an account in both counts
+once in `unique`), `attempts`, `wins`, `deaths`, `quits`, `interrupted`, `unknown`, `win_rate` = wins / (wins + deaths)
+(`null` without any), `eligible`, `ineligible`, `integrity`, `reasons`, `encounters`, `fight_all`, `most_played`,
+`most_defeated`, `hardest` (only bosses with at least 20 wins + deaths), `classes`, `modes`; and `health`. The dashboard's
+"Boss Battle Results" section shows them with a period selector (Last 24 Hours, 7 Days, 30 Days, All Time) and says when
+a period starts before `since`.
+
+**Is it used or is delivery failing?** Telemetry Health: nothing received means no client sends (option off, older
+builds); received with nothing accepted means clients reach the lobby and are refused (see the reasons); accepted with
+an old Last Event means clients stopped. Read-only checks against production, without changing anything:
+
+```
+curl -s https://dcp-lobby.saulobenigno.workers.dev/                          # {"service":"dcp-lobby","proto":1}
+curl -s -H "Authorization: Bearer $DCP_DASHBOARD_TOKEN" https://dcp-lobby.saulobenigno.workers.dev/admin/api/summary | jq '.boss | {since, totals, telemetry: .telemetry.health, failures: .stats_write_failures}'
+wrangler deployments list                                                    # which version is live
+wrangler tail dcp-lobby --format pretty --search "Boss Battle telemetry error"   # live errors, read only
+```
+
 ## Abuse and quota protection
 
 Every protection below is invisible to a client that behaves, and none changes the protocol or needs a client update.
@@ -179,7 +240,7 @@ Every protection below is invisible to a client that behaves, and none changes t
   `metrics_daily_dimensions` (no address, no account): `ws_upgrade_accepted`, `ws_upgrade_limited` (reported by the
   Worker on the next upgrade it forwards), `ws_upgrade_ip_cap`, `hello_accepted`, `hello_reconnect_deduped`,
   `hello_limited`, `room_create_accepted`, `room_create_limited`, `room_join_limited`, `relay_abuse_closed`,
-  `party_report_limited`, `comms_report_limited`, `public_lobby_limited`, `write_limited`, `lobby_abuse_closed`, `ws_text_messages`, `ws_binary_messages`,
+  `party_report_limited`, `comms_report_limited`, `boss_report_limited`, `stats_write_failed`, `public_lobby_limited`, `write_limited`, `lobby_abuse_closed`, `ws_text_messages`, `ws_binary_messages`,
   `ws_control_limited`, `ws_preauth_closed`, `relay_overrun`, `relay_invalid`, `relay_suspended`, and for reports `incident_filed`, `incident_limited`,
   `incident_hourly_limited`, `incident_daily_limited`. They
   are in `/admin/api/history` under `dimensions.abuse` and on the dashboard. Counts of the last interval are lost if

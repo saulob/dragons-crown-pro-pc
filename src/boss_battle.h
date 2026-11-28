@@ -153,6 +153,8 @@ int boss_battle_begin_queued(int *index);
 /* The campaign character, read from the game when the boss list opens: `class_index` the game's (0 Fighter .. 5 Wizard;
  * another is an Adventurer). `key` names it in the Boss Battle records, in English whatever the language. */
 void boss_battle_set_character(const char *name, int class_index, int level);
+/* The character difficulty byte of the same record (difficulty.h); -1 unknown. */
+void boss_battle_set_character_difficulty(int raw);
 int boss_battle_character_text(char *out, size_t size);
 int boss_battle_character_key(char *out, size_t size);
 
@@ -169,6 +171,9 @@ typedef struct {
     int player_lives;     /* respawns it has left */
     int party_slots;      /* occupied party slots */
     int party_units;      /* of them, the ones whose unit exists */
+    int party_local[4];   /* the seats owned by this machine */
+    int party_locals;
+    int party_remote;     /* seats owned by another machine */
     int gauge_window;     /* the boss HP gauge window exists */
     int bosses;           /* bosses on the boss HP gauge */
     uint64_t player_unit_address, boss_address;

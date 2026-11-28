@@ -80,6 +80,8 @@ inline constexpr char kTutorialSkipOfferKey[] = "tutorial_skip_offer";
 inline constexpr char kUnlockGalleryKey[] = "unlock_gallery";
 // The Boss Battle row of the Dragon's Haven Inn menu (src/boss_battle.h); Off by default.
 inline constexpr char kEnableBossBattleKey[] = "enable_boss_battle";
+// Share Boss Battle Statistics (src/boss_battle_telemetry.h): Off by default, independent of Online Play.
+inline constexpr char kShareBossBattleStatisticsKey[] = "share_boss_battle_statistics";
 // The controller chord that toggles Character Highlight for the player its controller drives (src/character_highlight_core.h).
 inline constexpr char kControllerCharacterHighlightKey[] = "controller_character_highlight";
 // The controller shortcut that opens the Comms Wheel in online rooms (src/dcp_comms.h).

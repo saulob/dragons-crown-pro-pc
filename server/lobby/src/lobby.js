@@ -13,6 +13,8 @@ import { Metrics, countryCode, integrityCategory, platformBit, platformCategory,
   from './metrics.js';
 import { sha256Hex, toHex } from './sha256.js';
 import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
+import { BATCH_MAX as BOSS_REPORT_MAX, BossTelemetry, HARDEST_MIN_SAMPLE, PERIODS as BOSS_PERIODS, TELEMETRY_FORMAT, TIMING_VERSION }
+  from './boss_telemetry.js';
 import { STORY_ROLES, STORY_SEEN_PER_ROOM, StoryUsage, storyRole } from './story_usage.js';
 
 export const PROTOCOL = 1;
@@ -283,6 +285,9 @@ export class Lobby {
     if (!this.meta('story_since')) this.setMeta('story_since', host.now());
     this.boss = new BossUsage(host.sql);
     if (!this.meta('boss_since')) this.setMeta('boss_since', host.now());
+    this.bossTelemetry = new BossTelemetry(host.sql, () => host.now());
+    if (!this.meta('boss_telemetry_since')) this.setMeta('boss_telemetry_since', host.now());
+    this.trackFailures = 0;
     this.comms = new CommsUsage(host.sql);
     if (!this.meta('comms_since')) this.setMeta('comms_since', host.now());
     this.incidents = new IncidentDesk(host.sql, this.meta('salt'));
@@ -296,6 +301,9 @@ export class Lobby {
       publicEndpointAccount: new RateLimiter(PROTECTION.publicEndpointAccount),
       publicEndpointTarget: new RateLimiter(PROTECTION.publicEndpointTarget),
       partyReportAll: new RateLimiter(PROTECTION.partyReportAll),
+      bossReportAll: new RateLimiter(PROTECTION.bossReportAll),
+      bossReportAccount: new RateLimiter(PROTECTION.bossReportAccount),
+      bossReportAddress: new RateLimiter(PROTECTION.bossReportAddress),
       partyReportAccount: new RateLimiter(PROTECTION.partyReportAccount),
       partyReportAddress: new RateLimiter(PROTECTION.partyReportAddress),
       commsReportAll: new RateLimiter(PROTECTION.commsReportAll),
@@ -573,7 +581,15 @@ export class Lobby {
     this.runDeferred();
     this.index = null;
     this.track(() => this.metrics.flushDiagnostics());
+    this.pruneBossTelemetry(now);
     this.observe();
+  }
+
+  // At most once an hour, on an alarm that runs anyway: a few hundred old rows per pass.
+  pruneBossTelemetry(now) {
+    if (this.bossPrunedAt && now - this.bossPrunedAt < 3600 * 1000) return;
+    this.bossPrunedAt = now;
+    this.track(() => this.bossTelemetry.prune());
   }
 
   // The next seat grace to end, and while anyone is connected the next usage sample.
@@ -614,7 +630,13 @@ export class Lobby {
     try {
       fn();
     } catch (error) {
+      this.trackFailures += 1;
       this.host.log(`lobby: metrics error: ${error?.stack ?? error}`);
+      try {
+        this.metrics.diagnose('stats_write_failed');
+      } catch {
+        // The counter itself could not be kept; the log line stays.
+      }
     }
   }
 
@@ -745,7 +767,16 @@ export class Lobby {
       if (connected > 1) live.parties += 1;
       else if (connected === 1) live.waiting += 1;
     }
-    return { since: Number(this.meta('boss_since')), live, totals: this.boss.totals(), top: this.boss.top() };
+    return { since: Number(this.meta('boss_since')), live, totals: this.boss.totals(), top: this.boss.top(),
+      telemetry: this.attempt(() => this.bossTelemetrySummary()), stats_write_failures: this.trackFailures };
+  }
+
+  bossTelemetrySummary() {
+    const periods = {};
+    for (const name of Object.keys(BOSS_PERIODS)) periods[name] = this.bossTelemetry.summary(name);
+    return { since: Number(this.meta('boss_telemetry_since')), now: this.host.now(), timing: TIMING_VERSION,
+      hardest_min_sample: HARDEST_MIN_SAMPLE,
+      periods, health: this.bossTelemetry.health() };
   }
 
   // A Boss Battle room counts as a party once, when it first holds two connected players; later joins, rejoins and
@@ -1143,6 +1174,22 @@ export class Lobby {
     appearanceAddress.take(address, now);
   }
 
+  limitBossReport(att) {
+    if (this.exempt(att)) return;
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { bossReportAll, bossReportAccount, bossReportAddress } = this.guards;
+    if (!bossReportAll.allows('all', now) || !bossReportAccount.allows(att.account, now) ||
+        !bossReportAddress.allows(address, now)) {
+      this.diagnose('boss_report_limited');
+      if (this.guards.rejects.take(`boss_report|${att.account}`, now)) this.track(() => this.bossTelemetry.noteRefused('rate_limited'));
+      fail('limit', 'too many Boss Battle reports');
+    }
+    bossReportAll.take('all', now);
+    bossReportAccount.take(att.account, now);
+    bossReportAddress.take(address, now);
+  }
+
   limitPartyReport(att) {
     if (this.exempt(att)) return;
     const now = this.host.now();
@@ -1388,7 +1435,7 @@ const HANDLERS = {
     this.diagnose('hello_accepted');
     return { account, name, friend_code: formatFriendCode(row.code), ip: att.ip, time: now,
       capabilities: { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-        save_integrity: true, clean_online_required: this.cleanOnlineRequired } };
+        save_integrity: true, clean_online_required: this.cleanOnlineRequired, boss_telemetry: TELEMETRY_FORMAT } };
   },
 
   worlds(att) {
@@ -1602,6 +1649,7 @@ const HANDLERS = {
       msg.member);
     att.room = roomId;
     att.member = msg.member;
+    if (roomBossBattle(this.roomRow(roomId)) > 0) this.noteBossParty(roomId);
     const held = JSON.parse(member.held);
     this.later(() => {
       for (const event of held) this.send(conn, event);
@@ -1664,6 +1712,7 @@ const HANDLERS = {
     if (intsText === room.ints && binExtText === room.bin_ext && flags === room.flags) return {};
     this.limitWrite(att, 'state');
     this.host.sql.run('UPDATE rooms SET ints = ?, bin_ext = ?, flags = ? WHERE id = ?', intsText, binExtText, flags, room.id);
+    if (bossBattleOf(ints) > 0 && roomBossBattle(room) <= 0) this.noteBossParty(room.id);
     return {};
   },
 
@@ -1819,6 +1868,20 @@ const HANDLERS = {
   // Anonymous party statistics (party.js): optional, sent by the room's owner on its own game connection, so a party is
   // counted once. Only class indexes are read; the sender's identity and room are used to check the request and are
   // not kept with the counts. An identical repeat on the same connection is not counted again.
+  // Shared Boss Battle results (boss_telemetry.js), from a game or a statistics-only (presence false) connection: always
+  // the signed-in account's own. A telemetry failure answers `unavailable` and leaves the rest of the lobby untouched.
+  'boss.report'(att, msg) {
+    if (!Array.isArray(msg.events) || msg.events.length < 1 || msg.events.length > BOSS_REPORT_MAX) fail('bad_request', 'events');
+    this.limitBossReport(att);
+    try {
+      return { results: this.bossTelemetry.report(att.account, msg.events) };
+    } catch (error) {
+      this.trackFailures += 1;
+      this.host.log(`lobby: Boss Battle telemetry error: ${error?.stack ?? error}`);
+      return fail('unavailable');
+    }
+  },
+
   'party.report'(att, msg, conn, text) {
     const party = parsePartyReport(msg, text);
     if (!party) fail('bad_request', 'party');

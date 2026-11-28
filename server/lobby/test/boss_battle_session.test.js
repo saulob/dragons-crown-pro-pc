@@ -28,7 +28,7 @@ test('the attribute is private and hello advertises boss_battle_session', () => 
   for (const fields of [MODERN, OLD]) {
     const reply = env.connect().hello(fields);
     assert.deepEqual(reply.capabilities, { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-      save_integrity: true, clean_online_required: false });
+      save_integrity: true, clean_online_required: false, boss_telemetry: 1 });
   }
 });
 

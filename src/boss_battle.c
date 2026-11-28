@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "boss_battle_record.h"
+#include "boss_battle_telemetry.h"
 #include "boss_battle_text.h"
 
 enum {
@@ -85,7 +86,7 @@ static struct {
 } guard;
 static atomic_flag text_lock = ATOMIC_FLAG_INIT;
 static char notice_text[192], character_name[64], character_class[48];
-static int notice_waiting, character_level, character_class_index = -1;
+static int notice_waiting, character_level, character_class_index = -1, character_difficulty = -1;
 
 /* Game thread only. */
 static struct {
@@ -97,6 +98,7 @@ static struct {
     unsigned player_logged;
     BossBattleScene last_scene;
     int scene_known;
+    uint32_t host_ms;
 } s;
 
 enum { CHECKPOINT_TIMEOUT_FRAMES = 1800 };
@@ -234,6 +236,13 @@ void boss_battle_set_character(const char *name, int class_index, int level) {
     snprintf(character_class, sizeof(character_class), "%s", known ? kClassKeys[class_index] : "Adventurer");
     character_class_index = known ? class_index : -1;
     character_level = level;
+    character_difficulty = -1;
+    unlock_text();
+}
+
+void boss_battle_set_character_difficulty(int raw) {
+    lock_text();
+    character_difficulty = raw;
     unlock_text();
 }
 
@@ -320,6 +329,7 @@ static int begin_session(void) {
 int boss_battle_begin_queued(int *index) {
     const int queued = atomic_exchange(&pending, NONE);
     if (queued == NONE || boss_battle_session_active() || !begin_session()) return 0;
+    boss_battle_telemetry_session_begin();
     *index = queued;
     fight_all_boss_started(queued);
     return 1;
@@ -373,8 +383,25 @@ static struct {
         putchar('\n');                                             \
     } while (0)
 
+static void fight_all_telemetry(BossBattleFightAllEvent event, unsigned value) {
+    switch (event) {
+    case BOSS_BATTLE_FIGHT_ALL_RUN: boss_battle_telemetry_run_begin(); break;
+    case BOSS_BATTLE_FIGHT_ALL_CLEAR:
+        boss_battle_telemetry_run_end(BOSS_BATTLE_TELEMETRY_RUN_CLEAR, fight_all.cleared, value);
+        break;
+    case BOSS_BATTLE_FIGHT_ALL_DEATH:
+        boss_battle_telemetry_run_end(BOSS_BATTLE_TELEMETRY_RUN_DEATH, (int)value, fight_all.combat_ms);
+        break;
+    case BOSS_BATTLE_FIGHT_ALL_QUIT:
+        boss_battle_telemetry_run_end(BOSS_BATTLE_TELEMETRY_RUN_QUIT, (int)value, fight_all.combat_ms);
+        break;
+    default: break;
+    }
+}
+
 static void fight_all_note(BossBattleFightAllEvent event, unsigned value) {
     char key[160];
+    fight_all_telemetry(event, value);
     if (!boss_battle_character_key(key, sizeof(key))) return;
     boss_battle_record_fight_all_note(key, event, value);
 }
@@ -414,6 +441,7 @@ static void fight_all_stop(BossBattleFightAllResult result, const char *why, int
     if (result == BOSS_BATTLE_FIGHT_ALL_ABORTED)
         FIGHT_ALL_LOG("ABORTED (technical, no statistics changed): %s; progress %02d/%d", why, fight_all.cleared,
                       BOSS_BATTLE_ENCOUNTERS);
+    if (result == BOSS_BATTLE_FIGHT_ALL_ABORTED) boss_battle_telemetry_run_abort();
     fight_all.result = result;
     fight_all.phase = FIGHT_ALL_OFF;
     fight_all.transit = BOSS_BATTLE_TRANSIT_NONE;
@@ -532,6 +560,7 @@ static void end_session(int reopen_menu) {
     follower = 0;
     if (!(fight_all.phase == FIGHT_ALL_BOSS && s.outcome == BOSS_BATTLE_OUTCOME_WIN && reopen_menu))
         boss_battle_start_transition_set(BOSS_BATTLE_START_NONE);
+    boss_battle_telemetry_attempt_abandon();
     LOG("campaign restore begins");
     pause_owned = 0;
     const int restored = guard.restore();
@@ -582,8 +611,22 @@ static void cancel(const char *why) {
     LOG("cancelled before Playable: no Attempt and no outcome recorded");
 }
 
+static uint32_t fight_ms(void) {
+    return (uint32_t)((uint64_t)s.fight_frames * 1000 / FRAMES_PER_SECOND);
+}
+
+static BossBattleTelemetryOutcome telemetry_outcome(BossBattleOutcomeKind kind) {
+    switch (kind) {
+    case BOSS_BATTLE_OUTCOME_WIN: return BOSS_BATTLE_TELEMETRY_WIN;
+    case BOSS_BATTLE_OUTCOME_DEATH: return BOSS_BATTLE_TELEMETRY_DEATH;
+    case BOSS_BATTLE_OUTCOME_QUIT: return BOSS_BATTLE_TELEMETRY_QUIT;
+    default: return BOSS_BATTLE_TELEMETRY_UNKNOWN;
+    }
+}
+
 static void finish(BossBattleOutcome outcome, BossBattleOutcomeKind kind, const char *what, uint32_t ms) {
     const int written = record(outcome, ms);
+    boss_battle_telemetry_attempt_end(telemetry_outcome(kind), s.fight_frames, ms ? ms : fight_ms(), s.host_ms);
     LOG("%s recorded%s", what, written ? "" : " (not written: no character or no open attempt)");
     log_stats();
     if (kind == BOSS_BATTLE_OUTCOME_WIN) fight_all_won(ms);
@@ -633,6 +676,25 @@ static void reach(unsigned milestone, const char *line) {
     LOG("%s", line);
 }
 
+static void telemetry_attempt(const BossBattleProbe *probe) {
+    BossBattleTelemetryStart start;
+    memset(&start, 0, sizeof(start));
+    start.boss = current_encounter()->id;
+    lock_text();
+    start.class_index = character_class_index;
+    start.level = character_level;
+    start.difficulty = character_difficulty;
+    unlock_text();
+    start.party_slots = probe->party_slots;
+    start.local_count = probe->party_locals < 4 ? probe->party_locals : 4;
+    memcpy(start.local_slots, probe->party_local, sizeof(start.local_slots));
+    start.remote_slots = probe->party_remote;
+    start.fight_all = fight_all.phase == FIGHT_ALL_BOSS && fight_all.run_started;
+    start.run_position = fight_all.cleared;
+    start.host_ms = probe->host_ms;
+    boss_battle_telemetry_attempt_begin(&start);
+}
+
 static void follow_start(const BossBattleProbe *probe) {
     char line[160];
     if (probe->player_record && !(s.player_logged & 1)) {
@@ -661,6 +723,7 @@ static void follow_start(const BossBattleProbe *probe) {
         LOG("Attempt recorded%s", written ? "" : " (not written: no character)");
         log_stats();
         fight_all_playable();
+        telemetry_attempt(probe);
         return;
     }
     ++s.arena_frames;
@@ -777,7 +840,7 @@ static void follow_defeat(const BossBattleProbe *probe) {
 }
 
 static void win(const char *signal) {
-    const uint32_t ms = (uint32_t)((uint64_t)s.fight_frames * 1000 / FRAMES_PER_SECOND);
+    const uint32_t ms = fight_ms();
     LOG("outcome Win (%s, %u ms after Playable)", signal, ms);
     finish(BOSS_BATTLE_WIN, BOSS_BATTLE_OUTCOME_WIN, "Win", ms ? ms : 1);
 }
@@ -856,6 +919,7 @@ static void follow_transit(const BossBattleProbe *probe) {
 
 BossBattleFrameAction boss_battle_frame(const BossBattleProbe *probe) {
     if (!boss_battle_session_active()) return BOSS_BATTLE_FRAME_NONE;
+    s.host_ms = probe->host_ms;
     trace(probe);
     follow_stage_end(probe);
     if (answer_clear_choice(probe)) return BOSS_BATTLE_FRAME_ANSWER_CHOICE;
@@ -866,6 +930,7 @@ BossBattleFrameAction boss_battle_frame(const BossBattleProbe *probe) {
         if (probe->scene.next_stage == NONE && !boss_battle_in_arena(current_encounter(), &probe->scene)) {
             LOG("left the arena without an outcome (round %d stage %d); the attempt stays unresolved", probe->scene.round,
                 probe->scene.stage);
+            boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_UNKNOWN, s.fight_frames, fight_ms(), s.host_ms);
             resolve(boss_battle_state() == BOSS_BATTLE_FIGHTING ? BOSS_BATTLE_OUTCOME_NONE : BOSS_BATTLE_OUTCOME_CANCELLED,
                     "the arena was left");
             break;
@@ -874,6 +939,7 @@ BossBattleFrameAction boss_battle_frame(const BossBattleProbe *probe) {
             follow_start(probe);
         } else {
             ++s.fight_frames;
+            boss_battle_telemetry_tick();
             follow_defeat(probe);
         }
         break;

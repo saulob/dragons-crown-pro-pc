@@ -199,6 +199,9 @@ int dcp_unlock_gallery(const char *settings_file);
 /* 1 when the settings file adds Boss Battle to the Inn menu (enable_boss_battle; 0 by default). */
 int dcp_enable_boss_battle(const char *settings_file);
 
+/* 1 when the player shares Boss Battle results with the community server (share_boss_battle_statistics; 0 by default). */
+int dcp_share_boss_battle_statistics(const char *settings_file);
+
 /* The endgame unlocks the settings file turns on (endgame_unlocks.h bits: unlock_labyrinth, unlock_ultimate_tower; none
  * by default). */
 unsigned dcp_endgame_unlocks(const char *settings_file);

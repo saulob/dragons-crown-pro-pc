@@ -12,6 +12,10 @@ export const PROTECTION = {
   publicEndpointAccount: { burst: 8, perSecond: 1 / 30 },
   publicEndpointTarget: { burst: 24, perSecond: 1 / 5 },
   partyReportAll: { burst: 30, perSecond: 1 / 30 },
+  // A report carries up to 20 results; a client sends one when a fight ends, or its backlog after a reconnect.
+  bossReportAll: { burst: 200, perSecond: 2 },
+  bossReportAccount: { burst: 10, perSecond: 1 / 30 },
+  bossReportAddress: { burst: 30, perSecond: 1 / 10 },
   partyReportAccount: { burst: 3, perSecond: 1 / 120 },
   partyReportAddress: { burst: 12, perSecond: 1 / 30 },
   commsReportAll: { burst: 30, perSecond: 1 / 30 },

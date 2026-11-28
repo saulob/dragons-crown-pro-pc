@@ -234,6 +234,10 @@ constexpr char kBossBattleUnverifiedText[] = "Not available for this build yet: 
 constexpr char kEnableBossBattleHelp[] =
     "Adds Boss Battle to the Dragon's Haven Inn menu, after Report adventurers. Fights there never change campaign "
     "progress. Online, only the host needs this option; guests with a compatible version join automatically.";
+constexpr char kShareBossBattleStatisticsHelp[] =
+    "Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the "
+    "community server, also without Online Play. No save, inventory or name is sent, and results are not shown in "
+    "public rankings. Off discards results not sent yet. Applies at the next game start.";
 constexpr char kCharacterHighlightChordHelp[] =
     "Highlights your locally controlled character on this screen only: the chord on a controller outlines the player it "
     "drives, and again turns it off. Never shared online; every session starts with it off.";
@@ -1378,6 +1382,8 @@ private:
         }
         if (BossBattleAvailable(build_)) {
             ui.Toggle("Enable Boss Battle", kEnableBossBattleHelp, kEnableBossBattleKey, false, "Off", "On");
+            ui.Toggle("Share Boss Battle Statistics", kShareBossBattleStatisticsHelp, kShareBossBattleStatisticsKey, false, "Off",
+                      "On");
         } else {
             ui.Info("Enable Boss Battle", kBossBattleUnverifiedText);
         }

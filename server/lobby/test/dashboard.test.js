@@ -616,3 +616,36 @@ test('with nobody online every integrity state shows 0 and the session rows say 
   assert.ok(page.get('d-integrity').textContent.includes('No data yet'));
   assert.ok(page.get('integrity-note').textContent.includes('Clean online is required'));
 });
+
+test('Boss Battle Results shows every requested indicator, a dash for a rate with no data, and switches period', async () => {
+  const env = makeLobby();
+  const empty = await dashboard(env, 30);
+  const cards = empty.get('bt-cards').textContent;
+  for (const label of ['Unique Boss Battle Players', 'Solo Players', 'Multiplayer Players', 'Boss Attempts', 'Bosses Defeated',
+    'Defeats', 'Abandoned Attempts', 'Fight All Runs', 'Fight All Clears', 'Clean Results', 'Ineligible Results',
+    'Unknown Integrity Results', 'Win Rate']) assert.ok(cards.includes(label), label);
+  assert.ok(cards.includes('Win Rate\u2013'));
+  assert.ok(empty.get('bt-note').textContent.includes('partial'));
+  assert.ok(empty.get('bt-played').textContent.includes('No attempt in this period.'));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(empty)));
+
+  const client = env.connect('198.51.100.9');
+  client.hello({ presence: false, version: '1.6.0' });
+  const id = (n) => n.toString(16).padStart(32, '0');
+  const base = { kind: 'attempt', format: 1, boss: 'kraken', class: 'dwarf', mode: 'solo', outcome: 'win', timing: 1,
+    fight_ms: 90000, wall_ms: 95000, integrity: 0, attempt_flags: 0, eligible: true, ineligible: [], age_ms: 5, version: '1.6.0' };
+  assert.equal(client.call('boss.report', { events: [{ ...base, id: id(1) }, { ...base, id: id(2), outcome: 'death', integrity: null,
+    eligible: false, ineligible: ['integrity_unknown'] }] }).code, 'ok');
+  const page = await dashboard(env, 30);
+  const text = page.get('bt-cards').textContent;
+  assert.ok(text.includes('Boss Attempts2') && text.includes('Bosses Defeated1') && text.includes('Win Rate50%'), text);
+  assert.ok(page.get('bt-played').textContent.includes('Kraken'));
+  assert.ok(page.get('bt-classes').textContent.includes('Dwarf'));
+  assert.ok(page.get('bt-integrity').textContent.includes('Save: Unknown1'));
+  assert.ok(page.get('bt-health').textContent.includes('Accepted2'));
+  assert.ok(page.get('bt-hardest').textContent.includes('No boss has enough'));
+  page.get('bt-period').value = 'all';
+  page.get('bt-period').fire('change');
+  assert.ok(page.get('bt-cards').textContent.includes('Boss Attempts2'));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});

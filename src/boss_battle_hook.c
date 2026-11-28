@@ -1,6 +1,7 @@
 #include "boss_battle.h"
 #include "boss_battle_online.h"
 #include "early_story_online.h"
+#include "difficulty.h"
 #include "boss_battle_text.h"
 #include "exit_game_text.h"
 #include "hydeland_town.h"
@@ -2277,6 +2278,8 @@ static BossBattleProbe probe_scene(uint64_t scene) {
         const uint64_t unit = slot_unit(context, slot);
         ++probe.party_slots;
         probe.party_units += unit != 0;
+        if (kind != SLOT_LOCAL) ++probe.party_remote;
+        else if (probe.party_locals < 4) probe.party_local[probe.party_locals++] = i;
         if (i != 0) continue;
         probe.player_record = kind == SLOT_LOCAL;
         probe.player_unit = unit != 0;
@@ -2344,6 +2347,7 @@ static void read_character(uint64_t manager) {
     if (!printable_name(name)) snprintf(name, sizeof(name), "Player 1");
     /* The record keeps the level from 0. */
     boss_battle_set_character(name, (int)class_index, guest_u8(record + RECORD_LEVEL) + 1);
+    boss_battle_set_character_difficulty(guest_u8(record + DCP_DIFFICULTY_RECORD_OFFSET));
 }
 
 enum {

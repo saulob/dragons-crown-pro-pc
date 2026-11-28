@@ -395,6 +395,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Graphics | Renderer, Render resolution (builds that support it), Texture filtering | saved now, applies at the next start |
 | Gameplay | Frame rate in title, Render resolution in title, Frame counter | at once |
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
+| Gameplay | Share Boss Battle Statistics (launcher only) | the next game start |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
 | Trophies | Trophy Notifications, Notification Position, Duration, Size, Sound and Volume; Test Trophy Notification (Bronze, Silver, Gold, Platinum or All Four, a sample card that unlocks nothing) | at once |
@@ -818,6 +819,10 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   Changing it in the F1 Options menu needs a restart. The launcher hides the row for a build whose profile does not
   list the Gallery list builder; all eight supported builds do. The builder is found by its code, so a build whose code
   differs gets the log line `Unlock Gallery: requested but unavailable ...` and the Gallery stays as the save has it.
+- **Share Boss Battle Statistics** (Gameplay page, after Enable Boss Battle, on builds with Boss Battle): Off by default
+  (`share_boss_battle_statistics`), independent of Online Play. On, the game reports each Boss Battle result to the
+  community server in the background (docs/ONLINE.md, Boss Battle statistics); Off sends nothing and discards results
+  still waiting at the next game start. Not part of the F1 Options menu.
 - **Enable Boss Battle** (Gameplay page, after Unlock Gallery): Off by default (`enable_boss_battle`). On, the
   Dragon's Haven Inn menu gains a Boss Battle row after Report adventurers; Off leaves the Inn menu as the game has it.
   The row opens the Boss Battle screen on the game's own Options page: Fight All at the top (selectable; the twenty

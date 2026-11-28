@@ -89,12 +89,12 @@ test('a boss start counts once however often it is republished, and Host and Gue
   const env = makeLobby();
   const { client, room } = bossHost(env);
   const guest = bossGuest(env, room);
-  publish(client, room, PHASE.waiting, 255, 1);
+  publish(client, room, PHASE.waiting, 255, 0);
   assert.equal(summary(env).totals.plays, 0);
-  publish(client, room, PHASE.starting, 0, 2);
-  publish(client, room, PHASE.starting, 0, 3);
-  publish(client, room, PHASE.fighting, 0, 4);
-  publish(client, room, PHASE.fighting, 0, 5);
+  publish(client, room, PHASE.starting, 0, 1);
+  publish(client, room, PHASE.starting, 0, 1);
+  publish(client, room, PHASE.fighting, 0, 1);
+  publish(client, room, PHASE.fighting, 0, 1);
   assert.deepEqual(plays(env), { Harpy: 1 });
   assert.equal(guest.call('room.set_internal', { room: room.id, bin_int: [[BOSS_STATE_ATTR, state(PHASE.starting, 1, 9)]] }).code,
     'not_owner');
@@ -109,15 +109,41 @@ test('Fight All counts every boss it starts, and a boss fought again after a bre
   const { client, room } = bossHost(env);
   bossGuest(env, room);
   publish(client, room, PHASE.starting, 0, 1);
-  publish(client, room, PHASE.fighting, 0, 2);
-  publish(client, room, PHASE.checkpoint, 0, 3);
-  publish(client, room, PHASE.starting, 1, 4);
-  publish(client, room, PHASE.fighting, 1, 5);
-  publish(client, room, PHASE.returning, 1, 6);
-  publish(client, room, PHASE.waiting, 255, 7);
-  publish(client, room, PHASE.starting, 0, 8);
+  publish(client, room, PHASE.fighting, 0, 1);
+  publish(client, room, PHASE.checkpoint, 0, 1);
+  publish(client, room, PHASE.starting, 1, 2);
+  publish(client, room, PHASE.fighting, 1, 2);
+  publish(client, room, PHASE.returning, 1, 2);
+  publish(client, room, PHASE.waiting, 255, 2);
+  publish(client, room, PHASE.starting, 0, 3);
   assert.deepEqual(plays(env), { Harpy: 2, Wyvern: 1 });
   assert.equal(summary(env).totals.plays, 3);
+});
+
+test('the same boss started again counts again even when the states between the two starts were never published', () => {
+  const env = makeLobby();
+  const { client, room } = bossHost(env);
+  bossGuest(env, room);
+  publish(client, room, PHASE.starting, 4, 1);
+  publish(client, room, PHASE.fighting, 4, 1);
+  publish(client, room, PHASE.starting, 4, 2);
+  publish(client, room, PHASE.fighting, 4, 2);
+  assert.deepEqual(plays(env), { Gazer: 2 });
+});
+
+test('an Early Story room with two players that becomes a Boss Battle room counts its party and both users', () => {
+  const env = makeLobby();
+  const host = player(env, 'Host');
+  const created = host.call('room.create', { ...ROOM, ints: [...ROOM.ints, [STORY_SESSION_ATTR, 1]] });
+  assert.equal(created.code, 'ok');
+  const guest = player(env, 'Guest');
+  assert.equal(guest.call('room.join', { room: created.room.id }).code, 'ok');
+  assert.equal(summary(env).totals.parties_created, 0);
+  assert.equal(host.call('room.set_external', { room: created.room.id, ints: [[STORY_SESSION_ATTR, 0], [BOSS_BATTLE_ATTR, 1]] }).code, 'ok');
+  assert.deepEqual(summary(env).totals, { parties_created: 1, plays: 0, users: 2 });
+  assert.equal(host.call('room.set_external', { room: created.room.id, ints: [[BOSS_BATTLE_ATTR, 2]] }).code, 'ok');
+  assert.equal(host.call('room.set_external', { room: created.room.id, ints: [[BOSS_BATTLE_ATTR, 1]] }).code, 'ok');
+  assert.deepEqual(summary(env).totals, { parties_created: 1, plays: 0, users: 2 });
 });
 
 test('a client that never publishes the state adds no plays', () => {

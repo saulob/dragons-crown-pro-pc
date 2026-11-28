@@ -343,8 +343,9 @@ The online service stores anonymous aggregate usage statistics: player counts, s
 how many players each room reached and how long it lasted, how many rooms needed the relay,
 the Dragon's Crown Pro PC version, the platform (Windows, Linux, Steam Deck, Android) and the country. These statistics do not
 store player names, Online names, Friend Codes, account IDs, IP addresses, room codes or friend lists, and there is no
-per-player or per-session record, except the Early Story Online record described below. The same holds for the party
-statistics below.
+per-player or per-session record, except the Early Story Online record described below and the Boss Battle results of
+players who turned on Share Boss Battle Statistics (Boss Battle statistics). The same holds for the party statistics
+below.
 
 Android clients use this same lobby and the same `online_protocol`, so Android and PC players can share rooms. The `platform`
 a client reports is informational: it never decides who can join, and it is the only device information the service sees (no
@@ -419,6 +420,84 @@ observer described below.
   shows "No data yet" for a range without a report rather than zero use.
 - Offline play and Online play off send nothing. If the lobby is unreachable or refuses the request, play continues:
   the snapshot is only a best-effort report.
+
+### Boss Battle statistics
+
+Two sources feed the private dashboard's Boss Battle sections. They count different things and are never added together.
+
+**Boss Battle Online counters (rooms).** Kept by the lobby from the room requests Boss Battle Online already makes; the
+game sends nothing extra, and only players with Online Play on and in a Boss Battle room appear in them.
+
+- *Parties created*: a Boss Battle room (`0x7f03` > 0) the first time it holds two connected players, once per room. It is
+  counted when a guest joins, when an owner tags a room that already holds players (an Early Story room becoming a Boss
+  Battle room) and when a seat comes back from its reconnect grace. Before 1.6.0 only the join counted, so a room tagged
+  with its players already in it was never counted.
+- *Boss plays* (shown as Boss Encounters Started): the host publishing a starting or fighting state (`0x7f04`) for a boss
+  under a start number the room had not carried for that boss. Each Fight All boss is its own start. Before 1.6.0 the
+  same boss started twice in a row counted once when the state between the two starts was not published. A start the
+  host abandons before the arena still counts: this is encounters started, not completed.
+- *Unique users*: accounts that were in such a party. Solo players are never in it.
+
+These counters keep their history; 1.6.0 only adds the cases that were missed.
+
+**Shared results (Share Boss Battle Statistics).** A launcher option on the Gameplay page, Off by default and
+independent of Online Play and of Enable Boss Battle. With it on, the game reports each Boss Battle result, solo or
+multiplayer, online or offline. It is consent to statistics only: no result is shown publicly, and a future public
+ranking will need its own, separate consent.
+
+- *Connection.* Results go on their own short WebSocket sign-in with the player's online identity
+  (`user/online_identity.ini`, created if missing) and `presence: false`: the player is never shown online, joins no room,
+  is not listed in the Lobby, is not counted as a session or an online player, and the cheats are not locked. The lobby
+  keeps each result under the account that signed in on that socket; nothing in the payload names a player.
+- *When.* An attempt exists from Playable, the point where `boss_battle.dat` records its Attempt; a start abandoned
+  before that is not one. The outcome is the one `boss_battle.dat` records (Win, Death, Quit); the arena left without an
+  outcome is `unknown`; the session ending with the fight open (title, or a crash found at the next start) is
+  `interrupted`. A Fight All run also sends its end (`clear`, `death`, `quit`, or `unknown` after a technical stop).
+  Results recorded before the option was turned on, and `boss_battle.dat`'s history, are never sent.
+- *What one result holds.* Event id, attempt id, Fight All run id and position, the boss's stable id (`harpy` ...
+  `demon_king`, never a translated name), class, level at the start, the character's difficulty (left out for an online
+  guest, whose host decides), mode (`solo`, `solo_npc`, `local_coop`, `online_coop`, or `unknown` when the game cannot
+  tell a local player from an NPC seat, which needs the cheat hooks), human players and NPC companions, role (host or
+  guest), the online fight key, the outcome, fight ticks, fight time, wall-clock time, the save's integrity flags, what
+  happened during the attempt, eligibility and its reasons, the port version and the format version. A value the game
+  cannot read is sent as null, never guessed. No save, inventory, path, character or Online name, address, hardware
+  identifier or secret is in it.
+- *One fight, many players.* Online, every player reports the same key: the lobby's room id and the host's start number.
+  The lobby counts the fight once (Online Fights Won) and each player's own win in Bosses Defeated, so four players beating
+  one boss are one collective win and four individual wins. Solo and local results never share a key. A result without a
+  key is counted only individually.
+- *Integrity per attempt.* The save's own `integrity_flags` (Save integrity) are read when the session opens, before the
+  isolated copy is used, and the attempt adds its own: a gameplay cheat or multiplier on at the start or at any fight
+  tick, or a cheat, multiplier or F10 action that changed a value during the session (the same sink that marks saves).
+  A flag never clears, so turning a cheat off before the win does not make the attempt eligible. The Boss Battle copy is
+  never marked and the campaign save is only marked by its own existing rule. Appearance, accessibility, frame rate,
+  resolution, Ultrawide, renderer and presentation options are not considered. Eligible means: save clean (0), nothing
+  during the attempt, and for a win a time of the current timing version that the wall clock allows (a fight cannot
+  take longer in game time than in real time, with 5% and 2 s of slack). Unknown integrity is never eligible. A
+  cooperative fight is eligible only when every player reported it and every report was eligible. Ineligible results
+  still count in the general statistics, apart from clean ones. This is a signal from official clients, not anti-cheat.
+- *Time.* Fight time is the engine's simulation ticks from Playable to the outcome, at the 60 per second Boss Battle
+  has always used (timing version 1). The engine runs a fixed tick rate and repeats or skips presents for other frame
+  rates (Native high refresh rate draws a tick more than once; 30 FPS presents every other one), so the same fight has the
+  same time at 30, 60, 90, 120, 144, 165, 240 FPS and Unlimited. Slowdowns slow the game and its clock together, loading
+  and transitions before Playable do not count, and in Fight All each boss's time is summed without the Inn checkpoints.
+  Whether the engine still ticks while the pause menu is open is not verified; either way a pause can only add time.
+  A future change of what time means gets a new timing version, and versions are never compared.
+- *Delivery.* The game thread only hands a result to a queue; a background thread keeps it in
+  `user/boss_battle_telemetry.dat` (replaced atomically, at most 200 results, results older than 13 days dropped) and sends
+  up to 20 per `boss.report`. Accepted and duplicate results are forgotten; a refused one is dropped with its reason in the
+  log. With no lobby, a lobby that refuses or a timeout, it retries after 30 s, doubling to at most 30 minutes; a lobby
+  without the request keeps them for its 30-minute retry. Turning the option Off discards what is waiting at the next game
+  start; a different online identity discards another account's results. Each result says how long ago it was recorded,
+  and the lobby marks it late after 15 minutes but counts it on arrival.
+- *Lobby side.* Event ids are kept 90 days, so a resent result is a duplicate across reconnects and Durable Object
+  restarts; one older than 14 days is refused. Totals per boss, class, difficulty, mode, integrity, eligibility and outcome,
+  unique players, Fight All, collective fights and best eligible times per account are kept incrementally and outlive the
+  events. Limits: 20 results per request, then per account (burst 10, one per 30 s), per address group (burst 30, one per
+  10 s) and for the whole lobby (burst 200, two per second). A storage failure answers `unavailable` and leaves the lobby
+  running.
+- *Log lines.* `Boss Battle Telemetry: attempt started`, `result queued`, `result ineligible reason=...`, `result
+  accepted`, `delivery deferred` and `delivery failed`, with the first 8 hex digits of the attempt or event id only.
 
 ### Comms Wheel
 
@@ -686,6 +765,7 @@ lower-case hex.
 | `incident.feedback` | `ticket`, `receipt`, `revision` (the report's `status_updated_at`), `result` (`fixed`/`not_fixed`), `launcher_version?`, `game_build?`; no `hello` needed; see Player test feedback | `ticket`, `revision`, `test_feedback`, `test_feedback_at`, or `not_found`, `stale_request`, `already_answered` |
 | `party.report` | `classes` (1-4 class numbers 0-5: Fighter, Amazon, Elf, Dwarf, Sorceress, Wizard), `host` (optional, one of `classes`); room owner only, optional (see Party statistics) | `counted` |
 | `comms.report` | `counts` (exactly 8 non-negative integers, index = Comms Wheel message id 0-7: Hello, Thanks, Good job, Follow me, Group up, Need help, Ready, Let's go); optional, see Comms Wheel statistics | - |
+| `boss.report` | `events` (1-20 Boss Battle results, format 1); any signed-in socket, `presence: false` included; needs `capabilities.boss_telemetry`; see Boss Battle statistics | `results: [{id, status: accepted/duplicate/rejected, reason?}]`, or `limit`, `unavailable` |
 
 Room (`room`): `id`, `world`, `slots`, `flags` (0x20000000 added while full), `owner`, `code` (6 characters, A-Z 2-9
 without I O 0 1), `key` (16 random bytes, hex: the peer handshake secret), `members: [{id, account, name, joined, bin, version, platform}]`,

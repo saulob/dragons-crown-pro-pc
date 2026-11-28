@@ -117,6 +117,39 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <p id="boss-top-note" class="muted"></p>
       <div class="scroll"><table id="boss-top"></table></div>
     </div>
+    <h2 class="section">Boss Battle Results</h2>
+    <div class="panel">
+      <div class="toolbar">
+        <label for="bt-period">Period</label>
+        <select id="bt-period">
+          <option value="day">Last 24 Hours</option>
+          <option value="week">Last 7 Days</option>
+          <option value="month" selected>Last 30 Days</option>
+          <option value="all">All Time</option>
+        </select>
+      </div>
+      <p id="bt-note" class="muted"></p>
+      <div class="cards" id="bt-cards"></div>
+      <h2>Most Played Bosses</h2>
+      <div class="scroll"><table id="bt-played"></table></div>
+      <h2>Most Defeated Bosses</h2>
+      <div class="scroll"><table id="bt-defeated"></table></div>
+      <h2>Hardest Bosses</h2>
+      <p id="bt-hardest-note" class="muted"></p>
+      <div class="scroll"><table id="bt-hardest"></table></div>
+      <h2>Most Played Classes</h2>
+      <div class="scroll"><table id="bt-classes"></table></div>
+      <h2>Play Modes</h2>
+      <div class="scroll"><table id="bt-modes"></table></div>
+      <h2>Fight All</h2>
+      <div class="scroll"><table id="bt-fight-all"></table></div>
+      <h2>Integrity</h2>
+      <div class="scroll"><table id="bt-integrity"></table></div>
+      <h2>Telemetry Health</h2>
+      <p id="bt-health-note" class="muted"></p>
+      <div class="cards" id="bt-health"></div>
+      <div class="scroll"><table id="bt-health-detail"></table></div>
+    </div>
     <h2 class="section">Online Integrity</h2>
     <div class="panel">
       <p id="integrity-note" class="muted"></p>
@@ -1037,11 +1070,103 @@ export const ADMIN_JS = String.raw`(function () {
       timeLabel.format(data.since) + ' (Sao Paulo), when this was first started; earlier use is not known. Parties created are Boss Battle rooms ' +
       'that reached two connected players, once per room however often players come and go. A boss play is one boss started by a host in an online ' +
       'Boss Battle room; republished state and guests do not count again, and each boss of Fight All counts. Unique users are accounts that were in a party.';
+    if (data.stats_write_failures) {
+      note.textContent += ' ' + fmt(data.stats_write_failures) + ' statistics write(s) failed since the service last started; see the Worker log.';
+    }
     var top = data.top.slice(0, 10);
     topNote.textContent = top.length ? 'The 10 most played bosses.' : 'No Boss Battle Online boss has been played yet.';
     var node = $('boss-top');
     if (!top.length) { clear(node); return; }
     table(node, ['Rank', 'Boss', 'Plays'], top.map(function (b) { return [String(b.rank), b.name, fmt(b.plays)]; }));
+  }
+
+  var bossResults = null;
+  var PERIOD_SPAN = { day: 864e5, week: 7 * 864e5, month: 30 * 864e5, all: null };
+  var MODE_NAMES = { solo: 'Solo', solo_npc: 'Solo with NPCs', local_coop: 'Local Co-op', online_coop: 'Online Co-op', unknown: 'Unknown' };
+  var REASON_NAMES = { cheat_active: 'Cheat on at the start', cheat_used: 'Cheat used during the fight',
+    timing_unknown: 'No comparable time', timing_implausible: 'Time faster than the clock', other: 'Other' };
+
+  function ratio(r) { return r === null || r === undefined ? '–' : (Math.round(r * 1000) / 10) + '%'; }
+
+  function nothing(node, text) {
+    clear(node);
+    var body = el('tbody');
+    var tr = el('tr');
+    tr.appendChild(el('td', 'muted', text));
+    body.appendChild(tr);
+    node.appendChild(body);
+  }
+
+  function bossTelemetry(data) {
+    if (data !== undefined) bossResults = data;
+    data = bossResults;
+    var cards = $('bt-cards');
+    var health = $('bt-health');
+    [cards, health].forEach(clear);
+    var ids = ['bt-played', 'bt-defeated', 'bt-hardest', 'bt-classes', 'bt-modes', 'bt-fight-all', 'bt-integrity', 'bt-health-detail'];
+    if (!data) {
+      $('bt-note').textContent = 'The service has not reported shared Boss Battle results: an older Worker, or a statistics read failed.';
+      $('bt-hardest-note').textContent = '';
+      $('bt-health-note').textContent = '';
+      ids.forEach(function (id) { clear($(id)); });
+      return;
+    }
+    var period = data.periods[$('bt-period').value] ? $('bt-period').value : 'month';
+    var p = data.periods[period];
+    var span = PERIOD_SPAN[period];
+    var partial = span === null || data.now - span < data.since;
+    $('bt-note').textContent = 'Results shared by players who turned on Share Boss Battle Statistics, solo or multiplayer, with or ' +
+      'without Online Play. Recorded from ' + timeLabel.format(data.since) + ' (Sao Paulo); nothing before that exists, so ' +
+      (partial ? 'this period is partial and a zero can mean the metric did not exist yet. ' : 'this period is complete. ') +
+      'Boss Attempts are fights that became playable. Win Rate = wins / (wins + defeats); quits, interrupted and unknown ' +
+      'results are left out of it and shown apart. Bosses Defeated counts each player win; an online fight won by four ' +
+      'players is one Online Fight Won. Times use timing version ' + data.timing + ' (simulation ticks, the same at every frame rate).';
+    [['Unique Boss Battle Players', fmt(p.players.unique)], ['Solo Players', fmt(p.players.solo)],
+      ['Multiplayer Players', fmt(p.players.multi)], ['Boss Attempts', fmt(p.attempts)], ['Bosses Defeated', fmt(p.wins)],
+      ['Defeats', fmt(p.deaths)], ['Quits', fmt(p.quits)], ['Abandoned Attempts', fmt(p.interrupted + p.unknown)],
+      ['Win Rate', ratio(p.win_rate)], ['Online Fights Won', fmt(p.encounters.online_won)],
+      ['Fight All Runs', fmt(p.fight_all.runs)], ['Fight All Clears', fmt(p.fight_all.clears)],
+      ['Clean Results', fmt(p.integrity.clean)], ['Ineligible Results', fmt(p.ineligible)],
+      ['Unknown Integrity Results', fmt(p.integrity.unknown)]].forEach(function (c) { cards.appendChild(card(c[0], c[1])); });
+    if (p.most_played.length) {
+      table($('bt-played'), ['Boss', 'Attempts', 'Players'], p.most_played.map(function (b) { return [b.name, fmt(b.attempts), fmt(b.players)]; }));
+    } else nothing($('bt-played'), 'No attempt in this period.');
+    if (p.most_defeated.length) {
+      table($('bt-defeated'), ['Boss', 'Wins'], p.most_defeated.map(function (b) { return [b.name, fmt(b.wins)]; }));
+    } else nothing($('bt-defeated'), 'No win in this period.');
+    $('bt-hardest-note').textContent = 'Lowest win rate among bosses with at least ' + data.hardest_min_sample +
+      ' concluded results (wins + defeats); fewer is not enough to call a boss hard.';
+    if (p.hardest.length) {
+      table($('bt-hardest'), ['Boss', 'Attempts', 'Deaths', 'Win Rate', 'Sample Size'], p.hardest.map(function (b) {
+        return [b.name, fmt(b.attempts), fmt(b.deaths), ratio(b.win_rate), fmt(b.wins + b.deaths)];
+      }));
+    } else nothing($('bt-hardest'), 'No boss has enough concluded results in this period.');
+    table($('bt-classes'), ['Class', 'Attempts', 'Share'], p.classes.slice().sort(function (a, b) { return b.attempts - a.attempts; })
+      .map(function (c) { return [c.name, fmt(c.attempts), share(c.attempts, p.attempts)]; }));
+    table($('bt-modes'), ['Mode', 'Attempts', 'Share'], ['solo', 'solo_npc', 'local_coop', 'online_coop', 'unknown'].map(function (name) {
+      var m = p.modes.filter(function (x) { return x.mode === name; })[0];
+      return [MODE_NAMES[name], fmt(m.attempts), share(m.attempts, p.attempts)];
+    }));
+    var fa = p.fight_all;
+    table($('bt-fight-all'), ['Runs', 'Clears', 'Deaths', 'Quits', 'Interrupted', 'Completion Rate', 'Average Progress', 'Best Progress'],
+      [[fmt(fa.runs), fmt(fa.clears), fmt(fa.deaths), fmt(fa.quits), fmt(fa.interrupted), ratio(fa.completion_rate),
+        fa.average_progress === null ? '–' : (Math.round(fa.average_progress * 10) / 10) + ' / 20',
+        fa.best_progress === null ? '–' : fa.best_progress + ' / 20']]);
+    var rows = [['Clean', p.integrity.clean], ['Cheat Used', p.integrity.cheat], ['Editor Modified', p.integrity.editor],
+      ['Both', p.integrity.both], ['Unknown', p.integrity.unknown]].map(function (r) { return ['Save: ' + r[0], fmt(r[1])]; });
+    Object.keys(REASON_NAMES).forEach(function (k) { rows.push([REASON_NAMES[k], fmt(p.reasons[k])]); });
+    table($('bt-integrity'), ['Integrity', 'Attempts'], rows);
+    var h = data.health;
+    $('bt-health-note').textContent = 'Deliveries over the last ' + h.days + ' days, whatever the period above. Received with nothing ' +
+      'accepted means clients reach the service and it refuses them; nothing received means no client is sending.';
+    [['Events Received', fmt(h.received)], ['Accepted', fmt(h.accepted)], ['Duplicates Ignored', fmt(h.duplicates)],
+      ['Rejected', fmt(h.rejected)], ['Late Deliveries', fmt(h.late)],
+      ['Last Event', h.last_event ? timeLabel.format(h.last_event) : 'none']].forEach(function (c) { health.appendChild(card(c[0], c[1])); });
+    var detail = [];
+    Object.keys(h.reasons).forEach(function (k) { detail.push(['Rejected: ' + k, fmt(h.reasons[k])]); });
+    Object.keys(h.versions).forEach(function (k) { detail.push(['Client v' + k, fmt(h.versions[k])]); });
+    if (detail.length) table($('bt-health-detail'), ['Detail', 'Count'], detail);
+    else nothing($('bt-health-detail'), 'No rejection and no client version recorded.');
   }
 
   var INTEGRITY = { clean: 'Clean', cheat: 'Cheat', editor: 'Editor', both: 'Both', unknown: 'Unknown' };
@@ -1468,6 +1593,7 @@ export const ADMIN_JS = String.raw`(function () {
     parties(history);
     story(summary.story);
     boss(summary.boss);
+    bossTelemetry(summary.boss ? summary.boss.telemetry || null : null);
     integrity(summary, history);
     comms(summary.comms);
     health(history);
@@ -1566,6 +1692,7 @@ export const ADMIN_JS = String.raw`(function () {
   $('bug-status-save').addEventListener('click', saveBugStatus);
   $('refresh').addEventListener('click', load);
   $('range').addEventListener('change', load);
+  $('bt-period').addEventListener('change', function () { bossTelemetry(); });
   ['bug-version', 'bug-build', 'bug-day', 'bug-status-filter', 'bug-feedback-filter'].forEach(function (id) { $(id).addEventListener('change', renderBugList); });
   $('signout').addEventListener('click', function () { signOut(''); });
   $('menu-button').addEventListener('click', function () {

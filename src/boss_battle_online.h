@@ -130,6 +130,13 @@ void boss_battle_online_room_left(const char *why);
 /* A seated guest got the owner's state; stale sequences are ignored. 1 when it applies. */
 int boss_battle_online_internal_update(const uint8_t *data, size_t size);
 
+/* The lobby's id of the room this client is in, 0 for none (Matching2). */
+void boss_battle_online_set_room_id(uint64_t room);
+/* Boss Battle telemetry's view of the fight now (boss_battle_telemetry.h BossBattleTelemetryOnline): 1 when written. The
+ * encounter key is the room id and the host's start number, so every player of one fight reports the same key. */
+struct BossBattleTelemetryOnline;
+int boss_battle_online_telemetry_view(struct BossBattleTelemetryOnline *out);
+
 /* Logs where the player stands after the Network Menu: a Boss Battle room, or none yet. */
 void boss_battle_online_report_room(void);
 int boss_battle_online_in_room(void);
