@@ -21,9 +21,9 @@ std::string Hex16(uint16_t value) {
     return text;
 }
 
-std::string Describe(const an::Recipe& recipe, size_t bytes) {
-    return "class=" + std::string(an::ClassName(recipe.klass)) + " schema=" + std::to_string(an::kSchema) +
-           " parts=" + std::to_string(recipe.parts.size()) + " bytes=" + std::to_string(bytes) +
+std::string Describe(const an::Recipe& recipe, std::span<const uint8_t> wire) {
+    return "class=" + std::string(an::ClassName(recipe.klass)) + " schema=" + std::to_string(wire.front()) +
+           " parts=" + std::to_string(recipe.parts.size()) + " bytes=" + std::to_string(wire.size()) +
            " hash=" + an::ShortHash(an::Hash(recipe));
 }
 
@@ -118,7 +118,8 @@ void Session::Received(uint16_t member, const net::Json& appearance) {
     std::vector<uint8_t> bytes;
     an::Refusal why = an::Refusal::kSchema;
     std::optional<an::Recipe> recipe;
-    if (appearance["schema"].as_int() == an::kSchema && net::hex_decode(appearance["data"].as_string(), bytes))
+    if (net::hex_decode(appearance["data"].as_string(), bytes) && !bytes.empty() &&
+        appearance["schema"].as_int() == bytes.front())
         recipe = an::Decode(bytes, &why);
     if (!recipe || recipe->native()) {
         if (!recipe) Log("member " + Hex16(member) + " look refused (" + an::RefusalText(why) + "); drawn native");
@@ -130,7 +131,7 @@ void Session::Received(uint16_t member, const net::Json& appearance) {
     auto found = peers_.find(member);
     if (found != peers_.end() && found->second.hash == hash && found->second.recipe == normal) return;
     peers_[member] = Peer{normal, hash};
-    Log("remote member=" + Hex16(member) + " slot=" + std::to_string(slot) + " " + Describe(*recipe, bytes.size()));
+    Log("remote member=" + Hex16(member) + " slot=" + std::to_string(slot) + " " + Describe(*recipe, bytes));
     if (sink_.set) sink_.set(slot, normal);
 }
 
@@ -172,7 +173,7 @@ void Session::PublishAnswered(const std::string& code, int64_t retry_ms, uint64_
         return;
     }
     const std::optional<an::Recipe> recipe = payload.empty() ? std::nullopt : an::Decode(payload);
-    if (recipe) Log("local publish member=" + Hex16(me_) + " " + Describe(*recipe, payload.size()));
+    if (recipe) Log("local publish member=" + Hex16(me_) + " " + Describe(*recipe, payload));
     else Log("local publish member=" + Hex16(me_) + " native");
 }
 

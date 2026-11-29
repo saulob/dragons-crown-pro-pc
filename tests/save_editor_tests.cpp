@@ -64,6 +64,7 @@
 #include "test_progress.h"
 #include "test_shards.h"
 #include "trg/layout.h"
+#include "wizard_hood.h"
 
 namespace fs = std::filesystem;
 using namespace dcp;
@@ -2561,6 +2562,30 @@ void TestAppearanceHandlers() {
     g_fake_party.clear();
 }
 
+void TestWizardMenuPortraitSelection() {
+    const FakeCharacter up(5, 0, IdentityFor(0, 3)), original(5, 0, IdentityFor(0, 4)), other(1, 0, IdentityFor(0, 5));
+    g_fake_party = {&up, &original, &other};
+    appearance_hooks_set_record_of_unit(FakeRecordOfUnit);
+    auto raised = InstanceFor(IdentityFor(0, 3), 5, 0, "UP", "");
+    raised.wizard_menu_portrait = 1;
+    const AppearanceInstance saved[] = {raised, InstanceFor(IdentityFor(0, 4), 5, 0, "ORIGINAL", "")};
+    appearance_hooks_set_instances(saved, 2);
+    for (const FakeCharacter* character : g_fake_party) {
+        for (const bool unit : {false, true}) {
+            GuestRegs regs{};
+            regs.rdi = character->record[APPEARANCE_RECORD_CLASS];
+            regs.rax = FakeCharacter::Address(unit ? character->unit : character->record);
+            if (unit) appearance_unit_menu_portrait(&regs);
+            else appearance_record_menu_portrait(&regs);
+            CHECK(bool(regs.skip) == (character == &up));
+            if (regs.skip) CHECK(std::string_view(reinterpret_cast<const char*>(uintptr_t(regs.rax))) == APPEARANCE_WIZARD_MENU_ENTRY);
+        }
+    }
+    appearance_hooks_set_instances(nullptr, 0);
+    appearance_hooks_set_record_of_unit(nullptr);
+    g_fake_party.clear();
+}
+
 // ---- the hooks installed and run: the atlas getters, the preview call and the effect paths as the game's code ----
 
 #ifdef _WIN32
@@ -2838,7 +2863,12 @@ void TestAppearanceSites(const fs::path& source_dir) {
         }
         const size_t size = image.size(), room = appearance_hooks_stub_bytes();
         image.resize(size + 0x1000 + room);
+        auto wizard = InstanceFor(IdentityFor(0, 3), 5, 0, "UP", "");
+        wizard.wizard_menu_portrait = 1;
+        appearance_hooks_set_instances(&wizard, 1);
         CHECK(appearance_hooks_install(image.data(), size, entry, &sites, image.data() + size + 0x1000, room) == 1);
+        appearance_hooks_set_instances(nullptr, 0);
+        for (const uint64_t site : sites.menu_portrait) CHECK(site > 0 && site < size && image[site] == 0xe9);
         for (const uint64_t site : {sites.unit_atlas[0], sites.unit_atlas[1], sites.select_atlas, sites.effect_copy,
                                     sites.effect_set, sites.effect_atlas, sites.unit_weapon[0][0], sites.unit_weapon[0][1],
                                     sites.unit_weapon[1][0], sites.unit_weapon[1][1], sites.select_weapon[0], sites.select_weapon[1]}) {
@@ -7994,21 +8024,20 @@ void TestIdentityHeaderLayout() {
 #ifdef DCP_SOURCE_DIR
     const std::string page = ReadSource("launcher/editor_page.cpp");
     const std::string custom = FunctionBody(page, "void EditorPage::DrawCustom(");
-    // Part Color: swatch, Random, Reset Part, then Part Visibility; every part has all of them.
     const size_t swatch = custom.find("ImGui::ColorButton(\"##part_color\"");
     const size_t random = custom.find("ImGui::Button(Tr(\"Random\"))");
     const size_t reset_part = custom.find("ImGui::Button(Tr(\"Reset Part\"))");
     CHECK(swatch < random && random < reset_part && reset_part < custom.find("Tr(\"Part Visibility\")"));
     CHECK(custom.find("NextRandomColor(random_, current_color)") > random);
     CHECK(custom.find("CanColor") == std::string::npos && custom.find("CanHide") == std::string::npos);
-    // Part Visibility (<part>) with Shown and Hidden, for every selected part: no condition hides or disables the row, and
-    // there is no Headgear row: a helmet, hat or hood is a part like any other.
     const size_t visibility = custom.find("PartVisibilityLabel(Tr(\"Part Visibility\"), Tr(std::string(part->label).c_str()))");
     const size_t segmented = custom.find("ui.Segmented(\"##part_visibility\", {Tr(\"Shown\"), Tr(\"Hidden\")}");
     const size_t row_end = custom.find("ui.EndRows();", reset_part);
     CHECK(visibility != std::string::npos && segmented != std::string::npos && visibility < segmented && segmented < row_end);
     const std::string row = custom.substr(reset_part, row_end - reset_part);
-    CHECK(Count(row, "if (") == 1 && row.find("if (visibility >= 0 && (visibility == 1) != current_hidden)") != std::string::npos);
+    CHECK(Count(row, "if (") == 1);
+    CHECK(row.find("if (visibility >= 0 && (visibility == 1) != current_hidden)") != std::string::npos);
+    CHECK(Count(custom, "ui.Segmented(\"##hood_style\"") == 1 && Count(custom, "ui.Segmented(\"##part_visibility\"") == 1);
     CHECK(Count(row, "ImGui::BeginDisabled(") == 0 && row.find("ImGui::EndDisabled();") < row.find("Part Visibility")); // Reset Part's alone
     for (const char* gate : {"supports_visibility", "can_hide", "hide_safe", "CanHide", "HeadgearLockedReason"}) CHECK(row.find(gate) == std::string::npos);
     CHECK(PartVisibilityLabel("Part Visibility", "Skin") == "Part Visibility (Skin)");
@@ -8836,6 +8865,347 @@ std::vector<EditorUnit> RealPartsUnits(const fs::path& base, const fs::path& sou
 
 EditorGroup SingleUnit(const char* name, int weight, std::function<void()> run) { return {name, false, {{"all", weight, {}, std::move(run)}}}; }
 
+void TestWizardHoodStyle(const fs::path& base) {
+    const CustomKey wizard{"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kWizard};
+    const CustomKey other{"CUSA10454", "SAVEDATA00", 0, 2, CharacterClass::kWizard};
+    const CustomKey elf{"CUSA10454", "SAVEDATA00", 0, 3, CharacterClass::kElf};
+    const fs::path path = base / "wizard-hood.dat";
+    CustomStore store(path);
+    CustomLook look{true, 3, {}};
+    CHECK(look.WizardHoodStyle() == HoodStyle::kOriginal && !look.active());
+    const Rgb color{39, 106, 178};
+    look.SetPartColor("hood", color);
+    look.SetPartHidden("hood", true);
+    store.Set(wizard, look);
+    store.Set(elf, look);
+    CHECK(store.Save());
+    CustomStore restarted(path);
+    CHECK(restarted.Load());
+    CHECK(restarted.Get(wizard)->WizardHoodStyle() == HoodStyle::kHidden);
+    CHECK(restarted.Get(elf)->Find("hood")->hidden);
+    look = EditableLook(restarted.Get(wizard), 3);
+    look.SetWizardHoodStyle(HoodStyle::kUp);
+    CHECK(look.active() && look.Find("hood")->color == color && !look.Find("hood")->hidden);
+    auto original = look;
+    original.SetWizardHoodStyle(HoodStyle::kOriginal);
+    CHECK(CustomLookHash(look) != CustomLookHash(original));
+    restarted.Set(wizard, StorableLook(look));
+    restarted.Set(other, StorableLook(original));
+    CHECK(restarted.Save());
+    CHECK(store.Load());
+    CHECK(store.Get(wizard) == look && store.Get(other) == original);
+    CHECK(store.Get(elf)->Find("hood")->hidden);
+    std::mt19937 random(5);
+    look.RandomizeColors(CharacterClass::kWizard, random);
+    CHECK(look.WizardHoodStyle() == HoodStyle::kUp && look.Find("hood")->color != color);
+    look.ResetPart("hood");
+    CHECK(look.WizardHoodStyle() == HoodStyle::kOriginal && !look.Find("hood"));
+    original.ResetOverrides();
+    CHECK(original.WizardHoodStyle() == HoodStyle::kOriginal && !original.active() && original.base == 3);
+    localization::SetActiveLanguage("brazilian_portuguese");
+    CHECK(std::string(Tr("Hood Style")) == "Estilo do Capuz");
+    localization::SetActiveLanguage("english");
+}
+
+void TestWizardHoodArt(const fs::path& source) {
+    if (g_synthetic_only) return;
+    const auto app0 = source / "game" / "prepared" / "v1.03";
+    const auto archive_path = app0 / "DRACRO.CPK";
+    if (!fs::is_regular_file(archive_path)) {
+        std::puts("Wizard hood art: no local Wizard archive");
+        return;
+    }
+    CpkArchive archive;
+    CHECK(archive.Open(archive_path));
+    const EntryReader read = [&](const std::string& name) {
+        const auto* entry = archive.Find(name);
+        return entry ? archive.Read(*entry) : std::vector<uint8_t>{};
+    };
+    const auto bytes = read("PLAYER/WIZARD00.MBS");
+    auto damaged = bytes;
+    if (damaged.empty()) return;
+    damaged.back() ^= 1;
+    std::string error;
+    CHECK(!WizardModelWithHoods(damaged, nullptr, &error));
+    const auto original = ParseMbs(bytes);
+    WizardHoodCoverage coverage;
+    const auto patched = WizardModelWithHoods(bytes, &coverage, &error);
+    CHECK(patched && original);
+    if (!patched || !original) return;
+    const auto hooded = ParseMbs(*patched);
+    CHECK(hooded && coverage.native_keys == 210 && coverage.generated_keys == 1190 && coverage.empty_keys == 674);
+    if (!hooded) return;
+    CHECK(hooded->layers.size() == original->layers.size() + coverage.generated_keys);
+    CHECK(hooded->keys.size() == original->keys.size() && hooded->transforms.size() == original->transforms.size());
+    CHECK(hooded->frames.size() == original->frames.size() && hooded->animations.size() == original->animations.size());
+    std::set<uint16_t> art_sources;
+    std::set<std::pair<float, float>> tile_origins;
+    std::map<uint16_t, uint16_t> original_piece_sources;
+    const auto closes_fan = [&](size_t section, uint16_t index) {
+        uint32_t start = 0;
+        std::memcpy(&start, patched->data() + section, sizeof(start));
+        const size_t quad = size_t(start) + 48 * index;
+        return quad + 48 <= patched->size() && std::memcmp(patched->data() + quad + 8, patched->data() + quad + 40, 8) == 0;
+    };
+    size_t tested_animations = 0;
+    for (size_t a = 0; a < original->animations.size(); ++a) {
+        const MbsAnimation& animation = original->animations[a];
+        if (!animation.track_count) continue;
+        ++tested_animations;
+        CHECK(hooded->animations[a].bounds == animation.bounds);
+        for (size_t t = animation.first_track; t < size_t(animation.first_track) + animation.track_count; ++t) {
+            const MbsTrack& track = original->tracks[t];
+            for (size_t f = track.first_frame; f < size_t(track.first_frame) + track.frame_count; ++f) {
+                const MbsFrame& frame = original->frames[f];
+                const MbsFrame& actual = hooded->frames[f];
+                const MbsTransform& before = original->transforms[frame.transform];
+                const MbsTransform& after = hooded->transforms[actual.transform];
+                CHECK(actual.key == frame.key && actual.transform == frame.transform && actual.duration == frame.duration);
+                CHECK(before.move == after.move && before.rotate == after.rotate && before.scale == after.scale && before.tint == after.tint);
+            }
+        }
+    }
+    for (size_t i = 0; i < original->keys.size(); ++i) {
+        const MbsKey& before = original->keys[i];
+        const MbsKey& after = hooded->keys[i];
+        CHECK(after.bounds == before.bounds);
+        const auto layers = std::span(hooded->layers).subspan(after.first_layer, after.layer_count);
+        size_t current = 0;
+        for (const MbsLayer& layer : layers) {
+            if (layer.id == kGeneratedWizardHood) {
+                art_sources.insert(layer.source);
+                const MbsQuad& quad = hooded->sources[layer.source];
+                CHECK(closes_fan(0xB8, layer.source) && closes_fan(0xC0, layer.destination));
+                tile_origins.emplace(quad.corners[0].x, quad.corners[0].y);
+                const auto native_layers = std::span(original->layers).subspan(before.first_layer, current);
+                const MbsLayer* anchor = &native_layers.back();
+                if (anchor->id == 566 || anchor->id == 567) {
+                    const auto face = std::find_if(native_layers.begin(), native_layers.end(), [](const MbsLayer& l) { return l.id == 28; });
+                    CHECK(face != native_layers.end());
+                    if (face != native_layers.end()) anchor = &*face;
+                }
+                if (anchor->id >= 503 && anchor->id <= 509) {
+                    const auto back = std::find_if(native_layers.begin(), native_layers.end(), [](const MbsLayer& l) {
+                        return l.id == 3 || l.id == 207;
+                    });
+                    CHECK(back != native_layers.end());
+                    if (back != native_layers.end()) anchor = &*back;
+                }
+                const bool rear_hood = quad.corners[0].x == 3300.f / kWizardAtlasSize && quad.corners[0].y == 2840.f / kWizardAtlasSize;
+                CHECK(layer.texture == anchor->texture && layer.color == (rear_hood ? 0 : anchor->color) && layer.flags == anchor->flags);
+                const MbsQuad& target = hooded->destinations[layer.destination];
+                const MbsQuad& head = original->destinations[anchor->destination];
+                CHECK(std::hypot(target.center.x - head.center.x, target.center.y - head.center.y) < 60.f);
+            } else {
+                const MbsLayer& old = original->layers[before.first_layer + current++];
+                if (layer.source != old.source) {
+                    constexpr std::array copied_ids{552u, 551u, 3u, 4u, 24u, 28u, 26u, 19u, 2u};
+                    const auto index = size_t(layer.source - original->sources.size());
+                    CHECK(index < copied_ids.size() && old.id == copied_ids[index]);
+                    original_piece_sources.emplace(layer.source, old.source);
+                }
+                CHECK(layer.id == old.id && layer.flags == old.flags && layer.blend == old.blend && layer.color == old.color &&
+                      layer.texture == old.texture && layer.attributes == old.attributes &&
+                      layer.destination == old.destination);
+            }
+        }
+        CHECK(current == before.layer_count);
+    }
+    CHECK(art_sources.size() == coverage.generated_keys && tile_origins.size() == 19 && original_piece_sources.size() == 9);
+    std::printf("Wizard hood: %zu active animations, %zu native crown keys, %zu generated keys, %zu other keys\n",
+                tested_animations, coverage.native_keys, coverage.generated_keys, coverage.empty_keys);
+    CharacterArt art(ArtSourcesOf(app0, "DRACRO_US.CPK"));
+    for (int color = 0; color < kNativeColorCount; ++color) {
+        const CharacterClass wizard = CharacterClass::kWizard;
+        const auto atlas = read(NativeColorAtlas(wizard, color));
+        CHECK(MatchesWizardHoodAtlas(atlas, color));
+        auto up = atlas;
+        CHECK(WizardHoodAtlas(up, *original, HoodStyle::kUp, true, &error));
+        CHECK(up.size() == atlas.size() && up != atlas);
+        if (color != 0) continue;
+        const auto layout = FtxLayoutOf(up, 0);
+        CHECK(layout.has_value());
+        if (layout) {
+            // The seam of the profile uses BC7 blocks with separate skin and cloth palettes.
+            size_t split_blocks = 0;
+            for (int y = 3052; y < 3212; y += 4) {
+                for (int x = 2184; x < 2344; x += 4)
+                    split_blocks += up[FtxBlockOffset(*layout, x / 4, y / 4)] == 0x80;
+            }
+            CHECK(split_blocks > 0);
+        }
+        const auto native_surface = ReadFtxSurface(atlas, 0);
+        const auto raised_surface = ReadFtxSurface(std::move(up), 0);
+        CHECK(native_surface && raised_surface);
+        if (!native_surface || !raised_surface) continue;
+        const auto opaque = [](const FtxSurface& surface, const MbsQuad& q) {
+            const int left = int(q.corners[0].x * kWizardAtlasSize);
+            const int top = int(q.corners[0].y * kWizardAtlasSize);
+            const int right = int(q.corners[2].x * kWizardAtlasSize);
+            const int bottom = int(q.corners[2].y * kWizardAtlasSize);
+            size_t count = 0;
+            for (int y = top; y < bottom; y += 4)
+                for (int x = left; x < right; x += 4)
+                    count += surface.Texel(x, y)[3] > 127;
+            return count;
+        };
+        for (const uint32_t piece : {256u, 258u, 259u, 263u, 269u, 516u, 518u, 530u, 531u, 534u, 537u, 546u, 557u, 558u, 561u, 562u}) {
+            const auto layer = std::find_if(original->layers.begin(), original->layers.end(), [&](const MbsLayer& l) {
+                return l.id == piece && l.texture == 0;
+            });
+            CHECK(layer != original->layers.end());
+            if (layer == original->layers.end()) continue;
+            const MbsQuad& quad = original->sources[layer->source];
+            CHECK(opaque(*native_surface, quad) > 0 && opaque(*raised_surface, quad) == 0);
+        }
+        // Knockdown, both phases of the jump, teleport, and the crossbow slide body track.
+        for (const auto& [pose_key, anchor] : {std::pair{352u, 14u}, {362u, 16u}, {430u, 17u}, {439u, 19u},
+                                              {511u, 23u}, {525u, 23u}, {1368u, 207u}}) {
+            const MbsKey& key = hooded->keys[pose_key];
+            const auto layers = std::span(hooded->layers).subspan(key.first_layer, key.layer_count);
+            const auto hood = std::find_if(layers.begin(), layers.end(), [](const MbsLayer& layer) { return layer.id == kGeneratedWizardHood; });
+            CHECK(hood != layers.end() && hood != layers.begin() && (hood - 1)->id == anchor &&
+                  opaque(*raised_surface, hooded->sources[hood->source]) > 0);
+        }
+        const auto hood_tile = [&](size_t key_index) -> std::optional<std::pair<float, float>> {
+            const MbsKey& key = hooded->keys[key_index];
+            const auto layers = std::span(hooded->layers).subspan(key.first_layer, key.layer_count);
+            const auto hood = std::find_if(layers.begin(), layers.end(), [](const MbsLayer& layer) { return layer.id == kGeneratedWizardHood; });
+            if (hood == layers.end()) return std::nullopt;
+            const MbsPoint point = hooded->sources[hood->source].corners[0];
+            return std::pair{point.x, point.y};
+        };
+        CHECK(hood_tile(488) && hood_tile(488) == hood_tile(500)); // Slide entry and slide in motion.
+        CHECK(hood_tile(158) && hood_tile(158) == hood_tile(159) && hood_tile(159) == hood_tile(160));
+        CHECK(hood_tile(492) && hood_tile(492) != hood_tile(159)); // Keep the approved slide recovery artwork.
+        CHECK(hood_tile(237) && hood_tile(237) == hood_tile(249)); // Both casting directions use the reference fabric.
+        CHECK(hood_tile(258) && hood_tile(258) == hood_tile(259) && hood_tile(259) == hood_tile(262));
+        CHECK(hood_tile(259) != hood_tile(270)); // Use the new drawing only for the downward spell.
+        CHECK(!hood_tile(1377)); // The auxiliary hair track must not draw a second hood.
+        struct CastingHood {
+            size_t key;
+            int width;
+            int height;
+        };
+        for (const auto& [pose_key, width, height] : {CastingHood{237, 128, 160}, {259, 204, 120},
+                                                      {270, 112, 160}, {273, 128, 144}}) {
+            const MbsKey& key = hooded->keys[pose_key];
+            const auto layers = std::span(hooded->layers).subspan(key.first_layer, key.layer_count);
+            const auto hood = std::find_if(layers.begin(), layers.end(), [](const MbsLayer& layer) { return layer.id == kGeneratedWizardHood; });
+            CHECK(hood != layers.end());
+            if (hood != layers.end()) {
+                const auto& corners = hooded->sources[hood->source].corners;
+                CHECK((corners[2].x - corners[0].x) * kWizardAtlasSize == width);
+                CHECK((corners[2].y - corners[0].y) * kWizardAtlasSize == height);
+            }
+            const auto face = std::find_if(layers.begin(), layers.end(), [](const MbsLayer& layer) { return layer.id == 4 || layer.id == 24; });
+            CHECK(face != layers.end() && face->source >= original->sources.size() &&
+                  opaque(*raised_surface, hooded->sources[face->source]) == 0);
+        }
+        for (const size_t pose_key : {249u, 270u, 273u, 500u}) {
+            const MbsKey& key = hooded->keys[pose_key];
+            const auto layers = std::span(hooded->layers).subspan(key.first_layer, key.layer_count);
+            const auto lining = std::find_if(layers.begin(), layers.end(), [](const MbsLayer& layer) { return layer.id == 552; });
+            CHECK(lining != layers.end() && lining->source == original->sources.size() &&
+                  opaque(*raised_surface, hooded->sources[lining->source]) == 0);
+        }
+        CHECK(opaque(*raised_surface, hooded->sources[original->sources.size() + 1]) == 0);
+    }
+    static constexpr CharacterClass wizard = CharacterClass::kWizard;
+    const auto* preview = art.Preview(wizard, 0);
+    CHECK(preview && art.WizardHoodPreviewAvailable(0));
+    if (!preview) return;
+    CustomLook look{true, 0, {}};
+    look.SetWizardHoodStyle(HoodStyle::kUp);
+    const auto* raised = art.CustomPreview(wizard, 0, look);
+    CHECK(raised && raised->rgba != preview->rgba);
+    if (!raised) return;
+    const auto raised_rgba = raised->rgba;
+    look.SetPartColor("hood", {140, 38, 66});
+    const auto* recolored = art.CustomPreview(wizard, 0, look);
+    CHECK(recolored && recolored->rgba != raised_rgba);
+    look.SetWizardHoodStyle(HoodStyle::kHidden);
+    const auto* hidden = art.CustomPreview(wizard, 0, look);
+    CHECK(hidden && hidden->rgba != raised_rgba && hidden->rgba != preview->rgba);
+    look.ResetOverrides();
+    CHECK(art.CustomPreview(wizard, 0, look) == preview);
+
+    std::vector<CustomInstance> instances;
+    for (const HoodStyle style : {HoodStyle::kUp, HoodStyle::kHidden}) {
+        CustomInstance instance{};
+        instance.look = CustomLook{true, 0, {}};
+        instance.look.SetWizardHoodStyle(style);
+        instance.instance = {0, int(instances.size()), wizard, 0, CustomLookHash(instance.look)};
+        instance.entry = CustomInstanceEntry(instance.instance);
+        instance.identity[0] = uint8_t(instances.size() + 1);
+        instances.push_back(std::move(instance));
+    }
+    std::vector<std::string> notes;
+    auto png = source / "wizard-menu-hood-transparent.png";
+    if (!fs::is_regular_file(png)) png.clear();
+    const auto overlay = BuildCustomOverlay(archive_path, instances, art, notes, nullptr, nullptr, png);
+    if (!overlay) for (const auto& note : notes) std::printf("Wizard hood: %s\n", note.c_str());
+    CHECK(overlay && overlay->wizard_hoods && overlay->runtime.size() == instances.size());
+    if (!overlay || !overlay->wizard_hoods || overlay->runtime.size() != instances.size()) return;
+    CpkArchive served;
+    CHECK(OpenOverlaid(archive_path, overlay->overlay, served, &error));
+    const auto* model_entry = served.Find("PLAYER/WIZARD00.MBS");
+    CHECK(model_entry && ReadOverlaid(archive_path, overlay->overlay, model_entry->offset, model_entry->size) == *patched);
+    for (size_t i = 0; i < instances.size(); ++i) {
+        const AppearanceInstance& row = overlay->runtime[i];
+        const auto recipe = appearance_net::Decode(std::span(row.recipe, row.recipe_size));
+        CHECK(recipe && LookOfRecipe(*recipe).WizardHoodStyle() == instances[i].look.WizardHoodStyle());
+        CHECK(served.Find(instances[i].entry) && row.identity[0] == instances[i].identity[0]);
+        CHECK(bool(row.wizard_menu_portrait) == (!png.empty() && instances[i].look.WizardHoodStyle() == HoodStyle::kUp));
+    }
+    if (!png.empty()) {
+        const auto* portrait = served.Find(APPEARANCE_WIZARD_MENU_ENTRY);
+        CHECK(portrait && served.Find("OTHER/BG_WIZARD.FTX"));
+        if (portrait) {
+            const auto texture = ReadFtxSurface(ReadOverlaid(archive_path, overlay->overlay, portrait->offset, portrait->size), 0);
+            CHECK(texture && texture->width() == 2048 && texture->height() == 2048);
+            if (texture) CHECK(texture->Texel(0, 0)[3] == 0 && texture->Texel(1520, 175)[3] > 240);
+        }
+    }
+    const std::string base_atlas = NativeColorAtlas(wizard, 0);
+    const auto* atlas_entry = served.Find(base_atlas);
+    const auto before_atlas = ReadFtxSurface(read(base_atlas), 0);
+    const auto after_atlas = atlas_entry ? ReadFtxSurface(ReadOverlaid(archive_path, overlay->overlay, atlas_entry->offset, atlas_entry->size), 0)
+                                         : std::nullopt;
+    CHECK(before_atlas && after_atlas);
+    if (before_atlas && after_atlas) {
+        for (const auto& [copy, source] : original_piece_sources) {
+            const auto& from = original->sources[source].corners;
+            const auto& to = hooded->sources[copy].corners;
+            const int from_x = int(from[0].x * kWizardAtlasSize), from_y = int(from[0].y * kWizardAtlasSize);
+            const int to_x = int(to[0].x * kWizardAtlasSize), to_y = int(to[0].y * kWizardAtlasSize);
+            const int width = int((from[2].x - from[0].x) * kWizardAtlasSize);
+            const int height = int((from[2].y - from[0].y) * kWizardAtlasSize);
+            bool identical = true;
+            for (int y = -4; y < height + 4 && identical; ++y) {
+                for (int x = -4; x < width + 4 && identical; ++x)
+                    identical = before_atlas->Texel(from_x + x, from_y + y) == after_atlas->Texel(to_x + x, to_y + y);
+            }
+            CHECK(width > 0 && height > 0 && identical);
+        }
+        for (const auto& [animation, frame] : {std::pair{1u, 0u}, {21u, 0u}, {25u, 0u}, {51u, 0u}, {52u, 0u}, {112u, 0u},
+                                               {4u, 2u}, {42u, 7u}, {91u, 6u}, {93u, 4u}, {95u, 3u}, {97u, 5u}}) {
+            SpriteRequest request;
+            request.animation = animation;
+            request.frame = frame;
+            request.mbs = &*original;
+            request.textures[0] = &*before_atlas;
+            const SpriteImage native = RenderSprite(request);
+            request.mbs = &*hooded;
+            request.textures[0] = &*after_atlas;
+            const SpriteImage overlaid = RenderSprite(request);
+            // Equal texels can still round to an adjacent byte when filtered at a different UV origin.
+            CHECK(!native.rgba.empty() && std::equal(native.rgba.begin(), native.rgba.end(), overlaid.rgba.begin(), overlaid.rgba.end(),
+                  [](uint8_t a, uint8_t b) { return std::abs(int(a) - int(b)) <= 1; }));
+        }
+    }
+}
+
 std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& source) {
     return {
         SingleUnit("editor-save-parse", 6, [=] { TestCrc32(); TestParseValid(); TestInvalidCrc(); TestTruncated(); TestSlots(); TestCharacters(); TestSaveProfiles(base, source); }),
@@ -8877,9 +9247,11 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
              TestRuntimeInstances(base);
              TestCustomStore(base);
              TestAppearanceHandlers();
+             TestWizardMenuPortraitSelection();
              TestAppearanceStubs();
          }),
         SingleUnit("editor-appearance-store", 1, [=] { TestAppearanceStore(base); }),
+        SingleUnit("editor-wizard-hood", 2, [=] { TestWizardHoodStyle(base); TestWizardHoodArt(source); }),
         SingleUnit("editor-looks", 1,
          [=] {
              TestCustomOverrideModel(base);
@@ -9211,6 +9583,8 @@ int main(int argc, char** argv) {
         selected = {"editor-localization"};
     } else if (mode == "appearance-store") {
         selected = {"editor-appearance-store"};
+    } else if (mode == "wizard-hood") {
+        selected = {"editor-wizard-hood"};
     } else if (mode == "release") {
         for (const EditorGroup& group : EditorGroups(base, source)) selected.insert(group.name);
     } else if (mode == "quick") {
@@ -9225,7 +9599,7 @@ int main(int argc, char** argv) {
         fs::remove_all(base);
         return 0;
     } else if (mode != "all") {
-        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | appearance-translation [synthetic] | units]\n"
+        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | wizard-hood | appearance-translation [synthetic] | units]\n"
                     "DCP_TEST_JOBS=N runs the release units in N processes at a time.\n");
         return 2;
     }

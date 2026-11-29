@@ -7,10 +7,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <list>
 #include <map>
 #include <memory>
+#include <png.h>
 
 #include "character_art.h"
 #include "cpk_patch.h"
@@ -19,9 +21,102 @@
 #include "game_files.h"
 #include "save_discovery.h"
 #include "utf8.h"
+#include "wizard_hood.h"
 
 namespace dcp {
 namespace {
+
+std::optional<std::vector<uint8_t>> WizardMenuTexture(const std::filesystem::path& source, std::vector<uint8_t> pack,
+                                                     std::string& error) {
+    constexpr int kMenuSize = 2048;
+    const auto layout = FtxLayoutOf(pack, 0, &error);
+    if (!layout || layout->width != kMenuSize || layout->height != kMenuSize || FtxSurfaceCount(pack) != 1) {
+        error = "unexpected Wizard menu atlas layout";
+        return std::nullopt;
+    }
+    std::ifstream file(source, std::ios::binary | std::ios::ate);
+    const auto size = file ? file.tellg() : std::streampos(-1);
+    if (size <= 0 || size > std::streamoff(32 * 1024 * 1024)) {
+        error = "cannot read " + Utf8(source.filename());
+        return std::nullopt;
+    }
+    std::vector<uint8_t> png_bytes(static_cast<size_t>(size));
+    if (!file.seekg(0) || !file.read(reinterpret_cast<char*>(png_bytes.data()), std::streamsize(png_bytes.size()))) {
+        error = "cannot read " + Utf8(source.filename());
+        return std::nullopt;
+    }
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_memory(&image, png_bytes.data(), png_bytes.size()) ||
+        image.width != kMenuSize || image.height != kMenuSize) {
+        png_image_free(&image);
+        error = "Wizard menu art must be a 2048 x 2048 PNG";
+        return std::nullopt;
+    }
+    image.format = PNG_FORMAT_RGBA;
+    std::vector<uint8_t> rgba(PNG_IMAGE_SIZE(image));
+    const bool decoded = png_image_finish_read(&image, nullptr, rgba.data(), 0, nullptr) != 0;
+    png_image_free(&image);
+    if (!decoded) {
+        error = "Wizard menu PNG could not be decoded";
+        return std::nullopt;
+    }
+    for (int y = 0; y < kMenuSize; y += 4) {
+        for (int x = 0; x < kMenuSize; x += 4) {
+            uint8_t block[64];
+            for (int row = 0; row < 4; ++row)
+                std::memcpy(block + row * 16, rgba.data() + 4 * ((y + row) * kMenuSize + x), 16);
+            EncodeBc7Block(block, pack.data() + FtxBlockOffset(*layout, x / 4, y / 4));
+        }
+    }
+    return pack;
+}
+
+constexpr std::string_view kWizardModel = "PLAYER/WIZARD00.MBS";
+constexpr std::string_view kWizardSelect = "PLAYER/WIZARD00_SELECT.MBS";
+
+std::optional<Mbs> WizardHoodFiles(const CpkArchive& archive, const CharacterArtSources& sources,
+                                  std::vector<std::pair<std::string, std::vector<uint8_t>>>& replaced, std::string& error) {
+    std::vector<std::string> names{std::string(kWizardModel), std::string(kWizardSelect)};
+    for (int color = 0; color < kNativeColorCount; ++color) names.push_back(NativeColorAtlas(CharacterClass::kWizard, color));
+    for (const auto& path : sources.archives) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(path, archive.file(), ec)) break;
+        CpkArchive regional;
+        if (!regional.Open(path, &error)) return std::nullopt;
+        for (const auto& entry : names) {
+            if (!regional.Find(entry)) continue;
+            error = entry + " is supplied by " + Utf8(path.filename());
+            return std::nullopt;
+        }
+    }
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+    std::optional<Mbs> native;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const CpkEntry* entry = archive.Find(names[i]);
+        if (!entry) {
+            error = names[i] + " is missing";
+            return std::nullopt;
+        }
+        auto bytes = archive.Read(*entry, &error);
+        if (bytes.empty()) return std::nullopt;
+        if (i < 2) {
+            auto styled = WizardModelWithHoods(bytes, nullptr, &error);
+            if (!styled) return std::nullopt;
+            if (i == 0) native = ParseMbs(bytes, &error);
+            bytes = std::move(*styled);
+        } else {
+            if (!MatchesWizardHoodAtlas(bytes, int(i - 2))) {
+                error = names[i] + " has an unknown Wizard atlas fingerprint";
+                return std::nullopt;
+            }
+            if (!native || !WizardHoodAtlas(bytes, *native, HoodStyle::kOriginal, true, &error)) return std::nullopt;
+        }
+        files.emplace_back(names[i], std::move(bytes));
+    }
+    replaced.insert(replaced.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+    return native;
+}
 
 const CharacterView* SavedCharacter(const std::vector<DiscoveredSave>& saves, const CustomKey& key, const SaveModel** model) {
     for (const DiscoveredSave& save : saves) {
@@ -74,6 +169,7 @@ uint64_t CustomLookHash(const CustomLook& look) {
         for (const char c : part.key) mix(uint8_t(c));
         mix(0);
         mix(part.hidden);
+        if (ForcesHoodPosition(part.hood_position)) mix(uint8_t(part.hood_position));
         mix(part.color.has_value());
         if (part.color) {
             mix(part.color->r);
@@ -202,7 +298,8 @@ std::vector<uint8_t> NetRecipe(const CustomInstance& instance) {
 
 std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_atlas, const EntryReader& read,
                                               const std::vector<RegionMap>& maps, CharacterClass klass, const CustomLook& look,
-                                              bool helmet_copies, std::vector<std::string>& notes, std::string* error) {
+                                              bool helmet_copies, std::vector<std::string>& notes, std::string* error,
+                                              const Mbs* wizard_hoods) {
     std::string why;
     std::optional<std::vector<uint8_t>> atlas = native_atlas.empty() ? std::nullopt : CustomizeAtlas(native_atlas, maps, klass, look, &why);
     if (!atlas) {
@@ -212,6 +309,14 @@ std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_at
     if (helmet_copies && klass == CharacterClass::kFighter && !HidesFighterHelmet(klass, look) && !AddHelmetCopies(*atlas)) {
         if (error) *error = "the helmet copies could not be added";
         return std::nullopt;
+    }
+    if (klass == CharacterClass::kWizard) {
+        const HoodStyle style = look.WizardHoodStyle();
+        if (!wizard_hoods && ForcesHoodPosition(style)) {
+            if (error) *error = "this archive has no compatible Wizard hood model";
+            return std::nullopt;
+        }
+        if (wizard_hoods && !WizardHoodAtlas(*atlas, *wizard_hoods, style, true, error)) return std::nullopt;
     }
     LookTextures textures{std::move(*atlas), {}};
     const std::span<const WeaponTexture> weapons = WeaponTexturesOf(klass);
@@ -233,7 +338,7 @@ std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_at
 std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& archive_path,
                                                 const std::vector<CustomInstance>& instances, CharacterArt& art,
                                                 std::vector<std::string>& notes, const std::vector<RemoteTextureSet>* remote,
-                                                const ArchiveOverlay* base) {
+                                                const ArchiveOverlay* base, const std::filesystem::path& wizard_menu_png) {
     CpkArchive archive;
     std::string error;
     if ((instances.empty() && !remote) || !archive.Open(archive_path, &error)) {
@@ -253,12 +358,24 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
             error.clear();
         }
     }
+    const bool helmet_copies = !replaced.empty();
+    std::optional<Mbs> wizard_hoods;
+    if (remote || std::any_of(instances.begin(), instances.end(), [](const CustomInstance& instance) {
+            return instance.instance.klass == CharacterClass::kWizard && instance.look.WizardHoodStyle() != HoodStyle::kOriginal;
+        })) {
+        wizard_hoods = WizardHoodFiles(archive, art.sources(), replaced, error);
+        if (!wizard_hoods) {
+            notes.push_back("Wizard hood model unavailable: " + error);
+            error.clear();
+        }
+    }
     const EntryReader read = [&](const std::string& entry) {
         const CpkEntry* found = archive.Find(entry);
         return found ? archive.Read(*found, &error) : std::vector<uint8_t>{};
     };
     std::vector<AppearanceInstance> runtime;
     std::map<std::string, std::vector<uint8_t>> base_atlases;
+    bool tried_menu = false, has_menu = false;
     for (const CustomInstance& instance : instances) {
         const CharacterClass klass = instance.instance.klass;
         const std::string atlas = NativeColorAtlas(klass, instance.instance.base);
@@ -268,7 +385,8 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
         std::vector<std::string> weapon_notes;
         std::optional<LookTextures> textures;
         if (maps && !instance.entry.empty())
-            textures = BuildLookTextures(found->second, read, *maps, klass, instance.look, !replaced.empty(), weapon_notes, &error);
+            textures = BuildLookTextures(found->second, read, *maps, klass, instance.look, helmet_copies, weapon_notes, &error,
+                                         wizard_hoods ? &*wizard_hoods : nullptr);
         for (const std::string& note : weapon_notes) notes.push_back(instance.instance.Text() + ": " + note);
         if (!textures) {
             notes.push_back(instance.instance.Text() + ": " + atlas + " could not be customized" + (error.empty() ? "" : ": " + error));
@@ -281,6 +399,20 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
         std::memcpy(served.identity, instance.identity.data(), kCharIdentityBytes);
         served.klass = uint8_t(klass);
         served.color = uint8_t(instance.instance.base);
+        if (klass == CharacterClass::kWizard && instance.look.WizardHoodStyle() == HoodStyle::kUp && !wizard_menu_png.empty()) {
+            if (!tried_menu) {
+                tried_menu = true;
+                auto portrait = WizardMenuTexture(wizard_menu_png, read("OTHER/BG_WIZARD.FTX"), error);
+                if (portrait) {
+                    added.emplace_back(APPEARANCE_WIZARD_MENU_ENTRY, std::move(*portrait));
+                    has_menu = true;
+                } else {
+                    notes.push_back("Wizard menu portrait unavailable: " + error);
+                    error.clear();
+                }
+            }
+            served.wizard_menu_portrait = has_menu;
+        }
         CopyText(served.entry, sizeof(served.entry), instance.entry);
         CopyText(served.label, sizeof(served.label), Label(instance.instance));
         const std::vector<uint8_t> recipe = NetRecipe(instance);
@@ -383,7 +515,7 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
         }
         notes.push_back(std::to_string(placed.size()) + " texture sets reserved for other players' looks");
     }
-    return CustomOverlay{std::move(*overlay), std::move(runtime), std::move(placed), !replaced.empty()};
+    return CustomOverlay{std::move(*overlay), std::move(runtime), std::move(placed), helmet_copies, std::move(wizard_hoods)};
 }
 
 } // namespace dcp
@@ -397,6 +529,7 @@ struct RemoteRuntime {
     dcp::CharacterArtSources sources;
     std::vector<dcp::RemoteTextureSet> textures;
     bool helmet_copies = false;
+    const dcp::Mbs* wizard_hoods = nullptr;
     const uint8_t* placeholder = nullptr; // what a reserved texture reads before and after a look
     std::unique_ptr<dcp::CpkArchive> cpk;
     std::unique_ptr<dcp::CharacterArt> art;
@@ -444,7 +577,8 @@ std::optional<dcp::LookTextures> BuildRemote(dcp::CharacterClass klass, int base
     };
     std::vector<std::string> notes;
     std::optional<LookTextures> textures =
-        BuildLookTextures(read(NativeColorAtlas(klass, base)), read, *maps, klass, look, remote.helmet_copies, notes, error);
+        BuildLookTextures(read(NativeColorAtlas(klass, base)), read, *maps, klass, look, remote.helmet_copies, notes, error,
+                          remote.wizard_hoods);
     for (const std::string& note : notes) LogLine("Appearance runtime: remote " + note);
     return textures;
 }
@@ -508,12 +642,18 @@ extern "C" const char* dcp_custom_appearance(const char* image_dir, const char* 
         if (!remote_plan) notes.push_back("other players' looks unavailable: " + error);
     }
     CharacterArt art(sources);
+    constexpr auto kWizardMenuPng = "wizard-menu-hood-transparent.png";
+    std::error_code menu_error;
+    auto wizard_menu_png = user / kWizardMenuPng;
+    if (!std::filesystem::is_regular_file(wizard_menu_png, menu_error)) wizard_menu_png = user.parent_path() / kWizardMenuPng;
+    if (!std::filesystem::is_regular_file(wizard_menu_png, menu_error)) wizard_menu_png.clear();
     std::optional<ArchiveOverlay> base;
     if (base_length) base = OverlayOfPatches(base_length, base_patches, base_count);
     std::optional<CustomOverlay> overlay =
         planned.empty() && !remote_plan
             ? std::nullopt
-            : BuildCustomOverlay(archive, planned, art, notes, remote_plan ? &*remote_plan : nullptr, base ? &*base : nullptr);
+            : BuildCustomOverlay(archive, planned, art, notes, remote_plan ? &*remote_plan : nullptr, base ? &*base : nullptr,
+                                 wizard_menu_png);
     std::string text;
     for (const std::string& note : notes) text += (text.empty() ? "" : "; ") + note;
     std::snprintf(message, message_size, "%s", text.c_str());
@@ -532,6 +672,7 @@ extern "C" const char* dcp_custom_appearance(const char* image_dir, const char* 
         remote.sources = std::move(sources);
         remote.textures = kept.remote;
         remote.helmet_copies = kept.helmet_copies;
+        remote.wizard_hoods = kept.wizard_hoods ? &*kept.wizard_hoods : nullptr;
         remote.placeholder = unwritten.data();
     }
     *length = kept.overlay.length;

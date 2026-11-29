@@ -59,7 +59,8 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
 // customized stay native, with a note.
 std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_atlas, const EntryReader& read,
                                               const std::vector<RegionMap>& maps, CharacterClass klass, const CustomLook& look,
-                                              bool helmet_copies, std::vector<std::string>& notes, std::string* error);
+                                              bool helmet_copies, std::vector<std::string>& notes, std::string* error,
+                                              const Mbs* wizard_hoods = nullptr);
 bool HidesFighterHelmet(CharacterClass klass, const CustomLook& look);
 
 struct CustomOverlay {
@@ -67,6 +68,7 @@ struct CustomOverlay {
     std::vector<AppearanceInstance> runtime; // in the order of the instances built
     std::vector<RemoteTextureSet> remote;    // with their offsets, when online
     bool helmet_copies = false;
+    std::optional<Mbs> wizard_hoods;
 };
 
 // Online (`remote` given): the remote textures are reserved and the Fighter model with helmet copies is always served, so
@@ -74,6 +76,7 @@ struct CustomOverlay {
 std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& archive, const std::vector<CustomInstance>& instances,
                                                 CharacterArt& art, std::vector<std::string>& notes,
                                                 const std::vector<RemoteTextureSet>* remote = nullptr,
-                                                const ArchiveOverlay* base = nullptr);
+                                                const ArchiveOverlay* base = nullptr,
+                                                const std::filesystem::path& wizard_menu_png = {});
 
 } // namespace dcp

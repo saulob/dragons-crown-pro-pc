@@ -92,16 +92,29 @@ struct Mbs {
 // a parsed model can be walked without further checks.
 std::optional<Mbs> ParseMbs(std::span<const uint8_t> bytes, std::string* error = nullptr);
 
-// A source quad appended as a copy of source `of`, moved by (du, dv) in texture coordinates.
+// A source quad appended as a copy of source `of`, scaled and moved in texture coordinates.
 struct MbsSourceCopy {
     uint16_t of = 0;
     float du = 0.0f, dv = 0.0f;
+    float scale_x = 1.0f, scale_y = 1.0f;
 };
 // The model file with `copies` appended to its source quads and each (layer, copy) pair pointing that layer at the copy.
 // The source section moves to the end of the file; everything else keeps its place. Nothing when the file is not a model
 // ParseMbs reads or an index is out of range.
 std::optional<std::vector<uint8_t>> WithSourceCopies(std::span<const uint8_t> bytes, std::span<const MbsSourceCopy> copies,
                                                      std::span<const std::pair<uint32_t, size_t>> layers, std::string* error = nullptr);
+
+struct MbsLayerOverlay {
+    uint32_t after;
+    uint32_t piece;
+    MbsQuad source;
+    MbsQuad destination;
+    uint32_t artwork_layer = UINT32_MAX; // Defaults to after. Use another layer's render state when drawing later in the key.
+    uint16_t color = UINT16_MAX; // Defaults to the artwork layer's vertex colors.
+};
+
+std::optional<std::vector<uint8_t>> WithLayerOverlays(std::span<const uint8_t> bytes,
+                                                     std::span<const MbsLayerOverlay> overlays, std::string* error = nullptr);
 
 std::optional<Mbs> LoadGameMbs(const std::filesystem::path& cpk, std::string_view entry, std::string* error = nullptr);
 

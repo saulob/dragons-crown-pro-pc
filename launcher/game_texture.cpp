@@ -479,23 +479,115 @@ bool KeepsAlphaExtremes(const uint8_t rgba[16 * 4], const uint8_t decoded[16 * 4
     return true;
 }
 
+int WarmEdgeSpill(const uint8_t rgba[64], const uint8_t decoded[64]) {
+    int spill = 0;
+    for (int i = 0; i < 64; i += 4) {
+        const int warmth = int(rgba[i]) - rgba[i + 2];
+        if (rgba[i + 3] >= 96 && warmth <= 10)
+            spill += std::max(0, int(decoded[i]) - decoded[i + 2] - std::max(10, warmth));
+    }
+    return spill;
+}
+
+bool EncodeBc7WarmEdge(const uint8_t rgba[64], uint8_t block[16]) {
+    uint16_t skin = 0, cloth = 0;
+    for (int t = 0; t < 16; ++t) {
+        const uint8_t* pixel = rgba + t * 4;
+        if (pixel[3] < 96) continue;
+        if (int(pixel[0]) - pixel[2] >= 24) skin |= uint16_t(1u << t);
+        if (int(pixel[0]) - pixel[2] <= 10) cloth |= uint16_t(1u << t);
+    }
+    if (!skin || !cloth) return false;
+
+    // The native BC7 two-subset partitions keep the two hues on separate endpoint lines.
+    int partition = -1;
+    for (size_t p = 0; p < kPartition2.size(); ++p) {
+        const uint16_t mask = kPartition2[p];
+        if (((mask & skin) == skin && !(mask & cloth)) || ((mask & cloth) == cloth && !(mask & skin))) {
+            partition = int(p);
+            break;
+        }
+    }
+    if (partition < 0) return false;
+
+    std::array<std::array<int, 4>, 4> endpoints{};
+    std::array<int, 4> pbits{};
+    std::array<int, 16> indexes{};
+    for (int subset = 0; subset < 2; ++subset) {
+        int low = -1, high = -1, low_score = INT_MAX, high_score = INT_MIN;
+        for (int t = 0; t < 16; ++t) {
+            if (SubsetOf(t, 2, partition) != subset) continue;
+            const uint8_t* pixel = rgba + t * 4;
+            const int score = pixel[3] * 4 + pixel[0] + pixel[1] + pixel[2];
+            if (score < low_score) low_score = score, low = t;
+            if (score > high_score) high_score = score, high = t;
+        }
+        const int first = subset * 2;
+        for (int e = first; e < first + 2; ++e) {
+            const uint8_t* pixel = rgba + (e == first ? low : high) * 4;
+            pbits[e] = pixel[3] >= 128 ? 1 : 0;
+            for (int c = 0; c < 4; ++c)
+                endpoints[e][c] = std::clamp(int(std::lround((pixel[c] * (63.f / 255.f) - pbits[e]) / 2.f)), 0, 31);
+        }
+        for (int t = 0; t < 16; ++t) {
+            if (SubsetOf(t, 2, partition) != subset) continue;
+            int best_error = INT_MAX;
+            for (int i = 0; i < 4; ++i) {
+                int error = 0;
+                for (int c = 0; c < 4; ++c) {
+                    const int a = Expand(uint32_t(endpoints[first][c] * 2 + pbits[first]), 6);
+                    const int b = Expand(uint32_t(endpoints[first + 1][c] * 2 + pbits[first + 1]), 6);
+                    const int d = Lerp(a, b, kWeights2[i]) - rgba[t * 4 + c];
+                    error += d * d * (c == 3 ? 4 : 1);
+                }
+                if (error < best_error) best_error = error, indexes[t] = i;
+            }
+        }
+        if (indexes[AnchorOf(subset, 2, partition)] >= 2) {
+            std::swap(endpoints[first], endpoints[first + 1]);
+            std::swap(pbits[first], pbits[first + 1]);
+            for (int t = 0; t < 16; ++t) {
+                if (SubsetOf(t, 2, partition) == subset) indexes[t] = 3 - indexes[t];
+            }
+        }
+    }
+    std::memset(block, 0, 16);
+    int at = 0;
+    const auto put = [&](uint32_t value, int count) {
+        for (int i = 0; i < count; ++i, ++at) block[at >> 3] |= uint8_t((value >> i & 1) << (at & 7));
+    };
+    put(1u << 7, 8);
+    put(uint32_t(partition), 6);
+    for (int c = 0; c < 4; ++c) for (const auto& endpoint : endpoints) put(uint32_t(endpoint[c]), 5);
+    for (int p : pbits) put(uint32_t(p), 1);
+    for (int t = 0; t < 16; ++t) put(uint32_t(indexes[t]), t == 0 || t == kAnchor2[partition] ? 1 : 2);
+    return true;
+}
+
 } // namespace
 
-// Opaque blocks take mode 6. A block with transparency takes the mode that keeps its transparent texels transparent and
-// its opaque ones opaque, then the one closer to what is seen: mode 6 shares its indices between colour and alpha, mode 5
-// keeps them apart.
-void EncodeBc7Block(const uint8_t rgba[16 * 4], uint8_t block[16]) {
+// Mode 6 handles opaque blocks. Mode 5 can improve translucent blocks with its separate alpha indices.
+// The optional split isolates skin from cloth when it reduces color spill while keeping alpha extremes.
+void EncodeBc7Block(const uint8_t rgba[16 * 4], uint8_t block[16], bool separate_warm_edge) {
     EncodeBc7Mode6(rgba, block);
     bool opaque = true;
     for (int t = 0; t < 16; ++t) opaque = opaque && rgba[t * 4 + 3] == 255;
-    if (opaque) return;
-    uint8_t separate[16], decoded6[64], decoded5[64];
-    EncodeBc7Mode5(rgba, separate);
-    DecodeBc7Block(block, decoded6);
-    DecodeBc7Block(separate, decoded5);
-    const bool keeps6 = KeepsAlphaExtremes(rgba, decoded6), keeps5 = KeepsAlphaExtremes(rgba, decoded5);
-    const bool take5 = keeps5 != keeps6 ? keeps5 : BlockError(rgba, decoded5) < BlockError(rgba, decoded6);
-    if (take5) std::memcpy(block, separate, 16);
+    if (!opaque) {
+        uint8_t separate[16], decoded6[64], decoded5[64];
+        EncodeBc7Mode5(rgba, separate);
+        DecodeBc7Block(block, decoded6);
+        DecodeBc7Block(separate, decoded5);
+        const bool keeps6 = KeepsAlphaExtremes(rgba, decoded6), keeps5 = KeepsAlphaExtremes(rgba, decoded5);
+        const bool take5 = keeps5 != keeps6 ? keeps5 : BlockError(rgba, decoded5) < BlockError(rgba, decoded6);
+        if (take5) std::memcpy(block, separate, 16);
+    }
+    uint8_t split[16];
+    if (!separate_warm_edge || !EncodeBc7WarmEdge(rgba, split)) return;
+    uint8_t plain[64], decoded_split[64];
+    DecodeBc7Block(block, plain);
+    DecodeBc7Block(split, decoded_split);
+    if (KeepsAlphaExtremes(rgba, decoded_split) && WarmEdgeSpill(rgba, decoded_split) < WarmEdgeSpill(rgba, plain))
+        std::memcpy(block, split, 16);
 }
 
 size_t FtxSurfaceCount(std::span<const uint8_t> pack) {

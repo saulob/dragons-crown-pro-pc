@@ -24,11 +24,14 @@ enum {
     APPEARANCE_WEAPON_NAME_BYTES = 48,
     APPEARANCE_WEAPON_COUNT = 2, /* the weapon, then the Fighter's shield */
     APPEARANCE_HOOK_COUNT = 12,
+    APPEARANCE_MENU_HOOK_COUNT = 3,
     APPEARANCE_RECIPE_BYTES = 84, /* appearance_net.h kMaxBytes */
     APPEARANCE_SEAT_OWNER = 0x21e0, /* in a party seat: -1 empty, 0 this client, 1 another online player */
     APPEARANCE_SEAT_LOCAL = 0,
     APPEARANCE_SEAT_REMOTE = 1
 };
+
+#define APPEARANCE_WIZARD_MENU_ENTRY "OTHER/BG_WIZARD_UP.FTX"
 
 /* A default weapon texture replaced for one character; the equipped item's own texture is never replaced. */
 typedef struct {
@@ -44,6 +47,7 @@ typedef struct {
     AppearanceWeapon weapons[APPEARANCE_WEAPON_COUNT];
     uint8_t recipe[APPEARANCE_RECIPE_BYTES]; /* the look as the other players of an online room get it */
     uint8_t recipe_size;
+    uint8_t wizard_menu_portrait;
     uint16_t remote; /* 0: a saved character of this client; else the serial of another online player's look */
 } AppearanceInstance;
 
@@ -53,6 +57,7 @@ typedef struct {
 typedef struct {
     uint64_t unit_atlas[2], select_atlas, effect_copy, effect_set, effect_atlas;
     uint64_t unit_weapon[APPEARANCE_WEAPON_COUNT][2], select_weapon[APPEARANCE_WEAPON_COUNT], weapon_name[APPEARANCE_WEAPON_COUNT];
+    uint64_t menu_portrait[APPEARANCE_MENU_HOOK_COUNT];
 } AppearanceSites;
 
 /* 1 when every site is found exactly where its shape is unique and all name calls reach the same atlas function. */
@@ -98,6 +103,8 @@ void GUEST_HOOK_ABI appearance_unit_weapon(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_unit_shield(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_select_weapon(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_select_shield(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_unit_menu_portrait(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_record_menu_portrait(GuestRegs *regs);
 
 #ifdef __cplusplus
 }

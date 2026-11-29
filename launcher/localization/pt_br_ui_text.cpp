@@ -970,6 +970,9 @@ Crest	Brasão
 Crest Accent	Detalhe do brasão
 Face	Rosto
 Hood	Capuz
+Hood Style	Estilo do Capuz
+Hood Style is unavailable for this Wizard model.	Estilo do Capuz indisponível para este modelo do Mago.
+Original	Original
 Horns	Chifres
 Sword	Espada
 Shield	Escudo

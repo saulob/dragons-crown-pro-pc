@@ -48,8 +48,8 @@ std::optional<FtxTexture> DecodeFtx(std::span<const uint8_t> bytes, std::string*
 
 // Decodes a BC7 (BPTC) 4x4 block to 16 RGBA texels, in texel order (row by row).
 void DecodeBc7Block(const uint8_t block[16], uint8_t rgba[16 * 4]);
-// Encodes 16 RGBA texels as one BC7 block: mode 6, or mode 5 where it keeps transparent texels transparent.
-void EncodeBc7Block(const uint8_t rgba[16 * 4], uint8_t block[16]);
+// A warm edge can use its own color subset when skin and dark fabric touch in the same block.
+void EncodeBc7Block(const uint8_t rgba[16 * 4], uint8_t block[16], bool separate_warm_edge = false);
 
 // Where a pack's BC7 surface keeps its blocks, for rewriting some of them in place.
 struct FtxSurfaceLayout {

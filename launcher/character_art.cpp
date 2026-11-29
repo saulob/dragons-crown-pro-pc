@@ -1,4 +1,5 @@
 #include "character_art.h"
+#include "wizard_hood.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -290,11 +291,16 @@ const Mbs* CharacterArt::Model(CharacterClass klass) {
     if (const auto found = models_.find(klass); found != models_.end()) return found->second ? &*found->second : nullptr;
     const std::string name = "PLAYER/" + std::string(UpperName(klass)) + "00_SELECT.MBS";
     std::string why;
-    std::optional<Mbs> mbs = ParseMbs(Read(name), &why);
+    const std::vector<uint8_t> bytes = Read(name);
+    std::optional<Mbs> mbs = ParseMbs(bytes, &why);
     if (mbs && PreviewAnimation(klass) >= mbs->animations.size()) mbs.reset();
     if (!mbs && !why.empty()) error_ = name + ": " + why;
     std::optional<Mbs>& slot = models_[klass];
     slot = std::move(mbs);
+    if (slot && klass == CharacterClass::kWizard) {
+        if (auto hooded = WizardModelWithHoods(bytes, nullptr, nullptr)) wizard_hood_preview_ = ParseMbs(*hooded);
+        wizard_hood_donor_ = WizardHoodDonor(Read(GameModelName(klass)));
+    }
     return slot ? &*slot : nullptr;
 }
 
@@ -312,6 +318,7 @@ bool CharacterArt::LoadFigure(CharacterClass klass, int color) {
     if (klass == CharacterClass::kFighter) shield = Read("PLAYER/FIGHTER00_SHIELD01.FTX");
     std::string why;
     Figure figure{klass, color, mbs, ReadFtxSurface(atlas, 0, &why), {}, ReadFtxSurface(std::move(arms), 0, &why), {}};
+    if (klass == CharacterClass::kWizard) wizard_hood_atlases_[size_t(color)] = MatchesWizardHoodAtlas(atlas, color);
     if (klass == CharacterClass::kDwarf) figure.extra = ReadFtxSurface(atlas, 1, &why);
     if (!shield.empty()) figure.guard = ReadFtxSurface(std::move(shield), 0, &why);
     if (!figure.body || !figure.weapon || (klass == CharacterClass::kDwarf && !figure.extra) ||
@@ -355,7 +362,25 @@ SpriteImage CharacterArt::RenderFigure(const CustomLook* look) {
         weapon_shaders.emplace_back(figure.klass, *look, w, [base](int x, int y) { return base ? base->Texel(x, y) : std::array<uint8_t, 4>{}; },
                                     base ? base->width() : 0, base ? base->height() : 0);
     }
+    std::vector<WizardHoodTile> hood_tiles;
+    if (figure.klass == CharacterClass::kWizard && look->WizardHoodStyle() == HoodStyle::kUp &&
+        WizardHoodPreviewAvailable(figure.color) && !shaders.empty()) {
+        request.mbs = &*wizard_hood_preview_;
+        request.crop = request.mbs->animations[request.animation].bounds;
+        request.crop[1] -= 12.f;
+        hood_tiles = DrawWizardHoodTiles(*figure.mbs, HoodStyle::kUp, [&](int x, int y) {
+            auto texel = figure.body->Texel(x, y);
+            shaders.front().ApplyAt(x, y, texel);
+            return texel;
+        }, true, &*wizard_hood_donor_, &*figure.body);
+    }
     request.shade = [&](uint32_t, uint8_t texture, int x, int y, std::array<uint8_t, 4>& texel) {
+        if (texture == 0 && !hood_tiles.empty()) {
+            if (const auto* hood = WizardHoodTexelAt(hood_tiles, x, y)) {
+                texel = *hood;
+                return;
+            }
+        }
         for (size_t b = 0; b < shaders.size(); ++b) {
             if (bodies[b].texture == texture) shaders[b].ApplyAt(x, y, texel);
         }
@@ -434,6 +459,7 @@ const CustomPart* CharacterArt::PartAt(CharacterClass klass, const SpriteImage& 
         if (bodies[b].texture != image.texture[p]) continue;
         const RegionMap& map = (*maps)[b];
         const int x = int(image.texel[p] % uint32_t(map.width)), y = int(image.texel[p] / uint32_t(map.width));
+        if (klass == CharacterClass::kWizard && IsWizardHoodTile(x, y)) return FindCustomPart(klass, "hood");
         if (const uint16_t pieces = map.Pieces(x, y)) {
             for (const CustomPart& part : CustomPartsOf(klass)) {
                 if (const uint16_t bit = PieceBitOf(klass, part); bit && (pieces & bit)) return &part;
@@ -475,6 +501,10 @@ bool CharacterArt::Ready(CharacterClass klass, int color) const {
     return color < 0 || color >= kNativeColorCount || previews_.contains({klass, color});
 }
 
+bool CharacterArt::WizardHoodPreviewAvailable(int color) const {
+    return wizard_hood_preview_ && wizard_hood_donor_ && color >= 0 && color < kNativeColorCount && wizard_hood_atlases_[size_t(color)];
+}
+
 bool CharacterArt::Prepare(CharacterClass klass, int color, const CustomLook& look) {
     Regions(klass);
     if (color < 0 || color >= kNativeColorCount) return true;
@@ -498,6 +528,12 @@ void CharacterArt::Adopt(CharacterArt&& prepared, CharacterClass klass) {
         if (custom_ && custom_->klass == klass) custom_.reset();
         models_.erase(klass);
         models_.insert(prepared.models_.extract(klass));
+        if (klass == CharacterClass::kWizard) {
+            wizard_hood_preview_ = std::move(prepared.wizard_hood_preview_);
+            wizard_hood_donor_ = std::move(prepared.wizard_hood_donor_);
+            for (size_t i = 0; i < wizard_hood_atlases_.size(); ++i)
+                wizard_hood_atlases_[i] = wizard_hood_atlases_[i] || prepared.wizard_hood_atlases_[i];
+        }
         figure_ = std::move(prepared.figure_);
         if (prepared.custom_ && prepared.custom_->klass == klass) custom_ = std::move(prepared.custom_);
     }

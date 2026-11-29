@@ -75,6 +75,15 @@ static const char *const kWeaponDefault[APPEARANCE_WEAPON_COUNT] = {"PLAYER/FIGH
 static const short kAtlasName[] = {0x31, 0xc0, 0x89, 0xf9, 0x83, 0xff, 0x05, 0x77, ANY, 0x48, 0x8d, 0x05};
 static const short kUnitOf[] = {0x48, 0x8b, 0x87, 0xb8, 0x09, 0x00, 0x00, 0xc3};
 
+static const short kMenuPortraitName[] = {0x83, 0xff, 0x05, 0x77, 0x0f, 0x48, 0x63, 0xc7, 0x48, 0x8d, 0x0d, ANY, ANY, ANY, ANY,
+                                          0x48, 0x8b, 0x04, 0xc1, 0xc3, 0x31, 0xc0, 0xc3};
+static const short kMenuUnitCall[] = {0x48, 0x8b, 0x83, 0x00, 0x01, 0x00, 0x00, 0x0f, 0xbe, 0xb8, 0xcb, 0, 0, 0,
+                                       0xe8, ANY, ANY, ANY, ANY, 0x49, 0x89, 0xc7, 0x4d, 0x85, 0xff};
+static const short kMenuUnitJump[] = {0x0f, 0xbe, 0xb8, 0xcb, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d,
+                                       0xe9, ANY, ANY, ANY, ANY, 0x31, 0xc0};
+static const short kMenuRecordCall[] = {0x48, 0x0f, 0x46, 0xc1, 0x0f, 0xbe, 0x78, 0x27, 0xe8, ANY, ANY, ANY, ANY,
+                                         0x49, 0x89, 0xc4, 0x4d, 0x85, 0xe4};
+
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
 static int shape_at(const uint8_t *image, uint64_t size, uint64_t at, const short *shape, size_t count) {
@@ -93,6 +102,30 @@ static int64_t branch_target(const uint8_t *image, uint64_t at) {
 static int reaches(const uint8_t *image, uint64_t size, uint64_t at, const short *shape, size_t count, int64_t *target) {
     *target = branch_target(image, at);
     return *target >= 0 && shape_at(image, size, (uint64_t)*target, shape, count);
+}
+
+static void locate_menu_portraits(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
+    const struct { const short *bytes; size_t length; uint8_t branch; } shapes[] = {
+        {kMenuUnitCall, COUNT(kMenuUnitCall), 14},
+        {kMenuUnitJump, COUNT(kMenuUnitJump), 17},
+        {kMenuRecordCall, COUNT(kMenuRecordCall), 8},
+    };
+    int64_t getter = -1;
+    uint64_t found[COUNT(shapes)] = {0};
+    for (uint64_t i = 0; i + 24 <= size; ++i) {
+        if (image[i] != 0x48 && image[i] != 0x0f) continue;
+        for (size_t s = 0; s < COUNT(shapes); ++s) {
+            if (!shape_at(image, size, i, shapes[s].bytes, shapes[s].length)) continue;
+            const uint64_t call = i + shapes[s].branch;
+            int64_t target;
+            if (!reaches(image, size, call, kMenuPortraitName, COUNT(kMenuPortraitName), &target)) continue;
+            if (found[s] || (getter >= 0 && target != getter)) return;
+            getter = target;
+            found[s] = call;
+        }
+    }
+    for (size_t s = 0; s < COUNT(shapes); ++s) if (!found[s]) return;
+    memcpy(sites->menu_portrait, found, sizeof(found));
 }
 
 /* Which weapon name function starts at `function`: the one that loads that default texture name, or -1. */
@@ -188,7 +221,10 @@ int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites
     int weapons_found = 1;
     for (int w = 0; w < APPEARANCE_WEAPON_COUNT; ++w)
         weapons_found &= weapon_units[w] == 2 && weapon_selects[w] == 1 && sites->weapon_name[w] != 0;
-    if (units == 2 && selects == 1 && copies == 1 && sets == 1 && atlases == 1 && weapons_found) return 1;
+    if (units == 2 && selects == 1 && copies == 1 && sets == 1 && atlases == 1 && weapons_found) {
+        locate_menu_portraits(image, size, sites);
+        return 1;
+    }
     memset(sites, 0, sizeof(*sites));
     return 0;
 }
@@ -327,6 +363,24 @@ void GUEST_HOOK_ABI appearance_select_atlas(GuestRegs *regs) {
     if (instance) answer(regs, instance);
 }
 
+static void answer_menu_portrait(GuestRegs *regs, const AppearanceInstance *instance) {
+    if (!instance || !instance->wizard_menu_portrait) return;
+    regs->rax = (uint64_t)(uintptr_t)APPEARANCE_WIZARD_MENU_ENTRY;
+    regs->skip = 1;
+}
+
+void GUEST_HOOK_ABI appearance_unit_menu_portrait(GuestRegs *regs) {
+    const uint64_t unit = regs->rax;
+    if (regs->rdi == 5 && unit && hooks_active())
+        answer_menu_portrait(regs, instance_of_unit(unit, 5, guest_u8(unit + UNIT_COLOR)));
+}
+
+void GUEST_HOOK_ABI appearance_record_menu_portrait(GuestRegs *regs) {
+    const uint64_t record = regs->rax;
+    if (regs->rdi == 5 && record && instance_count)
+        answer_menu_portrait(regs, appearance_instance_of_record(record, 5, guest_u8(record + APPEARANCE_RECORD_COLOR)));
+}
+
 /* The custom weapon only where the game would draw the default one: the native name is asked first. */
 static void answer_weapon(GuestRegs *regs, const AppearanceInstance *instance, int weapon) {
     if (!instance || !instance->weapons[weapon].entry[0] || !weapon_names[weapon]) return;
@@ -424,7 +478,7 @@ void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs) {
 }
 
 size_t appearance_hooks_stub_bytes(void) {
-    return APPEARANCE_HOOK_COUNT * guest_hook_stub_size();
+    return (APPEARANCE_HOOK_COUNT + APPEARANCE_MENU_HOOK_COUNT) * guest_hook_stub_size();
 }
 
 int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const AppearanceSites *sites, uint8_t *stubs,
@@ -456,5 +510,24 @@ int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, cons
     }
     appearance_hooks_set_weapon_names((AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[0]),
                                       (AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[1]));
+    for (size_t i = 0; i < instance_count; ++i) {
+        if (!instances[i].wizard_menu_portrait) continue;
+        GuestHook menu[APPEARANCE_MENU_HOOK_COUNT] = {
+            {"menu unit portrait", (uint32_t)sites->menu_portrait[0], 5, {0}, appearance_unit_menu_portrait},
+            {"menu party portrait", (uint32_t)sites->menu_portrait[1], 5, {0}, appearance_unit_menu_portrait},
+            {"menu record portrait", (uint32_t)sites->menu_portrait[2], 5, {0}, appearance_record_menu_portrait},
+        };
+        const size_t used = APPEARANCE_HOOK_COUNT * guest_hook_stub_size();
+        for (size_t m = 0; m < COUNT(menu); ++m) {
+            if (!menu[m].offset || menu[m].offset + UINT64_C(5) > size || stubs_size < used) {
+                printf("Appearance runtime: Wizard menu portrait sites unavailable\n");
+                return 1;
+            }
+            memcpy(menu[m].original, image + menu[m].offset, menu[m].length);
+        }
+        if (guest_hooks_install(image, size, entry, NULL, menu, COUNT(menu), stubs + used, stubs_size - used, &bad) != GUEST_HOOK_OK)
+            printf("Appearance runtime: Wizard menu portrait hooks unavailable\n");
+        break;
+    }
     return 1;
 }

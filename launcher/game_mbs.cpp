@@ -1,5 +1,6 @@
 #include "game_mbs.h"
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -206,11 +207,11 @@ std::optional<std::vector<uint8_t>> WithSourceCopies(std::span<const uint8_t> by
     for (const MbsSourceCopy& copy : copies) {
         const size_t from = old_start + copy.of * sources.stride;
         std::vector<uint8_t> record(bytes.begin() + std::ptrdiff_t(from), bytes.begin() + std::ptrdiff_t(from + sources.stride));
-        for (size_t point = 0; point < 5; ++point) { // the centre and four corners, x then y
+        for (size_t point = 0; point < 6; ++point) {
             for (size_t axis = 0; axis < 2; ++axis) {
                 float value;
                 std::memcpy(&value, record.data() + point * 8 + axis * 4, sizeof(value));
-                value += axis ? copy.dv : copy.du;
+                value = axis ? value * copy.scale_y + copy.dv : value * copy.scale_x + copy.du;
                 std::memcpy(record.data() + point * 8 + axis * 4, &value, sizeof(value));
             }
         }
@@ -238,6 +239,112 @@ std::optional<Mbs> LoadGameMbs(const std::filesystem::path& cpk, std::string_vie
     std::vector<uint8_t> data = archive.Read(*found, error);
     if (data.empty()) return std::nullopt;
     return ParseMbs(data, error);
+}
+
+std::optional<std::vector<uint8_t>> WithLayerOverlays(std::span<const uint8_t> bytes,
+                                                     std::span<const MbsLayerOverlay> overlays, std::string* error) {
+    constexpr size_t footer_size = 16;
+    const auto fail = [&](const char* message) -> std::optional<std::vector<uint8_t>> {
+        if (error) *error = message;
+        return std::nullopt;
+    };
+    const auto model = ParseMbs(bytes, error);
+    if (!model) return std::nullopt;
+    if (overlays.empty()) return std::vector<uint8_t>(bytes.begin(), bytes.end());
+    const Reader read(bytes);
+    if (bytes.size() < kHeaderSize + footer_size ||
+        std::memcmp(bytes.data() + bytes.size() - footer_size, "FEOC", 4) != 0 ||
+        read.U32(4) != bytes.size() - kHeaderSize - footer_size)
+        return fail("unexpected FMBS chunk layout");
+
+    uint32_t next_layer = 0;
+    for (const MbsKey& key : model->keys) {
+        if (key.first_layer != next_layer) return fail("FMBS keys do not partition the layers");
+        next_layer += key.layer_count;
+    }
+    if (next_layer != model->layers.size() || model->layers.size() + overlays.size() > UINT32_MAX)
+        return fail("invalid FMBS layer count");
+    for (size_t i = 0; i < overlays.size(); ++i) {
+        if (overlays[i].after >= next_layer || (i && overlays[i - 1].after >= overlays[i].after))
+            return fail("FMBS overlay anchors must be unique and ordered");
+        if (overlays[i].artwork_layer != UINT32_MAX && overlays[i].artwork_layer >= next_layer)
+            return fail("FMBS overlay artwork layer is out of range");
+        if (overlays[i].color != UINT16_MAX && overlays[i].color >= model->colors.size())
+            return fail("FMBS overlay vertex color is out of range");
+    }
+
+    std::vector<uint8_t> out(bytes.begin(), bytes.end() - std::ptrdiff_t(footer_size));
+    const auto put = [&](size_t at, uint32_t value, size_t width) {
+        for (size_t i = 0; i < width; ++i) out[at + i] = uint8_t(value >> (i * 8));
+    };
+    const auto align = [&] { out.resize((out.size() + 15) / 16 * 16, 0); };
+    const auto append = [&](size_t start, size_t size) {
+        out.insert(out.end(), bytes.begin() + std::ptrdiff_t(start), bytes.begin() + std::ptrdiff_t(start + size));
+    };
+    const auto quad_indices = [&](SectionId id, size_t count, bool source) -> std::optional<std::vector<uint16_t>> {
+        const Section& section = kSections[id];
+        const size_t start = read.U32(section.pointer);
+        align();
+        put(section.pointer, uint32_t(out.size()), 4);
+        append(start, count * section.stride);
+        std::vector<uint16_t> indices;
+        for (const MbsLayerOverlay& overlay : overlays) {
+            const MbsQuad& quad = source ? overlay.source : overlay.destination;
+            if (!Finite(quad) || count == UINT16_MAX) return std::nullopt;
+            indices.push_back(uint16_t(count++));
+            const size_t at = out.size();
+            const MbsLayer& anchor = model->layers[overlay.artwork_layer == UINT32_MAX ? overlay.after : overlay.artwork_layer];
+            append(start + (source ? anchor.source : anchor.destination) * section.stride, section.stride);
+            // The game closes the triangle fan with an explicit copy of its first corner.
+            const std::array points{quad.center, quad.corners[0], quad.corners[1], quad.corners[2], quad.corners[3], quad.corners[0]};
+            for (size_t i = 0; i < points.size(); ++i) {
+                put(at + i * 8, std::bit_cast<uint32_t>(points[i].x), 4);
+                put(at + i * 8 + 4, std::bit_cast<uint32_t>(points[i].y), 4);
+            }
+        }
+        put(section.count, uint32_t(count), 2);
+        return indices;
+    };
+    const auto sources = quad_indices(kSources, model->sources.size(), true);
+    const auto destinations = quad_indices(kDestinations, model->destinations.size(), false);
+    if (!sources || !destinations) return fail("invalid FMBS overlay quads");
+
+    const Section& layers = kSections[kLayers];
+    const Section& keys = kSections[kKeys];
+    const size_t layer_start = read.U32(layers.pointer), key_start = read.U32(keys.pointer);
+    align();
+    put(layers.pointer, uint32_t(out.size()), 4);
+    uint32_t first = 0;
+    size_t overlay = 0;
+    for (size_t k = 0; k < model->keys.size(); ++k) {
+        const MbsKey& key = model->keys[k];
+        const size_t at = key_start + k * keys.stride;
+        uint32_t count = key.layer_count;
+        for (uint32_t i = key.first_layer; i < key.first_layer + key.layer_count; ++i) {
+            const size_t record = layer_start + i * layers.stride;
+            append(record, layers.stride);
+            if (overlay == overlays.size() || overlays[overlay].after != i) continue;
+            const size_t added = out.size();
+            const uint32_t artwork_layer = overlays[overlay].artwork_layer;
+            append(artwork_layer == UINT32_MAX ? record : layer_start + artwork_layer * layers.stride, layers.stride);
+            put(added, overlays[overlay].piece, 4);
+            put(added + 10, (*sources)[overlay], 2);
+            if (overlays[overlay].color != UINT16_MAX) put(added + 12, overlays[overlay].color, 2);
+            put(added + 14, (*destinations)[overlay], 2);
+            ++overlay;
+            ++count;
+        }
+        if (count > UINT16_MAX) return fail("too many FMBS layers in a key");
+        put(at + 16, first, 4);
+        put(at + 22, count, 2);
+        first += count;
+    }
+    put(layers.count, first, 4);
+    append(bytes.size() - footer_size, footer_size);
+    if (out.size() > UINT32_MAX) return fail("FMBS overlay exceeds the file size limit");
+    put(4, uint32_t(out.size() - kHeaderSize - footer_size), 4);
+    if (!ParseMbs(out, error)) return std::nullopt;
+    return out;
 }
 
 } // namespace dcp

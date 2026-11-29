@@ -62,6 +62,9 @@
   character stat override, online save integrity, online appearance and runtime overlay suites, the launcher language
   group and the supported-build parity contract on Windows and through WSL (tools/build.sh --appearance-store). No game
   build, no window, no real appearance file: the user folder is never read or written.
+.PARAMETER WizardHoodStyle
+  Builds the focused Appearance Editor, online appearance, integrity and overlay suites and the changed production objects.
+  Runs the suites in an isolated temporary directory. Use -WizardHoodBuildDir to select an existing Ninja configuration.
 .PARAMETER SaveIntegrity
   Builds and runs only the K7M4Q online save integrity tests (dcp-save-integrity-tests: online_integrity.dat, bits, save keys,
   Editor Apply classification, character_overrides.dat backfill, hello field), the save-data tests (the campaign save a cheat
@@ -164,7 +167,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$SaveIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage)
+param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$SaveIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 $script:StartClock = [datetime]::Now
@@ -176,7 +179,37 @@ if ($FullSequential) { $Full = $true }
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
 $buildDir = Join-Path $script:RepoRoot 'build\cmake\clang64'
+if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -LiteralPath $WizardHoodBuildDir).ProviderPath }
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
+
+if ($WizardHoodStyle) {
+    $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-save-integrity-tests', 'dcp-runtime-overlay-tests')
+    $objects = @('launcher/CMakeFiles/dcp_launcher.dir/editor_page.cpp.obj',
+                 'CMakeFiles/dragons_crown_pro.dir/src/appearance_session.cpp.obj',
+                 'CMakeFiles/dragons_crown_pro.dir/src/appearance_net.cpp.obj')
+    $ninja = Join-Path $tc.Bin 'ninja.exe'
+    & $ninja -C $buildDir @suites @objects
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Wizard Hood Style test build failed' }
+
+    $previousTemp, $previousTmp = $env:TEMP, $env:TMP
+    $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("dcp-wizard-hood-tests-" + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
+        $env:TEMP = $env:TMP = (Resolve-Path -LiteralPath $testRoot).ProviderPath
+        $editor = Join-Path $buildDir 'bin\dcp-save-editor-tests.exe'
+        $result = @(& $editor wizard-hood)
+        $code = $LASTEXITCODE
+        $result | Write-Host
+        if ($code -ne 0 -or -not ($result -match '^GROUP\|editor-wizard-hood\|PASS\|')) { Stop-Tool 'Wizard Hood Style editor checks failed' }
+        foreach ($suite in $suites | Select-Object -Skip 1) {
+            & (Join-Path $buildDir "bin\$suite.exe")
+            if ($LASTEXITCODE -ne 0) { Stop-Tool "$suite failed" }
+        }
+    } finally {
+        $env:TEMP, $env:TMP = $previousTemp, $previousTmp
+    }
+    exit 0
+}
 
 function Get-Node {
     $node = Get-Command node -ErrorAction SilentlyContinue
@@ -186,7 +219,7 @@ function Get-Node {
     return $node.Source
 }
 
-$requiredEditorGroups = 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-looks',
+$requiredEditorGroups = 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-wizard-hood', 'editor-looks',
                         'editor-art', 'editor-localization', 'editor-ui-model', 'appearance-translation', 'editor-real-save', 'editor-real-art', 'editor-real-hooks',
                         'editor-real-overlay', 'editor-real-parts'
 

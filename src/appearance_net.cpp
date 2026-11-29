@@ -18,7 +18,12 @@ constexpr PartName kSorceress[] = {{1, "hair"}, {2, "skin"},  {3, "eye"},       
 constexpr PartName kWizard[] = {{1, "robe"}, {2, "hood"}, {3, "pendant"},  {4, "hair"},  {5, "skin"},
                                 {6, "gloves"}, {7, "belt"}, {8, "trousers"}, {9, "boots"}, {10, "staff"}};
 
-bool Changes(const NetPart& part) { return part.hidden || part.color.has_value(); }
+bool Changes(const NetPart& part) { return part.hidden || part.color || ForcesHoodPosition(part.hood_position); }
+
+bool ValidPosition(int klass, const NetPart& part) {
+    return part.hood_position == HoodStyle::kOriginal ||
+           (klass == 5 && PartKey(klass, part.id) == "hood" && !part.hidden && ForcesHoodPosition(part.hood_position));
+}
 
 } // namespace
 
@@ -66,6 +71,8 @@ const char* RefusalText(Refusal refusal) {
 
 std::optional<Recipe> Normalized(Recipe recipe) {
     if (recipe.klass >= kClassCount || recipe.base >= kBaseCount) return std::nullopt;
+    for (const NetPart& part : recipe.parts)
+        if (!ValidPosition(recipe.klass, part)) return std::nullopt;
     std::erase_if(recipe.parts, [&](const NetPart& part) { return !Changes(part) || PartKey(recipe.klass, part.id).empty(); });
     std::stable_sort(recipe.parts.begin(), recipe.parts.end(), [](const NetPart& a, const NetPart& b) { return a.id < b.id; });
     const auto same = [](const NetPart& a, const NetPart& b) { return a.id == b.id; };
@@ -77,10 +84,13 @@ std::optional<Recipe> Normalized(Recipe recipe) {
 std::vector<uint8_t> Encode(const Recipe& recipe) {
     const std::optional<Recipe> normal = Normalized(recipe);
     if (!normal || *normal != recipe) return {};
-    std::vector<uint8_t> out = {kSchema, recipe.klass, recipe.base, uint8_t(recipe.parts.size())};
+    const bool hood = std::any_of(recipe.parts.begin(), recipe.parts.end(), [](const NetPart& p) {
+        return ForcesHoodPosition(p.hood_position);
+    });
+    std::vector<uint8_t> out = {hood ? kHoodSchema : kSchema, recipe.klass, recipe.base, uint8_t(recipe.parts.size())};
     for (const NetPart& part : recipe.parts) {
         out.push_back(part.id);
-        out.push_back(uint8_t((part.hidden ? kHidden : 0) | (part.color ? kColored : 0)));
+        out.push_back(uint8_t((part.hidden ? kHidden : 0) | (part.color ? kColored : 0) | (uint8_t(part.hood_position) << 2)));
         if (part.color) out.insert(out.end(), part.color->begin(), part.color->end());
     }
     return out;
@@ -93,7 +103,7 @@ std::optional<Recipe> Decode(std::span<const uint8_t> bytes, Refusal* why) {
     };
     if (bytes.empty()) return refuse(Refusal::kEmpty);
     if (bytes.size() > kMaxBytes) return refuse(Refusal::kTooLarge);
-    if (bytes[0] != kSchema) return refuse(Refusal::kSchema);
+    if (bytes[0] != kSchema && bytes[0] != kHoodSchema) return refuse(Refusal::kSchema);
     if (bytes.size() < kHeaderBytes) return refuse(Refusal::kTruncated);
     Recipe recipe;
     recipe.klass = bytes[1];
@@ -110,8 +120,10 @@ std::optional<Recipe> Decode(std::span<const uint8_t> bytes, Refusal* why) {
         const uint8_t flags = bytes[at + 1];
         at += 2;
         if (PartKey(recipe.klass, part.id).empty()) return refuse(Refusal::kPart);
-        if (!flags || (flags & ~(kHidden | kColored))) return refuse(Refusal::kFlags);
+        if (!flags || (bytes[0] == kSchema && (flags >> 2))) return refuse(Refusal::kFlags);
         part.hidden = flags & kHidden;
+        part.hood_position = HoodStyle(flags >> 2);
+        if (!ValidPosition(recipe.klass, part)) return refuse(Refusal::kFlags);
         if (flags & kColored) {
             if (bytes.size() - at < 3) return refuse(Refusal::kTruncated);
             part.color = std::array<uint8_t, 3>{bytes[at], bytes[at + 1], bytes[at + 2]};
@@ -122,6 +134,9 @@ std::optional<Recipe> Decode(std::span<const uint8_t> bytes, Refusal* why) {
         recipe.parts.push_back(part);
     }
     if (at != bytes.size()) return refuse(Refusal::kTrailing);
+    if (bytes[0] == kHoodSchema && std::none_of(recipe.parts.begin(), recipe.parts.end(), [](const NetPart& p) {
+            return ForcesHoodPosition(p.hood_position);
+        })) return refuse(Refusal::kFlags);
     std::sort(recipe.parts.begin(), recipe.parts.end(), [](const NetPart& a, const NetPart& b) { return a.id < b.id; });
     if (why) *why = Refusal::kNone;
     return recipe;

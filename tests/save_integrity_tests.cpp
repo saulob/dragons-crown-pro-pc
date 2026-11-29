@@ -425,7 +425,12 @@ void TestOverrideBackfill(const fs::path& root) {
     CustomLook look;
     look.enabled = true;
     looks.Set(hero, look);
+    CustomKey wizard = hero;
+    wizard.klass = CharacterClass::kWizard;
+    look.SetWizardHoodStyle(HoodStyle::kUp);
+    looks.Set(wizard, look);
     CHECK(looks.Save() && HelloIntegrityFlags(appearance, "CUSA10454", "SAVEDATA00") == 0);
+    CHECK(!fs::exists(SaveIntegrityStorePath(appearance)));
 
     // An unreadable character_overrides.dat leaves the state unknown unless the Editor bit is already recorded.
     const fs::path unreadable = FreshUser(root, "backfill_unreadable");

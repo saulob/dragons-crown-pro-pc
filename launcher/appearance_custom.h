@@ -17,6 +17,7 @@
 
 #include "fighter_bare_head.h"
 #include "game_mbs.h"
+#include "hood_style.h"
 #include "save_data.h"
 
 namespace dcp {
@@ -98,6 +99,8 @@ struct PartLook {
     std::string key;
     std::optional<Rgb> color;
     bool hidden = false;
+    HoodStyle hood_position = HoodStyle::kOriginal;
+    bool changed() const { return color || hidden || ForcesHoodPosition(hood_position); }
     bool operator==(const PartLook&) const = default;
 };
 
@@ -126,6 +129,8 @@ struct CustomLook {
     size_t OverrideCount() const;
     void SetPartColor(std::string_view key, Rgb color);
     void SetPartHidden(std::string_view key, bool hidden);
+    HoodStyle WizardHoodStyle() const;
+    void SetWizardHoodStyle(HoodStyle style);
     void ResetPart(std::string_view key);
     void ResetOverrides();
     // A new colour for every part of the class; visibility, the base and other keys stay.

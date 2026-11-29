@@ -1051,7 +1051,7 @@ namespace {
 std::string LookText(const CustomLook& look) {
     std::string text = std::to_string(look.base) + (look.enabled ? "+" : "-");
     for (const PartLook& part : look.parts) {
-        text += part.key + (part.hidden ? "h" : "") +
+        text += part.key + (part.hidden ? "h" : "") + std::to_string(uint8_t(part.hood_position)) +
                 (part.color ? std::to_string(part.color->r) + "." + std::to_string(part.color->g) + "." +
                                   std::to_string(part.color->b)
                             : std::string()) +
@@ -1109,7 +1109,9 @@ void EditorPage::DrawAppearance(trg::Ui& ui) {
     }
     std::optional<ArtRect> placed;
     float figure_height = art_height;
-    const std::optional<PixelBox> crop = valid && figure ? PreviewCrop(character.klass, color) : std::nullopt;
+    const bool raised_hood = character.klass == CharacterClass::kWizard && look.enabled && look.WizardHoodStyle() == HoodStyle::kUp;
+    const std::optional<PixelBox> crop = valid && figure ? (raised_hood ? OpaqueBounds(*figure, 4) : PreviewCrop(character.klass, color))
+                                                         : std::nullopt;
     if (texture != ImTextureID{} && figure && crop) {
         const ArtFit fit = FitArt(origin.x, origin.y, avail.x, art_height, *crop);
         draw->AddImage(ImTextureRef(texture), ImVec2(fit.x, fit.y), ImVec2(fit.x + fit.width, fit.y + fit.height),
@@ -1272,6 +1274,20 @@ void EditorPage::DrawCustom(trg::Ui& ui, const CharacterView& character, CustomL
         ui.EndRows();
         return;
     }
+    if (character.klass == CharacterClass::kWizard) {
+        const int current = look.WizardHoodStyle() == HoodStyle::kUp ? 1 : 0;
+        ui.Row(Tr("Hood Style"));
+        const bool portuguese = localization::PortugueseBrazilSelected();
+        const bool available = art_->WizardHoodPreviewAvailable(character.color);
+        ImGui::BeginDisabled(!available);
+        const int chosen = ui.Segmented("##hood_style", {Tr("Original"), portuguese ? "Levantado" : "Up"}, current);
+        ImGui::EndDisabled();
+        if (!available) ui.Help(Tr("Hood Style is unavailable for this Wizard model."));
+        if (chosen >= 0 && chosen != current) {
+            look.SetWizardHoodStyle(HoodStyle(chosen));
+            SetLook(look);
+        }
+    }
     ui.Row(Tr("Selected Part"), Tr("Click the character, or choose a part here."));
     const CustomPart* part = FindCustomPart(character.klass, selected_part_);
     if (ImGui::BeginCombo("##selected_part", part ? Tr(std::string(part->label).c_str()) : "")) {
@@ -1284,7 +1300,7 @@ void EditorPage::DrawCustom(trg::Ui& ui, const CharacterView& character, CustomL
     }
     if (part) {
         const PartLook* current = look.Find(part->key);
-        const bool has_override = current && (current->color || current->hidden);
+        const bool has_override = current && current->changed();
         const std::optional<Rgb> current_color = current ? current->color : std::nullopt;
         const bool current_hidden = current && current->hidden;
         ui.Row(Tr("Part Color"), Tr("Recolors the part and keeps its painted shading."));

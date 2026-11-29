@@ -5,6 +5,7 @@
 //   [0] schema  [1] class 0..5  [2] base preset 0..4  [3] part count n
 //   n x { [id] [flags: bit 0 hidden, bit 1 coloured] [r g b when coloured] }
 // Parts are sorted by id, unique, and each changes something; anything else is refused.
+// Schema 2 adds bits 2-3 for a Wizard hood's forced position.
 #pragma once
 
 #include <array>
@@ -15,9 +16,12 @@
 #include <string_view>
 #include <vector>
 
+#include "hood_style.h"
+
 namespace dcp::appearance_net {
 
 inline constexpr uint8_t kSchema = 1;
+inline constexpr uint8_t kHoodSchema = 2;
 inline constexpr int kClassCount = 6;
 inline constexpr int kBaseCount = 5;
 inline constexpr size_t kMaxParts = 16;
@@ -39,6 +43,7 @@ struct NetPart {
     uint8_t id = 0;
     bool hidden = false;
     std::optional<std::array<uint8_t, 3>> color;
+    HoodStyle hood_position = HoodStyle::kOriginal;
     bool operator==(const NetPart&) const = default;
 };
 

@@ -392,15 +392,15 @@ constexpr uint32_t kWizardHands[] = {1504, 1507, 1517, 1520, 1523, 1526, 1528, 1
 constexpr uint32_t kWizardSash[] = {1001, 1003, 1005, 1007, 1009, 1011, 1013, 1016, 1018, 1020, 1023, 1024, 1028, 1030, 1037};
 // The robe's pieces: hood and collar, torso, sleeves and skirt. Their pale piping is tinted with the robe in every preset.
 constexpr uint32_t kWizardRobe[] = {
-    503,  504,  505,  506,  507,  508,  509,  510,  511,  512,  513,  514,  515,  516,  517,  518,  519,
+    503,  504,  505,  507,  508,  509,  510,  512,  513,  514,  515,  516,  517,  518,  519,
     520,  521,  522,  523,  524,  525,  526,  527,  528,  529,  530,  531,  532,  533,  534,  535,  536,  537,  538,  539,
     540,  541,  542,  543,  544,  545,  546,  549,  550,  551,  552,  554,  555,  556,  557,  558,  559,  560,  561,  562,
-    563,  564,  565,  566,  567,  568,  571,  572,  573,  574,  575,  576,  577,  578,  579,  580,  581,  1000, 1002, 1004,
+    563,  564,  565,  566,  567,  568,  571,  572,  576,  577,  578,  579,  580,  581,  1000, 1002, 1004,
     1006, 1008, 1010, 1012, 1014, 1015, 1017, 1019, 1021, 1022, 1025, 1029, 1031, 1032, 1033, 1035, 1036, 1500, 1501,
     1502, 1505, 1506, 1508, 1509, 1510, 1511, 1512, 1513, 1514, 1515, 1516, 1518, 1519, 1521, 1522, 1524, 1525,
     1527, 1530, 1531, 1533, 1534, 1535, 1536, 1537, 1539, 1541, 1542, 1545, 1546, 1549, 1552, 1553, 1558, 1559, 1565,
     1566, 1567, 1570, 1571, 1574, 1575, 1576, 1577, 1578, 1579, 1580, 1582, 1583, 1587};
-constexpr uint32_t kWizardHood[] = {500, 501, 502};
+constexpr uint32_t kWizardHood[] = {500, 501, 502, 506, 511, 573, 574, 575};
 // The silver pendant hanging from the robe: its own piece, the same colour in every preset.
 constexpr uint32_t kWizardPendant[] = {1503};
 // Leg pieces that draw trousers, whole or above a boot; the other pieces of 2000-2099 are feet.
@@ -547,13 +547,12 @@ PartLook& CustomLook::Edit(std::string_view key) {
 }
 
 void CustomLook::Tidy() {
-    parts.erase(std::remove_if(parts.begin(), parts.end(), [](const PartLook& p) { return !p.color && !p.hidden; }),
-                parts.end());
+    std::erase_if(parts, [](const PartLook& p) { return !p.changed(); });
     std::sort(parts.begin(), parts.end(), [](const PartLook& a, const PartLook& b) { return a.key < b.key; });
 }
 
 size_t CustomLook::OverrideCount() const {
-    return size_t(std::count_if(parts.begin(), parts.end(), [](const PartLook& p) { return p.color || p.hidden; }));
+    return size_t(std::count_if(parts.begin(), parts.end(), [](const PartLook& p) { return p.changed(); }));
 }
 
 void CustomLook::SetPartColor(std::string_view key, Rgb color) {
@@ -563,7 +562,21 @@ void CustomLook::SetPartColor(std::string_view key, Rgb color) {
 void CustomLook::SetPartHidden(std::string_view key, bool hidden) {
     PartLook& part = Edit(key);
     part.hidden = hidden;
-    if (!part.color && !part.hidden) ResetPart(key);
+    if (hidden) part.hood_position = HoodStyle::kOriginal;
+    if (!part.changed()) ResetPart(key);
+}
+
+HoodStyle CustomLook::WizardHoodStyle() const {
+    const PartLook* hood = Find("hood");
+    if (!hood) return HoodStyle::kOriginal;
+    return hood->hidden ? HoodStyle::kHidden : hood->hood_position;
+}
+
+void CustomLook::SetWizardHoodStyle(HoodStyle style) {
+    PartLook& hood = Edit("hood");
+    hood.hidden = style == HoodStyle::kHidden;
+    hood.hood_position = style == HoodStyle::kUp ? style : HoodStyle::kOriginal;
+    if (!hood.changed()) ResetPart("hood");
 }
 
 void CustomLook::ResetPart(std::string_view key) {
@@ -585,19 +598,20 @@ std::filesystem::path CustomStorePath(const std::filesystem::path& user_dir) {
 
 namespace {
 
-void PutParts(std::vector<uint8_t>& out, const std::vector<PartLook>& parts) {
+void PutParts(std::vector<uint8_t>& out, const std::vector<PartLook>& parts, bool wizard = false) {
     const size_t count = std::min<size_t>(parts.size(), 255);
     out.push_back(uint8_t(count));
     for (size_t i = 0; i < count; ++i) {
         const PartLook& part = parts[i];
         PutText(out, part.key);
-        out.push_back(uint8_t((part.color ? 1 : 0) | (part.hidden ? 2 : 0)));
+        const uint8_t style = wizard && part.key == "hood" && !part.hidden ? uint8_t(part.hood_position) : 0;
+        out.push_back(uint8_t((part.color ? 1 : 0) | (part.hidden ? 2 : 0) | (style << 2)));
         const Rgb color = part.color.value_or(Rgb{});
         out.insert(out.end(), {color.r, color.g, color.b});
     }
 }
 
-bool ReadParts(Cursor& in, std::vector<PartLook>& parts) {
+bool ReadParts(Cursor& in, std::vector<PartLook>& parts, bool original_outfit = false) {
     uint8_t count = 0;
     if (!in.U8(count)) return false;
     for (uint8_t p = 0; p < count; ++p) {
@@ -607,6 +621,9 @@ bool ReadParts(Cursor& in, std::vector<PartLook>& parts) {
         if (!in.Text(part.key) || !in.U8(flags) || !in.U8(color.r) || !in.U8(color.g) || !in.U8(color.b)) return false;
         if (flags & 1) part.color = color;
         part.hidden = (flags & 2) != 0;
+        const HoodStyle style = HoodStyle(flags >> 2);
+        if (original_outfit && part.key == "hood" && !part.hidden && style == HoodStyle::kUp) part.hood_position = style;
+        if (original_outfit && part.key == "hood" && !part.changed() && style == HoodStyle::kDown) continue;
         if (part.key == "headgear") continue; // the separate Headgear switch no longer exists
         parts.push_back(std::move(part));
     }
@@ -616,7 +633,7 @@ bool ReadParts(Cursor& in, std::vector<PartLook>& parts) {
 // One record as written, before its values are checked: false when the file ends inside it.
 bool ReadRecord(Cursor& in, uint32_t version, std::string& key_text, CustomLook& look) {
     uint8_t enabled = 0;
-    if (!in.Text(key_text) || !in.U8(enabled) || !in.U8(look.base) || !ReadParts(in, look.parts)) return false;
+    if (!in.Text(key_text) || !in.U8(enabled) || !in.U8(look.base) || !ReadParts(in, look.parts, true)) return false;
     look.enabled = enabled != 0;
     if (version != kCustomStoreCostumeVersion) return true;
     uint8_t kept = 0;
@@ -659,7 +676,7 @@ std::vector<uint8_t> CustomStore::Serialize() const {
         PutText(out, key.Text());
         out.push_back(look.enabled ? 1 : 0);
         out.push_back(look.base);
-        PutParts(out, look.parts);
+        PutParts(out, look.parts, key.klass == CharacterClass::kWizard);
         if (!costumes) continue;
         PutText(out, look.costume);
         const size_t kept = std::min<size_t>(look.wardrobe.size(), 255);
@@ -748,6 +765,9 @@ bool CustomStore::Parse(std::span<const uint8_t> bytes) {
             ++report_.skipped;
             note(where + " (" + key_text + "): left out, the same character as an earlier record");
             continue;
+        }
+        if (key->klass != CharacterClass::kWizard) {
+            for (PartLook& part : look.parts) part.hood_position = HoodStyle::kOriginal;
         }
         entries_.emplace_back(*key, std::move(look));
     }
@@ -909,6 +929,9 @@ std::optional<CustomLook> CustomStore::Get(const CustomKey& key) const {
 
 void CustomStore::Set(const CustomKey& key, const CustomLook& look) {
     CustomLook tidy = look;
+    if (key.klass != CharacterClass::kWizard) {
+        for (PartLook& part : tidy.parts) part.hood_position = HoodStyle::kOriginal;
+    }
     tidy.Tidy();
     const bool empty = !tidy.enabled && tidy.parts.empty() && !tidy.KeepsCostume();
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
@@ -2754,7 +2777,8 @@ namespace {
 void LoadPiecePlanes(CharacterClass klass, const EntryReader& read, const std::filesystem::path& cache_dir,
                      const std::string& identity, std::vector<RegionMap>& maps, std::span<const SurfaceTexels> known = {}) {
     const std::span<const BodySurface> bodies = BodySurfacesOf(klass);
-    const std::string key = identity + "|" + std::string(ClassName(klass)) + "|" + std::string(kPieceCacheVersion);
+    const std::string key = identity + "|" + std::string(ClassName(klass)) + "|" + std::string(kPieceCacheVersion) +
+                            (klass == CharacterClass::kWizard ? "-hood" : "");
     const auto cache_file = [&](size_t i) {
         return cache_dir / ("pieces_" + std::string(ClassName(klass)) + "_" + std::to_string(bodies[i].surface) + ".bin");
     };

@@ -90,6 +90,7 @@ public:
     bool Ready(CharacterClass klass, int color) const;
     // Reads and renders what the Appearance page needs first; false when the figure of a valid colour is unreadable.
     bool Prepare(CharacterClass klass, int color, const CustomLook& look);
+    bool WizardHoodPreviewAvailable(int color) const;
     // Takes over what `prepared` (same sources, another instance) prepared for `klass`.
     void Adopt(CharacterArt&& prepared, CharacterClass klass);
 
@@ -123,6 +124,9 @@ private:
     bool portraits_tried_ = false;
     std::map<std::pair<CharacterClass, int>, std::optional<SpriteImage>> previews_;
     std::map<CharacterClass, std::optional<Mbs>> models_;
+    std::optional<Mbs> wizard_hood_preview_;
+    std::optional<Mbs> wizard_hood_donor_;
+    std::array<bool, kNativeColorCount> wizard_hood_atlases_{};
     std::optional<Figure> figure_;
     std::map<CharacterClass, std::optional<std::vector<RegionMap>>> regions_;
     std::optional<CustomRender> custom_;

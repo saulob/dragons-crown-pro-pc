@@ -141,7 +141,10 @@ void TestRefusals() {
         return !an::Decode(bytes, &why) && why == expected;
     };
     CHECK(refused({}, an::Refusal::kEmpty));
-    CHECK(refused({2, 0, 0, 0}, an::Refusal::kSchema));
+    CHECK(refused({3, 0, 0, 0}, an::Refusal::kSchema));
+    CHECK(refused({2, 0, 0, 0}, an::Refusal::kFlags));
+    CHECK(refused({2, 2, 0, 1, 1, 4}, an::Refusal::kFlags));
+    CHECK(refused({2, 5, 0, 1, 2, 5}, an::Refusal::kFlags));
     CHECK(refused({0, 0, 0, 0}, an::Refusal::kSchema));
     CHECK(refused({1, 0, 0}, an::Refusal::kTruncated));
     CHECK(refused({1, 6, 0, 0}, an::Refusal::kClass));
@@ -166,6 +169,18 @@ void TestRefusals() {
 }
 
 void TestLookConversion() {
+    for (const HoodStyle style : {HoodStyle::kUp, HoodStyle::kHidden}) {
+        CustomLook wizard{true, 1, {}};
+        wizard.SetWizardHoodStyle(style);
+        const auto recipe = RecipeOfLook(CharacterClass::kWizard, 1, wizard);
+        CHECK(recipe && !recipe->native());
+        if (!recipe) continue;
+        const auto wire = an::Encode(*recipe);
+        CHECK(wire.size() == 6 && wire[0] == (style == HoodStyle::kHidden ? 1 : 2));
+        CHECK(an::Decode(wire) == recipe && LookOfRecipe(*recipe) == wizard);
+    }
+    const auto legacy_down = an::Decode(Bytes{an::kHoodSchema, 5, 0, 1, 2, 8});
+    CHECK(legacy_down && LookOfRecipe(*legacy_down).WizardHoodStyle() == HoodStyle::kOriginal);
     CustomLook look{true, 0, {}};
     look.SetPartColor("armor", Rgb{0x22, 0xaa, 0x55});
     look.SetPartHidden("helmet", true);
@@ -384,6 +399,10 @@ void TestSessionReceive() {
     CHECK(!sink.looks.count(2));
     session.Received(0x30, Look(Encoded(Make(0, 0, {}))));
     CHECK(!sink.looks.count(2) && !session.PeerRecipe(0x30));
+    const Bytes wizard_up{an::kHoodSchema, 5, 0, 1, 2, 4};
+    session.Received(0x30, Look(wizard_up));
+    CHECK(sink.looks[2] == wizard_up && sink.Logged("class=Wizard schema=2 parts=1"));
+    session.Received(0x30, net::Json());
     session.Received(0x50, Look(Encoded(FighterRed()))); // not a member id
     session.Received(0x00, Look(Encoded(FighterRed())));
     CHECK(sink.looks.size() == 1);

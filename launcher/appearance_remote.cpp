@@ -77,8 +77,8 @@ std::optional<an::Recipe> RecipeOfLook(CharacterClass klass, int base, const Cus
     recipe.base = uint8_t(base);
     for (const PartLook& part : look.parts) {
         const int id = an::PartId(int(klass), part.key);
-        if (id < 0 || (!part.hidden && !part.color)) continue;
-        an::NetPart net{uint8_t(id), part.hidden, std::nullopt};
+        if (id < 0 || !part.changed()) continue;
+        an::NetPart net{uint8_t(id), part.hidden, std::nullopt, part.hood_position};
         if (part.color) net.color = std::array<uint8_t, 3>{part.color->r, part.color->g, part.color->b};
         recipe.parts.push_back(net);
     }
@@ -92,8 +92,10 @@ CustomLook LookOfRecipe(const an::Recipe& recipe) {
     for (const an::NetPart& part : recipe.parts) {
         PartLook& edit = look.Edit(an::PartKey(recipe.klass, part.id));
         edit.hidden = part.hidden;
+        if (part.hood_position == HoodStyle::kUp) edit.hood_position = HoodStyle::kUp;
         if (part.color) edit.color = Rgb{(*part.color)[0], (*part.color)[1], (*part.color)[2]};
     }
+    look.Tidy();
     return look;
 }
 
