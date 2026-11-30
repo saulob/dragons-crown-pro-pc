@@ -41,12 +41,15 @@ public:
 
     // The status of what a chosen path led to is shown on the next Draw.
     void Picked(SavePick pick, const std::filesystem::path& path);
+    // An Editor Apply changed the save: read it again on the next Draw.
+    void MarkStale() { reload_ = true; }
 
 private:
     void Refresh();
     const DiscoveredSave* Selected() const;
     SaveGuards Guards() const;
     void Select(int index);
+    void ReadIntegrity(const DiscoveredSave* save);
     void Replaced(trg::Ui& ui, const char* message);
 
     void DrawSelector(trg::Ui& ui);
@@ -73,7 +76,8 @@ private:
     std::string installed_title_;
     std::string installed_label_;
     std::vector<DiscoveredSave> saves_;
-    std::optional<uint32_t> integrity_;
+    std::vector<int> character_integrity_;
+    std::optional<int> shared_integrity_;
     std::vector<size_t> visible_;
     std::vector<BackupInfo> backups_;
     BackupFilter filter_ = BackupFilter::kAllRegions;

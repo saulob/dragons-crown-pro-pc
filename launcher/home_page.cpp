@@ -503,7 +503,10 @@ void HomePage::DrawClasses(trg::Ui& ui, ImVec2 origin, float width, float height
     const float left = origin.x + layout.pad;
     const float top = origin.y + std::max(0.0f, (height - layout.height) * 0.5f) + layout.pad;
     if (ranked.empty()) {
-        draw->AddText(name_font, name_size, ImVec2(left, origin.y + (height - name_size) * 0.5f), trg::Col(theme.dim), kDash);
+        draw->PushClipRect(origin, ImVec2(origin.x + width, origin.y + height), true);
+        draw->AddText(name_font, name_size, ImVec2(left, origin.y + (height - name_size) * 0.5f), trg::Col(theme.dim),
+                      Tr("Not enough gameplay data yet"));
+        draw->PopClipRect();
     }
     const int pixels = int(std::lround(layout.portrait));
     // Spread: each class centred in an equal share of the panel's width instead of packed from the left.

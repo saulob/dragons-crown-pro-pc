@@ -21,6 +21,8 @@ enum {
     APPEARANCE_RECORD_COLOR = 0x28,
     APPEARANCE_ENTRY_BYTES = 64,
     APPEARANCE_LABEL_BYTES = 80,
+    APPEARANCE_SAVE_TITLE_BYTES = 16,
+    APPEARANCE_SAVE_DIR_BYTES = 32,
     APPEARANCE_WEAPON_NAME_BYTES = 48,
     APPEARANCE_WEAPON_COUNT = 2, /* the weapon, then the Fighter's shield */
     APPEARANCE_HOOK_COUNT = 12,
@@ -49,6 +51,8 @@ typedef struct {
     uint8_t recipe_size;
     uint8_t wizard_menu_portrait;
     uint16_t remote; /* 0: a saved character of this client; else the serial of another online player's look */
+    char title_id[APPEARANCE_SAVE_TITLE_BYTES]; /* the save container; empty: any (remote looks and tests) */
+    char save_dir[APPEARANCE_SAVE_DIR_BYTES];
 } AppearanceInstance;
 
 /* The two in-game atlas getters' tail jumps, the Edit character preview's call, the effect look copy and explicit set,
@@ -75,6 +79,11 @@ void appearance_hooks_set_instances(const AppearanceInstance *instances, size_t 
 /* The record a unit plays: its party seat's. Replaced in the tests. */
 typedef uint64_t (*AppearanceRecordOfUnit)(uint64_t unit);
 void appearance_hooks_set_record_of_unit(AppearanceRecordOfUnit record_of_unit);
+
+/* The save the game has mounted: (title id, save directory), 0 when none. A saved look of another container never
+ * matches, so two independent characters sharing an identity keep their own. */
+typedef unsigned (*AppearanceCampaign)(char *title_id, size_t title_size, char *save_dir, size_t dir_size);
+void appearance_hooks_set_campaign(AppearanceCampaign campaign);
 
 /* Online: a seat of another player is drawn with that player's look, by party slot, never with this client's saved
  * looks; other seats keep the offline rule. `seen` hears each look the game draws in this client's seats (NULL

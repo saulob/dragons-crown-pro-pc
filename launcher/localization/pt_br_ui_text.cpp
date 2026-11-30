@@ -268,7 +268,7 @@ Movement Speed	Velocidade de movimento
 Multiplies the normal movement speed	Multiplica a velocidade normal de movimento
 Experience Multiplier	Multiplicador de experiência
 Multiplies the experience each award adds	Multiplica a experiência que cada recompensa concede
-Damage Taken	Dano recebido
+Damage Taken	Dano Recebido
 Scales the damage local human players take	Ajusta o dano que os jogadores humanos locais recebem
 Infinite Ally Skill Uses	Usos de habilidade infinitos dos aliados
 Prevent AI allies' equipped skill uses from decreasing when used	Impede que os usos das habilidades equipadas dos aliados de IA diminuam ao serem usados
@@ -1373,14 +1373,14 @@ INSTALL GAME	INSTALAR JOGO
 MANAGE GAME	GERENCIAR JOGO
 Live statistics unavailable	Estatísticas ao vivo indisponíveis
 Downloads come from GitHub releases. Multiplayer numbers are anonymous aggregate statistics from the online service.	Os downloads vêm das releases do GitHub. Os números do multiplayer são estatísticas agregadas e anônimas do serviço online.
-Could not record the save's online integrity; nothing was applied.	Não foi possível registrar a integridade online do save; nada foi aplicado.
-Online integrity	Integridade online
-Cheats and the Editor are meant for offline and local play. A save once used with gameplay cheats or gameplay Editor changes may not be accepted by a clean shared online server. Names, colors and custom appearances never mark a save.	As trapaças e o Editor são destinados ao jogo offline e local. Um save que já foi usado com trapaças de jogabilidade ou alterações de jogabilidade do Editor pode não ser aceito por um servidor online compartilhado limpo. Nomes, cores e aparências personalizadas nunca marcam um save.
-This online service accepts only saves never used with gameplay cheats or gameplay Editor changes. The Saves page shows the state of your save.	Este serviço online aceita apenas saves nunca usados com trapaças de jogabilidade ou alterações de jogabilidade do Editor. A página Saves mostra o estado do seu save.
-This online service accepts only saves whose integrity status is known, and it could not be read for your save. The Saves page shows the state of your save.	Este serviço online aceita apenas saves com status de integridade conhecido, e ele não pôde ser lido para o seu save. A página Saves mostra o estado do seu save.
-This online service accepts only clean saves.	Este serviço online aceita apenas saves limpos.
-Gameplay cheats or Editor changes were used with this save.	Trapaças de jogabilidade ou alterações do Editor foram usadas com este save.
-This game could not report the save's integrity status.	Este jogo não conseguiu informar o status de integridade do save.
+Could not record the characters' integrity; nothing was applied.	Não foi possível registrar a integridade dos personagens; nada foi aplicado.
+Shared resources	Recursos compartilhados
+Leaderboard eligibility is tracked per character. Gold Held has its own eligibility.	A elegibilidade nos Rankings é individual. O Ouro Guardado tem elegibilidade própria.
+This online service accepts only characters never used with gameplay cheats or gameplay Editor changes (the Inventory Editor and the Character Editor's level, HP, gold, skill points, attributes and difficulty). The Saves page shows each character's integrity.	Este serviço online aceita apenas personagens nunca usados com trapaças de jogabilidade ou alterações de jogabilidade do Editor (o Editor de Inventário e nível, HP, ouro, pontos de habilidade, atributos e dificuldade do Editor de Personagem). A página Saves mostra a integridade de cada personagem.
+This online service accepts only characters whose integrity is known, and it could not be read for the characters in play. The Saves page shows each character's integrity.	Este serviço online aceita apenas personagens com integridade conhecida, e ela não pôde ser lida para os personagens em jogo. A página Saves mostra a integridade de cada personagem.
+This online service accepts only clean characters.	Este serviço online aceita apenas personagens limpos.
+Gameplay cheats or gameplay Editor changes were used with the characters in play.	Trapaças de jogabilidade ou alterações de jogabilidade do Editor foram usadas com os personagens em jogo.
+This game could not report the integrity of the characters in play.	Este jogo não conseguiu informar a integridade dos personagens em jogo.
 Changes apply at once. The Trophy Key and the trophy list are on the launcher's Trophies page.	As alterações valem na hora. A Chave de Troféus e a lista de troféus ficam na página Troféus do launcher.
 Trophy Notifications	Notificações de troféus
 Notification Position	Posição da notificação
@@ -1490,7 +1490,7 @@ No data yet.	Ainda não há dados.
 attempts	tentativas
 wins	vitórias
 Online Name	Nome online
-Save Integrity	Integridade do save
+Character Integrity	Integridade do Personagem
 Best Boss Time	Melhor tempo contra chefe
 Local Records	Recordes locais
 Local Best	Melhor local
@@ -1520,7 +1520,7 @@ Boss Wins	Vitórias contra chefes
 Clean Boss Battle wins.	Vitórias limpas na Batalha de Chefes.
 Clean Trophy Unlocks	Desbloqueios limpos de troféus
 Clear search	Limpar busca
-Competitive boards list only eligible results: no gameplay cheats, no gameplay Editor changes and a known save integrity. Save integrity is a record this port keeps; it is not tamper-proof anti-cheat.	Os rankings competitivos listam só resultados elegíveis: sem trapaças de jogabilidade, sem alterações de jogabilidade pelo Editor e com integridade do save conhecida. A integridade do save é um registro deste port; não é um anti-cheat inviolável.
+Competitive Leaderboards show eligible results earned with clean characters. Gold Held uses shared resources' eligibility.	Os Rankings competitivos mostram resultados elegíveis obtidos com personagens limpos. O Ouro Guardado usa a elegibilidade dos recursos compartilhados.
 Completion	Conclusão
 Connection failed	Falha de conexão
 Different bosses defeated, out of 20.	Chefes diferentes derrotados, de 20.
@@ -1528,7 +1528,6 @@ Each player's shared trophy collection, older trophies included. Not proof of cl
 Enable Leaderboard Participation to compete and view global rankings	Ative a Participação nos Rankings para competir e ver os rankings globais
 Enable Participation	Ativar participação
 Every result on this PC, cheats included. Only eligible results rank.	Todos os resultados deste PC, incluindo trapaças. Só resultados elegíveis entram nos rankings.
-Helps the community statistics. No name, save or inventory is sent. You can change it on the Gameplay page.	Ajuda as estatísticas da comunidade. Nenhum nome, save ou inventário é enviado. Você pode mudar isso na página Jogabilidade.
 Highest Level	Maior nível
 Leaderboard Participation	Participação nos Rankings
 Leaderboard participation is disabled	A participação nos rankings está desativada
@@ -1537,11 +1536,13 @@ Most bosses defeated in one run (Fight All).	Mais chefes derrotados em uma só s
 New trophies earned with clean play.	Troféus novos conquistados com jogo limpo.
 No player matches this search.	Nenhum jogador corresponde à busca.
 No ranked players yet.	Ainda não há jogadores classificados.
-No ranked players yet. Clear a stage with Online Play on and a clean save to set the first record.	Ainda não há jogadores classificados. Conclua uma fase com o Jogo Online ligado e um save limpo para registrar o primeiro recorde.
+Clear a stage with Online Play on and a clean character to set the first record.	Conclua uma fase com o Jogo Online ligado e um personagem limpo para registrar o primeiro recorde.
+Defeat a boss in Boss Battle with Online Play on and a clean character to set the first record.	Derrote um chefe no Boss Battle com o Jogo Online ligado e um personagem limpo para registrar o primeiro recorde.
+Unlock a trophy with Online Play on and a clean character to set the first record.	Desbloqueie um troféu com o Jogo Online ligado e um personagem limpo para registrar o primeiro recorde.
+Trophy collections appear here once they are synced with Online Play on.	As coleções de troféus aparecem aqui quando são sincronizadas com o Jogo Online ligado.
 None of your friends is ranked here yet.	Nenhum dos seus amigos está classificado aqui ainda.
-Not now	Agora não
-Not ranked:	Não classificados:
-On: your Online name, eligible results and trophy collection appear in the public Leaderboards, and you can see them. Off: you are removed from every public board and cannot view them; your records are kept for when you turn it on again.	Ligado: seu Nome online, resultados elegíveis e coleção de troféus aparecem nos rankings públicos, e você pode vê-los. Desligado: você sai de todos os rankings públicos e não pode vê-los; seus recordes ficam guardados para quando ligar de novo.
+Results not ranked:	Resultados não classificados:
+On: your Online name, eligible results including combat statistics, and trophy collection appear in the public Leaderboards, and you can see them. Off: you are removed from every public board and cannot view them; your records are kept for when you turn it on again.	Ligado: seu Nome online, resultados elegíveis, incluindo estatísticas de combate, e sua coleção de troféus aparecem nos rankings públicos. Desligado: seu nome sai dos rankings públicos e a consulta fica indisponível. Seus recordes ficam guardados para quando você reativar a participação.
 Online Play is off	O Jogo Online está desligado
 Online Play is required to participate in the Leaderboards	É preciso ligar o Jogo Online para participar dos rankings
 Platinum Players	Jogadores com platina
@@ -1551,8 +1552,6 @@ Rarest Trophies	Troféus mais raros
 Runs that defeated all 20 bosses (Fight All).	Sequências que derrotaram os 20 chefes (Enfrentar Todos).
 Search player	Buscar jogador
 Server unavailable	Servidor indisponível
-Share (Recommended)	Compartilhar (recomendado)
-Share Boss Battle Statistics?	Compartilhar estatísticas da Batalha de Chefes?
 Shared collections, older trophies included	Coleções compartilhadas, incluindo troféus antigos
 Stages Cleared	Fases concluídas
 Stages Played	Fases jogadas
@@ -1573,21 +1572,67 @@ Trying again...	Tentando de novo...
 Unsupported server version	Versão do servidor não suportada
 Update failed. Showing the last data.	A atualização falhou. Mostrando os últimos dados.
 Updating...	Atualizando...
-With Leaderboard Participation on, your Online Name, eligible results (stages, level, classes, Boss Battle), your characters' names, classes and levels, your Gold Held and your trophy collection appear in public Leaderboards. Results from before you confirm are never published.	Com a Participação nos Rankings ligada, seu Nome Online, resultados elegíveis (fases, nível, classes, Boss Battle), nomes, classes e níveis dos seus personagens, seu Ouro Guardado e sua coleção de troféus aparecem nos Rankings públicos. Resultados de antes da confirmação nunca são publicados.
+With Leaderboard Participation on, your Online Name, eligible results (stages, level, classes, Boss Battle and combat statistics and other competitive results), your characters' names, classes and levels, your Gold Held and your trophy collection appear in public Leaderboards. Results from before you confirm are never published.	Com a Participação nos Rankings ligada, seu Nome Online, resultados elegíveis (fases, nível, classes, Batalha de Chefes, estatísticas de combate e outros resultados competitivos), nomes, classes e níveis dos seus personagens, seu Ouro Guardado e sua coleção de troféus aparecem nos rankings públicos. A publicação começa após sua confirmação.
+Combat	Combate
+Combat Statistics	Estatísticas de Combate
+HP lost to hits in every stage played solo, in local co-op or online.	PV perdidos por golpes em todas as fases jogadas sozinho, em cooperativo local ou online.
+Combat statistics appear when an adventure with a clean character ends, whether the stage was cleared or not.	As estatísticas de combate aparecem quando uma aventura com um personagem limpo termina, com a fase concluída ou não.
+No combat statistics available.	Nenhuma estatística de combate disponível.
+Competitive combat records are unavailable.	Os recordes competitivos de combate estão indisponíveis.
+Not enough gameplay data yet	Ainda não há dados de jogo suficientes
+Total Damage	Dano Total
+Highest Hit	Maior Dano
+Enemies Defeated	Inimigos Derrotados
+Critical Hits	Acertos Críticos
+Total Damage Dealt	Dano Total Causado
+Statistic	Estatística
+Local	Local
+Competitive	Competitivo
+Damage dealt to enemies, without overkill, in every stage played solo, in local co-op or online.	Dano causado aos inimigos, sem contar o excesso além do PV restante, em todas as fases jogadas sozinho, em cooperativo local ou online.
+The largest damage one hit dealt to an enemy.	O maior dano causado a um inimigo em um único golpe.
+Enemies the game counts as defeated by the character.	Inimigos que o próprio jogo conta como derrotados pelo personagem.
+Hits the game itself marked as critical.	Golpes que o próprio jogo marcou como críticos.
+Local: every stage this PC played, whatever the character's integrity. Competitive: what this character did while it and the session were clean, published to the Leaderboards. Healing Done is not tracked.	Local: todas as fases jogadas neste PC, qualquer que seja a integridade do personagem. Competitivo: o que este personagem fez enquanto ele e a sessão estavam limpos, publicado nos Rankings. Cura Realizada não é registrada.
 Gold Held	Ouro Guardado
-The gold of each player's richest clean save data now: a balance, not the gold earned.	O ouro atual do save limpo mais rico de cada jogador: um saldo, não o ouro conquistado.
-Each character's level, reached with a clean save.	O nível de cada personagem, alcançado com um save limpo.
+The gold each player holds now in their richest save with clean gold: a balance, not the gold earned.	O ouro que cada jogador tem agora no seu save mais rico com ouro limpo: um saldo, não o ouro conquistado.
+Each character's level, reached as a clean character.	O nível de cada personagem, alcançado como personagem limpo.
 Cheats Used	Trapaças Usadas
 Editor Used	Editor Usado
 Cheats & Editor Used	Trapaças e Editor Usados
-Unknown Integrity	Integridade Desconhecida
-Clean Save	Save Limpo
+Unknown Character Integrity	Integridade do Personagem Desconhecida
+Clean Character	Personagem Limpo
+Clean Characters	Personagens Limpos
+Only clean characters qualify for competitive Leaderboards.	Apenas personagens limpos se classificam nos Rankings competitivos.
+Names, colors and appearance changes are safe.	Nomes, cores e mudanças de aparência são seguras.
+Applying these changes will make this character ineligible for future competitive Leaderboard results.	Ao aplicar estas alterações, o personagem ficará inelegível para novos resultados nos Rankings competitivos.
+Applying these changes will make the shared Gold Held balance ineligible.	Ao aplicar estas alterações, o saldo de Ouro Guardado compartilhado ficará inelegível.
+You can keep playing with this character, including multiplayer where the server allows it.	Você pode continuar jogando com este personagem, inclusive no multiplayer quando o servidor permitir.
+Appearance changes do not affect Leaderboard eligibility.	Alterações de aparência não afetam a elegibilidade nos Rankings.
+Gameplay edits affect Leaderboard eligibility, not online play.	Alterações de jogabilidade afetam a elegibilidade nos Rankings, mas não o jogo online.
+Safe to edit	Seguro para editar
+Gameplay edits affect competitive Leaderboards, but do not prevent normal or online play.	Edições de jogabilidade afetam os Rankings competitivos, mas você pode continuar jogando normalmente, inclusive online.
+Name and appearance changes are always safe.	Alterações de nome e aparência são sempre seguras.
+Affects ranking eligibility	Afeta a elegibilidade nos Rankings
+Name changes do not affect Leaderboard eligibility.	Alterações de nome não afetam a elegibilidade nos Rankings.
+Level edits affect future competitive results.	Editar o nível afeta novos resultados competitivos.
+Skill point edits affect future competitive results.	Editar pontos de habilidade afeta novos resultados competitivos.
+HP edits affect future competitive results.	Editar os PV afeta novos resultados competitivos.
+Attribute edits affect future competitive results.	Editar atributos afeta novos resultados competitivos.
+Difficulty edits affect future competitive results.	Editar a dificuldade afeta novos resultados competitivos.
+Equipment edits affect future competitive results for this character.	Editar equipamentos afeta os novos resultados competitivos deste personagem.
+Gold is shared by every character in this DATA slot; editing it affects only the Gold Held Leaderboard.	O ouro é compartilhado por todos os personagens deste espaço DATA; editá-lo afeta apenas o Ranking de Ouro Guardado.
+This server requires clean characters. Check Character Integrity on the Saves page.	Este servidor exige personagens limpos. Confira a Integridade do Personagem na página Saves.
+Gameplay edits and cheats affect future results for that character. Multiplayer follows the server's rules.	Alterações de jogabilidade e trapaças afetam os novos resultados desse personagem. O multiplayer segue as regras do servidor.
 Eligible for competitive leaderboards	Elegível para os rankings competitivos
-Not eligible for competitive leaderboards	Não elegível para os rankings competitivos
-Save integrity could not be verified	Não foi possível verificar a integridade do save
+Not eligible for new competitive Leaderboard results.	Não elegível para novos resultados nos Rankings competitivos.
+Character integrity could not be verified	Não foi possível verificar a integridade do personagem
+Shared resource integrity could not be verified	Não foi possível verificar a integridade dos recursos compartilhados
+Clean Resources	Recursos Limpos
+Gold Held is eligible	O Ouro Acumulado é elegível
+Gold Held is not eligible	O Ouro Acumulado não é elegível
 Favorite Class	Classe Favorita
 Favorite Class:	Classe Favorita:
-Characters and Gold Held appear here once clean saves are synced with Online Play on.	Personagens e Ouro Guardado aparecem aqui quando saves limpos são sincronizados com o Jogo Online ligado.
+Characters and Gold Held appear here once clean characters are synced with Online Play on.	Personagens e Ouro Guardado aparecem aqui quando personagens limpos são sincronizados com o Jogo Online ligado.
 Levels from each player's synced saves, All Time. A character ranks with the level it reached while its save was clean.	Níveis dos saves sincronizados de cada jogador, desde sempre. Um personagem se classifica com o nível que alcançou enquanto o save estava limpo.
 Online service version %s	Versão do serviço online %s
 Needed: %s	Necessária: %s
@@ -1596,10 +1641,9 @@ Total Characters	Total de Personagens
 Ranked Characters	Personagens Classificados
 Most Played Class	Classe Mais Jogada
 Lv %s	Nv %s
-ranks at Lv %s	classificado no Nv %s
-Save integrity	Integridade do save
+Unknown Resource Integrity	Integridade dos Recursos Desconhecida
 Reading...	Lendo...
-Online play stays available. Only a clean save ranks on the competitive Leaderboards; the Saves page shows each save.	O jogo online continua disponível. Só um save limpo se classifica nos Rankings competitivos; a página Saves mostra cada save.
+Online play stays available. Each character ranks on the competitive Leaderboards on its own integrity; an edited character never keeps the others out. The Saves page shows each save's characters.	O jogo online continua disponível. Cada personagem é classificado nos rankings competitivos pela sua própria integridade; um personagem editado nunca impede os outros. A página Saves mostra os personagens de cada save.
 %s ranked player	%s jogador classificado
 %s ranked character	%s personagem classificado
 %s ranked characters	%s personagens classificados

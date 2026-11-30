@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <tuple>
 
 #include "game_files.h"
 #include "utf8.h"
@@ -74,20 +75,28 @@ std::vector<CharacterOverrideEntry> PlanCharacterOverrides(const CharacterOverri
         item.entry.luck = override.luck;
         std::memcpy(item.entry.identity, model->bytes().data() + character->record_offset + kCharIdentity,
                     kCharIdentityBytes);
+        std::snprintf(item.entry.title_id, sizeof(item.entry.title_id), "%s", key.title_id.c_str());
+        std::snprintf(item.entry.save_dir, sizeof(item.entry.save_dir), "%s", key.save_dir.c_str());
         if (!Identifiable(item.entry.identity)) {
             notes.push_back(key.Text() + " has no character identity; left native");
             continue;
         }
-        if (override.Bound() && !override.BelongsTo(item.entry.identity)) {
+        if (!override.OwnedBy(item.entry.identity, *character)) {
             notes.push_back(key.Text() + " now holds another character; left native");
             continue;
         }
         planned.push_back(std::move(item));
     }
-    std::map<std::vector<uint8_t>, std::vector<size_t>> by_identity;
-    for (size_t i = 0; i < planned.size(); ++i) by_identity[ComparedIdentity(planned[i].entry.identity)].push_back(i);
+    // Only a collision inside one container is unresolvable: the runtime can filter entries by the mounted save.
+    std::map<std::tuple<std::string, std::string, std::vector<uint8_t>>, std::vector<size_t>> by_identity;
+    for (size_t i = 0; i < planned.size(); ++i) {
+        by_identity[std::tuple(planned[i].key.title_id, planned[i].key.save_dir,
+                               ComparedIdentity(planned[i].entry.identity))]
+            .push_back(i);
+    }
     std::vector<bool> dropped(planned.size(), false);
-    for (const auto& [identity, indices] : by_identity) {
+    for (const auto& entry : by_identity) {
+        const std::vector<size_t>& indices = entry.second;
         for (size_t n = 1; n < indices.size(); ++n) {
             const Planned& first = planned[indices.front()];
             const Planned& other = planned[indices[n]];

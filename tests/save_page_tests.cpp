@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "appearance_custom.h"
+#include "appearance_runtime.h"
 #include "appearance_store_fixture.h"
 #include "editor_model.h"
 #include "file_browser.h"
@@ -32,7 +33,7 @@
 #include "save_discovery.h"
 #include "save_edit.h"
 #include "save_import.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 #include "save_page_model.h"
 #include "save_ps3.h"
 #include "save_ps3_layout.h"
@@ -162,7 +163,7 @@ void TestRegistration() {
     CHECK(page_case != std::string::npos && launcher.find("PageSave(ui)", page_case) < launcher.find("case PageId::", page_case + 1));
     CHECK(launcher.find("save_page_->Draw(ui);") != std::string::npos);
     // The Editor and the Save page share one selection; the game's start is the mutation guard.
-    CHECK(launcher.find("&save_selection_);") != std::string::npos);
+    CHECK(launcher.find("&save_selection_,") != std::string::npos);
     CHECK(launcher.find("save_page_ = std::make_unique<SavePage>(UserDir(), save_selection_, SavePageHooks{") != std::string::npos);
     CHECK(launcher.find("[this] { return play_.starting(); },") != std::string::npos);
     CHECK(launcher.find("[this] { return build_; },") != std::string::npos); // the build the Editor gets too
@@ -3613,7 +3614,7 @@ void TestBackupImport(const fs::path& base) {
     const ImportPlan ps3 = PlanBackupImport(elsewhere / "ps3.DAT", Only(user, "CUSA10209", "SAVEDATA00"));
     CHECK(ps3.refused == "This is a PS3 save. Use Import PS3 save.");
 
-    // Online integrity: a mark on the destination container survives a clean backup imported over it.
+    // Character integrity: a mark on the destination container survives a clean backup imported over it.
     CHECK(MarkSaveIntegrity(user, SaveKey{"CUSA10209", "SAVEDATA00"}, kIntegrityCheatUsed) == MarkResult::kMarked);
     const DiscoveredSave marked = Only(user, "CUSA10209", "SAVEDATA00");
     CHECK(CommitImportPlan(PlanBackupImport(usa_backup, marked), marked, folder).ok && ReadBytes(destination_file) == usa);
@@ -3960,30 +3961,32 @@ void TestAppearanceAfterArrivals(const fs::path& base) {
             if (!character || !character->color_valid()) continue;
         }
         const CustomKey key{"CUSA10454", "SAVEDATA00", 0, 0, character->klass};
-        CHECK(!saved.Get(key));
+        const auto identity = IdentityOf(edit.working(), *character);
+        CHECK(!saved.Find(key, identity));
         const AppearanceAvailability available = AppearanceAvailabilityOf(character->color_valid(), true,
                                                                           !CustomPartsOf(character->klass).empty(), saved.report().state);
         CHECK(available.controls && available.saves && available.notice == LooksNotice::kNone);
-        CustomLook look = EditableLook(saved.Get(key), character->color);
+        CustomLook look = EditableLook(saved.Find(key, identity), character->color);
         CHECK(look.enabled && look.OverrideCount() == 0);
         const std::span<const CustomPart> parts = CustomPartsOf(character->klass);
         look.SetPartColor(parts.front().key, Rgb{12, 200, 99});
         look.SetPartHidden(parts.back().key, true);
         CustomStore working = saved;
+        look.identity = identity;
         working.Set(key, StorableLook(look));
         const ApplyOutcome applied = ApplyAll(&edit, working, saved);
         if (!applied.ok()) std::printf("%s: Apply failed, save result %d\n", arrival.name, int(applied.save));
         CHECK(applied.ok() && applied.custom_written);
 
-        // After a restart: the new look and the seven earlier ones, costumes included, the file still version 3.
+        // After a restart: the new look, now owned by its character (version 4), and the seven earlier ones, costumes included.
         CustomStore restarted(CustomStorePath(user));
-        CHECK(restarted.Load() && restarted.entries().size() == 8 && restarted.report().version == kCustomStoreCostumeVersion);
-        for (const auto& [kept_key, kept_look] : expected.entries()) CHECK(restarted.Get(kept_key) == kept_look);
-        const std::optional<CustomLook> found = restarted.Get(key);
+        CHECK(restarted.Load() && restarted.entries().size() == 8 && restarted.report().version == kCustomStoreIdentityVersion);
+        for (const auto& [kept_key, kept_look] : expected.entries()) CHECK(restarted.Get(kept_key, kept_look.identity) == kept_look);
+        const std::optional<CustomLook> found = restarted.Get(key, identity);
         CHECK(found && found->active() && found->Find(parts.front().key) && found->Find(parts.front().key)->color == (Rgb{12, 200, 99}));
         CHECK(found && found->Find(parts.back().key) && found->Find(parts.back().key)->hidden);
         // Another region's character in the same place is a different key: it does not take this look.
-        CHECK(!restarted.Get(CustomKey{"CUSA10209", "SAVEDATA00", 0, 0, character->klass}));
+        CHECK(!restarted.Find(CustomKey{"CUSA10209", "SAVEDATA00", 0, 0, character->klass}, identity));
     }
 }
 

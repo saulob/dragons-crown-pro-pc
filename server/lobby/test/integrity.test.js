@@ -50,17 +50,22 @@ test('the hello answer announces save_integrity and the clean online policy', ()
   assert.equal(clean.capabilities.clean_online_required, true);
 });
 
-test('clean online required: 0 signs in, 1 2 and 3 are marked, a missing field is unknown; refusals write no account', () => {
-  const env = makeLobby({ cleanOnlineRequired: true });
-  assert.equal(env.connect().hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+// A sign-in comes before any character is chosen: the save's other characters never keep a player offline.
+test('clean online required: every sign-in is accepted; 1 2 3 and a missing field refuse a room, 0 creates one', () => {
+  const env = makeLobby({ cleanOnlineRequired: true, log: () => {} });
+  const clean = env.connect();
+  assert.equal(clean.hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+  assert.equal(clean.call('room.create', ROOM).code, 'ok');
   for (const flags of [1, 2, 3]) {
     const client = env.connect();
-    assert.equal(client.hello({ ...CURRENT, integrity_flags: flags }).code, SAVE_INTEGRITY_MARKED);
-    assert.equal(client.conn.attachment().hello, undefined);
+    assert.equal(client.hello({ ...CURRENT, integrity_flags: flags }).code, 'ok');
+    assert.equal(client.call('room.create', ROOM).code, SAVE_INTEGRITY_MARKED);
+    assert.equal(client.conn.attachment().room, 0);
   }
   const old = env.connect();
-  assert.equal(old.hello(CURRENT).code, SAVE_INTEGRITY_UNKNOWN);
-  assert.equal(accounts(env), 1);
+  assert.equal(old.hello(CURRENT).code, 'ok');
+  assert.equal(old.call('room.create', ROOM).code, SAVE_INTEGRITY_UNKNOWN);
+  assert.equal(accounts(env), 5);
   const reasons = env.lobby.metricsHistory(7).dimensions.reject.map((r) => r.value);
   assert.ok(reasons.includes(SAVE_INTEGRITY_MARKED) && reasons.includes(SAVE_INTEGRITY_UNKNOWN));
 });
@@ -104,4 +109,63 @@ test('live integrity counts players once per account and sessions by category; n
   assert.deepEqual(sessions, { clean: 2, cheat: 1, editor: 1, both: 1, unknown: 1 });
   assert.equal(env.lobby.metricsSummary().clean_online_required, false);
   assert.ok(!JSON.stringify(env.lobby.showcase()).includes('integrity'));
+});
+
+test('session.integrity replaces the hello flags with the party now played, and CLEAN_ONLINE_REQUIRED judges it', () => {
+  const open = makeLobby();
+  const player = open.connect();
+  assert.equal(player.hello({ ...CURRENT, integrity_flags: 2 }).capabilities.integrity_update, true);
+  assert.equal(player.call('session.integrity', { integrity_flags: 0 }).integrity_flags, 0);
+  assert.equal(player.conn.attachment().integrity_flags, 0);
+  assert.equal(player.call('session.integrity', {}).integrity_flags, null);
+  assert.equal(player.call('session.integrity', { integrity_flags: 4 }).code, 'bad_request');
+  assert.equal(player.conn.attachment().integrity_flags, null);
+  assert.equal(open.connect().call('session.integrity', { integrity_flags: 0 }).code, 'no_session');
+
+  const strict = makeLobby({ cleanOnlineRequired: true });
+  const clean = strict.connect();
+  assert.equal(clean.hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+  assert.equal(clean.call('session.integrity', { integrity_flags: 2 }).code, SAVE_INTEGRITY_MARKED);
+  assert.equal(clean.call('session.integrity', {}).code, SAVE_INTEGRITY_UNKNOWN);
+  assert.equal(clean.call('session.integrity', { integrity_flags: 0 }).integrity_flags, 0);
+});
+
+test('with CLEAN_ONLINE_REQUIRED a party that became edited after the hello cannot create or join a room', () => {
+  const env = makeLobby({ cleanOnlineRequired: true });
+  const host = env.connect();
+  assert.equal(host.hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+  assert.equal(host.call('session.integrity', { integrity_flags: 1 }).code, SAVE_INTEGRITY_MARKED);
+  assert.equal(host.call('room.create', { ...ROOM }).code, SAVE_INTEGRITY_MARKED);
+  assert.equal(host.call('session.integrity', { integrity_flags: 0 }).integrity_flags, 0);
+  assert.equal(host.call('room.create', { ...ROOM }).code, 'ok');
+
+  const open = makeLobby();
+  const edited = open.connect();
+  assert.equal(edited.hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+  assert.equal(edited.call('session.integrity', { integrity_flags: 2 }).integrity_flags, 2);
+  assert.equal(edited.call('room.create', { ...ROOM }).code, 'ok');
+});
+
+test('integrity and Leaderboard Participation Off never keep friends, presence, worlds or room search from a player', () => {
+  for (const cleanOnlineRequired of [false, true]) {
+    const env = makeLobby({ cleanOnlineRequired, log: () => {} });
+    const host = env.connect();
+    assert.equal(host.hello({ ...CURRENT, integrity_flags: 0 }).code, 'ok');
+    assert.equal(host.call('room.create', ROOM).code, 'ok');
+    for (const flags of [2, undefined]) {
+      const player = env.connect();
+      const fields = { ...CURRENT, leaderboard_participation: false };
+      const hello = player.hello(flags === undefined ? fields : { ...fields, integrity_flags: flags });
+      assert.equal(hello.code, 'ok');
+      assert.equal(hello.capabilities.clean_online_required, cleanOnlineRequired);
+      assert.equal(player.call('friends.list', {}).code, 'ok');
+      assert.equal(player.call('presence.set', { data: '00' }).code, 'ok');
+      assert.equal(player.call('worlds', {}).code, 'ok');
+      const search = player.call('room.search', { world: 1, from: 1, count: 20 });
+      assert.equal(search.code, 'ok');
+      assert.equal(search.total, 1);
+      const expected = !cleanOnlineRequired ? 'ok' : flags === undefined ? SAVE_INTEGRITY_UNKNOWN : SAVE_INTEGRITY_MARKED;
+      assert.equal(player.call('room.join', { room: String(host.conn.attachment().room) }).code, expected);
+    }
+  }
 });

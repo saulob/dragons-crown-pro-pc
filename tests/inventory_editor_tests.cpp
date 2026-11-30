@@ -35,7 +35,7 @@
 #include "save_data.h"
 #include "save_discovery.h"
 #include "save_edit.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 #include "utf8.h"
 #include "trg/layout.h"
 
@@ -447,7 +447,7 @@ void TestAttack() {
     fs::remove_all(user, ec);
 }
 
-// Online integrity: every Inventory Editor field is a gameplay change, and an applied one marks the save container.
+// Character integrity: every Inventory Editor field is a gameplay change, and an applied one marks what it changed.
 void TestInventoryMarksIntegrity(const fs::path& base) {
     Bytes bytes = MakeInventorySave();
     const ItemRef ref{0, -1, 0, 41};
@@ -457,7 +457,7 @@ void TestInventoryMarksIntegrity(const fs::path& base) {
     const auto gameplay = [&](auto edit) {
         SaveModel after = before;
         CHECK(edit(after));
-        return IsGameplayEdit(before, after);
+        return !GameplayEditScopes(before, after).empty();
     };
     CHECK(gameplay([&](SaveModel& m) { return SetItemDurability(m, ref, 5); }));
     CHECK(gameplay([&](SaveModel& m) { return EditItemAttackMax(m, ref, 255); }));
@@ -472,8 +472,8 @@ void TestInventoryMarksIntegrity(const fs::path& base) {
     SaveEdit edit = OpenEdit(user);
     CHECK(SetItemDurability(edit.working(), ref, 5));
     const ApplyOutcome outcome = ApplyAll(&edit, custom, custom, nullptr, nullptr, &target);
-    SaveIntegrityStore store(SaveIntegrityStorePath(user));
-    CHECK(outcome.ok() && outcome.integrity_marked && store.Load() && store.Flags(target.key) == kIntegrityGameplayEditorUsed);
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user));
+    CHECK(outcome.ok() && outcome.integrity_marked && store.Load() && store.Flags(target.key) == kIntegrityInventoryEditorUsed);
 }
 
 void TestHp(const fs::path& base) {
@@ -4261,6 +4261,9 @@ void TestLayoutAndSource(const fs::path& source) {
 
     const std::string draw = FunctionBody(view, "void EditorPage::DrawInventory(");
     CHECK(draw.find("Tr(\"Inventory Editor\"), Tr(\"Back to Character Editor\")") != std::string::npos);
+    CHECK(draw.find("Gameplay edits affect Leaderboard eligibility, not online play.") != std::string::npos &&
+          view.find("CharacterIntegrityOf(*saved)") != std::string::npos &&
+          view.find("IntegrityFieldRow") != std::string::npos && view.find(".DrawHint()") != std::string::npos);
     CHECK(draw.find("nav_.BackToCharacter()") != std::string::npos && draw.find("DrawInventorySummary(") != std::string::npos);
     CHECK(view.find("Segmented(") == std::string::npos && view.find("InventoryFilter") == std::string::npos);
     CHECK(view.find("Equipment set") == std::string::npos && view.find("Tr(\"Bag\")") != std::string::npos);
@@ -4286,19 +4289,22 @@ void TestLayoutAndSource(const fs::path& source) {
     const std::string detail = FunctionBody(view, "void EditorPage::DrawInventoryDetail(");
     CHECK(detail.find("DescribeItem(") != std::string::npos && detail.find("DrawItemFields(") < detail.find("DrawItemModifiers("));
     const std::string fields = FunctionBody(view, "void EditorPage::DrawItemFields(");
-    CHECK(fields.find("Tr(\"Max durability\")") != std::string::npos && fields.find("\"max_durability\"") != std::string::npos);
-    CHECK(fields.find("Tr(\"Durability\")") < fields.find("Tr(\"Max durability\")") && fields.find("Tr(\"Max durability\")") < fields.find("Tr(\"Required level\")") &&
-          fields.find("DrawRank(") < fields.find("Tr(\"Attack min\")"));
+    const auto field = [&](const char* label) {
+        return fields.find(std::string("(ui, \"") + label + "\", false");
+    };
+    CHECK(field("Max durability") != std::string::npos && fields.find("\"max_durability\"") != std::string::npos);
+    CHECK(field("Durability") < field("Max durability") && field("Max durability") < field("Required level") &&
+          fields.find("DrawRank(") < field("Attack min"));
     // Required level is the last field; the Modifiers section follows it with no class row.
-    CHECK(fields.find("Tr(\"Required level\")") < fields.find("ui.EndRows()") && fields.find("Usable by") == std::string::npos &&
+    CHECK(field("Required level") < fields.find("ui.EndRows()") && fields.find("Usable by") == std::string::npos &&
           view.find("class_icons") == std::string::npos && view.find("DrawUsableBy") == std::string::npos);
     CHECK(fields.find("SetItemUsable") == std::string::npos && view.find("Checkbox") == std::string::npos && view.find("icons_.ranks") != std::string::npos);
     CHECK(ReadText(source / "launcher" / "editor_page.h").find("class_textures_") == std::string::npos &&
           ReadText(source / "launcher" / "inventory_model.h").find("usable_by") == std::string::npos);
-    CHECK(fields.find("Tr(\"Rank\")") < fields.find("Tr(\"Attack min\")") && fields.find("Tr(\"Attack min\")") < fields.find("Tr(\"Attack max\")") &&
-          fields.find("Tr(\"Attack max\")") < fields.find("Tr(\"Durability\")") &&
+    CHECK(fields.find("Tr(\"Rank\")") < field("Attack min") && field("Attack min") < field("Attack max") &&
+          field("Attack max") < field("Durability") &&
           fields.find("\"attack_max\"") != std::string::npos && fields.find("\"attack_min\"") != std::string::npos &&
-          fields.find("Tr(\"Durability\")") < fields.find("Tr(\"Required level\")"));
+          field("Durability") < field("Required level"));
     const std::string modifiers = FunctionBody(view, "void EditorPage::DrawItemModifiers(");
     CHECK(modifiers.find("ItemField(ui, detail.record.ref, \"modifier_\"") != std::string::npos &&
           modifiers.find("Stored value") == std::string::npos && modifiers.find("+?") == std::string::npos && view.find("\"?\"") == std::string::npos);
@@ -4327,7 +4333,7 @@ void TestLayoutAndSource(const fs::path& source) {
     CHECK(FunctionBody(view, "void EditorPage::DrawInventoryDetail(").find("TakeScrollReset()") < FunctionBody(view, "void EditorPage::DrawInventoryDetail(").find("DescribeItem("));
     CHECK(FunctionBody(view, "void EditorPage::DrawInventoryDetail(").find("SetScrollY(0.0f)") != std::string::npos && view.find("SetScrollY") == view.rfind("SetScrollY"));
     CHECK(view.find("inventory_item_") == std::string::npos);
-    CHECK(page.find("Tr(\"Max HP\")") != std::string::npos && page.find("kInvalidHp") != std::string::npos);
+    CHECK(page.find("(ui, \"Max HP\", false") != std::string::npos && page.find("kInvalidHp") != std::string::npos);
     CHECK(fields.find("\"durability\"") != std::string::npos && fields.find("\"required_level\"") != std::string::npos);
     CHECK(fields.find("apply") == std::string::npos && fields.find("Apply(") == std::string::npos); // nothing is written here
     CHECK(view.find("Apply(") == std::string::npos && view.find("WriteSave") == std::string::npos);

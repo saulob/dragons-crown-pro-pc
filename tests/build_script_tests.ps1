@@ -175,7 +175,8 @@ foreach ($helper in 'tools\_progress.ps1', 'tools\_test_history.ps1', 'tools\_te
 $testText = Get-Content -Raw -LiteralPath $testScript
 $laneSteps = @($commands | Where-Object { $_.GetCommandName() -eq 'Test-Step' -and $_.Extent.Text -match "-Lane '([a-z]+)'" } |
         ForEach-Object { if ($_.Extent.Text -match "-Key '([^']+)'") { $key = $Matches[1] } else { $key = '?' }; if ($_.Extent.Text -match "-Lane '([a-z]+)'") { "$($Matches[1]): $key" } })
-$expectedLanes = 'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)'
+$expectedLanes = 'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
+    'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)'
 if (@(Compare-Object $laneSteps $expectedLanes).Count) {
     Write-Host "FAIL: the groups that run beside the main list are: $($laneSteps -join '; '). A new one needs proof that it shares nothing writable"
     $failures++

@@ -89,6 +89,8 @@ Write-Step 'Building'
 $code = Invoke-Logged 'ninja' @('-C', $buildDir, 'dragons_crown_pro', 'trg-updater')
 if ($code -ne 0) { Stop-Tool 'Build failed' }
 if (-not (Test-Path -LiteralPath $loader)) { Stop-Tool "Missing $loader" }
+$buildIdFile = Join-Path $buildDir 'generated\dcp_build_id.txt'
+if (Test-Path -LiteralPath $buildIdFile) { Get-Content -LiteralPath $buildIdFile | ForEach-Object { Write-Host $_ } }
 Install-GameRuntime $loader $angleRuntime $tc.Bin
 
 if (-not (Test-Path -LiteralPath $marker)) {

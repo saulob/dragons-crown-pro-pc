@@ -49,6 +49,8 @@
 #include "home_page.h"
 #include "integrity_badge.h"
 #include "leaderboard_page.h"
+#include "character_sync.h"
+#include "combat_records.h"
 #include "host.h"
 #include "incident_page.h"
 #include "launcher_quit.h"
@@ -62,7 +64,7 @@
 #include "play_gate.h"
 #include "online_page.h"
 #include "online_settings.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 #include "voice_language_resources.h"
 #include "online_view.h"
 #include "problem_dialog.h"
@@ -453,12 +455,6 @@ public:
             [this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); },
             [this](const std::filesystem::path& png) { return trophy_page_->IconFor(png); },
             [this](int class_index, int pixels) { return home_page_ ? home_page_->ClassFace(class_index, pixels) : ImTextureID{}; },
-            [this] { return settings_.Get(kShareBossBattleStatisticsKey, "").empty() && !settings_.GetBool(kShareStatisticsAskedKey, false); },
-            [this](bool share) {
-                settings_.Set(kShareBossBattleStatisticsKey, share ? "1" : "0");
-                settings_.Set(kShareStatisticsAskedKey, "1");
-                settings_.SaveNow({{kShareBossBattleStatisticsKey, share ? "1" : "0"}, {kShareStatisticsAskedKey, "1"}});
-            },
             [this] {
                 settings_.Set(kLeaderboardParticipationKey, "1");
                 settings_.SaveNow({{kLeaderboardParticipationKey, "1"}});
@@ -474,7 +470,11 @@ public:
                 const TextLanguage& language = LauncherDisplayLanguage(build_, LauncherLanguage());
                 return EditorLanguage{std::string(language.suffix), std::string(language.translation)};
             },
-            &save_selection_);
+            &save_selection_, [this] {
+                if (online_page_) online_page_->InvalidateCharacters();
+                if (leaderboard_page_) leaderboard_page_->InvalidateLocal();
+                if (save_page_) save_page_->MarkStale();
+            });
         save_page_ = std::make_unique<SavePage>(UserDir(), save_selection_, SavePageHooks{
             [this](SavePick pick) { ChooseForSavePage(pick); },
             [](const std::filesystem::path& folder) { trg::OpenInFileManager(Utf8(folder)); },
@@ -1888,11 +1888,21 @@ private:
 
     // What the Leaderboards read from this PC, for a worker thread: copies of the paths, no launcher state.
     std::function<LocalSnapshot()> LocalSnapshotLoader() {
-        return [user = UserDir(), app0 = files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path(),
-                title = std::string(build_ ? build_->title_id : "")] {
+        return [user = UserDir(), app0 = files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path()] {
             LocalSnapshot snapshot;
             snapshot.records = leaderboards::ReadLocalRecords(user);
-            snapshot.save_integrity = HelloIntegrityFlags(user, title, "");
+            const auto combat_records = combat::ReadLocalRecords(user);
+            if (!combat_records.empty()) {
+                const auto characters = character_sync::ReadSnapshot(user).characters;
+                for (const auto& record : combat_records) {
+                    const auto character = std::ranges::find(characters, record.id, &character_sync::Character::id);
+                    const bool known = character != characters.end();
+                    snapshot.combat.push_back({record.id, known ? character->name : std::string{},
+                                               character_sync::ClassWire(record.klass), record.totals,
+                                               known && character->integrity >= 0 ? std::optional<int>(character->integrity)
+                                                                                  : std::nullopt});
+                }
+            }
             if (app0.empty()) return snapshot;
             const TrophyPageContent content = LoadTrophyPage(app0, user);
             if (content.np_comm_id.empty()) return snapshot;

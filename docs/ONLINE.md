@@ -75,15 +75,17 @@ switch: every current client can join an early story room whatever its own setti
   Rede" with Brazilian Portuguese). It is hidden in the Network Menu, while the prompt is open, and everywhere but
   Hydeland. The hint always shows the controller glyph; it does not follow the keyboard. A build that lacks one of the
   dialog's functions keeps the shortcut and has no hint. The Network Status line is not shown.
-- **An early host is joinable in Hydeland.** The game only keeps a room for a player at the Castle Gate, the Stables
-  and in stages: being online in Hydeland is a flag, and Join a Friend's room finds nobody. With the switch On, an early
-  host (below step 45) keeps the game's own room in every town location, as the game does at the Castle Gate: the room is
-  created by the game's room machinery as soon as the host is online (Yes on the prompt, or Begin online in the Network
-  Menu), carries the story session attribute and stays out of random search, and friends see it in Join a Friend's room.
-  A friend's game accepts a host in town only at the Castle Gate or the Stables, so the early host's room info gives the
-  Castle Gate as its town location; the friend's own game then leaves its room and joins, as it always does.
-  A guest seated in a story room keeps it in town the same way until it leaves. It closes as any room does: End online,
-  leaving, a disconnect, the title. A host at step 45 or later keeps the game's own room lifecycle.
+- **An online host is joinable in Hydeland.** The game only keeps a room for a player at the Castle Gate, the Stables
+  and in stages: being online in Hydeland is a flag, and Join a Friend's room finds nobody. With the switch On, a host
+  keeps the game's own room in every town location, as the game does at the Castle Gate: the room is created by the
+  game's room machinery as soon as the host is online (Yes on the prompt, or Begin online in the Network Menu), and
+  friends see it in Join a Friend's room. Below step 45 it carries the story session attribute and stays out of random
+  search; from step 45 on it is a normal public room with no story attribute. A friend's game accepts a host in town
+  only at the Castle Gate or the Stables, so the host's room info gives the Castle Gate as its town location; the
+  friend's own game then leaves its room and joins, as it always does. A guest seated in a story room keeps it in town
+  the same way until it leaves. It closes as any room does: End online, leaving, a disconnect, the title. The friend list
+  and the game's presence connect to the online service on their own, so friends show (and see this player) without a
+  room; the log line after the prompt says whether the game went online.
 - **Capability is not the setting.** A client declares `story_session` when its game hooks are installed, so it can
   join a story room, follow the host's story and keep its own progress, with the switch On or Off. The switch only
   lets that player open online play early and host. A guest below step 45 who has the switch Off still has no Network
@@ -367,7 +369,7 @@ Android rooms that **used relay**, meaning the relay carried at least one frame 
   maintainer sees it on the same private page, and merely turning the option on records nothing. The game sends nothing
   extra for it: it comes from the room requests the game already makes.
 - Gameplay traffic still goes directly between the players' PCs (P2P), except for a pair that cannot connect directly: the lobby forwards that pair's packets unread and unstored. Saves, character names, levels, equipment, gold,
-  progress, quests, Ping and FPS are not collected; a sign-in's save integrity (Save integrity, below) is kept only as a
+  progress, quests, Ping and FPS are not collected; a sign-in's character integrity (Character integrity, below) is kept only as a
   count per day for each of clean, cheat, editor, both and unknown. Apart from the optional party snapshot below and
   the host character's difficulty in the request that creates a room, kept only as a count per day, the game sends nothing
   extra for these statistics: they come from the sign-in and room requests it already makes.
@@ -466,8 +468,8 @@ rankings come from Online Play (Leaderboards below), with their own consent per 
   The lobby counts the fight once (Online Fights Won) and each player's own win in Bosses Defeated, so four players beating
   one boss are one collective win and four individual wins. Solo and local results never share a key. A result without a
   key is counted only individually.
-- *Integrity per attempt.* The save's own `integrity_flags` (Save integrity) are read when the session opens, before the
-  isolated copy is used, and the attempt adds its own: a gameplay cheat or multiplier on at the start or at any fight
+- *Integrity per attempt.* Player 1's character integrity (Character integrity) is read when the session opens, before
+  the isolated copy is used, and the attempt adds its own: a gameplay cheat or multiplier on at the start or at any fight
   tick, or a cheat, multiplier or F10 action that changed a value during the session (the same sink that marks saves).
   A flag never clears, so turning a cheat off before the win does not make the attempt eligible. The Boss Battle copy is
   never marked and the campaign save is only marked by its own existing rule. Appearance, accessibility, frame rate,
@@ -502,16 +504,15 @@ rankings come from Online Play (Leaderboards below), with their own consent per 
 
 ### Leaderboards
 
-Public rankings of the whole game on the launcher's Leaderboards page (docs/LAUNCHER.md): Players, Characters, Trophies
-and Boss Battle, plus Community and My Records. They ride the Boss Battle results pipeline above (`boss.report`, the same queue, ids and
-integrity) and the launcher's own lobby link: no second server, queue or account.
+The launcher shows Players, Characters, Trophies, Combat, Boss Battle, Community and My Records. Boss Battle results
+use `boss.report`. Combat uses the same account and persistent delivery code with a separate queue.
 
 **Taking part.**
 
 - *Online Play* plus *Leaderboard Participation* (Online page, right under Online play, On by default) and the
   Leaderboards notice confirmed once (`leaderboards_notice = 3`; version 2 added stages, level, classes and the trophy
   collection, version 3 the characters' names, classes and levels and Gold Held, so a player who confirmed an earlier
-  version is asked again). Only then is anything published.
+  version is asked again).
 - *Leaderboard Participation Off* is kept per account on the lobby (`lb_participation`), sent in every hello
   (`leaderboard_participation`) and changed live with `leaderboards.participation`. The lobby hides every published record
   of the account from every board, Friends, Show Me, search, the ranked-player count and the trophy percentages, refuses it
@@ -523,8 +524,8 @@ integrity) and the launcher's own lobby link: no second server, queue or account
   My Records keeps the local records.
 - *Consent per result.* Each result carries `share` (Share Boss Battle Statistics) and `publish`, decided when it is
   recorded; a waiting result loses a consent withdrawn before delivery and is never widened. Lote 2's shared results never
-  rank. Share Boss Battle Statistics stays independent; the page asks once (Share, recommended, or Not now) when the
-  setting was never chosen, and never overrides an explicit choice.
+  rank. Share Boss Battle Statistics stays independent and is only a Gameplay setting; the page never asks for it and
+  never overrides an explicit choice.
 
 **What is measured, and from where.**
 
@@ -553,8 +554,8 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
   (a union: an older or restored file never takes a trophy away), writes nothing when it is unchanged, and a new clean
   unlock from the game joins it. It is what the client reports, may include old or imported trophies, and is not proof of
   clean play.
-- *Clean Trophy Unlocks.* New unlocks reported by the game with save integrity 0 and no cheat, one per account, set and
-  trophy. Previews, Test Trophy Notification, All Four and loaded progress never reach the listener.
+- *Clean Trophy Unlocks.* New unlocks reported by the game with character integrity 0 and no cheat, one per account, set
+  and trophy. Previews, Test Trophy Notification, All Four and loaded progress never reach the listener.
 - *Popularity.* For one set, of the collections' most common size: accounts whose public collection holds the trophy /
   public collections synced (empty ones included). Never above the population; no rate without a population; players
   who never synced are not counted at all. Total Trophy Hunters (collections with a trophy), Platinum Players, Average
@@ -565,15 +566,18 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
 **Characters and Gold Held.**
 
 - *Source.* `launcher/character_sync.cpp` finds every SAVE0.DAT of a Pro title under `user/savedata` with the Save page's
-  discovery, parses it with the Editor's `SaveModel` (no other parser) and asks the save integrity store
-  (`SaveIntegrityFlags`) for each container's flags. Per character: name, class, level (as shown), difficulty and its
-  container's flags. Never the save, inventory, equipment, stats or a path.
+  discovery, parses it with the Editor's `SaveModel` (no other parser) and asks the character integrity store
+  (`CharacterIntegrityReader`) for each copy's marks. Per character: name, class, level (as shown, from its furthest copy),
+  difficulty and its integrity over every copy. Never the save, inventory, equipment, stats or a path.
 - *Identity.* The game tells saved characters apart by an 18-byte block of the record (`kCharIdentity`, compared as
-  `appearance_same_identity` does: bytes 0-5 and 8-17). The id sent is the first 32 hex digits of SHA-256 over those 16
-  bytes and the class byte, so a backup, a copy in another title, a reinstall or a second sync is the same character, and
-  a new character in a reused slot is another one. A record whose block is empty (all 0 or 0xCC) is not sent. The name,
-  class or slot are never the key. The same id in several saves is sent once: its clean copy with the highest level,
-  otherwise its highest level.
+  `appearance_same_identity` does: bytes 0-5 and 8-17). The port builds that block from the console's network address,
+  which it reports as one fixed value, and a counter kept per save, so two independent characters in different
+  containers can have identical bytes. The 32-hex id is derived from the block and the class; a character is one
+  published character across containers only when the containers hold the same set of characters (a save copy or an
+  import). Otherwise each container's character gets an id of its own, even with the same name, class or colour; the
+  native id stays with the first name so earlier records keep their owner. A record whose block is empty (all 0 or
+  0xCC) is not sent. A name, colour or slot alone is never the key. The same id in several saves is sent once: its clean
+  copy with the highest level, otherwise its highest level.
 - *Gold.* Gold belongs to a DATA slot of a save (`kDataSlotGoldOffset`, one balance shared by its 16 characters), never to
   a character, and is never multiplied by them. **Gold Held** is the largest balance among the DATA slots, holding at least
   one character, of the saves whose flags are 0 (clean). Without a clean save the largest balance is sent with its flags,
@@ -612,17 +616,61 @@ saved Online name (case-insensitive) and shows real ranks.
 
 **Integrity and time.** Unchanged from Boss Battle: cheats on, used or turned off before the end, multipliers, gameplay
 Editor changes and unknown integrity keep a result off the competitive boards. This is decided by each result's own flags
-on the lobby, whatever `CLEAN_ONLINE_REQUIRED` says (Save integrity below): a player with cheats or an edited save may still
+on the lobby, whatever `CLEAN_ONLINE_REQUIRED` says (Character integrity below): a player with cheats or an edited save may still
 play online where the lobby allows it and read the boards while taking part, and none of their results ranks. The shared
 trophy collection stays apart from the clean competitive boards; cosmetic changes, graphics, accessibility,
 Vulkan, resolution, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
 not rank until that timing is confirmed in a real fight. Integrity flags are a signal from official clients, not
 tamper-proof anti-cheat.
 
-**Version.** The hello's `capabilities.leaderboards` is 4 (characters, Gold Held, Favorite Class, Community classes); 3
-added Participation and the collection. A tab or board needing more says "Unsupported server version" with both numbers,
+**Combat.** Five boards per character: Total Damage, Highest Hit, Enemies Defeated, Critical Hits and Damage Taken. The
+game process reads them from the game's own damage function on every supported build (by table on the six local
+executables, by signature on CUSA10209 1.02 and CUSA10487 1.03). Total Damage and Highest Hit are the HP an enemy actually
+lost to a hit by a human character, so overkill is not counted. Critical Hits is the game's own
+critical flag on such a hit. Enemies Defeated counts the hits that take an enemy from alive to 0 HP, the game's own death
+test; an enemy at 0 HP takes no further hits. Damage Taken is the
+HP a locally controlled human character lost. Barrels, boxes, traps, captives and other objects are not enemies; AI allies
+credit nobody. Healing Done is not tracked: the game restores HP on paths that do not say who
+healed. Damage over time from status effects is not seen.
+An adventure is one stage, solo, local co-op or online: it closes at the stage's end act (cleared, game over or left), or
+on reaching town or the title without one. Combat counts what was done, not a win: a stage left or lost still records
+its damage, hits and defeats, while Stages Cleared and Boss Battle wins keep needing their own results. The host applies
+the enemies' damage for the whole online party: it counts the hits of its own seats itself and sends each guest's
+cumulative totals to the guest through the room's private internal attribute `0x7f05` every 5 seconds and once more when
+the stage ends. The guest keeps the newest values that never go backwards, accepts them only from the client that owned
+the room when its adventure opened and only for a seat it controls with the same class and identity bytes, and then saves
+and publishes that character as its own. The host never publishes a guest's totals. Projectiles, spells, summons and
+mounts reach the same damage function, so their effective hits follow the same rule. Each PC counts only the HP a hit
+really removed, and a cumulative snapshot replaces rather than adds, so a repeated, late or replayed update counts once.
+An old host that does not send `0x7f05` leaves its guests' dealt totals at
+zero; the guest's local record is kept, but its competitive result is not published (the log says the host's combat
+results are unavailable). An old guest ignores the attribute. The host starts a record for every remote seat, so a guest
+that deals no damage still gets an authoritative zero; a guest whose own seat never appears in the snapshot is left
+unpublished the same way. Every
+closed adventure is kept on this PC whatever the integrity. Each character ranks on its own:
+its totals are sent when publishing is on, no cheat was on or used during the adventure, and that character's own
+integrity is clean. The batch id is the adventure's, so a retry, a reconnection or a recovered checkpoint is accepted
+once. The game log always carries `Combat Statistics:` lines: the start with the mode and whether this PC is host or
+guest, a snapshot every 15 seconds while the totals change, the remote results sent or applied as they change, the end
+with the outcome and each character's seat, integrity and verdict, and each batch queued, sent, accepted or refused.
+Combat records publish under the same Leaderboards notice and Leaderboard Participation as every other board; there is no
+separate confirmation. While an adventure is played its totals are checkpointed on this PC at most every 5 seconds, so a
+game closed mid-stage loses at most those seconds: the next start saves the checkpoint locally, once, and sends the
+characters that were eligible when it was written. A cheat used during the adventure rewrites the checkpoint at once so it
+names no one to rank, a change of a character's integrity writes it again at once, and an adventure that becomes
+incomplete removes it, so a game that dies afterwards never ranks a stale verdict. Saving locally, the send queue and the
+Worker all key on the adventure id, so a checkpoint, a normal end, a recovery and a retry count once. The
+admin dashboard's Combat Statistics section shows the stored totals, per class, and the batch answers by reason
+(kept 30 days, counted from the first batch this Worker version received).
+My Records shows local totals and competitive records side by side. The Worker assigns the week and month at first
+acceptance, using UTC. Damage Taken lives in `lb_combat`, the other four in `lb_combat_stats` (sums, and the largest
+hit), one receipt per batch and account in `lb_combat_receipts`. Every amount travels as a decimal string and is
+compared as a 64-bit integer.
+
+**Version.** The hello's `capabilities.leaderboards` is 5 for Combat. Format 4 added characters, Gold Held, Favorite Class
+and Community classes. Format 3 added Participation and the collection. A tab or board needing more says "Unsupported server version" with both numbers,
 and the launcher log has one line per sign-in (`Online: lobby <url> greeted (...): lobby protocol 1, online protocol 1,
-leaderboards capability N, this launcher uses 4`) and one per mismatch (`Leaderboards: <tab> needs leaderboards capability
+leaderboards capability N, this launcher uses 5`) and one per mismatch (`Leaderboards: <tab> needs leaderboards capability
 N; the lobby answered M`). A capability is read only from a greeting: a link greeted by an older lobby keeps its number,
 so while a page or a sync needs more, the launcher signs in again after 0, 4, 8 ... up to 30 minutes, which picks up a
 lobby updated in the meantime. A failed leaderboards request writes `Leaderboards: <op> answered <code>`.
@@ -702,619 +750,64 @@ or file crosses the network.
   weapons follow the saved-look rule: replaced only while the game would draw the default one. With Online Play on, the
   Fighter model with helmet copies is always served so another player's hidden helmet draws as it does locally.
 
-### Save integrity
-
-A save container (a title id and its savedata directory, such as `CUSA10454` / `SAVEDATA00`, the whole SAVE0.DAT with all
-of its DATA slots) carries one integrity bitmask, `integrity_flags`, so a shared online service can ask for clean saves:
-
-| Value | Meaning |
-|---|---|
-| `0` | Clean: the official client recorded neither bit for this save |
-| bit 0 (`1`) | Gameplay cheats took effect while this save was the mounted campaign save |
-| bit 1 (`2`) | A successful Editor Apply persisted a gameplay change to this save |
-| `3` | Both |
-
-Any nonzero value means the save is not eligible for a clean shared environment. A bit is never cleared: backups,
-restores, exports, imports (PS4, PS3), restarts and turning cheats Off keep it, and a clean save imported over a marked
-`SAVEDATA00` keeps that container's mark. There is no reset.
-
-- **File.** `user/online_integrity.dat`, written by the launcher and the game, never inside SAVE0.DAT: magic `DCPI`
-  (little-endian `0x49504344`), u32 version `1`, u32 record count, then per record, sorted by title id and directory,
-  `[u8 n][title id]`, `[u8 n][directory]` and a u32 bitmask with only bits 0 and 1 and never 0. Every write re-reads the
-  file, adds its bits and replaces it atomically. A file that cannot be read, is malformed or has another version is never
-  overwritten, and its state is unknown, never clean; a later format bumps the version.
-- **Editor.** Apply records bit 1 before anything is written, and only when the persisted bytes change outside a present
-  character's name, its reading copy and its native colour (`IsGameplayEdit`): level, skill points, HP, the six stats,
-  difficulty, Gold, every Inventory Editor change and any later field count. Names, native colours and custom appearances
-  (colours, hidden parts, randomize, reset, online sync; character_appearance.dat) never do. Opening the Editor, pending,
-  discarded or failed changes record nothing: a failed Apply puts the previous file back.
-- **Cheats.** Bit 0 is recorded the first time a cheat, a multiplier (Experience Multiplier,
-  Damage Multiplier, Damage Taken, Movement Speed) or an F10 action (Add Skill Points, Add Gold, Level Up, the health actions) actually changes
-  a game value, for the campaign save last mounted. A cheat that is On but never changes anything, or one turned On and Off
-  again, records nothing. Nothing is recorded before a campaign save was mounted, or while Boss Battle uses its isolated
-  copy (`boss_battle/savedata`). Online Play still turns every cheat off for the whole process.
-- **Earlier use.** Past cheat use cannot be reconstructed and is not guessed. Past Editor use is recorded only where
-  character_overrides.dat holds a stat override for a character the save still has (same slot, class and identity);
-  past Inventory Editor changes cannot be told from values the game makes and are not guessed.
-- **Hello.** The game sends `integrity_flags` for the campaign save it last mounted. Before one is mounted, and from the
-  launcher, it is the union of every container of the installed title. A state that cannot be read is left out. A hello
-  without the field is unknown, never clean. The Online page reads the current title ID on each tick before updating the
-  lobby client. All supported builds still use the shared `DragonsCrownPro` lobby game key.
-- **Lobby.** It accepts only an integer 0 to 3 (`bad_request`, `integrity_flags` otherwise), keeps it on the connection
-  and tells no other player. Its hello answer carries `capabilities.save_integrity: true` and
-  `capabilities.clean_online_required`. With clean online required, a `presence: true` hello is refused with
-  `save_integrity_marked` for 1, 2 or 3 and `save_integrity_unknown` without the field; `presence: false` (the Connection
-  test) still signs in and reads the capabilities.
-- **`CLEAN_ONLINE_REQUIRED`** (Worker variable, `"false"` in `wrangler.toml`) is only that sign-in gate: `"true"` keeps
-  saves that are not reported clean out of online play (presence), and anything else lets them in under the usual rules.
-  It never decides what ranks: the Leaderboards check every result's own flags either way (Leaderboards above).
-- **Shown as.** Clean Save (green, "Eligible for competitive leaderboards"); Editor Used, Cheats Used, Cheats & Editor Used
-  (red, "Not eligible for competitive leaderboards"); Unknown Integrity (grey, "Save integrity could not be verified"). The
-  Online page shows what the sign-in reports for the installed game's saves, the Saves page each save, My Records the
-  sign-in, Gold Held and each synced character with its own save's flags. A save that is not clean can still play online
-  where the lobby allows it; it is never shown as banned, and nothing resets a mark.
-
-This is a signal from official clients, not anti-cheat: the client is open source and can be changed to send anything.
-
-### Ping
-
-The in-game Ping is the round trip to the other players over their P2P links (direct or relayed): the smoothed round
-trip the peer transport already measures from its acknowledgements and its once-a-second PING (see Peer transport),
-read about three times a second. The panel adds no packets of its own and makes no request to the online service. A
-link's close line and its quality lines in the log print the same value as `srtt`. With several players it shows the highest round trip among
-the connected ones, the worst connection in the room. "Ping: --" means no player is connected yet, or the last one
-left. The panel uses the frame counter's style and corner, next to it when both are shown.
-
-### System type and versions
-
-The game's player cards (as in Join Friends Room) show **System type** as the player's PC platform and port
-version, for example `Windows · v0.9.0`, `Linux · v0.9.0` or `Steam Deck · v0.9.0`, instead of PlayStation 4.
-Steam Deck is recognised from the machine's DMI identity (Valve Jupiter or Galileo); any other Linux PC shows Linux. The
-version is the CMake project version, the same one the launcher and the packages show.
-
-Who can play together is decided by an internal online protocol number (`net::kOnlineProtocolVersion`,
-`src/net/online_version.h`), not by the port version: v0.8.1 and v0.8.2 still play together as long as the number did
-not change. It is raised only when a change stops a build from playing with the previous one. Rooms of another
-protocol are left out of searches and of Join Friends Room, and joining one is refused by the online service before
-any connection to the other player is made; the game shows "Online version mismatch" with both versions (or "This
-player is using an incompatible version of Dragon's Crown Pro PC." when the other build is too old to say). Such
-friends still appear in Friends, online and in a room. A build from before this check sends no protocol and counts as
-0: it never meets a current build, only other builds like it.
-
-The card's System type comes from a small hook (`src/system_type_hook.c`, every supported build): every copy of
-the game marks its own player info as PS4, so the text cannot come from the data the players exchange. At the card's
-two calls that set the PS4 record, the hook sets the text for the Online ID the card shows, from what the online service
-reported for that player (`PC` when it reported nothing).
-
-## Reference and acknowledgement
-
-[OpenCrown-PC](https://github.com/Nezara/OpenCrown-PC) by Nezara was an important technical reference during
-development of Online Co-op.
-
-Its research documents how Dragon's Crown Pro interacts with Matching2, RUDP, room attributes, member IDs and other
-online interfaces. Struct offsets and similar ABI details were cross-checked against the calls the game makes.
-
-OpenCrown's own lobby protocol documentation (`notes/map/lobby_protocol.md`) also influenced parts of this project's
-lobby design, including reconnect and seat-grace behavior, event buffering, service limits, rate limits and related
-operational choices.
-
-This project's client, lobby protocol, server implementation, P2P transport and supporting code were written
-separately for Dragon's Crown Pro PC, and no OpenCrown source code was copied.
-
-Thanks to Nezara for publishing the research and implementation details that helped make the game's online behavior
-easier to understand and reproduce.
-
-## Pieces
-
-| Part | Files | Role |
-|---|---|---|
-| Game services | `src/runtime_online.cpp` | settings, import table, NpManager (signed in, PS Plus), NetCtl (connected), NpToolkit2 (friends, presence), sign-in and profile dialogs, word filter |
-| Matching2 | `src/runtime_matching2.cpp` | the game's room requests and callbacks over the lobby; endpoint report and peer introduction |
-| P2P socket and Rudp | `src/runtime_rudp.cpp` | `sceNetSocket` type 6 ("RUDP_NetId"), `sceNetBind`, Rudp contexts, polls, reads and writes over `net::PeerSocket` |
-| Network library | `src/net/` | JSON, identity, WebSocket client (WinHTTP; sockets and OpenSSL on Linux), lobby link, STUN, UPnP, peer transport, connection test |
-| Lobby | `server/lobby/` | one JavaScript lobby for the Cloudflare Worker and for the local development server |
-| Launcher | `launcher/online_page.cpp`, `launcher/online_view.cpp`, `launcher/online_settings.cpp` | Online page: online play, then the Settings (online name, friend code, connection test, ping), Friends and Lobby tabs |
-
-Online play is available for every supported build. Their online imports are the same entry points except that
-CUSA07001 1.00 and CUSA10209 1.00 call `ActivityFeed::getPlayedWith` (answered like the other Toolkit2 calls) where the
-later builds call the TUS library. Before the imports are bound, the game checks that every import of an NP, network
-or Rudp library that the game itself binds has an implementation (NpToolkit2 ones in this online layer, since the
-bundled module is not set up for online play), and stays offline, logging each missing import, otherwise. Title user
-storage is not provided: every TUS call, synchronous or not, answers signed out. Every build sends one lobby game
-key (`net::kOnlineGame`), so players of different regions and versions meet; only the online protocol keeps them apart.
-The System type, Story Skip Offer and Tutorial Skip Offer sites are verified for each local build
-(`tests/system_type_tests.c`, `tests/skip_offers_tests.c`, `tests/online_builds_tests.cpp`); a supported build without
-a known site (CUSA10454 1.01, CUSA10209 1.02, CUSA10487 1.03) uses the single place its image has the same verified code, and is left
-unchanged when there is none.
-
-## Settings
-
-`dcp.ini` (Online page) and environment overrides for test instances:
-
-| Key | Variable | Default | Meaning |
-|---|---|---|---|
-| `online_enabled` | `DCP_ONLINE` | 0 | online play on |
-| `online_name` | `DCP_ONLINE_NAME` | `Player` | in-game online id (16 of `A-Z a-z 0-9 - _`) |
-| `online_udp_port` | `DCP_UDP_PORT` | 0 | 0: the game's port 3658, or any free one when it is taken |
-| `online_stun` | `DCP_STUN` | `stun.cloudflare.com:3478,stun.l.google.com:19302` | STUN servers; `off` disables |
-| `online_connection_test_port` | - | 0 | the UDP port of the last finished Connection test; 0 after Online play is turned off |
-| `show_in_lobby` | - | 0 | list the Online name in the public Lobby; Reset turns it off |
-| `early_story_online` | `DCP_EARLY_STORY_ONLINE` | 0 | experimental, for the host: online once Hydeland is reachable, whatever the story step, and early story rooms; guests do not need it (needs Online play on; restart) |
-| - | `DCP_LOBBY` | `net::kDefaultLobbyUrl` | developer override of the production lobby (`ws://` or `wss://`), for diagnostics |
-| - | `DCP_UPNP` | 1 | ask the router to map the UDP port; `0` for diagnostics |
-| - | `DCP_JOIN_CODE` | - | the game's room search returns only the room with this code |
-
-The lobby address and UPnP are not settings of the Online page or of `dcp.ini`: players always use the production
-lobby, and UPnP is tried automatically next to STUN and hole punching; a router without UPnP does not stop online play.
-
-The online identity is `<user folder>/online_identity.ini`: a random 63-bit account id and a 32-byte secret, made on
-first use, never overwritten. The lobby stores only the secret's SHA-256 and refuses a known account with another
-secret. The secret is never logged.
-
-## How the game goes online
-
-1. `sceNpCheckNpAvailabilityA`, `sceNpGetState` (signed in), `sceNpGetParentalControlInfoA`, `sceNpCheckPlus` (Plus).
-2. `sceNpMatching2CreateContextA`, `ContextStart`: the lobby link opens and sends `hello`; the context callback gets
-   0x6f02 when it is answered (with an error when the lobby is unreachable: the game stays offline).
-3. `GetServerId`, `GetWorldInfoList` (one world, id 1), `SetUserInfo` (answered locally).
-4. Every online player hosts a room first: `CreateJoinRoomA` (4 slots, flags 0x86000000, int attrs 0x4c..0x53, the
-   0x78-byte room info as bin attrs 0x57 internal and 0x55 external). "Join Random Room" is `SearchRoom` with the
-   game's own conditions (0x4c, 0x4d, packed 0x53), then `LeaveRoom` of its own room and `JoinRoomA`. A room is found by
-   a random search only while its host is inside a quest stage (attr 0x4d <= 8); a host in town is found by friends
-   (Toolkit2 `getFriends` rows) or by `DCP_JOIN_CODE`.
-5. After the create/join answer the game opens its P2P socket (`sceNetSocket("RUDP_NetId", 2, 6)`, `sceNetBind` port
-   3658, vport 4649) and registers the room and signaling callbacks.
-6. The port reports the socket's endpoint (`udp`), receives each member's (`peer`) and raises signaling 0x5102 for a
-   member once its endpoint is known and has not changed for 0.5 s. The game reads it with
-   `SignalingGetConnectionStatus` and starts `sceRudpInitiate`; both ends do, at the same time.
-7. Rudp contexts map to peer links: events 1 (readable), 2 (connected and writable), 8 (closed); one whole message per
-   Read/Write, up to 0x40000 bytes.
-
-Matching2 callbacks run only from `sceNpCheckCallback` (once per frame on a game thread), never inside a Matching2 call
-and never with a port lock held: the game holds its own lock while calling Matching2 and takes it in its callbacks.
-
-Member ids are 0x10, 0x20, 0x30, 0x40: the game computes `slot = (memberId >> 4) - 1`.
-
-## Lobby protocol (version 1)
-
-One WebSocket per process, text frames, one JSON object each. The literal text `ping` is answered `pong` (the client
-sends it every 20 s; 45 s without any frame closes the socket). 64-bit ids are decimal strings, binary attributes
-lower-case hex.
-
-- Request `{"op": "...", "seq": n, ...}`; answer `{"re": n, "code": "ok" | <error>, ...}`; event `{"ev": "...", ...}`.
-- Errors: `bad_request`, `too_large`, `no_session` (no hello yet), `proto`, `unauthorized`, `not_owner`, `in_room`,
-  `not_found`, `closed`, `full`, `incompatible`, `limit`, `incident_hourly_limit`, `incident_daily_limit`,
-  `save_integrity_unknown`, `save_integrity_marked` (hello, clean online required; see Save integrity), `internal`. The port maps `not_found`/`closed`/`full` to the three Matching2
-  errors the game tells apart (0x80550d0f / 0x80550d15 / 0x80550d19) and the rest to 0x80550ca1.. (ours).
-
-| op | request | answer |
-|---|---|---|
-| `hello` | `proto` 1, `game`, `account`, `secret` (64 hex), `name`, `presence` (false: launcher session, not shown online), `online_protocol`, `version`, `platform`, `relay` (optional, true: this client can use the relay), `story_session`, `boss_battle_session`, `appearance` (optional), `integrity_flags` (optional, 0-3; missing is unknown) | `account`, `name`, `friend_code`, `ip` (as the lobby sees it), `time`, `capabilities: {relay_supported, relay_max_payload, story_session, boss_battle_session, appearance, udp_endpoint, save_integrity, clean_online_required, boss_telemetry, leaderboards}` (absent from an older lobby) |
-| `worlds` | | `worlds: [{world, rooms, members}]` |
-| `udp` | `port` (on the address the lobby sees), `lan: [{ip, port}]` (<= 4, LAN/loopback only), `endpoint: {ip, port}` (optional, the client's public IPv4 UDP endpoint when it is on another address; port >= 1024; only to a lobby with `udp_endpoint`), `public_ip` (clients up to 1.5.0 connected over IPv6: the address `port` is on) | `ip` (as the lobby sees it), and what peers dial: `port`, `public_ip` (when an endpoint was accepted) |
-| `room.create` | `world`, `slots` (1-4), `flags`, `ints: [[id, u32]]`, `bin_int`, `bin_ext`, `member_bin: [[id, hex]]`, optional `difficulty` (`normal`, `hard`, `infernal`, `ultimate`, `unknown`, or the raw game value; any other type is `bad_request`) | `room`, `me`, `appearances` (with `appearance` declared) |
-| `room.search` | `world`, `from` (1-based), `count` (<= 20), `flag_mask`, `flag_value`, `filters: [[id, op, value]]` (op 1 = 2 != 3 < 4 <= 5 > 6 >=); or `code` | `total`, `from`, `rooms`, `incompatible` (rooms of another protocol left out) |
-| `room.join` | `room` or `code`, `member_bin` | `room`, `me`, `appearances: [{member, appearance: {schema, data}}]` (the other members' looks, with `appearance` declared); `incompatible` with the room's `online_protocol` and its owner's `version`, `platform` |
-| `room.leave` / `room.resume` | `room` / `room`, `member` | - / `room`, `me`, `appearances` |
-| `room.appearance` | `room`, `appearance: {schema 1-255, data}` (hex, <= 128 bytes, first byte = schema) or `null`; only with `appearance` declared (see Custom appearance online) | - |
-| `room.set_internal` | `room`, `flag_mask`, `flag_value`, `bin_int` (owner only) | - |
-| `room.set_external` | `room`, `ints`, `bin_ext` (owner only) | - |
-| `room.kick` | `room`, `member` (owner only) | - |
-| `chat` | `text` | - |
-| `presence.set` | `data` (<= 0x80 bytes hex), `status` (<= 0xc0) | - |
-| `friends.list` / `friends.requests` | | `friends: [{account, name, online, game?, online_protocol?, version?, platform?, room?, code?, data?, status?}]` / `incoming`, `outgoing` |
-| `friends.add` | `code` (`XXXX-XXXX`, any case), or `player` (a `lobby.list` handle) | `account`, `name`, optional `display_name`, `state` (`pending` / `friends`) |
-| `lobby.publish` | `visible` (bool) | `visible` |
-| `lobby.list` | optional `rev` (the one last received) | `rev`, `total`, and `players` (`player`, `name`, `version`, `state`), or `unchanged: true` |
-| `friends.accept` / `.decline` / `.remove` | `account` | `friend` / - / - |
-| `incident.file` | `description` (<= 500 characters), `launcher_version`, `game_build`, `game_version`, `cusa`, `operating_system`, `log_file`, `log_clipped` (`yes`/`no`), `log_text` (<= 64 KiB of UTF-8), optional `dump_file` and `dump_bytes` (together); see Bug reports | `ticket` (`DCP-XXXXXX`), `receipt` (64 hex digits), `submitted_at`, and `dump: "expected"`, `dump_chunk_bytes` when a dump was announced |
-| `incident.dump` | `ticket`, `receipt`; no `hello` needed; binary `DI` frames follow; see Crash dumps in bug reports | `stored`, `bytes`, `complete`, or `not_found`, `bad_request`, `limit` |
-| `incident.dump_end` | `ticket`, `receipt`; no `hello` needed | `stored`, `bytes`, `complete: true`, or `dump_incomplete` with `stored` |
-| `incident.status` | `reports: [{ticket, receipt}]` (<= 50); no `hello` needed | `reports: [{ticket, status, status_updated_at, fixed_version?, player_message?, test_feedback?, test_feedback_at?}]`, only the reports the receipts prove |
-| `incident.read` | `ticket`, `receipt`; no `hello` needed | `report` (the stored fields, `ticket`, `submitted_at`), or `not_found` |
-| `incident.feedback` | `ticket`, `receipt`, `revision` (the report's `status_updated_at`), `result` (`fixed`/`not_fixed`), `launcher_version?`, `game_build?`; no `hello` needed; see Player test feedback | `ticket`, `revision`, `test_feedback`, `test_feedback_at`, or `not_found`, `stale_request`, `already_answered` |
-| `party.report` | `classes` (1-4 class numbers 0-5: Fighter, Amazon, Elf, Dwarf, Sorceress, Wizard), `host` (optional, one of `classes`); room owner only, optional (see Party statistics) | `counted` |
-| `comms.report` | `counts` (exactly 8 non-negative integers, index = Comms Wheel message id 0-7: Hello, Thanks, Good job, Follow me, Group up, Need help, Ready, Let's go); optional, see Comms Wheel statistics | - |
-| `boss.report` | `events` (1-20 Boss Battle results, format 1, each with optional `share` (default true), `publish` (default false) and `frames_per_tick` 1-8; neither consent: refused `no_consent`); any signed-in socket, `presence: false` included; needs `capabilities.boss_telemetry`; see Boss Battle statistics and Leaderboards | `results: [{id, status: accepted/duplicate/rejected, reason?}]`, or `limit`, `unavailable` |
-| `leaderboards.summary` | none; needs `capabilities.leaderboards` (3: Players, Trophies, Participation; 4: characters, Gold Held, Favorite Class) | `online_players`, `boss_battle_parties`, `ranked_players`, `ranked_boss_wins`, `stages_cleared`, `trophies_earned` (shared collections), `clean_trophy_unlocks`, `ranked_characters`, `since`, `updated`; or `limit` with `retry_ms`, `unavailable` |
-| `leaderboards.rankings` | `board` (`stages_cleared`, `stages_played`, `highest_level`, `gold_held`, `character_level`, `most_wins`, `fastest`, `mastery`, `fa_fastest`, `fa_clears`, `fa_progress`, `trophy_collection`, `trophy_hunters`), `period`, `scope`, `class`, `difficulty`, `mode`, `boss` (where the board uses them), `np` (trophy boards), `page` or `search` (1-16 characters), `find_me` | `total`, `page`, `pages`, `page_size` 20, `rows: [{rank, name, me, friend, class?, favorite? (Players boards), character?, difficulty?, amount? (Gold Held), ...}]`, `me`, `updated`; `bad_request` for a period other than `all` on `gold_held` and `character_level`; `not_participating` for an account with Leaderboard Participation off; `bad_request` for an unknown value |
-| `leaderboards.trophies` | `np` | `participants`, `hunters`, `platinum_players`, `average_completion`, `trophy_count`, `trophies: [{trophy, grade, players, ranked_unlocks, rate}]`; `not_participating` |
-| `leaderboards.community` | none | live Boss Battle Online, shared statistics, `ranked_classes`, `difficulties`, `classes_of: {characters, stages, total_characters, ranked_characters, most_played_class}` |
-| `leaderboards.me` | `np` (optional) | own ranked records, `participating`, `players` (with `favorite`), `gold {amount, integrity, rank}`, `characters [{name, class, level, difficulty, integrity, ranked_level}]`, `trophies` (clean unlocks and `collection`), notes |
-| `leaderboards.characters` | `format` 1, `characters` [{`id` (32 hex), `name` (1-16), `class`, `level` 1-255, `difficulty`?, `integrity`? 0-3}] (up to 64), `gold` {`amount` 0-99,999,999, `integrity`?} or null | `changed`, `characters`; `bad_request` (counted as `character_sync_*`), `not_participating` |
-| `leaderboards.participation` | `visible` (boolean) | `visible`; the hello's `leaderboard_participation` sets it too |
-| `leaderboards.collection` | `np`, `format` 1, `total` 1-128, `mask` (32 hex), `grades` [[id, 1-4]], `times` [[id, unix s]], `integrity` (optional) | `changed`, `count`; `bad_request` (counted as a sync failure), `not_participating` |
-
-Room (`room`): `id`, `world`, `slots`, `flags` (0x20000000 added while full), `owner`, `code` (6 characters, A-Z 2-9
-without I O 0 1), `key` (16 random bytes, hex: the peer handshake secret), `members: [{id, account, name, joined, bin, version, platform}]`,
-`ints`, `bin_int`, `bin_ext`, `online_protocol` (its creator's). Search result rooms carry `count`, `owner_account`,
-`owner_name`, `ints`, `bin_ext`, `online_protocol` and the owner's `version`, `platform`. Search skips full, closed
-(0x40000000) and hidden (0x10000000) rooms, rooms of another game key and rooms of another online protocol.
-
-Events: `room.member_joined {room, member}`, `room.member_left {room, member, why: leave | kicked | disconnect}`,
-`room.owner {room, from, to}` (before `member_left`; the new owner is the lowest connected member), `room.internal
-{room, flags, bin_int}` (not to the sender; `bin_int` holds the attributes that request carried), `room.kicked`, `room.gone`, `peer {room, member, account, ip, port, lan?}`,
-`peer.gone {room, member}`, `room.appearance {room, member, appearance}` (to the other members that declared `appearance`;
-never held for a seat in its grace period), `chat {room, member, account, name, text}` (to everyone in the room, the sender included),
-`friend.request`, `friend.added`, `friend.removed`, `friend.online`, `friend.offline`.
-
-Rules the lobby enforces:
-- A member has two addresses. The observed one is that of its own connection: it never comes from the client, and it
-  alone decides who shares LAN candidates and every per-address limit. The advertised one, `endpoint`, is optional and
-  unverified, and is only ever a direct candidate for peers: the public IPv4 endpoint STUN or UPnP found, for a client
-  whose UDP leaves through another address than its lobby connection (IPv6, proxy, VPN, two links). It is taken whole or
-  not at all. A `peer` event carries its address and port, else the observed address with `port`: never the address of
-  one with the port of the other.
-- LAN candidates reach only members with the same observed address, whatever they advertise. Two members on different
-  IPv6 addresses of one household do not get them: they use the public IPv4 or the relay.
-- Each new advertised endpoint costs a token of the observed address (8, then one per 30 s, IPv6 per /64), of the account
-  (the same) and of the address it names (24, then one per 5 s, whoever names it); past any of them it is ignored and the
-  peers use the relay. Repeating an unchanged advertised endpoint sends peers nothing. It reaches only the other members
-  of the room (at most three), who each send a few dozen small datagrams there while they connect, never game traffic
-  before that endpoint has answered with the room's key. Ports below 1024 are refused: those are services, not games.
-- Seat grace: when a greeted socket in a room closes, its seat is kept 30 s and room events for it are held (<= 32;
-  more ends the seat at once). `room.resume` on a new socket of the same account retakes it and receives the held
-  events after the answer, then the current endpoint of every other member, including one who joined meanwhile. The
-  seat starts without an endpoint until the client reports one. Afterwards it is a disconnect (owner migration,
-  `peer.gone`, `member_left`). Chat is never held or stored.
-- Limits: frames 32 KB (160 KB for `incident.file`; crash dump chunks are binary, 64 KiB each, 8 MiB per dump); names 16 characters; 16 bin attrs of <= 0x100 bytes per array;
-  32 int attrs; 16 filters; 200 friends; 50 pending requests each way (expire after 14 days); chat 120 characters, 5
-  burst then 1/s; 60 messages burst then 20/s per socket, room operations 30 burst then 1/s; requests that change a stored
-  row, per socket and account: room data and endpoints in a room 40 burst then 1/s (160 then 4/s per address), friend
-  changes 20 burst then 1 per 3 s (60 then 1/s per address), answered `limit` with `retry_ms`; unchanged updates are free;
-  more than 30 refused, unknown-operation or malformed requests, refilled 1 per 2 s, close the socket with 1008, as does a
-  4th frame before sign-in (the client sends one); 16 sockets and 20 new
-  accounts per day per address (IPv6 per /64; loopback exempt on the development server); 30 new connections per 60 s per
-  address at the Worker (HTTP 429); per account, sign-ins 12 burst then 1 per 15 s, `room.create` 6 burst then 1 per
-  20 s (20 burst then 1 per 6 s per address), `room.join` 20 burst then 1 per 5 s, so a reconnect does not reset them; changed
-  `room.appearance` 10 burst then 1 per 30 s per account (40 then 1 per 5 s per address), unchanged free; party
-  reports 3 burst then 1 per 2 minutes per account, 12 then 1 per 30 s per address and 30 then 1 per 30 s for the lobby; bug reports
-  2 per account per rolling hour and 10 per rolling 24 hours, newest 500 kept; their attempt, address and service protections are
-  in `server/lobby/src/abuse.js` and `incidents.js`.
-
-## Peer transport
-
-One UDP socket per game P2P socket. Every datagram starts with `'D' 'N'`, version 1, a type byte, the destination link
-tag and the source link tag (u32 little endian). STUN answers on the same socket are told apart by their magic cookie.
-
-| Type | Body |
-|---|---|
-| 1 HELLO / 2 HELLO_ACK | sender account u64, target account u64, link nonce u32, HMAC-SHA-256(room key, first 32 bytes)[0..16] |
-| 3 DATA | seq u32, cumulative ack u32, SACK bits u32 (ack+1..ack+32), flags (1 first, 2 last fragment), <= 1150 bytes |
-| 4 ACK | ack u32, SACK u32 |
-| 5 PING / 6 PONG | time u32, echoed by the PONG (every second on a connected link; also the relay probe, below) |
-| 7 CLOSE | optional reason byte: 1 the game closed the link, 2 the P2P socket closed, 3 an oversized message (older clients send none and ignore it) |
-| 8 PUNCH | - |
-| 9 COMMS | Comms Wheel message: version u8 (1), sender party slot u8 (0-3), message id u8 (0-7), sequence u8; no text |
-
-COMMS carries only a message id; each client turns it into text in its own language. It is one unauthenticated-by-content
-but link-authenticated datagram (both link tags must match, like PING), sent twice 120 ms apart and deduplicated by
-sequence; a body with another size, version, slot or an id above 7 is dropped. It also travels through the relay like any
-other datagram. Clients that do not know type 9 ignore it (they simply do not show the message), so
-`net::kOnlineProtocolVersion` stays 1 and builds from before the Comms Wheel keep playing with it; there is no version
-gate. The receiver requires the body's slot to be the slot of the room member that owns the link, and accepts at most one
-message per 1.5 s per slot.
-
-Both ends send HELLO to every candidate of the peer every 100 ms (250 ms after 3 s) for 15 s; the first authenticated
-HELLO or HELLO_ACK fixes the address (a reply from an unexpected port is taken as it is: NATs that change ports). A
-HELLO must name this player's account, a peer the lobby introduced, and carry the room key's MAC. DATA, ACK and PING
-must carry both link tags. A PING is answered on the path it came from.
-
-Counters: a message is one game write; a packet is one DATA datagram (a message of more than 1150 bytes is several);
-resends count packets. The close line prints both: `out <messages> msgs / <bytes> B in <packets> packets, <resends>
-resends (<resends / packets>% of packets), srtt <ms>` (`n/a` when the link never measured a round trip).
-
-Retransmission:
-
-- Round trip: one sample per ACK, from the newest packet it covers that was sent once, and none from an ACK that also
-  covers a retransmission (Karn's rule; such an ACK may have been released by a filled hole). The echoed PING time is a
-  second, unambiguous sample every second, so a path slower than the current RTO is still measured. RTO = smoothed RTT
-  + max(4 x variance, 50 ms), 100 ms - 2 s, 1 s before the first sample.
-- Loss: a packet is lost when a packet sent more than a quarter round trip after it has been acknowledged (this also
-  catches a retransmission lost again), or when its timer expires. A timer waits RTO x 2^(tries-1), at most 2 x RTO while
-  the peer is still sending and at most 16 x RTO when it is silent. Timers fire only within the 32 packets an ACK can
-  report past its cumulative point; later ones wait until that point moves.
-- Window: 64-512 packets not yet confirmed (packets reported by SACK behind a hole do not count), halved at most once
-  per loss episode. At the floor a 500 ms path still carries about 120 packets/s while random loss keeps halving it.
-- A link closes after 10 s without any datagram (`direct path timed out` / `relay path timed out`), after 30 tries of
-  one packet, or on CLOSE.
-
-### Link quality
-
-Each connected link is judged once a second from the last five seconds; one bad second never changes anything.
-
-| Signal | Meaning |
-|---|---|
-| resend share | resends among all DATA sends (judged with at least 20 new packets); tracks the path's loss |
-| ack stall | time since the oldest outstanding packet last saw progress |
-| send queue | how long the oldest message the game wrote has waited to be sent |
-| rx silence | time since anything arrived (both ends PING every second, so 2.5 s is never idle traffic) |
-
-Thresholds are relative to the round trip, never the round trip itself: a steady 250 ms path with no loss is healthy.
-
-- Degraded: for 3 s in a row, resend share >= 8%, ack stall or send queue >= max(1 s, 2 x srtt), or anything critical.
-- Critical (only from degraded): 2 s in a row of ack stall or send queue >= max(2 s, 4 x srtt) or rx silence >= 2.5 s; or 8 s in a row of
-  resend share >= 18% (longer than the 5 s window, so one outage's retransmissions are not enough); or 15 s of
-  degradation during which delivery itself stalled in at least 3 seconds (steady loss that retransmission hides stays
-  direct).
-- Healthy again after 5 good seconds. Recovering: the state right after a move to the relay.
-
-Measured with the deterministic simulator (`dcp-net-tests transport-quality`, tests/transport_sim.h): up to 5% loss
-stays direct at every round trip from 50 to 500 ms; 20% loss moves to the relay; 10% loss stays direct unless delivery
-stalls; a 1 s or 3 s outage recovers on the direct path; a dead direct path moves within about 4 s.
-
-### Relay fallback for a running link
-
-A direct link that becomes critical moves to the relay without the game noticing.
-
-1. Any non-healthy second starts a relay probe: a PING through the relay once a second, its stamp marked so its PONG is
-   told apart. A PONG on either path proves the peer hears the relay (`relay answered in N ms`). Nothing else uses the
-   relay while direct is still in use, and no data goes both ways at once.
-2. Direct recovery comes first: RUDP keeps retransmitting on the direct path, and a peer that is heard again after a
-   silence gets its backed-off packets resent at once.
-3. When the link is critical and the relay answered within the last 10 s, the link's address becomes the relay's for
-   that member. Tags, sequence numbers, acknowledgements, buffers and the game's Rudp context stay the same; the first
-   32 outstanding packets are resent through the relay, the round trip estimate restarts from the probe's, and the
-   window starts at 64.
-4. A packet sent on the old path that arrives late is a duplicate by sequence number and is dropped; delivery to the
-   game stays in order and exactly once. ACKs are cumulative, so an old one changes nothing.
-5. The peer follows on the first DATA or ACK it receives from the relay for that link (`the peer moved this link to the
-   relay`). An older client does not follow: its traffic keeps arriving directly, which still works for the half that is
-   healthy. No protocol field was added.
-6. A moved link stays on the relay for the rest of that peer session; it never probes direct again.
-7. Without a relay (not offered, not relayable, or never answering) nothing changes: the link keeps the 10 s rule and its
-   close line says why (`no relay for this peer`, `relay fallback failed: the relay never answered`).
-
-The relay sender stays below the lobby's per-connection budget: 300 frames/s and 96 KB/s (bursts 600 and 192 KB),
-keeping 60 frames and 8 KB for ACK and PING; frames over it are held back and retransmitted like lost ones
-(`RelayStats::throttled`).
-
-Log lines from the simulator, a 250 ms direct path that stops delivering (endpoint addresses never appear in them):
-
-```
-P2P: link 1 relay answered in 310 ms; ready if the direct path fails
-P2P: link 1 quality degraded: transport direct, srtt 267 ms, rto 316 ms, resends 41.1% of 241 sends in 5 s, ack stall 2880 ms, rx silence 1690 ms, send queue 1590 ms
-P2P: link 1 quality critical: transport direct, srtt 267 ms, rto 316 ms, resends 53.7% of 214 sends in 5 s, ack stall 3880 ms, rx silence 2690 ms, send queue 2590 ms
-P2P: link 1 direct quality critical; switching to the relay (transport direct, srtt 267 ms, ...)
-P2P: link 1 migrated to the relay; session preserved (transport relay (moved from direct), srtt 310 ms, ...)
-P2P: link 1 quality recovered: transport relay (moved from direct), srtt 310 ms, rto 360 ms, resends 0.0% of 206 sends in 5 s, ...
-```
-
-On the peer that did not decide: `P2P: link 1 the peer moved this link to the relay; switching to the relay (...)`. With
-no fallback the close line says so: `closed: direct path timed out: no traffic from the peer for 10 s (no relay for this
-peer); transport direct, ...`.
-
-Each link runs on the socket's own thread, never on the game's: a game busy in a cutscene, a loading screen or a save
-still acknowledges and pings, so its peer sees no silence (`TestPausedGameKeepsTheLink`). Silence on both the direct
-path and the relay probe means the peer's whole process or network stopped (`TestStoppedPeerTimesOut`).
-
-### Early Story session telemetry
-
-While seated in an Early Story session (net/session_watch.h), the Matching2 pump writes rate-limited lines
-`Early Story Online telemetry: event=<name> role=<host|guest> step=<n> transition=<steady|after_step_change> ...
-count=<n>`, at most 8 per event per run. Fields hold enums, buckets and small counts only; never an address, account,
-name, room or save data.
-
-| Event | When |
-|---|---|
-| `early_story_transition_enter` / `_exit` | the session's step changed (`from=`); exit 60 s later or at session end (`result=session_kept`, `link_lost`, `session_ended`) |
-| `early_story_network_stall` | a link became critical (`silence=` bucket) |
-| `early_story_relay_fallback_attempt` | a stalled link probed or moved to the relay |
-| `early_story_session_recovered` | a stalled link is healthy again (`via=direct` or `relay`) |
-| `early_story_peer_timeout` | the peer went silent (`timeout=10s` or `ack`), with `relay=` and our own `local_lobby=` and `local_pump=` |
-| `early_story_relay_fallback_failed` | a timed-out link had used the relay (`reason=never_answered`, `relay_path_lost`, `not_proven_in_time`) |
-| `early_story_peer_closed` | the peer sent CLOSE (`reason=game`, `socket`, ...): a deliberate leave, not a crash |
-| `early_story_peer_left` | the lobby's member_left for that peer (`why=peer_left_room`, `peer_lobby_lost`, `peer_kicked`), `after_timeout=` when it followed a timeout |
-
-`peer_lobby_lost` about 30 s after a timeout (the lobby's seat grace) means the peer lost its lobby connection too: its
-process ended or its network failed.
-
-## NAT traversal
-
-- STUN (RFC 5389 Binding) from the game's own socket: the mapped endpoint is what peers will hit. The first answer is
-  used at once; a second server then confirms it ("sees the same endpoint") or shows a NAT that maps each destination
-  apart, for which direct is not guaranteed. The first server is asked again every 25 s, which keeps the mapping open for
-  players who join later; a new answer is reported again.
-- The endpoint reported to the lobby is always one source's, address and port together. The lobby connection and the
-  game's UDP may leave through different public addresses (a system proxy applies only to the former), so the address
-  the lobby sees is never combined with a port STUN or UPnP found. In order: the local port when the lobby sees a
-  loopback, private, IPv6 unique-local or link-local address; the UPnP mapping when its address is the STUN one, when STUN
-  has none, or when STUN's changes with the destination; the STUN endpoint; the address the lobby sees with the local
-  port, a guess; nothing, and the relay alone.
-- An endpoint on another address than the observed one is sent only to a lobby that says `udp_endpoint` (or, over IPv6, as
-  `public_ip`). An older lobby gets the observed address with the local port, and the relay does the rest.
-- The report waits up to 5 s for STUN and UPnP; when the paths differ and two STUN servers agree, it does not wait for
-  UPnP. Members that end up with the same address and port keep apart: the game then gets `127.82.76.89` and the member.
-- LAN candidates (the loopback address and the PC's private addresses, local port) are sent too; peers behind the same
-  public address try them first, so two PCs on one router, and two instances on one PC, connect without hairpinning.
-- Punching: on every `peer` event, and when the socket is bound after one, a few PUNCH datagrams go to the peer's
-  candidates, and both ends then send HELLOs at the same time.
-- UPnP: SSDP discovery, WANIPConnection/WANPPPConnection `AddPortMapping` (UDP, lease 1 h renewed at half life, the next
-  four ports on conflict, permanent lease if the router wants one), removed when the socket closes. LAN routers only.
-- Two symmetric NATs cannot be punched; such a pair uses the relay (below). Peer traffic is IPv4; a client with no public
-  IPv4 uses the relay.
-
-## Relay
-
-Direct UDP is always tried first. The lobby's relay is a second path for one pair of players at a time, used only when
-the direct one does not answer or a running direct link turns critical (Peer transport). There is no setting for it; it
-needs no router configuration. It works the same on Windows and Linux and for every supported game build, because it
-lives below the game's Matching2 and Rudp entry points, in `net::PeerSocket`.
-
-- A client says `relay: true` in `hello` and uses the relay only when the answer carries
-  `capabilities.relay_supported` with `relay_max_payload` of at least 1200. A client or lobby without the capability
-  behaves exactly as before: direct only, with the same 15 s timeout.
-- Per peer, not per room: a link tries the peer's direct candidates alone for 2.5 s (`Options::relay_after_ms`). If it
-  is still not authenticated, the relay is offered beside them: the same authenticated HELLOs also go through the lobby.
-  A new endpoint that arrives in that time gets its own 2.5 s.
-  Direct is not cancelled; the first HELLO or HELLO_ACK that authenticates fixes the path of that link
-  (`LinkPath`: `kConnectingDirect`, `kRelayOffered`, `kDirect`, `kRelay`, `kFailed`). A link that came up on the relay
-  stays on it for the session; one that came up directly uses it only when its quality fails (Peer transport, "Relay
-  fallback for a running link"). In a room of three, A-B can be direct while A-C and B-C are relayed. The 15 s
-  connection timeout is unchanged.
-- A peer with no usable direct candidate (the lobby has no IPv4 endpoint for it, because it connects over IPv6 and found
-  no public IPv4, and no LAN candidate) does not wait for the head start: its link is created at once and the relay is
-  offered immediately, since there is nothing direct to try. The game is given `127.82.76.89` with that member as the port as
-  the peer's address, which resolves only to that room member's account; an unknown member resolves to nobody. If the
-  lobby offers no relay, the link ends at the usual 15 s timeout.
-- The relay carries the existing `DN` datagrams byte for byte, so the HMAC, fragmentation, ACKs, retransmission and
-  Rudp above it are unchanged. A relayed peer's address, as the link layer sees it, is `127.82.76.89` with the peer's
-  room member as the port.
-- Frame (a binary WebSocket message on the existing lobby connection): `"DR"`, version 1, type 1, room token u32, member
-  u16, sequence u32, payload length u16, payload; big-endian, 16 bytes of header, payload 1 to 1200 bytes (a `DN`
-  datagram is at most 1175). The sender puts the destination member; the lobby replaces it with the sender's member
-  before forwarding. The token is the first four bytes of the room's key, which only its members know.
-- The lobby forwards a frame only when the sender completed `hello` with `relay: true`, belongs to a room and still
-  owns that seat, the token is the room's, and the destination is another live member of the same room that also asked
-  for the relay and has the same online protocol. It never looks at the payload. Routes are cached in memory, rebuilt
-  from the tables on a miss, and dropped when a member leaves, is kicked, disconnects or resumes its seat on a new
-  socket, and when the room ends.
-- Limits (`server/lobby/src/relay.js`): per connection 400 frames/s and 128 KB/s (bursts 800 and 256 KB, a third above
-  the client's own cap); per room 1200 frames/s and 384 KB/s (bursts 2400 and 768 KB, four members at that cap); a
-  destination socket with more than 256 KB buffered gets nothing. Excess frames are dropped (the link's own retransmission
-  covers them). Only a sender's own connection budget counts against it: 256 overruns, then 4 per second, suspend the relay
-  for it in that room with a `relay.closed` event, and its frames there then count as stale. The room budget and a full
-  destination buffer drop frames without any penalty for the sender. A sender of malformed frames (bad magic, version or
-  type, truncated, oversized, bad length, no relay negotiated) is allowed 16 and then one per minute; one of frames only sent
-  around leaving a room (wrong token, not in a room, stale seat, unknown member, suspended relay) 200 and then one per
-  second, before its connection is closed (1008). Frames to a member that is offline or resuming are only dropped. Drops
-  are logged for the first few of each reason, then one in a thousand, without room, member or connection.
-- The client queues at most 512 frames for the socket (`kMaxQueuedBinary`); when full, or with no greeted socket, a
-  frame is dropped and counted. A relayed frame is delivered to the link layer directly on receipt, so nothing queues
-  on the way in.
-- While the lobby link reconnects, the game's client sends no relay frames until `room.resume` answers (before that the
-  lobby would count them as frames of a sender with no room); the links retransmit what was held back. Direct links
-  are not touched by a lobby reconnect.
-- Relay frames pass through the lobby's Durable Object, so unlike signalling their volume grows with the traffic of
-  relayed pairs. The relay is part of the production lobby; an older lobby does not offer it.
-
-## Friends, presence, chat, reports
-
-- Friend codes are 8 characters per account. Friendships are keyed by account, never by name.
-- Presence is per account: online while any of its greeted `presence: true` sockets is open (the launcher's, the
-  game's, a reconnected one), offline when the last one closes, never stored. A seat held for its grace period does not
-  count. While online play is on, the launcher keeps one such link (`launcher/online_client.cpp`) for its whole
-  window, not only the Online page; it re-reads the friends and requests on every `friend.*` event and every 30 s
-  (declines and renames send no event), and is started again 1.5 s after the Online name stops changing. Off closes
-  it. The Connection test uses its own short session with `presence: false`.
-- The in-game Options menu's Online page (docs/LAUNCHER.md) only reads the game's own lobby link, never starts or
-  serves it: its friend code is the one the hello answer carried and its friends are the last `friends.list` answer the
-  game itself asked for. Only its Run test sends anything (the Connection test, on its own short session).
-- The game publishes its room info with Toolkit2 `setPresence` (forwarded as `presence.set`); its "Join Friends Room"
-  list is Toolkit2 `getFriends`, answered from `friends.list` with one row per friend online in a room of the same
-  game key and online protocol with a presence blob. The game then joins by the room id inside that blob.
-- Chat is implemented in the lobby (room scoped, bounded, rate limited, not stored) and received lines are written to
-  the game log (`Chat:`). The game has no chat UI of its own and the port has none yet.
-- Bug reports: the launcher's Bug Report page files them with `incident.file` on a short session of its own, so Online
-  Play does not have to be on; see Bug reports.
-
-## Public Lobby
-
-**Show me in Lobby** on the Online page's Lobby tab is off until the player turns it on (`show_in_lobby` in `dcp.ini`;
-Reset turns it off). It lists the player's Online name so others can send a friend request. It is not matchmaking, a room
-browser or chat: a request made here is the normal `friends.add`, and nothing invites, creates or joins a room.
-
-- **Presence** is the socket's attachment, not a table row, so publishing costs no SQL write. The launcher sends
-  `lobby.publish` after each hello while the option is on. The launcher closes its link when the game starts, so the game
-  asks with `lobby: true` in its own hello, read from the saved setting; a player in game stays listed and finds requests
-  in the launcher next time. A reconnect is a new hello, so the game stays listed and the launcher publishes again.
-- **Leaving**: `visible: false` removes every socket of the account at once, and a closed socket is gone at once. For a
-  client that vanished, a row ends `lobbyStaleMs` (75 s) after the last sign of life: any request, or the 20 s keepalive,
-  which the runtime answers without waking the object and which the Worker reads with
-  `getWebSocketAutoResponseTimestamp`. Nothing is swept: stale rows are left out when the list is read.
-- **What a row holds**: a random handle made for each publish, the shown name, the client's version (empty unless it is a
-  plain version), and `state`, worked out for the reader (`none`, `pending`, `friend` or `incoming`). No account, friend
-  code, address or platform. Sending a request
-  gives the sender the target's account afterwards, as a friend code request always has: `friends.requests` needs it to
-  cancel. An account is not a credential.
-- **Who can read**: only a socket that is listed itself may call `lobby.list` or use a handle, and a handle only works
-  while its player is listed; otherwise the code is `not_visible` or `not_found`. The player is never in their own list.
-- **Identity**: the name and account are the session's. Nothing in these requests can set them, and a session name outside
-  the `net::online_name` rules (`A-Z a-z 0-9 _ -`, 16 at most) is never listed.
-- **Default name**: a player still called `Player` is shown as `Player-7A3C`: four characters of a hash of the account
-  under the lobby's private salt, stable for that account and unrelated to its friend code. Friend rows and answers carry
-  it as `display_name`, because the game matches room members by the real `name`, which never changes.
-- **Limits**: 100 rows, requests first, then newest, with `total` counting all of them. An unchanged list is answered with
-  `rev` alone. The lobby sends no list events: while the tab is on screen the launcher reads every 5 minutes, at once for
-  **Refresh lobby** (one read at a time, 5 s apart) and after a friend event or a change in the requests. See
-  `server/lobby/README.md` for the rate limits.
-- **Older clients** never send these requests and see no change. Against an older lobby the launcher shows that the Lobby
-  is not available and keeps working. The production lobby provides it.
-
-## Developer and testing notes
-
-Nothing in this section is needed for normal play.
-
-Headless tests (no game, no window):
-
-```
-cd server\lobby; node --test "test/*.test.js"            # protocol, rooms, friends, grace, limits, real WebSockets
-tools\test.ps1                                             # dcp-net-tests (transport, relay fallback, failure paths), the Worker tests,
-                                                           # the Linux net tests through WSL (-SkipLinux skips them), eight-build parity
-tools\online-lobby.ps1 -Port 8791                          # in another window, then:
-$env:DCP_TEST_LOBBY='ws://127.0.0.1:8791/'; build\cmake\clang64\bin\dcp-online-hle-tests.exe
-```
-
-`tools\test.ps1` starts a development lobby on a free loopback port for the net and build tests and prints a relay summary:
-direct networking, relay transport, automatic fallback, Worker relay, protocol compatibility, failure paths, the
-Connection test, address classification, endpoint selection, the endpoint path, Worker address security, the public
-endpoint budget, Windows and Linux parity, and the eight builds. For the builds it separates structural parity (the same
-code path and tables, no build-specific relay code; always checked) from runtime validation (needs the local boot images
-in `build\image`; reported as DATA UNAVAILABLE or PARTIAL when they are missing). Nothing there starts the game, and the
-production lobby is never contacted.
-
-`dcp-online-hle-tests` calls the Matching2, libSceNet and Rudp entry points as the game does while a second player
-joins through the lobby and connects over UDP. With `--endpoint-scenario <address>` it runs the path a public lobby takes:
-the lobby treats it as coming from that address and a loopback stand-in answers STUN, and the test checks what a peer is
-told. `tools\test.ps1` runs it for a global IPv6 and a public IPv4 address, and for a UDP path that is not the lobby
-connection's (a second address after the first), and also checks the log lines. It needs a
-development lobby started with `--test-observed-address` (`/?observed=<address>` from loopback; the Worker has no such
-input) and reports SKIPPED otherwise. Every socket in these tests is bound to loopback: they need no firewall rule and
-never send anything to the public addresses they report.
-
-Two instances on one PC, each with its own user folder (settings, saves, caches, identity), logs and UDP port, both
-on the production service:
-
-```
-tools\online-instance.ps1 -Name a         # terminal 1: user\test-client-a, build\logs\test-client-a
-tools\online-instance.ps1 -Name b         # terminal 2: user\test-client-b, build\logs\test-client-b
-tools\online-instance.ps1 -Name a -Build CUSA10454-1.00     # pinned to one prepared build
-tools\online-instance.ps1 -Name b -Build CUSA10209-1.00
-```
-
-`-Build <title ID>-<version>` pins an instance to one prepared build through `DCP_GAME_BUILD`, set for that instance
-only: its launcher and game use that build's shared folders whatever another instance activates, its package selection
-is off, and the game stops if the loaded image is another build. A build that is not prepared is an error, never the
-active build. Without `-Build` an instance follows the active build, as the normal launcher does.
-
-Online play is each instance's own switch; `-ForceOnline` sets `DCP_ONLINE=1` for the run, and the page then shows
-the switch locked as "On". Each instance shows the Online name of its own Online page (set it there to
-tell them apart); `-OnlineName` overrides it for that run. The instance labels (`test-client-a`) stay in folder names
-and script output only.
-
-This checks the production Worker and its Durable Object, identities, friends, presence, signaling, Matching2, the
-exchange of endpoints, P2P/Rudp and gameplay. It does not check NAT traversal: both instances share one address, so
-they connect through their LAN candidates. That needs two PCs on unrelated Internet connections, both on the
-production service with nothing to set up:
-
-1. Both Connection tests start with "Ready for online play".
-2. Exchange friend codes and become friends.
-3. A hosts a room; B uses Join Friends Room.
-4. Both logs show the P2P link and the Rudp contexts connected (lines below), with an address that is not a LAN one.
-5. Play a whole stage: loot, area transitions, the stage results.
-6. Disconnect one player, start again and join again.
-
-`DCP_LOBBY` replaces the production lobby for a run, for diagnostics: `tools\online-lobby.ps1` runs the local
-development lobby (Node.js 22.13 or later) on `ws://127.0.0.1:8790/`, which the headless tests above use. It keeps
-accounts, friend codes, friends and pending requests in `user\online-test-lobby\lobby.sqlite`; rooms and presence are
-never kept. `-Reset` deletes that file only; `-SeedTestFriends` makes instances a and b friends; `-Memory` keeps
-nothing.
-
-What to look for in each instance's log: `Online: on as ...`, `Matching2: signed in to the lobby`, `Matching2: created
-room N`, `Net: P2P socket ... bound`, `Matching2: reporting ... endpoint`, `Matching2: member 0x20 established`, `P2P: link N
-... connected via`, `Rudp: context N connected`, and at the end the `P2P: link ... closed` line with message counts.
-
-## Deploying the lobby
-
-See [server/lobby/README.md](../server/lobby/README.md). The production address is `net::kDefaultLobbyUrl`
-(`src/net/online_config.h`), the only place it is written in the code.
+### Character integrity
+
+Competitive integrity belongs to each character, never to the account or the save: one account may hold clean and edited
+characters, and an edited one never keeps the others off the Leaderboards. Clean Character means the system has proven no
+gameplay change or cheat use for it; it is not a retroactive certification and not anti-cheat. Marks are kept per
+character since version 2 of `online_integrity.dat`. An Editor Apply marks each character whose record changed beyond its
+name and colour (Editor Used), and the shared scope for any other byte (gold, storage, shared progress). The
+bit covers every gameplay control of the Editor, not only the Inventory page: the Character Editor's level, skill
+points, gold, HP, stats and difficulty too. The
+Appearance Editor is never a gameplay change: custom colours, hidden parts, Hide Helmet, Wizard Hood and Fighter Helmet
+styles, weapon and shield looks, Randomize and Reset live in `character_appearance.dat`, and the native colour and name
+are masked, so opening it, applying looks or syncing them online marks nothing.
+A cheat marks only what gained from it, when it changed a value: the character of the human seat this PC controls that
+the unit belongs to (Infinite Health, Mana, Lives, Arrows, Skill Uses, Durability, Movement Speed, Add Skill Points, Level
+Up, the F10 health refill), the shared scope for gold (Infinite Gold, Add Gold), and the characters of this PC's human
+seats for party-wide effects (damage and experience multipliers, one-hit kills, skill point protection and budget). An AI
+ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. When the
+character cannot be resolved the shared scope is marked unresolved, and every character of that save without marks of its
+own reads Unknown Character Integrity. Unknown is kept for that, for an integrity file that cannot be read or is newer,
+and for a version 1 mark not migrated yet; never for a character only because it is older than this system.
+
+A character's integrity is the union of its marks in its copies (the same identity and name in containers that hold the
+same characters, as an import leaves them), so an edit proven in one copy is never hidden by another copy; it is Unknown
+only when a copy cannot be read and no copy has marks. Two independent characters that happen to share the game's
+identity bytes are never merged: one's marks never classify the other. The shared scope's integrity is Gold Held's, shown
+as its own resource state.
+Items carry no identity of their own, so an item edited into storage and later taken by another character is not
+followed: that character stays clean. A version 1 save-wide mark is migrated when its save is next read: characters
+character_overrides.dat proves edited (an entry that names their identity) become Editor Used, every other
+character stays clean, and the shared scope keeps the old bits with an unattributed flag. When no character is proven,
+the save-wide mark is kept, so every character of that container reads unknown rather than clean. That unattributed flag
+on a character, left by an earlier build's migration, is history and makes no character unclean. Save backups are not
+used as evidence: they are taken before Editor Applies, imports,
+restores and on request, so a difference between two mixes play, imports and edits, and backups can be deleted.
+The file stays version 1 until a scoped mark exists, since older builds read version 2 as unknown. The launcher and every
+game process hold an OS lock on `online_integrity.dat.lock` while they read, mark and write the file, so no writer
+replaces marks it did not read; the OS drops the lock with a process that dies. An Editor Apply that fails takes back only
+the bits it added, never marks written meanwhile.
+
+The hello's `integrity_flags` are those of the characters this PC plays in the party the game shows (the whole save's
+before one is shown, never a reason to refuse the sign-in). Clients with the `integrity_update` capability send
+`session.integrity` again whenever that value changes (a character chosen or switched, a local player joining or leaving,
+a new mark, another save), at most once a second and always just before creating or joining a room, without reconnecting.
+Under `CLEAN_ONLINE_REQUIRED` the lobby refuses only room create and join, by the latest value; a sign-in is always
+accepted. Older clients keep their hello's value. My Records and Local Records carry no integrity of the account: the
+characters list shows each one's own and how many are clean, edited or unknown, and the results not ranked are counted per
+reason. The Leaderboards' Characters, Combat, stage and Boss Battle results use the character's own integrity, Gold Held
+the shared scope's, and a player's boards add up the eligible results of their characters. A clean character in a room
+with an edited one keeps its own records; the Boss Battle encounter rules for online fights are unchanged.
+
+Looks and stat overrides belong to a character's identity, the game's own identity block of the save record, never to a
+name, class, colour or slot alone. `character_appearance.dat` version 4 stores that identity with each look; a character
+created later in the same slot starts native, and a look follows its character to another record of the same DATA slot.
+Identities repeat across save containers (the game builds them from the console's network address, which this port
+reports as one fixed value, and a per-save count), so a look never crosses containers, and the runtime matches a saved
+look and a stat override only within the save container the game has mounted. A look from a store before version 4 names
+only a slot, so its owner cannot be proven: it stays in the file, undrawn, even when the character now there has the
+same class, colour or name, and the log says why. A stat override from before identities likewise names only a slot: it
+is kept, never applied to a character whose ownership it cannot prove, and an edit made in the Editor binds the current
+character from then on. Integrity marks are per character id, so a character created in a deleted one's slot starts
+clean.

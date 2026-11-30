@@ -4828,10 +4828,16 @@ void CountCheatUse() {
     ++g_cheat_uses;
 }
 
-// Online integrity (docs/ONLINE.md): runtime_cheat_used fires only where a cheat changed a game value.
+std::vector<std::pair<int, uint64_t>> g_benefits;
+void RecordBenefit(int benefit, uint64_t unit) {
+    g_benefits.emplace_back(benefit, unit);
+}
+
+// Character integrity (docs/ONLINE.md): runtime_cheat_used fires only where a cheat changed a game value.
 void TestCheatUseSignal() {
     runtime_cheats_set_online(0);
     runtime_cheats_set_use_sink(CountCheatUse);
+    runtime_cheats_set_benefit_sink(RecordBenefit);
     FakeGame player1(true, 0);
     const auto respawn = [&](int32_t lives) {
         GuestRegs regs{};
@@ -4856,6 +4862,7 @@ void TestCheatUseSignal() {
     CHECK(shop != nullptr);
 
     g_cheat_uses = 0;
+    g_benefits.clear();
     runtime_cheats_start(Bit(Cheat::InfiniteLives) | Bit(Cheat::InfiniteGold), 5);
     CHECK(g_cheat_uses == 0); // configured alone
     award(0);
@@ -4866,6 +4873,9 @@ void TestCheatUseSignal() {
     award(100);
     respawn(2);
     CHECK(g_cheat_uses == 3);
+    // Gold is the save's, experience the party's, lives the respawning player's own.
+    CHECK((g_benefits == std::vector<std::pair<int, uint64_t>>{
+                             {CHEAT_BENEFIT_SHARED, 0}, {CHEAT_BENEFIT_PARTY, 0}, {CHEAT_BENEFIT_UNIT, player1.Unit()}}));
 
     runtime_cheats_start(0, 1);
     g_cheat_uses = 0;
@@ -4891,8 +4901,10 @@ void TestCheatUseSignal() {
     g_gold = {};
     g_gold.gold = 100;
     runtime_cheat_action(int(Action::AddGold));
+    g_benefits.clear();
     tick();
     CHECK(g_gold.gold == 1100 && g_cheat_uses == 1);
+    CHECK((g_benefits == std::vector<std::pair<int, uint64_t>>{{CHEAT_BENEFIT_SHARED, 0}}));
 
     // Online Play keeps every cheat off: nothing changes, nothing is signalled, not even a direct call.
     runtime_cheats_set_online(1);
@@ -4904,18 +4916,28 @@ void TestCheatUseSignal() {
     runtime_cheat_action(int(Action::AddGold));
     tick();
     runtime_cheat_used();
-    CHECK(g_cheat_uses == 0 && runtime_cheats_online_locked() == 1);
+    g_benefits.clear();
+    runtime_cheat_used_by(player1.Unit());
+    runtime_cheat_used_shared();
+    CHECK(g_cheat_uses == 0 && g_benefits.empty() && runtime_cheats_online_locked() == 1);
 
     runtime_cheats_set_online(0);
     runtime_cheats_set_use_sink(nullptr);
+    runtime_cheats_set_benefit_sink(nullptr);
     SetGuestFunctions(GuestFunctions{});
     runtime_cheats_start(0, 1);
 
     const std::string loader = ReadSource("src/loader.c");
     const size_t lock = loader.find("runtime_cheats_set_online(runtime_online_play_enabled());");
-    const size_t sink = loader.find("runtime_cheats_set_use_sink(runtime_integrity_cheat_used);");
+    const size_t sink = loader.find("runtime_cheats_set_use_sink(cheat_used);");
     CHECK(lock != std::string::npos && sink != std::string::npos && lock < sink);
-    CHECK(loader.find("runtime_online_set_integrity_source(runtime_integrity_hello_flags);") != std::string::npos);
+    CHECK(loader.find("runtime_cheats_set_benefit_sink(cheat_benefit);") != std::string::npos);
+    const size_t relay = loader.find("static void cheat_benefit(int benefit, uint64_t unit_or_owner) {");
+    CHECK(relay != std::string::npos &&
+          loader.find("runtime_integrity_cheat_benefit(benefit, unit_or_owner);", relay) < loader.find('}', relay) &&
+          loader.find("combat_statistics_integrity_changed();", relay) < loader.find('}', relay));
+    CHECK(loader.find("runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());") !=
+          std::string::npos);
 }
 
 int main(int argc, char** argv) {

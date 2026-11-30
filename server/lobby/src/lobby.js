@@ -90,8 +90,9 @@ const LOBBY_REV = /^[0-9a-f]{16}$/;
 const LOBBY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,15}$/;
 const LOBBY_RANK = { incoming: 0, pending: 1, friend: 2, none: 3 };
 const DEFAULT_NAME = 'Player';
-// Save integrity (docs/ONLINE.md): bit 0 gameplay cheats, bit 1 gameplay Editor changes. These refuse a presence sign-in
-// while clean online is required.
+// Character integrity (docs/ONLINE.md): bit 0 gameplay cheats, bit 1 gameplay Editor changes, of the characters a client
+// plays. While clean online is required these refuse creating or joining a room; a sign-in, made before any character is
+// chosen, is never refused for them.
 export const INTEGRITY_FLAGS_MAX = 3;
 export const SAVE_INTEGRITY_UNKNOWN = 'save_integrity_unknown';
 export const SAVE_INTEGRITY_MARKED = 'save_integrity_marked';
@@ -769,7 +770,22 @@ export class Lobby {
     return { since: Number(this.meta('boss_since')), live: this.bossLive(), totals: this.boss.totals(), top: this.boss.top(),
       telemetry: this.attempt(() => this.bossTelemetrySummary()), stats_write_failures: this.trackFailures,
       trophies: this.attempt(() => ({ ...this.leaderboards.trophyAdmin(), sync_failures: this.trophySyncFailures() })),
-      leaderboard_errors: this.attempt(() => this.leaderboardErrors()) };
+      leaderboard_errors: this.attempt(() => this.leaderboardErrors()),
+      combat: this.attempt(() => ({ ...this.leaderboards.combatAdmin(), batches: this.combatBatchHealth() })) };
+  }
+
+  // Combat batch answers by day since the counters exist (boss_telemetry_health keeps HEALTH_DAYS days).
+  combatBatchHealth() {
+    const rows = this.host.sql.all(`SELECT key, SUM(n) AS n, MIN(day) AS first_day FROM boss_telemetry_health
+      WHERE key LIKE 'combat:%' GROUP BY key`);
+    const sum = (prefix) => rows.filter((r) => r.key === prefix || r.key.startsWith(`${prefix}:`)).reduce((n, r) => n + r.n, 0);
+    const since = rows.reduce((first, r) => (first && first < r.first_day ? first : r.first_day), null);
+    return {
+      since, accepted: sum('combat:accepted'), duplicate: sum('combat:duplicate'), retry: sum('combat:retry'),
+      rejected: sum('combat:rejected'), not_participating: sum('combat:not_participating'),
+      reasons: rows.filter((r) => r.key.startsWith('combat:rejected:'))
+        .map((r) => ({ reason: r.key.slice('combat:rejected:'.length), n: r.n })).sort((a, b) => b.n - a.n),
+    };
   }
 
   trophySyncFailures() {
@@ -1313,6 +1329,7 @@ export class Lobby {
       hardest: all.hardest.slice(0, 5).map((b) => ({ boss: b.boss, win_rate: b.win_rate, sample: b.wins + b.deaths })),
       ranked_classes: this.leaderboardPart('leaderboards.community.ranked_classes', () => this.leaderboards.classUse()),
       classes_of: this.leaderboardPart('leaderboards.community.classes_of', () => this.leaderboards.classBreakdown()),
+      combat: this.leaderboardPart('leaderboards.community.combat', () => this.leaderboards.combatTotals()),
       difficulties: this.host.sql.all(`SELECT difficulty, SUM(n) AS attempts FROM boss_totals WHERE kind = 0 AND difficulty >= 0
         GROUP BY difficulty ORDER BY attempts DESC`).map((r) => ({ difficulty: DIFFICULTIES[r.difficulty], attempts: r.attempts }))
         .filter((r) => r.difficulty),
@@ -1503,8 +1520,8 @@ export class Lobby {
     return this.accountRow(entry.att.account);
   }
 
-  // Only a save the official client reports clean may be online; a client that reports nothing is not assumed clean.
-  requireCleanSave(account, integrity) {
+  // Only characters the official client reports clean may play a room; a client that reports nothing is not assumed clean.
+  requireCleanCharacters(account, integrity) {
     if (integrity === 0) return;
     const code = integrity === null ? SAVE_INTEGRITY_UNKNOWN : SAVE_INTEGRITY_MARKED;
     this.countReject(code, account);
@@ -1535,7 +1552,6 @@ const HANDLERS = {
     let row = this.accountRow(account);
     if (row && row.secret_hash !== hash) fail('unauthorized');
     this.limitHello(att, account, now);
-    if (presence && this.cleanOnlineRequired) this.requireCleanSave(account, integrity);
     let newSession = presence;
     if (!row) {
       const ipKey = this.ipKey(att.ip);
@@ -1569,7 +1585,8 @@ const HANDLERS = {
     this.diagnose('hello_accepted');
     return { account, name, friend_code: formatFriendCode(row.code), ip: att.ip, time: now,
       capabilities: { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-        save_integrity: true, clean_online_required: this.cleanOnlineRequired, boss_telemetry: TELEMETRY_FORMAT,
+        save_integrity: true, integrity_update: true, clean_online_required: this.cleanOnlineRequired,
+        boss_telemetry: TELEMETRY_FORMAT,
         leaderboards: LEADERBOARDS_FORMAT } };
   },
 
@@ -1613,6 +1630,7 @@ const HANDLERS = {
 
   'room.create'(att, msg) {
     if (att.room) fail('in_room');
+    if (att.presence && this.cleanOnlineRequired) this.requireCleanCharacters(att.account, att.integrity_flags);
     if (!isInt(msg.world, 1, 0xffff) || !isInt(msg.slots, 1, MEMBER_IDS.length)) fail('bad_request', 'room');
     let flags = uint32(msg.flags ?? 0);
     const ints = merge([], intAttrs(msg.ints), LIMITS.intAttrsPerRoom);
@@ -1694,6 +1712,7 @@ const HANDLERS = {
 
   'room.join'(att, msg) {
     if (att.room) fail('in_room');
+    if (att.presence && this.cleanOnlineRequired) this.requireCleanCharacters(att.account, att.integrity_flags);
     let room;
     if (msg.code !== undefined) {
       if (typeof msg.code !== 'string') fail('bad_request', 'code');
@@ -2073,6 +2092,28 @@ const HANDLERS = {
     });
   },
 
+  // The integrity of the characters the player now plays (character chosen or changed, a local player joined or left).
+  // CLEAN_ONLINE_REQUIRED judges it as it judges the hello's.
+  'session.integrity'(att, msg) {
+    const integrity = integrityFlags(msg);
+    att.integrity_flags = integrity;
+    if (att.presence && this.cleanOnlineRequired) this.requireCleanCharacters(att.account, integrity);
+    return { integrity_flags: integrity };
+  },
+
+  'leaderboards.combat'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.combat', () => {
+      if (!this.leaderboards.participating(att.account)) this.track(() => this.bossTelemetry.noteHealth('combat:not_participating'));
+      this.requireParticipation(att);
+      const answer = this.leaderboards.reportCombat(att.account, msg.events, this.host.now(),
+        (write) => this.host.sql.transaction(write));
+      for (const r of answer.results) {
+        this.track(() => this.bossTelemetry.noteHealth(`combat:${r.status}${r.reason ? `:${r.reason}` : ''}`));
+      }
+      return answer;
+    });
+  },
+
   'leaderboards.community'(att) {
     return this.leaderboardRead(att, 'leaderboards.community', () => ({ ...this.community(), updated: this.host.now() }));
   },
@@ -2083,7 +2124,7 @@ const HANDLERS = {
   },
 
   'leaderboards.me'(att, msg) {
-    return this.leaderboardRead(att, 'leaderboards.me', () => ({ ...this.leaderboards.mine(att.account, att.integrity_flags, msg.np ?? null),
+    return this.leaderboardRead(att, 'leaderboards.me', () => ({ ...this.leaderboards.mine(att.account, msg.np ?? null),
       since: Number(this.meta('leaderboards_since')), updated: this.host.now() }));
   },
 

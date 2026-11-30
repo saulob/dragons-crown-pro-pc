@@ -1,0 +1,95 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "net/json.h"
+
+namespace dcp::combat {
+
+// The most one adventure may add to one metric of one character; the Worker refuses more.
+inline constexpr int64_t kBatchLimit = 1'000'000'000;
+
+enum class Metric { kTotalDamage, kHighestHit, kEnemiesDefeated, kCriticalHits, kDamageTaken };
+inline constexpr size_t kMetricCount = 5;
+inline constexpr std::array<Metric, kMetricCount> kMetrics = {Metric::kTotalDamage, Metric::kHighestHit,
+                                                             Metric::kEnemiesDefeated, Metric::kCriticalHits,
+                                                             Metric::kDamageTaken};
+const char* MetricWire(Metric metric);
+const char* MetricLabel(Metric metric);
+// Highest Hit keeps the largest value; every other metric adds up.
+constexpr bool IsMaximum(Metric metric) { return metric == Metric::kHighestHit; }
+
+// nullopt is a metric the record has no data for, which is not the same as 0.
+using Totals = std::array<std::optional<int64_t>, kMetricCount>;
+
+struct Record {
+    std::string id;
+    int klass = -1;
+    Totals totals{};
+};
+
+constexpr std::optional<int64_t>& At(Totals& totals, Metric metric) { return totals[size_t(metric)]; }
+constexpr const std::optional<int64_t>& At(const Totals& totals, Metric metric) { return totals[size_t(metric)]; }
+
+// The game's scene states an adventure follows: town and the Inn are round 9; act 5 is a stage's end.
+inline constexpr int kTownRound = 9;
+inline constexpr int kStageEndAct = 5;
+enum class SceneStep { kNone, kOpen, kContinue, kFinishStage, kFinishTown, kFinishTitle };
+// One scene frame: act -1 is the title. An adventure opens on a stage frame and closes once, at the first frame that ends it.
+SceneStep StepOf(int act, int round, bool open, bool seats);
+
+enum class StageEnd { kNone, kCleared, kFailed, kLeft };
+const char* StageEndText(StageEnd end);
+// The game's stage-end kinds: the ones it records as a clear, and its game over.
+StageEnd StageEndOf(int end_kind);
+
+// The played interval ranks when publishing was on, every fighter was identified and no cheat was on or used in it, however
+// the stage ended: combat is what happened, not a win.
+struct Adventure {
+    bool publishing = false, incomplete = false, cheats_now = false;
+    bool remote_incomplete = false;
+    unsigned cheat_epoch_start = 0, cheat_epoch_end = 0;
+};
+// nullptr when the interval may rank; otherwise the first reason it may not, in words.
+const char* IneligibleReason(const Adventure& a);
+// nullptr when the character's own integrity (character_integrity.h ScopeIntegrity) is clean.
+const char* CharacterIneligibleReason(int integrity);
+inline bool Eligible(const Adventure& a, int integrity) {
+    return !IneligibleReason(a) && !CharacterIneligibleReason(integrity);
+}
+// The save integrity flags (cheats used, Gameplay Editor changes) in words.
+std::string IntegrityText(int integrity);
+
+// false when a sum would leave int64_t, which leaves `into` unchanged.
+bool Merge(Totals& into, const Totals& add);
+// A wire amount: a decimal string of 0..INT64_MAX without sign, spaces or leading zeros.
+std::optional<int64_t> ParseAmount(std::string_view text);
+std::vector<Record> ReadLocalRecords(const std::filesystem::path& user_dir);
+enum class Saved { kNothing, kSaved, kAlreadySaved, kFailed };
+// Adds one adventure's records once: `adventure` (32 hex) is remembered, so saving it again changes nothing.
+Saved AddLocalRecords(const std::filesystem::path& user_dir, std::span<const Record> results, const std::string& adventure);
+// The adventure still being played, kept so a game closed mid-stage loses no more than the last checkpoint.
+// `eligible` names the characters whose totals so far may rank.
+bool SaveOpenAdventure(const std::filesystem::path& user_dir, const std::string& adventure, std::span<const Record> records,
+                       std::span<const std::string> eligible = {});
+void ClearOpenAdventure(const std::filesystem::path& user_dir);
+// The adventure stopped being eligible: its checkpoint keeps the records for the local totals and names no character to
+// rank. true when the file names none now (or holds another adventure).
+bool RevokeOpenAdventure(const std::filesystem::path& user_dir, const std::string& adventure);
+struct Recovered {
+    std::string adventure;
+    std::vector<Record> records, eligible;
+};
+// A checkpoint the last run left: added to the local records (once) and removed.
+Saved RecoverOpenAdventure(const std::filesystem::path& user_dir, Recovered* recovered);
+// One adventure's `leaderboards.combat` event (format 2), every amount a decimal string.
+net::Json BatchOf(std::span<const Record> records, const std::string& id);
+
+} // namespace dcp::combat

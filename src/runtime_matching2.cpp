@@ -8,6 +8,7 @@
 // from pump() (sceNpCheckCallback, once per frame) and never with our lock held.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,8 @@
 #include "net/online_version.h"
 #include "appearance_session.h"
 #include "boss_battle_online.h"
+#include "boss_battle_telemetry.h"
+#include "combat_remote.h"
 #include "dcp_party.h"
 #include "difficulty.h"
 #include "early_story_session.h"
@@ -115,7 +119,7 @@ struct Signal {
 };
 
 enum class Kind { kGame, kInternal, kResume, kUdp, kPresence, kFriends, kBossRooms, kSearch, kCreateJoin, kWorlds, kStory, kBossBattle, kCommsReport,
-                  kAppearance };
+                  kAppearance, kIntegrity, kCombat };
 
 struct Pending {
     Kind kind = Kind::kInternal;
@@ -155,6 +159,9 @@ struct State {
     std::shared_ptr<net::PeerSocket> socket;
     bool relay_capable = false;
     bool story_capable = false, story_room_hosted = false;
+    bool integrity_capable = false;
+    int integrity_sent = 0;
+    uint64_t integrity_next = 0;
     // the live story step the room has from us (EARLY_STORY_NO_STEP: none, or the last one was refused)
     int story_sent = EARLY_STORY_NO_STEP;
     // we inherited a story room: our external updates clear its story attribute
@@ -266,19 +273,19 @@ std::vector<uint8_t> Unhex(const Json& j);
 
 // The private states in a room's internal attributes, which the game never sees.
 struct PrivateStates {
-    bool story = false, boss = false;
+    bool story = false, boss = false, combat = false;
     int step = EARLY_STORY_NO_STEP;
-    std::vector<uint8_t> boss_state;
+    std::vector<uint8_t> boss_state, combat_state;
 };
 
-// Internal attributes as the game may see them: the private live story and Boss Battle states are taken out, the rest
-// kept in order. The story step is EARLY_STORY_NO_STEP if unreadable.
+// Internal attributes as the game may see them: the private live story, Boss Battle and combat states are taken out, the
+// rest kept in order. The story step is EARLY_STORY_NO_STEP if unreadable.
 Json WithoutPrivateStates(const Json& attrs, PrivateStates& states) {
     Json kept = Json::Array();
     states = PrivateStates{};
     for (const Json& pair : attrs.items()) {
         const int64_t id = pair.items().empty() ? 0 : pair.items()[0].as_int();
-        if (id != EARLY_STORY_STATE_ATTR && id != BOSS_BATTLE_STATE_ATTR) {
+        if (id != EARLY_STORY_STATE_ATTR && id != BOSS_BATTLE_STATE_ATTR && id != COMBAT_REMOTE_ATTR) {
             kept.push(pair);
             continue;
         }
@@ -286,6 +293,11 @@ Json WithoutPrivateStates(const Json& attrs, PrivateStates& states) {
         if (id == BOSS_BATTLE_STATE_ATTR) {
             states.boss = true;
             states.boss_state = data;
+            continue;
+        }
+        if (id == COMBAT_REMOTE_ATTR) {
+            states.combat = true;
+            states.combat_state = data;
             continue;
         }
         states.story = true;
@@ -569,14 +581,19 @@ Pending GamePending(Kind kind, const void* opt, uint16_t event) {
 }
 
 // Sends a request for the game; answers it locally with "lobby unreachable" when there is no link.
+void PublishIntegrity(uint64_t now, bool before_room = false);
+
 uint32_t Issue(Kind kind, const std::string& op, Json body, const void* opt, uint16_t event, bool urgent = false) {
     Pending p = (opt || kind == Kind::kGame || kind == Kind::kSearch || kind == Kind::kCreateJoin || kind == Kind::kWorlds)
                     ? GamePending(kind, opt, event)
                     : Pending{kind, 0, nullptr, nullptr, event};
     if (!LinkUsable()) {
+        std::printf("Matching2: %s not sent, no lobby connection\n", op.c_str());
         Complete(p, kErrLobbyDown);
         return p.request;
     }
+    // The lobby judges a room by the characters in play; it must not see the value of a second ago.
+    if (kind == Kind::kCreateJoin) PublishIntegrity(net::now_ms(), true);
     const uint32_t seq = g.link->request(op, std::move(body), urgent);
     g.pending[seq] = p;
     return p.request;
@@ -611,6 +628,23 @@ void RoomGone(uint16_t event) {
 }
 
 std::atomic<int (*)(void)> g_integrity_source{nullptr};
+// Reading the characters' integrity scans the saves and may wait for online_integrity.dat's lock: a worker thread keeps
+// the last value, and nothing on the game's or the lobby link's thread waits for it.
+std::atomic<int> g_integrity_snapshot{-1};
+std::atomic<int> g_hello_integrity{-1};
+
+void IntegrityRefreshLoop() {
+    for (;;) {
+        int (*source)(void) = g_integrity_source.load(std::memory_order_acquire);
+        if (source) g_integrity_snapshot.store(source(), std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+}
+
+void StartIntegrityRefresh() {
+    static std::once_flag once;
+    std::call_once(once, [] { std::thread(IntegrityRefreshLoop).detach(); });
+}
 
 Json HelloBody() {
     const Settings& s = settings();
@@ -618,7 +652,12 @@ Json HelloBody() {
     if (early_story_active()) hello.set("story_session", true);
     if (boss_battle_online_available()) hello.set("boss_battle_session", true);
     if (appearance_session_enabled()) hello.set("appearance", true);
-    if (int (*source)(void) = g_integrity_source.load(std::memory_order_acquire)) net::set_integrity_flags(hello, source());
+    if (g_integrity_source.load(std::memory_order_acquire)) {
+        const int integrity = g_integrity_snapshot.load(std::memory_order_acquire);
+        g_hello_integrity.store(integrity);
+        net::set_integrity_flags(hello, integrity);
+        std::printf("Matching2: sign-in carries character integrity %d\n", integrity);
+    }
     return hello;
 }
 
@@ -784,6 +823,12 @@ void OnResponse(const net::LobbyMessage& m) {
     case Kind::kAppearance:
         appearance_session::Shared().PublishAnswered(m.code, m.body["retry_ms"].as_int(), net::now_ms());
         return;
+    case Kind::kIntegrity:
+        if (error) std::printf("Character integrity: the lobby refused the party's integrity (%s)\n", m.code.c_str());
+        return;
+    case Kind::kCombat:
+        if (error) std::printf("Combat Statistics: remote results not accepted (%s)\n", m.code.c_str());
+        return;
     case Kind::kStory:
         if (error && g.story_sent == p.story_step) g.story_sent = EARLY_STORY_NO_STEP;
         return;
@@ -813,6 +858,8 @@ void OnResponse(const net::LobbyMessage& m) {
         if (!error) {
             g.friend_list = ReadOnlinePlayers(m.body["friends"]);
             g.friend_list_known = true;
+        } else {
+            std::printf("Matching2: friend list not answered (%s)\n", m.code.c_str());
         }
         size_t total = 0;
         for (const Json& f : m.body["friends"].items()) {
@@ -893,6 +940,7 @@ void OnResponse(const net::LobbyMessage& m) {
             // A state left by a previous owner in an untagged room is stale.
             if (states.boss && g.boss_attr > 0)
                 boss_battle_online_internal_update(states.boss_state.data(), states.boss_state.size());
+            if (states.combat) combat_remote_internal_update(g.owner, states.combat_state.data(), states.combat_state.size());
             PublishStoryState();
             PublishBossBattleState();
         }
@@ -1004,8 +1052,10 @@ void OnEvent(const net::LobbyMessage& m) {
         const Json game_attrs = WithoutPrivateStates(b["bin_int"], states);
         if (states.story) early_story_session_internal_update(states.step);
         if (states.boss) boss_battle_online_internal_update(states.boss_state.data(), states.boss_state.size());
+        if (states.combat)
+            combat_remote_internal_update(g.owner, states.combat_state.data(), states.combat_state.size());
         // Only the owner's private state changed: the game would never have been called.
-        if ((states.story || states.boss) && game_attrs.size() == 0) return;
+        if ((states.story || states.boss || states.combat) && game_attrs.size() == 0) return;
         uint8_t* data = block->alloc(0x50);
         uint8_t* flags = block->alloc(8);
         Wr<uint32_t>(flags, 0, uint32_t(b["flags"].as_int()));
@@ -1054,7 +1104,23 @@ void PublishAppearance(uint64_t now) {
     g.pending[g.link->request("room.appearance", std::move(*body))] = Pending{Kind::kAppearance, 0, nullptr, nullptr, 0};
 }
 
+// The hello carries the integrity of that moment; a character chosen or changed, a local player joining or leaving, or a
+// new mark changes it later, and the lobby is told without a new sign-in.
+void PublishIntegrity(uint64_t now, bool before_room) {
+    if (!g.integrity_capable || !LinkUsable() || !g.up || g.lost || (!before_room && now < g.integrity_next)) return;
+    const int integrity = g_integrity_snapshot.load(std::memory_order_acquire);
+    if (integrity == g.integrity_sent) return;
+    Json body = Json::Object();
+    if (integrity >= 0) body.set("integrity_flags", int64_t(integrity));
+    g.pending[g.link->request("session.integrity", std::move(body))] = Pending{Kind::kIntegrity, 0, nullptr, nullptr, 0};
+    g.integrity_sent = integrity;
+    g.integrity_next = now + 1000;
+    std::printf("Character integrity: party integrity %d sent to the lobby\n", integrity);
+}
+
 void NoteRelayCapability(const Json& hello_reply) {
+    g.integrity_capable = hello_reply["capabilities"]["integrity_update"].as_bool();
+    g.integrity_sent = g_hello_integrity.load();
     const net::RelayCapability capability = net::relay_capability(hello_reply);
     g.relay_capable = capability.usable();
     g.story_capable = net::story_session_capability(hello_reply);
@@ -1117,11 +1183,11 @@ void OnLink(const net::LobbyMessage& m) {
         g.lost = false;
         std::printf("Matching2: lobby unavailable (%s)\n", m.code.c_str());
         if (m.code == net::kSaveIntegrityMarked) {
-            g.notice = "This online service accepts only clean saves.\n"
-                       "Gameplay cheats or Editor changes were used with this save.";
+            g.notice = "This online service accepts only clean characters.\n"
+                       "Gameplay cheats or gameplay Editor changes were used with the characters in play.";
         } else if (m.code == net::kSaveIntegrityUnknown) {
-            g.notice = "This online service accepts only clean saves.\n"
-                       "This game could not report the save's integrity status.";
+            g.notice = "This online service accepts only clean characters.\n"
+                       "This game could not report the integrity of the characters in play.";
         }
         for (auto& [seq, p] : g.pending) {
             if (p.kind == Kind::kBossBattle) boss_battle_online_published(p.boss_version, 0);
@@ -1249,6 +1315,30 @@ void FlushPresence() {
     g.pending[seq] = Pending{Kind::kPresence, 0, nullptr, nullptr, 0};
 }
 
+// The lobby link. Caller holds g_mutex. The game's own session starts it; so do its friend list and presence, which on a
+// console need no room: without them a player online outside a room would see no friend and be seen by none.
+bool StartLink(const char* why) {
+    const Settings& s = settings();
+    if (s.config.lobby.empty()) {
+        std::printf("Matching2: no lobby server is set; online play is unavailable\n");
+        return false;
+    }
+    SetRelayEnds(nullptr, g.socket);
+    g.link.reset();
+    g.down = g.up = g.lost = false;
+    g.relay_capable = false;
+    g.story_capable = false;
+    net::LobbyLink::Options options;
+    options.url = s.config.lobby;
+    options.hello = HelloBody;
+    g.link = std::make_unique<net::LobbyLink>(std::move(options));
+    g.link->set_binary_sink(ReceiveRelayFrame);
+    SetRelayEnds(g.link.get(), g.socket);
+    g.link->start();
+    std::printf("Matching2: going online through %s (%s)\n", s.config.lobby.c_str(), why);
+    return true;
+}
+
 // ---- entry points ----
 DCP_SYSV int32_t m2_initialize(const void* param) {
     (void)param;
@@ -1290,25 +1380,7 @@ DCP_SYSV int32_t m2_context_start(uint16_t context, uint64_t timeout) {
         if (g.up) PushContextEvent(kCtxStarted, 0);
         return 0;
     }
-    const Settings& s = settings();
-    if (s.config.lobby.empty()) {
-        std::printf("Matching2: no lobby server is set; online play is unavailable\n");
-        PushContextEvent(kCtxStarted, kErrLobbyDown);
-        return 0;
-    }
-    SetRelayEnds(nullptr, g.socket);
-    g.link.reset();
-    g.down = g.up = g.lost = false;
-    g.relay_capable = false;
-    g.story_capable = false;
-    net::LobbyLink::Options options;
-    options.url = s.config.lobby;
-    options.hello = HelloBody;
-    g.link = std::make_unique<net::LobbyLink>(std::move(options));
-    g.link->set_binary_sink(ReceiveRelayFrame);
-    SetRelayEnds(g.link.get(), g.socket);
-    g.link->start();
-    std::printf("Matching2: going online through %s\n", s.config.lobby.c_str());
+    if (!StartLink("the game's online session")) PushContextEvent(kCtxStarted, kErrLobbyDown);
     return 0;
 }
 
@@ -1683,6 +1755,7 @@ void pump() {
         PublishBossBattleTag();
         ResumeStoryRoom();
         PublishAppearance(now);
+        PublishIntegrity(now);
         WatchStorySession(now);
         calls.swap(g.calls);
     }
@@ -1704,6 +1777,7 @@ void presence_publish(const uint8_t* data, size_t size, const uint8_t* status, s
     g.presence_data = size ? net::hex_encode(data, size) : std::string();
     g.presence_status = status_size ? net::hex_encode(status, status_size) : std::string();
     std::printf("Matching2: presence %zu bytes (room %llu)\n", size, (unsigned long long)g.room);
+    if (!LinkUsable() && size) StartLink("presence");
 }
 
 void presence_clear() {
@@ -1715,11 +1789,12 @@ void presence_clear() {
 void friends_fetch() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g.friends_busy) return;
-    if (!g.up || g.down) {
+    if (!LinkUsable() && !StartLink("the friend list")) {
         g.friends.clear();
         ++g.friends_generation;
         return;
     }
+    if (!g.up) std::printf("Matching2: friend list asked while signing in; it is sent once the lobby answers\n");
     g.friends_busy = true;
     const uint32_t seq = g.link->request("friends.list", Json::Object());
     g.pending[seq] = Pending{Kind::kFriends, 0, nullptr, nullptr, 0};
@@ -1776,7 +1851,7 @@ void set_pump_hook(void (*hook)()) { g_pump_hook = hook; }
 RoomView room_view() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g.room) return {};
-    return {party::MemberSlot(g.me), int(g.members.size())};
+    return {party::MemberSlot(g.me), int(g.members.size()), g.me, g.owner};
 }
 
 PageLink page_link() {
@@ -1819,6 +1894,22 @@ std::string take_notice() {
 
 } // namespace dcp::online
 
-extern "C" void runtime_online_set_integrity_source(int (*flags)(void)) {
+extern "C" void runtime_online_set_integrity_source(int (*flags)(void), int online) {
     dcp::online::g_integrity_source.store(flags, std::memory_order_release);
+    if (flags && online) dcp::online::StartIntegrityRefresh();
+}
+
+extern "C" int combat_remote_publish(const uint8_t* data, size_t size) {
+    if (!data || !size) return 0;
+    std::lock_guard<std::mutex> lock(dcp::online::g_mutex);
+    if (!dcp::online::g.room || dcp::online::g.me != dcp::online::g.owner || !dcp::online::LinkUsable()) return 0;
+    dcp::online::Json attr = dcp::online::Json::Array();
+    attr.push(int64_t(COMBAT_REMOTE_ATTR));
+    attr.push(dcp::net::hex_encode(data, size));
+    dcp::online::Json attrs = dcp::online::Json::Array();
+    attrs.push(std::move(attr));
+    const uint32_t seq = dcp::online::g.link->request("room.set_internal",
+                                                      dcp::online::InternalBody(dcp::online::g.room, 0, 0, std::move(attrs)));
+    dcp::online::g.pending[seq] = dcp::online::Pending{dcp::online::Kind::kCombat, 0, nullptr, nullptr, 0};
+    return 1;
 }

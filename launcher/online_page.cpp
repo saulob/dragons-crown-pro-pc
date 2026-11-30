@@ -10,7 +10,7 @@
 #include "imgui_internal.h"
 #include "integrity_badge.h"
 #include "leaderboard_page.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 #include "localization/ui_text.h"
 #include "net/online_version.h"
 #include "online_settings.h"
@@ -26,7 +26,7 @@ const char* kOnlineHelp =
     "between your PCs. With Leaderboard Participation on, your Online name and eligible results can appear in the public "
     "Leaderboards.";
 const char* kParticipationHelp =
-    "On: your Online name, eligible results and trophy collection appear in the public Leaderboards, and you can see them. "
+    "On: your Online name, eligible results including combat statistics, and trophy collection appear in the public Leaderboards, and you can see them. "
     "Off: you are removed from every public board and cannot view them; your records are kept for when you turn it on again.";
 const char* kNameHelp = "What other players see: up to 16 letters, digits, - or _.";
 const char* kFriendCodeHelp = "Share this code so another player can add you.";
@@ -37,14 +37,15 @@ const char* kEarlyStoryHelp =
     "Lets you host online play right after the tutorial. The tutorial remains single-player. Only the host needs this "
     "option; guests keep their own campaign progress. Early story rooms are friend/direct only.";
 const char* kUnreachable = "Cannot reach the online service right now. Run the Connection test for details.";
-const char* kIntegrityHelp = "Online play stays available. Only a clean save ranks on the competitive Leaderboards; the Saves page "
-                             "shows each save.";
+const char* kIntegrityShort = "Only clean characters qualify for competitive Leaderboards.";
+const char* kIntegritySafe = "Names, colors and appearance changes are safe.";
+const char* kIntegrityHelp =
+    "Gameplay edits and cheats affect future results for that character. Multiplayer follows the server's rules.";
 const char* kIntegrityRefused =
-    "This online service accepts only saves never used with gameplay cheats or gameplay Editor changes. The Saves page "
-    "shows the state of your save.";
+    "This server requires clean characters. Check Character Integrity on the Saves page.";
 const char* kIntegrityUnknown =
-    "This online service accepts only saves whose integrity status is known, and it could not be read for your save. "
-    "The Saves page shows the state of your save.";
+    "This online service accepts only characters whose integrity is known, and it could not be read for the characters "
+    "in play. The Saves page shows each character's integrity.";
 
 const char* UnreachableText(const std::string& refusal) {
     if (refusal == net::kSaveIntegrityMarked) return kIntegrityRefused;
@@ -204,9 +205,19 @@ struct OnlinePage::CharacterJob {
     std::mutex mutex;
     bool done = false, changed = false;
     std::string stamp;
+    uint64_t epoch = 0;
     character_sync::Snapshot snapshot;
-    int integrity = -1;
 };
+
+void OnlinePage::InvalidateCharacters() {
+    ++characters_epoch_;
+    characters_check_at_ = 0;
+    characters_read_ = false;
+    characters_stamp_.clear();
+    characters_body_.reset();
+    character_integrity_.clear();
+    character_integrity_read_ = false;
+}
 
 void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
     constexpr double kCheckSeconds = 60.0;
@@ -216,11 +227,18 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
     if (character_job_) {
         std::unique_lock<std::mutex> lock(character_job_->mutex);
         if (!character_job_->done) return;
+        if (character_job_->epoch != characters_epoch_) {
+            lock.unlock();
+            character_job_.reset();
+            return;
+        }
         if (character_job_->changed) {
             characters_read_ = true;
             characters_stamp_ = character_job_->stamp;
-            save_integrity_ = character_job_->integrity;
             const character_sync::Snapshot& snapshot = character_job_->snapshot;
+            character_integrity_.clear();
+            for (const character_sync::Character& c : snapshot.characters) character_integrity_.push_back(c.integrity);
+            character_integrity_read_ = snapshot.complete;
             // A PC without characters never replaces what another install shared.
             characters_body_.reset();
             if (!snapshot.characters.empty() && snapshot.complete) characters_body_ = character_sync::BodyOf(snapshot);
@@ -231,21 +249,18 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
     } else if (now >= characters_check_at_) {
         characters_check_at_ = now + kCheckSeconds;
         character_job_ = std::make_shared<CharacterJob>();
-        std::thread([job = character_job_, user_dir = user_dir_, title = save_title_ ? save_title_() : std::string(),
-                     known = characters_read_ ? std::optional<std::string>(characters_stamp_) : std::nullopt] {
+        std::thread([job = character_job_, user_dir = user_dir_,
+                     known = characters_read_ ? std::optional<std::string>(characters_stamp_) : std::nullopt,
+                     epoch = characters_epoch_] {
             std::string stamp = character_sync::SavesStamp(user_dir);
             const bool changed = !known || *known != stamp;
             character_sync::Snapshot snapshot;
-            int integrity = -1;
-            if (changed) {
-                snapshot = character_sync::ReadSnapshot(user_dir);
-                integrity = HelloIntegrityFlags(user_dir, title, "");
-            }
+            if (changed) snapshot = character_sync::ReadSnapshot(user_dir);
             std::lock_guard<std::mutex> lock(job->mutex);
             job->stamp = std::move(stamp);
             job->changed = changed;
+            job->epoch = epoch;
             job->snapshot = std::move(snapshot);
-            job->integrity = integrity;
             job->done = true;
         }).detach();
     }
@@ -384,7 +399,7 @@ void OnlinePage::DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online) {
     else ui.Info("Online play", online.on ? "On" : "Off");
     if (online.on) {
         ui.Toggle("Leaderboard Participation", kParticipationHelp, kLeaderboardParticipationKey, true, "Off", "On");
-        DrawSaveIntegrity(ui);
+        DrawCharacterIntegrity(ui);
     }
     if (online.on && ui.settings().GetBool(kLeaderboardParticipationKey, true) && !LeaderboardsConfirmed(ui.settings())) {
         ui.EndRows();
@@ -393,14 +408,14 @@ void OnlinePage::DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online) {
     }
 }
 
-// What the sign-in reports for the installed game's saves; it never blocks online play unless the service requires it.
-void OnlinePage::DrawSaveIntegrity(trg::Ui& ui) {
-    if (save_integrity_ == -2) {
-        ui.Info("Save integrity", Tr("Reading..."));
+// Each character's own integrity, counted; no account or save is classified.
+void OnlinePage::DrawCharacterIntegrity(trg::Ui& ui) {
+    if (!character_integrity_read_) {
+        ui.Info("Character Integrity", Tr("Reading..."));
         return;
     }
-    DrawIntegrityRow(ui, "Save integrity", kIntegrityHelp,
-                     save_integrity_ >= 0 ? std::optional<int>(save_integrity_) : std::nullopt);
+    DrawCharacterIntegrityRow(ui, "Character Integrity", kIntegrityShort, character_integrity_);
+    DrawSafeNote(ui, kIntegritySafe, kIntegrityHelp);
 }
 
 // Plain buttons so keyboard navigation and its highlight work as anywhere else on the page.

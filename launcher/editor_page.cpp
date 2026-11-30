@@ -8,7 +8,9 @@
 #include <cstring>
 #include <utility>
 
+#include "appearance_runtime.h"
 #include "host.h"
+#include "integrity_badge.h"
 #include "loading_view.h"
 #include "page_icons.h"
 #include "localization/ui_text.h"
@@ -35,10 +37,12 @@ ImTextureID EditorPage::ButtonIconTexture(ButtonIcon icon, int pixels) {
 }
 
 EditorPage::EditorPage(LauncherHost& host, std::filesystem::path user_dir, std::function<EditorGame()> game,
-                       std::function<EditorLanguage()> language, const SaveSelection* selection)
+                       std::function<EditorLanguage()> language, const SaveSelection* selection,
+                       std::function<void()> on_applied)
     : host_(host), user_dir_(std::move(user_dir)), game_(std::move(game)), language_(std::move(language)),
-      selection_(selection), custom_saved_(CustomStorePath(user_dir_)), custom_working_(CustomStorePath(user_dir_)),
-      override_saved_(CharacterOverrideStorePath(user_dir_)), override_working_(CharacterOverrideStorePath(user_dir_)) {}
+      selection_(selection), on_applied_(std::move(on_applied)), custom_saved_(CustomStorePath(user_dir_)),
+      custom_working_(CustomStorePath(user_dir_)), override_saved_(CharacterOverrideStorePath(user_dir_)),
+      override_working_(CharacterOverrideStorePath(user_dir_)) {}
 
 const EditorBuild* EditorPage::SelectedBuild() const {
     return selected_build_ < builds_.size() ? &builds_[selected_build_] : nullptr;
@@ -108,11 +112,13 @@ void EditorPage::Refresh() {
     }
     // Whatever the file holds, the Editor edits: the looks that could be read are kept and the others never block it.
     custom_saved_.Load();
+    for (const std::string& note : LegacyLookNotes(custom_saved_)) std::printf("Editor appearance: %s\n", note.c_str());
     custom_working_ = custom_saved_;
     LogLooks("loaded");
     override_saved_.Load();
     override_working_ = override_saved_;
     confirm_reset_custom_ = false;
+    ReloadIntegrity();
     SyncNameBuffer();
 }
 
@@ -130,6 +136,26 @@ const CharacterView* EditorPage::SelectedCharacter() const {
 
 const CharacterView* EditorPage::PersistedCharacter() const {
     return edit_ ? edit_->persisted().Character(selected_slot_, selected_character_) : nullptr;
+}
+
+void EditorPage::ReloadIntegrity() {
+    integrity_store_.reset();
+    const DiscoveredSave* save = SelectedSave();
+    if (!save) return;
+    integrity_key_ = SaveKey{save->title_id, save->dir_name};
+    integrity_store_ = LoadCharacterIntegrity(user_dir_, saves_, save->title_id);
+}
+
+std::optional<int> EditorPage::CharacterIntegrityOf(const CharacterView& persisted) const {
+    if (!integrity_store_ || !edit_ || !SelectedSave()) return std::nullopt;
+    const std::optional<std::string> scope = CharacterScope(edit_->persisted(), persisted);
+    if (!scope) return std::nullopt;
+    return integrity_store_->ScopeIntegrity(integrity_key_, *scope);
+}
+
+std::optional<int> EditorPage::SelectedIntegrity() const {
+    const CharacterView* persisted = PersistedCharacter();
+    return persisted ? CharacterIntegrityOf(*persisted) : std::nullopt;
 }
 
 std::string EditorPage::ColorName(CharacterClass klass, int color) {
@@ -188,6 +214,8 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         return;
     }
     const bool looks_changed = !(custom_working_ == custom_saved_);
+    const std::vector<std::string> gameplay_scopes =
+        edit_ && edit_->dirty() ? GameplayEditScopes(edit_->persisted(), edit_->working()) : std::vector<std::string>{};
     const ApplyOutcome outcome =
         [&] {
             CharacterOverrideStore override_next = override_working_;
@@ -217,8 +245,15 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         custom_working_ = custom_saved_;
         override_working_ = override_saved_;
         confirm_reset_custom_ = false;
+        // The marks were written by ApplyAll; the in-memory store learns them here, so the badge turns red at once.
+        if (integrity_store_ && !gameplay_scopes.empty()) {
+            for (const std::string& scope : gameplay_scopes) {
+                integrity_store_->MarkScope(integrity_key_, scope, kIntegrityInventoryEditorUsed);
+            }
+        }
         SyncNameBuffer();
         ui.SetStatus(Tr("Changes applied."), 4.0);
+        if (on_applied_) on_applied_();
         return;
     }
     if (looks_changed && outcome.rolled_back) LogLooks("rolled back");
@@ -240,7 +275,7 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         return;
     }
     if (outcome.integrity_failed) {
-        ui.SetStatus(Tr("Could not record the save's online integrity; nothing was applied."), 8.0);
+        ui.SetStatus(Tr("Could not record the characters' integrity; nothing was applied."), 8.0);
         return;
     }
     switch (outcome.save) {
@@ -437,6 +472,19 @@ void EditorPage::Draw(trg::Ui& ui) {
     ImGui::SetNextWindowContentSize(
         ImVec2(trg::layout::StableContentWidth(body_width, ImGui::GetStyle().ScrollbarSize), 0.0f));
     ImGui::BeginChild("##editor_body", ImVec2(0.0f, body_height), ImGuiChildFlags_None);
+    if (edit_ && edit_->dirty()) {
+        const auto scopes = GameplayEditScopes(edit_->persisted(), edit_->working());
+        if (std::ranges::any_of(scopes, [](const std::string& scope) { return scope != kSharedScope; })) {
+            DrawCompetitiveNote(ui,
+                                "Applying these changes will make this character ineligible for future competitive Leaderboard results.",
+                                kEditedCharacterPlayHelp);
+        }
+        if (std::ranges::find(scopes, kSharedScope) != scopes.end()) {
+            DrawCompetitiveNote(ui, "Applying these changes will make the shared Gold Held balance ineligible.",
+                                "Editing shared gold affects only the Gold Held Leaderboard.");
+        }
+        if (!scopes.empty()) ImGui::Spacing();
+    }
     DrawCharacter(ui);
     ImGui::EndChild();
 }
@@ -710,6 +758,10 @@ void EditorPage::DrawCharacterList(trg::Ui& ui) {
         ImGui::PopFont();
         draw->AddText(ImVec2(text_x, origin.y + pad + 24.0f * scale), ImGui::GetColorU32(ui.theme().dim),
                       text.detail.c_str());
+        const CharacterView* persisted =
+            edit_ ? edit_->persisted().Character(selected_slot_, character.slot) : nullptr;
+        const std::optional<int> integrity = persisted ? CharacterIntegrityOf(*persisted) : std::nullopt;
+        DrawIntegrityInline(ui, ImVec2(text_x, origin.y + pad + 42.0f * scale), integrity, true);
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
@@ -732,7 +784,8 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const CharacterIdentity identity =
         DescribeIdentity(character, saved, Tr(ClassName(character.klass).data()), Tr("Lv"), Tr("Slot"));
-    const ImVec2 text_size = IdentitySize(ui, identity);
+    const std::optional<int> integrity = SelectedIntegrity();
+    const ImVec2 text_size = IdentitySize(ui, identity, integrity);
     const float gap = 12.0f * scale;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     const SummaryLayout layout = LayoutCharacterSummary(row_width, kSummaryPortrait * scale + gap + text_size.x,
@@ -743,7 +796,8 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
     const ImVec2 portrait_min(origin.x, origin.y + (layout.height - layout.portrait) * 0.5f);
     DrawArt(draw, Texture(face, 0, character.klass, 0), face, portrait_min,
             ImVec2(portrait_min.x + layout.portrait, portrait_min.y + layout.portrait));
-    DrawIdentity(ui, ImVec2(origin.x + layout.portrait + gap, origin.y), identity, layout.height);
+    const float text_top = origin.y + std::max(0.0f, (layout.height - text_size.y) * 0.5f);
+    DrawIdentity(ui, ImVec2(origin.x + layout.portrait + gap, text_top), identity, integrity);
     ImGui::Dummy(ImVec2(layout.portrait + gap + text_size.x, layout.height));
     const SummaryButtons buttons = SplitSummaryButtons(layout, spacing);
     ImGui::SameLine(row_start + layout.button_x);
@@ -766,9 +820,13 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
         ImGui::TextUnformatted(Tr("Unable to load appearance"));
         ImGui::PopStyleColor();
     }
+    ui.Help(Tr("Gameplay edits affect competitive Leaderboards, but do not prevent normal or online play."));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tr(kEditedCharacterPlayHelp));
+    DrawSafeNote(ui, "Name and appearance changes are always safe.");
     const auto changed_style = [&](bool changed) { return changed ? FieldStyle::kChanged : FieldStyle::kClean; };
 
-    ui.Row(Tr("Name"), Tr("The character's name, up to 8 letters."));
+    const IntegrityFieldRow name_row(ui, "Name", true, "Name changes do not affect Leaderboard eligibility.",
+                          "The character's name, up to 8 letters.");
     const bool name_changed = saved && FieldStyleFor(saved->name, character.name) == FieldStyle::kChanged;
     if (name_changed) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().accent);
@@ -784,31 +842,36 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
         ImGui::PopStyleColor();
     }
 
+    name_row.DrawHint();
     DrawDifficulty(ui, character, saved && saved->difficulty != character.difficulty);
 
-    ui.Row(Tr("Level"));
+    const IntegrityFieldRow level_row(ui, "Level", false, "Level edits affect future competitive results.");
     int level = SaveModel::DisplayedLevel(character.level_stored);
     const bool level_changed = saved && saved->level_stored != character.level_stored;
     if (NumberControl(ui, "level", &level, kLevelRange, 0.1f, changed_style(level_changed))) {
         edit_->working().SetLevel(selected_slot_, selected_character_, level);
     }
 
-    ui.Row(Tr("Skill Points"));
+    level_row.DrawHint();
+    const IntegrityFieldRow skill_row(ui, "Skill Points", false, "Skill point edits affect future competitive results.");
     int skill_points = character.skill_points;
     const bool skill_changed = saved && saved->skill_points != character.skill_points;
     if (NumberControl(ui, "skill_points", &skill_points, kSkillPointRange, 0.1f, changed_style(skill_changed))) {
         edit_->working().SetSkillPoints(selected_slot_, selected_character_, skill_points);
     }
 
+    skill_row.DrawHint();
     const DataSlotView* data_slot = SelectedSlot();
     const DataSlotView* saved_data_slot = edit_ ? edit_->persisted().Slot(selected_slot_) : nullptr;
-    ui.Row(Tr("Gold"), Tr("Gold belongs to this save data"));
+    const IntegrityFieldRow gold_row(ui, "Gold", false, "Gold is shared by every character in this DATA slot; editing it affects only the Gold Held Leaderboard.",
+                          "Gold belongs to this save data");
     int gold = data_slot ? int(data_slot->gold) : 0;
     const bool gold_changed = saved_data_slot && data_slot && saved_data_slot->gold != data_slot->gold;
     if (NumberControl(ui, "gold", &gold, kGoldRange, 0.25f, changed_style(gold_changed), true)) {
         edit_->working().SetGold(selected_slot_, uint32_t(gold));
     }
 
+    gold_row.DrawHint();
     ui.Heading(Tr("Stats"));
 
     const std::optional<CustomKey> key = CurrentKey();
@@ -831,7 +894,7 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
     };
 
     const HpValues hp{character.hp_current, character.hp_max};
-    ui.Row(Tr("Current HP"));
+    const IntegrityFieldRow current_hp_row(ui, "Current HP", false, "HP edits affect future competitive results.");
     int hp_current = hp.current;
     const bool hp_current_changed = saved && saved->hp_current != character.hp_current;
     if (NumberControl(ui, "hp_current", &hp_current, {0, hp.max}, 0.25f, changed_style(hp_current_changed))) {
@@ -839,7 +902,8 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
         edit_->working().SetHp(selected_slot_, selected_character_, uint16_t(next.current), uint16_t(next.max));
     }
 
-    ui.Row(Tr("Max HP"));
+    current_hp_row.DrawHint();
+    const IntegrityFieldRow max_hp_row(ui, "Max HP", false, "HP edits affect future competitive results.");
     int hp_max = hp.max;
     const bool hp_max_changed = (saved && saved->hp_max != character.hp_max) || override_field_changed(CHARACTER_OVERRIDE_MAX_HP);
     if (NumberControl(ui, "hp_max", &hp_max, kHpRange, 0.25f, changed_style(hp_max_changed))) {
@@ -850,11 +914,14 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
                            next.max == 0 || (was_native && saved && next.max == saved->hp_max));
     }
 
+    max_hp_row.DrawHint();
     const auto stat_row = [&](const char* label, const char* id, uint16_t field, uint16_t CharacterStats::*member) {
-        ui.Row(label);
+        const IntegrityFieldRow row(ui, label, false, "Attribute edits affect future competitive results.");
         int value = character.stats.*member;
         const bool changed = (saved && saved->stats.*member != character.stats.*member) || override_field_changed(field);
-        if (!NumberControl(ui, id, &value, kCharacterStatRange, 0.25f, changed_style(changed))) return;
+        const bool edited = NumberControl(ui, id, &value, kCharacterStatRange, 0.25f, changed_style(changed));
+        row.DrawHint();
+        if (!edited) return;
         CharacterStats stats = character.stats;
         stats.*member = uint16_t(value);
         edit_->working().SetStats(selected_slot_, selected_character_, stats);
@@ -875,7 +942,8 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
 }
 
 void EditorPage::DrawDifficulty(trg::Ui& ui, const CharacterView& character, bool changed) {
-    ui.Row(Tr("Difficulty"), Tr("Difficulty belongs to this character and can be changed here"));
+    const IntegrityFieldRow row(ui, "Difficulty", false, "Difficulty edits affect future competitive results.",
+                          "Difficulty belongs to this character and can be changed here");
     const std::string_view name = DifficultyName(character.difficulty);
     const std::string current = name.empty() ? std::string(Tr("Unknown")) : std::string(Tr(std::string(name).c_str()));
     if (changed) {
@@ -896,6 +964,7 @@ void EditorPage::DrawDifficulty(trg::Ui& ui, const CharacterView& character, boo
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
     }
+    row.DrawHint();
 }
 
 void EditorPage::DrawCharacter(trg::Ui& ui) {
@@ -1019,21 +1088,36 @@ std::optional<CustomKey> EditorPage::CurrentKey() const {
     return CustomKey{save->title_id, save->dir_name, selected_slot_, selected_character_, character->klass};
 }
 
+std::array<uint8_t, kCharIdentityBytes> EditorPage::SelectedIdentity() const {
+    const CharacterView* character = SelectedCharacter();
+    return edit_ && character ? IdentityOf(edit_->working(), *character) : std::array<uint8_t, kCharIdentityBytes>{};
+}
+
+// The look stored for the selected character at its own slot; CurrentLook also finds one it has elsewhere.
+std::optional<CustomLook> EditorPage::OwnLook() const {
+    const std::optional<CustomKey> key = CurrentKey();
+    return key ? custom_working_.Get(*key, SelectedIdentity()) : std::nullopt;
+}
+
 CustomLook EditorPage::CurrentLook(const CharacterView& character) const {
     const std::optional<CustomKey> key = CurrentKey();
     const uint8_t base = character.color_valid() ? character.color : 0;
-    return EditableLook(key ? custom_working_.Get(*key) : std::nullopt, base);
+    return EditableLook(key ? custom_working_.Find(*key, SelectedIdentity()) : std::nullopt, base);
 }
 
 void EditorPage::SetLook(const CustomLook& look) {
     if (const std::optional<CustomKey> key = CurrentKey()) {
-        custom_working_.Set(*key, StorableLook(look));
+        CustomLook stored = StorableLook(look);
+        stored.identity = SelectedIdentity();
+        custom_working_.Set(*key, stored);
     }
 }
 
 void EditorPage::RestoreLook(const std::optional<CustomLook>& stored) {
     if (const std::optional<CustomKey> key = CurrentKey()) {
-        custom_working_.Set(*key, stored.value_or(CustomLook{}));
+        CustomLook look = stored.value_or(CustomLook{});
+        look.identity = SelectedIdentity();
+        custom_working_.Set(*key, look);
     }
 }
 
@@ -1071,6 +1155,7 @@ void EditorPage::DrawAppearance(trg::Ui& ui) {
         nav_.BackToCharacter();
         return;
     }
+    DrawSafeNote(ui, "Appearance changes do not affect Leaderboard eligibility.");
     const CharacterView& character = *SelectedCharacter();
     const bool valid = character.color_valid();
     const int color = character.color;
@@ -1155,8 +1240,9 @@ void EditorPage::DrawAppearance(trg::Ui& ui) {
     ImGui::TableNextColumn();
     const CharacterIdentity identity =
         DescribeIdentity(character, PersistedCharacter(), Tr(ClassName(character.klass).data()), Tr("Lv"), Tr("Slot"));
-    const ImVec2 identity_size = IdentitySize(ui, identity);
-    DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, identity_size.y);
+    const std::optional<int> integrity = SelectedIntegrity();
+    const ImVec2 identity_size = IdentitySize(ui, identity, integrity);
+    DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, integrity);
     ImGui::Dummy(identity_size);
     DrawLooksNotice(ui, look);
     DrawCustom(ui, character, look);
@@ -1207,7 +1293,7 @@ IdentityLine EditorPage::IdentityLineOf(trg::Ui& ui, float row_height) const {
     return LayoutIdentityLine(name_ascent, name_height, ImGui::GetFontBaked()->Ascent, ImGui::GetTextLineHeight(), row_height);
 }
 
-ImVec2 EditorPage::IdentitySize(trg::Ui& ui, const CharacterIdentity& identity) const {
+ImVec2 EditorPage::IdentitySize(trg::Ui& ui, const CharacterIdentity& identity, std::optional<int> integrity) const {
     ImGui::PushFont(ui.fonts().semibold, ImGui::GetFontSize());
     float width = ImGui::CalcTextSize(identity.name.c_str()).x;
     ImGui::PopFont();
@@ -1215,14 +1301,17 @@ ImVec2 EditorPage::IdentitySize(trg::Ui& ui, const CharacterIdentity& identity) 
     for (size_t i = 0; i < identity.parts.size(); ++i) {
         width += ImGui::CalcTextSize(identity.parts[i].text.c_str()).x + (i > 0 ? ImGui::CalcTextSize(kMiddleDot).x : 0.0f);
     }
-    return ImVec2(width, IdentityLineOf(ui, 0.0f).height);
+    width = std::max(width, IntegrityInlineWidth(ui, integrity, true));
+    ImGui::PushFont(nullptr, trg::layout::kTextHelp);
+    const float badge_height = ImGui::GetTextLineHeight();
+    ImGui::PopFont();
+    return ImVec2(width, IdentityLineOf(ui, 0.0f).height + 2.0f * ui.scale() + badge_height);
 }
 
-// The one identity line of the Character Editor and Appearance pages, centred in a row of `row_height`.
-void EditorPage::DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, float row_height) {
+void EditorPage::DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, std::optional<int> integrity) {
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImU32 dim = ImGui::GetColorU32(ui.theme().dim);
-    const IdentityLine line = IdentityLineOf(ui, row_height);
+    const IdentityLine line = IdentityLineOf(ui, 0.0f);
     ImGui::PushFont(ui.fonts().semibold, ImGui::GetFontSize());
     draw->AddText(ImVec2(at.x, at.y + line.name_y), ImGui::GetColorU32(ui.theme().text), identity.name.c_str());
     float x = at.x + ImGui::CalcTextSize(identity.name.c_str()).x;
@@ -1238,6 +1327,9 @@ void EditorPage::DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& i
         draw->AddText(ImVec2(x, y), part.changed ? ImGui::GetColorU32(ui.theme().accent) : dim, part.text.c_str());
         x += ImGui::CalcTextSize(part.text.c_str()).x;
     }
+    const auto status = leaderboards::DescribeIntegrity(integrity);
+    DrawIntegrityInline(ui, ImVec2(at.x, at.y + line.height + 2.0f * ui.scale()), integrity, true,
+                        status.tone == leaderboards::IntegrityTone::kIneligible ? kEditedCharacterPlayHelp : nullptr);
 }
 
 void EditorPage::DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look) {
@@ -1313,7 +1405,7 @@ void EditorPage::DrawCustom(trg::Ui& ui, const CharacterView& character, CustomL
             pick_ = ColorPick{};
             pick_.active = true;
             pick_.part = std::string(part->key);
-            pick_.before = custom_working_.Get(*CurrentKey());
+            pick_.before = OwnLook();
             pick_.working[0] = pick_.original[0] = swatch.x;
             pick_.working[1] = pick_.original[1] = swatch.y;
             pick_.working[2] = pick_.original[2] = swatch.z;

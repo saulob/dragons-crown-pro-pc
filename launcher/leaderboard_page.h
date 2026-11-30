@@ -12,6 +12,8 @@
 
 #include <imgui.h>
 
+#include <map>
+
 #include "home_community.h"
 #include "leaderboard_model.h"
 #include "page_icons.h"
@@ -42,8 +44,8 @@ struct LocalTrophies {
 // Everything the page reads from this PC; built on a worker thread.
 struct LocalSnapshot {
     leaderboards::LocalRecords records;
-    int save_integrity = -1;
     std::optional<LocalTrophies> trophies;
+    std::vector<leaderboards::CombatCharacter> combat;
 };
 
 struct LeaderboardHooks {
@@ -56,8 +58,6 @@ struct LeaderboardHooks {
     std::function<ImTextureID(const FileIconAsset& icon, int pixels)> icon_texture;
     std::function<ImTextureID(const std::filesystem::path& png)> trophy_icon;
     std::function<ImTextureID(int class_index, int pixels)> class_face;
-    std::function<bool()> share_prompt_needed;
-    std::function<void(bool share)> answer_share_prompt;
     std::function<void()> enable_participation;
     // Home's MOST PLAYED CLASSES panel at the cursor; without it Community draws plain bars.
     std::function<void(trg::Ui& ui, const char* title, float width, const std::vector<home::RankedClass>& ranked)> class_panel;
@@ -77,6 +77,10 @@ public:
     // The selected tab survives leaving the page, as on the Online page.
     leaderboards::Tab tab() const { return tab_; }
     void ShowTab(leaderboards::Tab tab) { tab_ = tab; }
+    // An Editor Apply changed the local save: the next Draw reads it again (on a worker thread).
+    void InvalidateLocal();
+    // The level this character ranks with, from the last My Records answer; 0 when it is not known.
+    int RankedLevel(const std::string& name, const std::string& klass, const std::string& difficulty) const;
 
 private:
     enum class Access { kOnlineOff, kConnecting, kUnreachable, kUnsupported, kReady };
@@ -101,7 +105,6 @@ private:
 
     void DrawTop(trg::Ui& ui, Access access);
     void DrawBanner(trg::Ui& ui, Access access, bool online_on, bool participating);
-    void DrawSharePrompt(trg::Ui& ui);
     void DrawTabs(trg::Ui& ui, Access access, double now);
     bool DrawTabGate(trg::Ui& ui, Access access);
     bool DrawAnswerState(trg::Ui& ui, const std::string& key, const leaderboards::AnswerCache::Entry* entry, double now);
@@ -109,10 +112,12 @@ private:
 
     void DrawPlayers(trg::Ui& ui, double now);
     void DrawCharacters(trg::Ui& ui, double now);
+    void DrawCombat(trg::Ui& ui, double now);
     void DrawBossBattle(trg::Ui& ui, double now);
     bool DrawVersionGate(trg::Ui& ui, int needed, const char* what);
     void DrawClassShares(trg::Ui& ui, const char* title, const std::vector<leaderboards::NamedCount>& counts);
     void DrawMyCharacters(trg::Ui& ui, const leaderboards::MyRecords& mine);
+    void DrawMyCombat(trg::Ui& ui, const leaderboards::MyRecords* mine);
     void DrawBoard(trg::Ui& ui, const leaderboards::Board* boards, size_t count, leaderboards::Board& board,
                    leaderboards::Filters& filters, int& page, Search& search, std::optional<leaderboards::RankPage>& shown,
                    double now);
@@ -148,13 +153,15 @@ private:
     leaderboards::Board boss_board_ = leaderboards::Board::kMostWins;
     leaderboards::Board trophy_board_ = leaderboards::Board::kTrophyCollection;
     leaderboards::Board character_board_ = leaderboards::Board::kCharacterLevel;
+    leaderboards::Board combat_board_ = leaderboards::Board::kTotalDamage;
+    std::string combat_character_;
     bool participating_ = true;
     Access access_ = Access::kOnlineOff;
-    leaderboards::Filters player_filters_, boss_filters_, trophy_filters_, character_filters_;
-    int player_page_ = 0, boss_page_ = 0, trophy_page_ = 0, character_page_ = 0;
-    Search player_search_, boss_search_, trophy_search_, character_search_;
+    leaderboards::Filters player_filters_, boss_filters_, trophy_filters_, character_filters_, combat_filters_;
+    int player_page_ = 0, boss_page_ = 0, trophy_page_ = 0, character_page_ = 0, combat_page_ = 0;
+    Search player_search_, boss_search_, trophy_search_, character_search_, combat_search_;
     // The page last shown for each board group, kept on screen (dimmed) while another filter loads.
-    std::optional<leaderboards::RankPage> player_shown_, boss_shown_, trophy_shown_, character_shown_;
+    std::optional<leaderboards::RankPage> player_shown_, boss_shown_, trophy_shown_, character_shown_, combat_shown_;
     leaderboards::ShowMe show_me_;
     double not_ranked_until_ = -1.0;
     // The last version mismatch written to the log, so it is written once.
@@ -163,6 +170,8 @@ private:
     std::shared_ptr<Background> local_job_;
     std::optional<LocalSnapshot> local_;
     int last_frame_ = -10;
+    // My Records' ranked levels, by name, class and difficulty: what a character keeps ranking with after an edit.
+    std::map<std::string, int> ranked_levels_;
 };
 
 } // namespace dcp

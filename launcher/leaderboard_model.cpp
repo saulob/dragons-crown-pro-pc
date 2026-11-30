@@ -1,5 +1,7 @@
 #include "leaderboard_model.h"
 
+#include "combat_records.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -41,10 +43,20 @@ constexpr BoardInfo kBoards[] = {
      "Each player's shared trophy collection, older trophies included. Not proof of clean play.", false, false, false, false,
      false},
     {Board::kGoldHeld, "gold_held", "Gold Held",
-     "The gold of each player's richest clean save data now: a balance, not the gold earned.", false, false, false, false,
+     "The gold each player holds now in their richest save with clean gold: a balance, not the gold earned.", false, false, false, false,
      false},
-    {Board::kCharacterLevel, "character_level", "Highest Level", "Each character's level, reached with a clean save.", false,
+    {Board::kCharacterLevel, "character_level", "Highest Level", "Each character's level, reached as a clean character.", false,
      false, false, false, true},
+    {Board::kTotalDamage, "total_damage", "Total Damage",
+     "Damage dealt to enemies, without overkill, in every stage played solo, in local co-op or online.", false, false, false, false, true},
+    {Board::kHighestHit, "highest_hit", "Highest Hit", "The largest damage one hit dealt to an enemy.", false, false, false, false,
+     true},
+    {Board::kEnemiesDefeated, "enemies_defeated", "Enemies Defeated", "Enemies the game counts as defeated by the character.",
+     false, false, false, false, true},
+    {Board::kCriticalHits, "critical_hits", "Critical Hits", "Hits the game itself marked as critical.", false, false, false,
+     false, true},
+    {Board::kDamageTaken, "damage_taken", "Damage Taken", "HP lost to hits in every stage played solo, in local co-op or online.",
+     false, false, false, false, true},
 };
 
 // The game's class order (its class ids), which ClassIndex numbers from 0.
@@ -69,7 +81,7 @@ struct NoteInfo {
 constexpr NoteInfo kNotes[] = {
     {"cheats", "Cheats Used", false},
     {"editor", "Editor Used", false},
-    {"integrity_unknown", "Unknown Integrity", false},
+    {"integrity_unknown", "Unknown Character Integrity", false},
     {"party", "Ineligible Party Member", false},
     {"time_version", "Unsupported Game Version", true},
     {"time_unverified", "Time not ranked: Native High Refresh Rate timing is not verified yet", true},
@@ -119,6 +131,7 @@ const char* TabLabel(Tab tab) {
     case Tab::kPlayers: return "Players";
     case Tab::kCharacters: return "Characters";
     case Tab::kTrophies: return "Trophies";
+    case Tab::kCombat: return "Combat";
     case Tab::kBossBattle: return "Boss Battle";
     case Tab::kCommunity: return "Community";
     case Tab::kMyRecords: return "My Records";
@@ -127,12 +140,18 @@ const char* TabLabel(Tab tab) {
 }
 
 int TabNeedsVersion(Tab tab) {
+    if (tab == Tab::kCombat) return 5;
     if (tab == Tab::kCharacters) return 4;
     return tab == Tab::kPlayers || tab == Tab::kTrophies ? 3 : 1;
 }
 
 int BoardNeedsVersion(Board board) {
     switch (board) {
+    case Board::kTotalDamage:
+    case Board::kHighestHit:
+    case Board::kEnemiesDefeated:
+    case Board::kCriticalHits:
+    case Board::kDamageTaken: return 5;
     case Board::kGoldHeld:
     case Board::kCharacterLevel: return 4;
     case Board::kStagesCleared:
@@ -148,6 +167,9 @@ bool BoardIsSnapshot(Board board) { return board == Board::kGoldHeld || board ==
 bool BoardUsesDifficulty(Board board) { return board == Board::kCharacterLevel; }
 
 const char* BoardWire(Board board) { return Info(board).wire; }
+bool IsCombatBoard(Board board) {
+    return std::find(std::begin(kCombatBoards), std::end(kCombatBoards), board) != std::end(kCombatBoards);
+}
 const char* BoardLabel(Board board) { return Info(board).label; }
 const char* BoardHelp(Board board) { return Info(board).help; }
 bool BoardIsTimed(Board board) { return Info(board).timed; }
@@ -224,6 +246,11 @@ std::vector<Column> ColumnsFor(Board board, const Filters& raw) {
     case Board::kGoldHeld: return {Column::kRank, Column::kPlayer, Column::kFavorite, Column::kGold};
     case Board::kCharacterLevel:
         return {Column::kRank, Column::kCharacter, Column::kPlayer, Column::kDifficulty, Column::kLevel};
+    case Board::kTotalDamage:
+    case Board::kHighestHit:
+    case Board::kEnemiesDefeated:
+    case Board::kCriticalHits:
+    case Board::kDamageTaken: return {Column::kRank, Column::kCharacter, Column::kPlayer, Column::kCombat};
     case Board::kTrophyHunters: return {Column::kRank, Column::kPlayer, Column::kTrophyGrades, Column::kCount};
     case Board::kTrophyCollection:
         return {Column::kRank, Column::kPlayer, Column::kTrophyGrades, Column::kCount, Column::kCompletion};
@@ -233,7 +260,7 @@ std::vector<Column> ColumnsFor(Board board, const Filters& raw) {
 }
 
 const char* RankedNoun(Board board, int64_t count) {
-    if (board == Board::kCharacterLevel) return count == 1 ? "ranked character" : "ranked characters";
+    if (board == Board::kCharacterLevel || IsCombatBoard(board)) return count == 1 ? "ranked character" : "ranked characters";
     return count == 1 ? "ranked player" : "ranked players";
 }
 
@@ -259,11 +286,15 @@ const char* ColumnLabel(Column column, Board board) {
     case Column::kCharacter: return "Character";
     case Column::kDifficulty: return "Difficulty";
     case Column::kGold: return "Gold";
+    case Column::kCombat: return BoardLabel(board);
     }
     return "";
 }
 
 std::optional<RankPage> ParseRankPage(const net::Json& body) {
+    const char* combat_wire = nullptr;
+    for (const Board board : kCombatBoards)
+        if (body["board"].as_string() == BoardWire(board)) combat_wire = BoardWire(board);
     if (!body["rows"].is_array() || !body["total"].is_number()) return std::nullopt;
     RankPage page;
     page.total = Count(body["total"]);
@@ -301,6 +332,7 @@ std::optional<RankPage> ParseRankPage(const net::Json& body) {
         row.character = Ellipsize(item["character"].as_string(), 16);
         row.difficulty = item["difficulty"].as_string();
         row.amount = Count(item["amount"]);
+        if (combat_wire) row.combat = combat::ParseAmount(item[combat_wire].as_string());
         page.rows.push_back(std::move(row));
     }
     return page;
@@ -364,6 +396,12 @@ std::optional<Community> ParseCommunity(const net::Json& body) {
     for (const net::Json& item : body["hardest"].items()) {
         if (!item["boss"].is_string() || !item["win_rate"].is_number()) continue;
         c.hardest.push_back({item["boss"].as_string(), item["win_rate"].as_double(), Count(item["sample"])});
+    }
+    const net::Json& combat_totals = body["combat"];
+    if (combat_totals.is_object() && Count(combat_totals["characters"]) > 0) {
+        c.combat_damage = combat::ParseAmount(combat_totals["total_damage"].as_string());
+        c.combat_kills = combat::ParseAmount(combat_totals["enemies_defeated"].as_string());
+        c.combat_crits = combat::ParseAmount(combat_totals["critical_hits"].as_string());
     }
     const net::Json& classes = body["classes_of"];
     if (classes.is_object()) {
@@ -458,10 +496,6 @@ std::optional<MyRecords> ParseMyRecords(const net::Json& body) {
     if (!body["bosses"].is_array()) return std::nullopt;
     MyRecords m;
     m.name = Ellipsize(body["name"].as_string(), 32);
-    if (body["integrity"].is_number()) {
-        const int64_t value = body["integrity"].as_int(-1);
-        if (value >= 0 && value <= 3) m.integrity = int(value);
-    }
     m.wins = Count(body["wins"]);
     m.mastery = Count(body["mastery"]);
     m.bosses_total = std::max<int64_t>(1, body["bosses_total"].as_int(kBosses));
@@ -505,6 +539,17 @@ std::optional<MyRecords> ParseMyRecords(const net::Json& body) {
         if (item["ranked_level"].is_number() && item["ranked_level"].as_int() > 0) c.ranked_level = int(item["ranked_level"].as_int());
         m.characters.push_back(std::move(c));
     }
+    for (const auto& item : body["combat"].items()) {
+        const auto& klass = item["class"].as_string();
+        if (ClassIndex(klass) < 0) continue;
+        CombatCharacter character{item["id"].as_string(), Ellipsize(item["name"].as_string(), 16), klass, {}, std::nullopt};
+        bool any = false;
+        for (const combat::Metric metric : combat::kMetrics) {
+            any |= (combat::At(character.totals, metric) = combat::ParseAmount(item[combat::MetricWire(metric)].as_string()))
+                       .has_value();
+        }
+        if (any) m.combat.push_back(std::move(character));
+    }
     if (body["trophies"].is_object()) {
         const net::Json& t = body["trophies"];
         if (t["collection"].is_object()) {
@@ -545,20 +590,53 @@ std::optional<MyRecords> ParseMyRecords(const net::Json& body) {
     return m;
 }
 
-IntegrityInfo DescribeIntegrity(std::optional<int> integrity) {
-    constexpr const char* kNotEligible = "Not eligible for competitive leaderboards";
+IntegrityInfo DescribeIntegrity(std::optional<int> integrity, IntegrityScope scope) {
+    const bool shared = scope == IntegrityScope::kShared;
+    const char* not_eligible = shared ? "Gold Held is not eligible" : "Not eligible for new competitive Leaderboard results.";
     if (!integrity || *integrity < 0 || *integrity > 3) {
-        return {"Unknown Integrity", "Save integrity could not be verified", IntegrityTone::kUnknown};
+        return shared ? IntegrityInfo{"Unknown Resource Integrity", "Shared resource integrity could not be verified",
+                                      "Unknown", IntegrityTone::kUnknown}
+                      : IntegrityInfo{"Unknown Character Integrity", "Character integrity could not be verified", "Unknown",
+                                      IntegrityTone::kUnknown};
     }
     switch (*integrity) {
-    case 0: return {"Clean Save", "Eligible for competitive leaderboards", IntegrityTone::kClean};
-    case 1: return {"Cheats Used", kNotEligible, IntegrityTone::kIneligible};
-    case 2: return {"Editor Used", kNotEligible, IntegrityTone::kIneligible};
-    default: return {"Cheats & Editor Used", kNotEligible, IntegrityTone::kIneligible};
+    case 0:
+        return shared ? IntegrityInfo{"Clean Resources", "Gold Held is eligible", "Clean", IntegrityTone::kClean}
+                      : IntegrityInfo{"Clean Character", "Eligible for competitive leaderboards", "Clean Characters",
+                                      IntegrityTone::kClean};
+    case 1: return {"Cheats Used", not_eligible, "Cheats Used", IntegrityTone::kIneligible};
+    case 2: return {"Editor Used", not_eligible, "Editor Used", IntegrityTone::kIneligible};
+    default: return {"Cheats & Editor Used", not_eligible, "Cheats & Editor Used", IntegrityTone::kIneligible};
+    }
+}
+
+const char* BoardEmptyHint(Board board) {
+    if (IsCombatBoard(board)) {
+        return "Combat statistics appear when an adventure with a clean character ends, whether the stage was cleared or not.";
+    }
+    if (std::ranges::find(kBossBoards, board) != std::end(kBossBoards)) {
+        return "Defeat a boss in Boss Battle with Online Play on and a clean character to set the first record.";
+    }
+    switch (board) {
+    case Board::kGoldHeld:
+    case Board::kCharacterLevel: return "Characters and Gold Held appear here once clean characters are synced with Online Play on.";
+    case Board::kTrophyHunters: return "Unlock a trophy with Online Play on and a clean character to set the first record.";
+    case Board::kTrophyCollection: return "Trophy collections appear here once they are synced with Online Play on.";
+    default: return "Clear a stage with Online Play on and a clean character to set the first record.";
     }
 }
 
 const char* IntegrityLabel(std::optional<int> integrity) { return DescribeIntegrity(integrity).label; }
+
+std::vector<IntegrityCount> CountCharacterIntegrity(std::span<const int> integrities) {
+    constexpr int kOrder[] = {0, 1, 2, 3, -1};
+    std::vector<IntegrityCount> out;
+    for (const int kind : kOrder) {
+        const auto n = std::ranges::count_if(integrities, [&](int v) { return (v < 0 || v > 3 ? -1 : v) == kind; });
+        if (n > 0) out.push_back({DescribeIntegrity(kind), int(n)});
+    }
+    return out;
+}
 
 LocalRecords ParseLocalRecords(std::string_view text) {
     LocalRecords out;

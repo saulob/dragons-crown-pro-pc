@@ -2391,6 +2391,11 @@ static void bbmenu_event(const char *what);
 
 /* At the scene frame's call into the menu handler: r15 is the scene manager. */
 static _Atomic uint64_t info_character_function;
+static BossBattleSceneObserver scene_observer;
+
+void boss_battle_set_scene_observer(BossBattleSceneObserver observer) {
+    scene_observer = observer;
+}
 
 static void watch_handoff(uint64_t scene);
 static void finish_boss_to_story_handoff(uint64_t scene);
@@ -2402,11 +2407,15 @@ void GUEST_HOOK_ABI boss_battle_scene_hook(GuestRegs *regs) {
     finish_boss_to_story_handoff(scene);
     if (is_scene(scene)) finish_canonical_seats(scene_server(scene));
     watch_handoff(scene);
-    if (!boss_battle_session_active() && is_scene(scene)) {
+    const int active = boss_battle_session_active();
+    const int valid = is_scene(scene);
+    if (valid && (!active || scene_observer)) {
         const BossBattleScene state = scene_state(scene);
-        boss_battle_telemetry_scene(state.act, state.round, guest_i32(scene + SCENE_END_KIND));
+        const int end_kind = guest_i32(scene + SCENE_END_KIND);
+        if (scene_observer) scene_observer(state.act, state.round, end_kind, scene_server(scene));
+        if (!active) boss_battle_telemetry_scene(state.act, state.round, end_kind);
     }
-    if (!boss_battle_session_active() || !is_scene(scene)) return;
+    if (!active || !valid) return;
     follow_online();
     const BossBattleState now = boss_battle_state();
     if ((now == BOSS_BATTLE_TRAVELLING || now == BOSS_BATTLE_INITIALIZING) && boss_battle_online_take_start_peer_lost())
@@ -4258,6 +4267,7 @@ void GUEST_HOOK_ABI boss_battle_save_copy_hook(GuestRegs *regs) {
 /* At the scene factory's call of the title constructor: the session's campaign is put back before the title runs. */
 void GUEST_HOOK_ABI boss_battle_title_hook(GuestRegs *regs) {
     (void)regs;
+    if (scene_observer) scene_observer(-1, -1, -1, 0);
     atomic_store(&black_held, 0);
     atomic_store(&return_cover, 0);
     atomic_store(&join_cover, 0);

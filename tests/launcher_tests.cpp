@@ -83,6 +83,7 @@
 #include "net/online_config.h"
 #include "net/online_version.h"
 #include "leaderboard_page.h"
+#include "integrity_badge.h"
 #include "online_client.h"
 #include "online_settings.h"
 #include "online_view.h"
@@ -5309,86 +5310,232 @@ private:
 // off and on without a link. It never widens the page, asks for nothing without a link, and never confirms by itself.
 void TestLeaderboardPageFrames() {
     using dcp::leaderboards::Tab;
-    const fs::path user = fs::temp_directory_path() / ("dcp_leaderboard_page_" + std::to_string(getpid()));
-    fs::remove_all(user);
-    fs::create_directories(user);
+    const fs::path temp = fs::canonical(fs::temp_directory_path());
+    const std::string prefix = "dcp_leaderboard_page_" + std::to_string(getpid()) + "_";
+    const fs::path user = temp / (prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = fs::create_directory(user);
+    CHECK(created);
+    if (!created) return;
     WriteAll(user / "boss_battle.dat", "DCP Boss Battle 3\nAnn|Elf\tharpy\t5\t3\t1\t1\t45000\n"
                                        "Ann|Elf\t@fight_all\t2\t1\t1\t0\t20\t1500000\n");
-    for (const int state : {0, 1, 2}) {
-        const bool online = state != 0, participating = state != 2;
-        for (const float scale : kDisplayScales) {
-            for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}, LogicalWindow{1920, 1080}}) {
-                int clients = 0, confirms = 0, enables = 0, shares = 0;
-                std::atomic<int> loads{0};
-                LeaderboardHooks hooks;
-                hooks.client = [&] {
-                    ++clients;
-                    return static_cast<OnlineClient*>(nullptr);
-                };
-                hooks.confirm_notice = [&] { ++confirms; };
-                hooks.local_loader = [&loads, user] {
-                    return std::function<LocalSnapshot()>([&loads, user] {
-                        ++loads;
-                        LocalSnapshot snapshot;
-                        snapshot.records = leaderboards::ReadLocalRecords(user);
-                        LocalTrophies trophies;
-                        trophies.np_comm_id = "NPWR03852_00";
-                        trophies.unlocked = 12;
-                        trophies.total = 49;
-                        trophies.percent = 24;
-                        trophies.trophies.push_back({1, 2, false, true, "A gold one", {}});
-                        snapshot.trophies = trophies;
-                        return snapshot;
-                    });
-                };
-                hooks.icon_texture = [](const FileIconAsset&, int) { return ImTextureID{}; };
-                hooks.share_prompt_needed = [] { return true; };
-                hooks.answer_share_prompt = [&](bool) { ++shares; };
-                hooks.enable_participation = [&] { ++enables; };
-                LeaderboardPage page(user, hooks);
-                ImGuiContext* context = ImGui::CreateContext();
-                ImGuiIO& io = ImGui::GetIO();
-                io.IniFilename = nullptr;
-                io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-                io.Fonts->AddFontDefault();
-                ImGui::GetStyle().FontScaleDpi = scale;
-                io.DisplaySize = ImVec2(window.width * scale, window.height * scale);
-                MemorySettings settings;
-                settings.Set(kOnlineEnabledKey, online ? "1" : "0");
-                settings.Set(kLeaderboardParticipationKey, participating ? "1" : "0");
-                trg::LauncherConfig config;
-                config.settings = &settings;
-                config.fonts.size = trg::layout::kTextBody;
-                trg::Page leaderboards;
-                leaderboards.name = "Leaderboards";
-                leaderboards.draw = [&page](trg::Ui& ui) { page.Draw(ui); };
-                config.pages.push_back(std::move(leaderboards));
-                auto launcher = std::make_unique<trg::Launcher>(std::move(config));
-                for (const Tab tab : dcp::leaderboards::kTabs) {
-                    page.ShowTab(tab);
-                    for (int frame = 0; frame < 4; ++frame) {
-                        io.DeltaTime = 1.0f / 60.0f;
-                        ImGui::NewFrame();
-                        launcher->Frame();
-                        ImGui::Render();
-                        if (loads.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // Every tab at every scale in both launcher languages.
+    for (const std::string_view language : {std::string_view("english"), kPortugueseBrazilKey}) {
+        localization::SetActiveLanguage(language);
+        for (const int state : {0, 1, 2}) {
+            const bool online = state != 0, participating = state != 2;
+            for (const float scale : kDisplayScales) {
+                for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}, LogicalWindow{1920, 1080}}) {
+                    int clients = 0, confirms = 0, enables = 0;
+                    std::atomic<int> loads{0};
+                    LeaderboardHooks hooks;
+                    hooks.client = [&] {
+                        ++clients;
+                        return static_cast<OnlineClient*>(nullptr);
+                    };
+                    hooks.confirm_notice = [&] { ++confirms; };
+                    hooks.local_loader = [&loads, user] {
+                        return std::function<LocalSnapshot()>([&loads, user] {
+                            ++loads;
+                            LocalSnapshot snapshot;
+                            snapshot.records = leaderboards::ReadLocalRecords(user);
+                            leaderboards::CombatCharacter ann{std::string(32, 'a'), "Ann", "elf", {}, 0};
+                            for (auto& value : ann.totals) value = 9223372036854775807LL;
+                            snapshot.combat.push_back(ann);
+                            snapshot.combat.push_back({std::string(32, 'b'), "", "wizard", {}, 2});
+                            LocalTrophies trophies;
+                            trophies.np_comm_id = "NPWR03852_00";
+                            trophies.unlocked = 12;
+                            trophies.total = 49;
+                            trophies.percent = 24;
+                            trophies.trophies.push_back({1, 2, false, true, "A gold one", {}});
+                            snapshot.trophies = trophies;
+                            return snapshot;
+                        });
+                    };
+                    hooks.icon_texture = [](const FileIconAsset&, int) { return ImTextureID{}; };
+                    hooks.enable_participation = [&] { ++enables; };
+                    LeaderboardPage page(user, hooks);
+                    ImGuiContext* context = ImGui::CreateContext();
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.IniFilename = nullptr;
+                    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+                    io.Fonts->AddFontDefault();
+                    ImGui::GetStyle().FontScaleDpi = scale;
+                    io.DisplaySize = ImVec2(window.width * scale, window.height * scale);
+                    MemorySettings settings;
+                    settings.Set(kOnlineEnabledKey, online ? "1" : "0");
+                    settings.Set(kLeaderboardParticipationKey, participating ? "1" : "0");
+                    if (window.width == 1280) settings.Set(kLeaderboardsNoticeKey, "3");
+                    trg::LauncherConfig config;
+                    config.settings = &settings;
+                    config.fonts.size = trg::layout::kTextBody;
+                    trg::Page leaderboards;
+                    leaderboards.name = "Leaderboards";
+                    leaderboards.draw = [&page](trg::Ui& ui) { page.Draw(ui); };
+                    config.pages.push_back(std::move(leaderboards));
+                    auto launcher = std::make_unique<trg::Launcher>(std::move(config));
+                    for (const Tab tab : dcp::leaderboards::kTabs) {
+                        page.ShowTab(tab);
+                        for (int frame = 0; frame < 5; ++frame) {
+                            io.DeltaTime = 1.0f / 60.0f;
+                            ImGui::NewFrame();
+                            launcher->Frame();
+                            ImGui::Render();
+                            if (tab == Tab::kMyRecords) {
+                                for (ImGuiWindow* w : GImGui->Windows) {
+                                    if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos)
+                                        w->StateStorage.SetInt(w->GetID(Tr("Combat Statistics")), 1);
+                                }
+                            }
+                            if (loads.load() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        }
+                        ImGuiWindow* body = nullptr;
+                        for (ImGuiWindow* w : GImGui->Windows) {
+                            if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos) body = w;
+                        }
+                        CHECK(body != nullptr && body->ScrollMax.x == 0.0f && !body->ScrollbarX);
+                        CHECK(page.tab() == tab);
                     }
-                    ImGuiWindow* body = nullptr;
-                    for (ImGuiWindow* w : GImGui->Windows) {
-                        if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos) body = w;
-                    }
-                    CHECK(body != nullptr && body->ScrollMax.x == 0.0f && !body->ScrollbarX);
-                    CHECK(page.tab() == tab);
+                    launcher.reset();
+                    ImGui::DestroyContext(context);
+                    // Loaded once per visit on a worker thread; nothing is confirmed or enabled by itself.
+                    CHECK(confirms == 0 && enables == 0 && loads.load() == 1);
+                    CHECK(online ? clients > 0 : true);
                 }
-                launcher.reset();
-                ImGui::DestroyContext(context);
-                // Loaded once per visit on a worker thread; nothing is confirmed, enabled or answered by itself.
-                CHECK(confirms == 0 && enables == 0 && shares == 0 && loads.load() == 1);
-                CHECK(online ? clients > 0 : true);
             }
         }
     }
-    fs::remove_all(user);
+    localization::SetActiveLanguage("english");
+    const fs::path real = fs::canonical(user);
+    const bool isolated = real == user && real.parent_path() == temp && real.filename().string().starts_with(prefix);
+    CHECK(isolated);
+    if (isolated) fs::remove_all(real);
+}
+
+void TestIntegrityBadgeFrames() {
+    using leaderboards::IntegrityTone;
+    constexpr const char* appearance = "Appearance changes do not affect Leaderboard eligibility.";
+    constexpr const char* inventory = "Gameplay edits affect Leaderboard eligibility, not online play.";
+    constexpr const char* pending =
+        "Applying these changes will make this character ineligible for future competitive Leaderboard results.";
+    for (const std::string_view language : {std::string_view("english"), kPortugueseBrazilKey}) {
+        localization::SetActiveLanguage(language);
+        for (const char* text : {appearance, inventory, pending, kEditedCharacterPlayHelp, "Safe to edit",
+                                 "Gameplay edits affect competitive Leaderboards, but do not prevent normal or online play.",
+                                 "Name and appearance changes are always safe.",
+                                 "Affects ranking eligibility", "Not eligible for new competitive Leaderboard results."}) {
+            CHECK((std::string_view(Tr(text)) != text) == (language == kPortugueseBrazilKey));
+        }
+        for (const float scale : kDisplayScales) {
+            ImGuiContext* context = ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+            io.Fonts->AddFontDefault();
+            io.DisplaySize = ImVec2(900 * scale, 648 * scale);
+            ImGui::GetStyle().FontScaleDpi = scale;
+            MemorySettings settings;
+            trg::LauncherConfig config;
+            config.settings = &settings;
+            config.fonts.size = trg::layout::kTextBody;
+            trg::Page page;
+            page.name = "Integrity indicators";
+            int frame = 0;
+            ImRect controls[2];
+            ImVec2 label_hover;
+            page.draw = [&](trg::Ui& ui) {
+                CHECK(std::abs(ui.scale() - scale) < 0.01f);
+                ImDrawList* draw = ImGui::GetWindowDrawList();
+                ImGui::PushFont(nullptr, trg::layout::kTextHelp);
+                const float help_line = ImGui::GetTextLineHeight();
+                ImGui::PopFont();
+                const auto check_line = [&](ImVec2 at, float line, float max_icon, ImVec4 color, auto render) {
+                    const float icon = std::round(std::min(line, max_icon * scale));
+                    const int first = draw->VtxBuffer.Size;
+                    render();
+                    float icon_top = FLT_MAX, icon_bottom = -FLT_MAX, text_top = FLT_MAX;
+                    for (int i = first; i < draw->VtxBuffer.Size; ++i) {
+                        const ImDrawVert& v = draw->VtxBuffer[i];
+                        if (v.col != trg::Col(color)) continue;
+                        if (v.pos.x < at.x + icon + 2.0f * scale) {
+                            icon_top = std::min(icon_top, v.pos.y);
+                            icon_bottom = std::max(icon_bottom, v.pos.y);
+                        } else {
+                            text_top = std::min(text_top, v.pos.y);
+                        }
+                    }
+                    CHECK(icon_top < icon_bottom && std::abs((icon_top + icon_bottom) * 0.5f - at.y - line * 0.5f) <= 1.0f);
+                    CHECK(text_top >= at.y - 1.0f && text_top < at.y + line);
+                };
+                check_line(ImGui::GetCursorScreenPos(), help_line, 13.0f, ui.theme().good_dot,
+                           [&] { DrawSafeNote(ui, appearance); });
+                for (const char* text : {inventory, pending}) {
+                    check_line(ImGui::GetCursorScreenPos(), help_line, 13.0f, ui.theme().warn_dot,
+                               [&] { DrawCompetitiveNote(ui, text, kEditedCharacterPlayHelp); });
+                }
+                for (const std::optional<int> flags : {std::optional<int>{}, std::optional<int>{0},
+                                                       std::optional<int>{1}, std::optional<int>{2}, std::optional<int>{3}}) {
+                    const IntegrityTone tone = !flags ? IntegrityTone::kUnknown :
+                                               *flags ? IntegrityTone::kIneligible : IntegrityTone::kClean;
+                    const ImVec4 color = IntegrityColor(ui.theme(), tone);
+                    check_line(ImGui::GetCursorScreenPos(), ImGui::GetTextLineHeight(), 16.0f, color,
+                               [&] { DrawIntegrityBadge(ui, flags, false); });
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    check_line(at, help_line, 13.0f, color, [&] { DrawIntegrityInline(ui, at, flags, true); });
+                    ImGui::Dummy(ImVec2(0.0f, help_line));
+                }
+                for (int field = 0; field < 2; ++field) {
+                    const bool safe = field == 0;
+                    const IntegrityFieldRow row(ui, safe ? "Name" : "Level", safe, nullptr,
+                                                safe ? "The character's name, up to 8 letters." : nullptr);
+                    if (safe && frame == 0) {
+                        const ImVec2 label = ImGui::GetItemRectMin();
+                        label_hover = ImVec2(label.x + 2.0f, label.y + 2.0f);
+                    }
+                    ImGui::PushID(field);
+                    ImGui::Button("-");
+                    if (!safe && (frame == 4 || frame == 5)) {
+                        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                        GImGui->NavInputSource = frame == 4 ? ImGuiInputSource_Keyboard : ImGuiInputSource_Gamepad;
+                        GImGui->NavCursorVisible = true;
+                    }
+                    ImGui::SameLine();
+                    ImGui::Button("+");
+                    ImGui::PopID();
+                    const ImRect control(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                    if (frame == 0) controls[field] = control;
+                    CHECK(control.Min.x == controls[field].Min.x && control.Min.y == controls[field].Min.y &&
+                          control.Max.x == controls[field].Max.x && control.Max.y == controls[field].Max.y);
+                    const int first = draw->VtxBuffer.Size;
+                    row.DrawHint();
+                    const ImRect clip = ImGui::GetCurrentTable()->Columns[0].ClipRect;
+                    const ImU32 color = trg::Col(safe ? ui.theme().good_dot : ImVec4(0.94f, 0.62f, 0.24f, 1.0f));
+                    int vertices = 0;
+                    for (int i = first; i < draw->VtxBuffer.Size; ++i) {
+                        const ImDrawVert& v = draw->VtxBuffer[i];
+                        if (v.col == color && v.pos.x >= clip.Min.x && v.pos.x <= clip.Max.x) ++vertices;
+                    }
+                    const bool visible = safe ? frame == 1 || frame == 2 : frame == 4 || frame == 5;
+                    CHECK(visible ? vertices > 25 : vertices == 0);
+                }
+                ui.EndRows();
+            };
+            config.pages.push_back(std::move(page));
+            {
+                trg::Launcher launcher(std::move(config));
+                for (frame = 0; frame < 6; ++frame) {
+                    const ImVec2 mouse = frame == 1 ? label_hover : frame == 2 ? controls[0].GetCenter() : ImVec2(-FLT_MAX, -FLT_MAX);
+                    io.AddMousePosEvent(mouse.x, mouse.y);
+                    ImGui::NewFrame();
+                    GImGui->NavCursorVisible = false;
+                    launcher.Frame();
+                    ImGui::Render();
+                }
+            }
+            ImGui::DestroyContext(context);
+        }
+    }
+    localization::SetActiveLanguage("english");
 }
 
 void TestSidebarScrollFrames() {
@@ -12657,6 +12804,23 @@ int main(int argc, char** argv) {
         return g_failures ? 1 : 0;
     }
 
+    if (argc == 2 && std::string_view(argv[1]) == "leaderboards") {
+        InGroup("leaderboards", TestLeaderboardPageFrames);
+        InGroup("integrity-badge-layout", TestIntegrityBadgeFrames);
+        localization::SetActiveLanguage(kPortugueseBrazilKey);
+        CHECK(std::string_view(Tr("Combat")) == "Combate" && std::string_view(Tr("Damage Taken")) == "Dano Recebido");
+        CHECK(std::string_view(Tr("Combat Statistics")) == "Estatísticas de Combate");
+        CHECK(std::string_view(Tr("Total Damage")) == "Dano Total" && std::string_view(Tr("Highest Hit")) == "Maior Dano");
+        CHECK(std::string_view(Tr("Enemies Defeated")) == "Inimigos Derrotados" &&
+              std::string_view(Tr("Critical Hits")) == "Acertos Críticos");
+        CHECK(std::string_view(Tr("Publish Combat Statistics")) == "Publish Combat Statistics");
+        InGroup("leaderboards-pt-br", TestLeaderboardPageFrames);
+        localization::SetActiveLanguage("english");
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-leaderboards|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+
     // dcp-launcher-tests renderer: only the DCP-RFWKVY launcher renderer and frame presentation group.
     if (argc == 2 && std::string(argv[1]) == "home") {
         InGroup("home", TestHomeDownloads);
@@ -12930,6 +13094,7 @@ int main(int argc, char** argv) {
     InGroup("sidebar", TestSidebarScrollRange);
     InGroup("sidebar", TestSidebarScrollFrames);
     InGroup("leaderboards", TestLeaderboardPageFrames);
+    InGroup("integrity-badge-layout", TestIntegrityBadgeFrames);
     InGroup("layout", TestChromeLayout);
     InGroup("layout", TestLauncherDpiLayout);
     InGroup("layout", TestFooterAndCards);

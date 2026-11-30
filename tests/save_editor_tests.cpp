@@ -992,9 +992,9 @@ void TestDifficultyPage() {
     const size_t next = page.find("void EditorPage::DrawCharacter(");
     CHECK(editor != std::string::npos && difficulty != std::string::npos && editor < difficulty && difficulty < next);
     const std::string editor_body = page.substr(editor, difficulty - editor);
-    const size_t name_row = editor_body.find("ui.Row(Tr(\"Name\")");
+    const size_t name_row = editor_body.find("(ui, \"Name\", true");
     const size_t difficulty_row = editor_body.find("DrawDifficulty(");
-    const size_t level_row = editor_body.find("ui.Row(Tr(\"Level\")");
+    const size_t level_row = editor_body.find("(ui, \"Level\", false");
     CHECK(name_row != std::string::npos && name_row < difficulty_row && difficulty_row < level_row);
     CHECK(editor_body.find("DrawDifficulty(", difficulty_row + 1) == std::string::npos);
     const size_t data_select = page.find("##select_slot");
@@ -1213,6 +1213,15 @@ void TestEditorSections() {
     CHECK(page.find("DrawChanges(ui);") < page.find("DrawCharacter(ui);"));
     // Only Apply Changes writes the save; the launcher's own Save never does.
     CHECK(page.find("ApplyAll(") != std::string::npos && page.find("edit_->Apply()") == std::string::npos);
+    // Pending gameplay differences warn under the Apply row; an Apply updates the in-memory integrity and the pages.
+    const std::string draw = FunctionBody(page, "void EditorPage::Draw(");
+    CHECK(draw.find("Applying these changes will make this character ineligible for future competitive Leaderboard results.") !=
+              std::string::npos && draw.find("kEditedCharacterPlayHelp") != std::string::npos);
+    CHECK(draw.find("scope != kSharedScope") != std::string::npos &&
+          draw.find("Applying these changes will make the shared Gold Held balance ineligible.") != std::string::npos);
+    CHECK(page.find("Last eligible level") == std::string::npos);
+    CHECK(page.find("integrity_store_->MarkScope(integrity_key_, scope, kIntegrityInventoryEditorUsed)") != std::string::npos &&
+          page.find("if (on_applied_) on_applied_();") != std::string::npos);
     const std::string launcher = ReadSource("launcher/launcher.cpp");
     CHECK(launcher.find("Save keeps the launcher settings. Play saves them and starts the game.") != std::string::npos);
     CHECK(launcher.find("editor_page_->dirty()") != std::string::npos);
@@ -1863,7 +1872,7 @@ void TestStoreRuntime(const fs::path& base) {
     CHECK(!store.Load() && store.entries().size() == 1);
     std::vector<std::string> notes;
     const std::vector<CustomInstance> planned = PlanCustomInstances(store, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
-    CHECK(planned.size() == 1 && planned[0].key.character_slot == 0);
+    CHECK(planned.empty() && notes.size() == 1 && notes[0].find("cannot be proven") != std::string::npos);
     CHECK(FileBytes(CustomStorePath(user)) == partial); // the game never writes the store
 #ifdef DCP_SOURCE_DIR
     const std::string runtime = ReadSource("launcher/appearance_runtime.cpp");
@@ -2347,6 +2356,86 @@ void TestInstanceKeys() {
     CHECK(CustomInstanceEntry({0, 0, CharacterClass::kAmazon, 7, 1}).empty());
 }
 
+// A look belongs to the character's identity, never to its slot, class, colour or name alone.
+void TestLooksBelongToCharacters(const fs::path& base) {
+    const fs::path user = base / "owned_looks";
+    fs::remove_all(user);
+    const CustomKey slot0{"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon};
+    const CustomLook blue = HairLook({30, 90, 230}), red = HairLook({200, 0, 0});
+    const auto first = IdentityFor(0, 0x1d), second = IdentityFor(0, 0x1e), recreated = IdentityFor(0, 0x21);
+
+    // The owner's look, saved and read back as version 4 next to a look from before identities.
+    CustomStore store(CustomStorePath(user));
+    CustomLook owned = blue;
+    owned.identity = first;
+    store.Set(slot0, owned);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 5, CharacterClass::kElf}, red);
+    CHECK(store.Save());
+    CustomStore reread(CustomStorePath(user));
+    CHECK(reread.Load() && reread.report().version == kCustomStoreIdentityVersion && reread == store);
+    CHECK(reread.Get(slot0, first) == owned && !reread.Get(slot0) && !reread.Get(slot0, recreated));
+    CHECK(reread.Find(slot0, first) == owned && !reread.Find(slot0, recreated));
+    CHECK(!reread.Find({"CUSA10454", "SAVEDATA00", 0, 5, CharacterClass::kElf}, recreated)); // legacy: never by slot
+
+    // A character deleted and created again in the same slot, same class and colour: native, and the old look is kept.
+    CustomLook other = red;
+    other.identity = recreated;
+    store.Set(slot0, other);
+    CHECK(store.Get(slot0, first) == owned && store.Get(slot0, recreated) == other && store.entries().size() == 3);
+    CustomLook cleared{false, 3, {}};
+    cleared.identity = recreated;
+    store.Set(slot0, cleared);
+    CHECK(store.Get(slot0, first) == owned && !store.Get(slot0, recreated));
+
+    // The same character at another record of its DATA slot keeps its look; another DATA slot, folder or title does not
+    // (identities repeat across containers).
+    CHECK(store.Find({"CUSA10454", "SAVEDATA00", 0, 3, CharacterClass::kAmazon}, first) == owned);
+    CHECK(!store.Find({"CUSA10454", "SAVEDATA00", 1, 0, CharacterClass::kAmazon}, first));
+    CHECK(!store.Find({"CUSA10454", "SAVEDATA01", 0, 0, CharacterClass::kAmazon}, first));
+    CHECK(!store.Find({"CUSA10209", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, first));
+    CHECK(!store.Find({"CUSA10454", "SAVEDATA00", 0, 3, CharacterClass::kFighter}, first));
+    CHECK(!store.Find(slot0, std::array<uint8_t, kCharIdentityBytes>{}));
+
+    // The runtime: two Amazons of the same colour, one owning a look; the other, then a renamed owner and a restart.
+    std::vector<uint8_t> bytes = SaveWithCharacters({{1, 3}, {1, 3}});
+    WriteSaveFor(user, "CUSA10454", "SAVEDATA00", bytes);
+    CustomStore runtime(CustomStorePath(user));
+    runtime.Set(slot0, owned);
+    std::vector<std::string> notes;
+    std::vector<CustomInstance> planned = PlanCustomInstances(runtime, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
+    CHECK(planned.size() == 1 && planned[0].key == slot0 && planned[0].identity == first);
+    SetCharacter(bytes, 0, 0, "Renamed", 200, 3, 2);
+    bytes[RecordOffset(0, 0) + kCharClass] = uint8_t(CharacterClass::kAmazon);
+    bytes[RecordOffset(0, 0) + kCharColor] = 3;
+    PutU32(bytes, kSaveCrcOffset, SaveCrc32(bytes));
+    WriteSaveFor(user, "CUSA10454", "SAVEDATA00", bytes);
+    planned = PlanCustomInstances(runtime, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
+    CHECK(planned.size() == 1 && planned[0].identity == first && planned[0].look == owned);
+
+    // The slot reused: the new character there starts native whatever the store holds for the old one.
+    const size_t record = RecordOffset(0, 0);
+    std::memcpy(bytes.data() + record + kCharIdentity, recreated.data(), recreated.size());
+    PutU32(bytes, kSaveCrcOffset, SaveCrc32(bytes));
+    WriteSaveFor(user, "CUSA10454", "SAVEDATA00", bytes);
+    CHECK(PlanCustomInstances(runtime, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes).empty());
+
+    // A look from before identities names only a slot. A new character there can share the class and colour, so it is
+    // kept in the file, undrawn, and never given to the character now there.
+    WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 0}}));
+    const std::vector<DiscoveredSave> saves = DiscoverSaves(user, "CUSA10454");
+    CustomStore legacy(CustomStorePath(user));
+    legacy.Set(slot0, blue);
+    legacy.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, red);
+    legacy.Set({"CUSA10454", "SAVEDATA00", 0, 7, CharacterClass::kAmazon}, red);
+    CHECK(LegacyLookNotes(legacy).size() == 3 && legacy.entries().size() == 3);
+    for (const auto& [key, look] : legacy.entries()) CHECK(!look.Bound());
+    CHECK(!legacy.Get(slot0, first) && legacy.Get(slot0).has_value());
+    CHECK(!legacy.Get({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, second));
+    notes.clear();
+    planned = PlanCustomInstances(legacy, saves, "CUSA10454", notes);
+    CHECK(planned.empty() && notes.size() == 3);
+}
+
 void TestRuntimeInstances(const fs::path& base) {
     const fs::path user = base / "runtime_user";
     fs::remove_all(user);
@@ -2359,7 +2448,9 @@ void TestRuntimeInstances(const fs::path& base) {
     const CustomKey first{"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon};
     const CustomKey second{"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon};
     const CustomKey third{"CUSA10454", "SAVEDATA00", 0, 2, CharacterClass::kAmazon};
-    const CustomLook blue = HairLook({30, 90, 230}), red = HairLook({200, 0, 0});
+    CustomLook blue = HairLook({30, 90, 230}), red = HairLook({200, 0, 0});
+    blue.identity = IdentityFor(0, 0x1d);
+    red.identity = IdentityFor(0, 0x1e);
     store.Set(first, blue);
     std::vector<CustomInstance> planned = PlanCustomInstances(store, saves, "CUSA10454", notes);
     CHECK(planned.size() == 1 && planned[0].key == first && planned[0].instance.base == 3);
@@ -2380,7 +2471,8 @@ void TestRuntimeInstances(const fs::path& base) {
     if (planned.size() == 2) {
         CHECK(planned[0].entry != planned[1].entry && planned[0].identity != planned[1].identity);
         CHECK(planned[0].instance.base == planned[1].instance.base && planned[0].instance.klass == planned[1].instance.klass);
-        CHECK(planned[0].look == blue && planned[1].look == red);
+        CHECK(planned[0].look.parts == blue.parts && planned[1].look.parts == red.parts);
+        CHECK(planned[0].look.identity == planned[0].identity && planned[1].look.identity == planned[1].identity);
     }
     // The same look on two characters is still two instances: nothing is shared between characters.
     store.Set(second, blue);
@@ -2400,12 +2492,12 @@ void TestRuntimeInstances(const fs::path& base) {
     mismatched.Set(wrong_class, blue);
     CHECK(PlanCustomInstances(mismatched, saves, "CUSA10454", notes).empty());
 
-    // A save without identities cannot be told apart in the game: native, with a note.
+    // A save without identities cannot be told apart in the game: native.
     const fs::path blank_user = base / "runtime_blank";
     fs::remove_all(blank_user);
     WriteSaveFor(blank_user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 3}}, false));
     notes.clear();
-    CHECK(PlanCustomInstances(store, DiscoverSaves(blank_user, "CUSA10454"), "CUSA10454", notes).empty() && !notes.empty());
+    CHECK(PlanCustomInstances(store, DiscoverSaves(blank_user, "CUSA10454"), "CUSA10454", notes).empty());
 
     // One character saved in two folders: one look serves it, two different looks leave it native.
     const fs::path twice = base / "runtime_twice";
@@ -2417,9 +2509,24 @@ void TestRuntimeInstances(const fs::path& base) {
     copies.Set(first, blue);
     copies.Set({"CUSA10454", "SAVEDATA01", 0, 0, CharacterClass::kAmazon}, blue);
     CHECK(PlanCustomInstances(copies, both, "CUSA10454", notes).size() == 1);
-    copies.Set({"CUSA10454", "SAVEDATA01", 0, 0, CharacterClass::kAmazon}, red);
+    CustomLook other = HairLook({200, 0, 0});
+    other.identity = blue.identity;
+    copies.Set({"CUSA10454", "SAVEDATA01", 0, 0, CharacterClass::kAmazon}, other);
     notes.clear();
     CHECK(PlanCustomInstances(copies, both, "CUSA10454", notes).empty() && !notes.empty());
+
+    // The same identity and name in two containers that do not hold the same characters are two characters: each keeps
+    // its own look instead of one being dropped as a copy.
+    const fs::path split = base / "runtime_split";
+    fs::remove_all(split);
+    WriteSaveFor(split, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 3}}));
+    WriteSaveFor(split, "CUSA10454", "SAVEDATA01", SaveWithCharacters({{1, 3}}));
+    const std::vector<DiscoveredSave> split_saves = DiscoverSaves(split, "CUSA10454");
+    CustomStore separate(CustomStorePath(split));
+    separate.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, blue);
+    separate.Set({"CUSA10454", "SAVEDATA01", 0, 0, CharacterClass::kAmazon}, other);
+    const std::vector<CustomInstance> both_looks = PlanCustomInstances(separate, split_saves, "CUSA10454", notes);
+    CHECK(both_looks.size() == 2 && both_looks[0].entry != both_looks[1].entry);
 }
 
 // ---- the hooks, on records and units laid out in host memory as the game lays them out ----
@@ -2449,6 +2556,16 @@ uint64_t FakeRecordOfUnit(uint64_t unit) {
         if (FakeCharacter::Address(character->unit) == unit) return FakeCharacter::Address(character->record);
     }
     return 0;
+}
+
+const char* g_test_campaign_title = nullptr;
+const char* g_test_campaign_dir = nullptr;
+
+unsigned TestCampaign(char* title, size_t title_size, char* dir, size_t dir_size) {
+    if (!g_test_campaign_title) return 0;
+    std::snprintf(title, title_size, "%s", g_test_campaign_title);
+    std::snprintf(dir, dir_size, "%s", g_test_campaign_dir);
+    return 1;
 }
 
 AppearanceInstance InstanceFor(const std::array<uint8_t, kCharIdentityBytes>& identity, int klass, int color, const char* entry,
@@ -2554,6 +2671,22 @@ void TestAppearanceHandlers() {
     const uint16_t other_class = 0;
     std::memcpy(effect.data() + 0x38e8, &other_class, 2); // the descriptor was rewritten some other way
     CHECK(effect_atlas() == native);
+
+    // A saved look is served only in the save container it was made for, so the same identity bytes in another
+    // container keep their own character.
+    AppearanceInstance scoped = served[0];
+    std::snprintf(scoped.title_id, sizeof(scoped.title_id), "CUSA10454");
+    std::snprintf(scoped.save_dir, sizeof(scoped.save_dir), "SAVEDATA00");
+    appearance_hooks_set_campaign(TestCampaign);
+    appearance_hooks_set_instances(&scoped, 1);
+    g_test_campaign_title = "CUSA10454";
+    g_test_campaign_dir = "SAVEDATA00";
+    CHECK(UnitAtlas(vivian, native) == uint64_t(uintptr_t(scoped.entry)));
+    g_test_campaign_title = "CUSA10209";
+    g_test_campaign_dir = "SAVEDATA00";
+    CHECK(UnitAtlas(vivian, native) == native);
+    appearance_hooks_set_campaign(nullptr);
+    g_test_campaign_title = nullptr;
 
     appearance_hooks_set_instances(nullptr, 0);
     copy_look(vivian);
@@ -2892,9 +3025,14 @@ void TestRealCustomOverlay(const fs::path& base, const fs::path& source_dir) {
     fs::remove_all(user);
     WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 3}, {1, 3}, {0, 3}}));
     CustomStore store(CustomStorePath(user));
-    store.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, HairLook({30, 90, 230}));
-    store.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, HairLook({200, 0, 0}));
+    CustomLook blue = HairLook({30, 90, 230});
+    blue.identity = IdentityFor(0, 0x1d);
+    CustomLook red = HairLook({200, 0, 0});
+    red.identity = IdentityFor(0, 0x1e);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, blue);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, red);
     CustomLook armor{true, 3, {}};
+    armor.identity = IdentityFor(0, 0x20);
     armor.Edit("armor").color = Rgb{40, 160, 90};
     store.Set({"CUSA10454", "SAVEDATA00", 0, 3, CharacterClass::kFighter}, armor);
     std::vector<std::string> notes;
@@ -2995,11 +3133,13 @@ void TestCustomOverrideModel(const fs::path& base) {
     CustomStore zero(CustomStorePath(user));
     zero.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kFighter}, CustomLook{true, 2, {}});
     CustomLook empty_entry{true, 3, {}};
+    empty_entry.identity = IdentityFor(0, 0x1e);
     empty_entry.Edit("hair");
     zero.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, empty_entry);
     std::vector<std::string> notes;
     CHECK(PlanCustomInstances(zero, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes).empty()); // no atlas is generated
     CustomLook one{true, 3, {}};
+    one.identity = IdentityFor(0, 0x1e);
     one.SetPartColor("hair", {30, 90, 230});
     zero.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, one);
     CHECK(PlanCustomInstances(zero, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes).size() == 1);
@@ -3227,7 +3367,7 @@ void TestColorPickerModel() {
           picker.find("ImGuiColorEditFlags_DisplayHex") != std::string::npos && picker.find("ImGuiColorEditFlags_PickerHueBar") != std::string::npos);
     CHECK(picker.find("ResolvePicker(") != std::string::npos && picker.find("RestoreLook(pick_.before);") != std::string::npos);
     CHECK(page.find("ColorEdit3(") == std::string::npos);
-    CHECK(page.find("pick_.before = custom_working_.Get(") != std::string::npos);
+    CHECK(page.find("pick_.before = OwnLook();") != std::string::npos);
     // Opening the picker or choosing a colour never touches the base colour.
     CHECK(picker.find("SetColor(") == std::string::npos && picker.find("look.base =") == std::string::npos);
 #endif
@@ -3396,9 +3536,12 @@ void TestNoHeadgear(const fs::path& base, const fs::path& source_dir) {
     WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{4, 2}, {4, 2}}));
     CustomStore pair(CustomStorePath(user));
     CustomLook hat_hidden{true, 2, {}};
+    hat_hidden.identity = IdentityFor(0, 0x1d);
     hat_hidden.SetPartHidden("hat", true);
+    CustomLook native_hat{true, 2, {}};
+    native_hat.identity = IdentityFor(0, 0x1e);
     pair.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kSorceress}, hat_hidden);
-    pair.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kSorceress}, CustomLook{true, 2, {}});
+    pair.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kSorceress}, native_hat);
     std::vector<std::string> notes;
     const std::vector<CustomInstance> planned = PlanCustomInstances(pair, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
     CHECK(planned.size() == 1 && planned[0].key.character_slot == 0 && planned[0].look.Find("hat") && planned[0].look.Find("hat")->hidden);
@@ -3525,7 +3668,8 @@ void TestEditorCharacterNavigation(const fs::path& base) {
     CHECK(list_body.find("SelectedSlot()->characters") != std::string::npos && editor_body.find("SelectedSlot()->characters") == std::string::npos);
     CHECK(editor_body.find("Tr(\"Back to Characters\")") != std::string::npos && editor_body.find("nav_.Back()") != std::string::npos);
     CHECK(editor_body.find("Tr(\"Back to Characters\")") < editor_body.find("DrawArt("));
-    CHECK(editor_body.find("Tr(\"Gold\")") != std::string::npos && editor_body.find("SetGold(selected_slot_") != std::string::npos);
+    CHECK(editor_body.find("(ui, \"Gold\", false") != std::string::npos &&
+          editor_body.find("SetGold(selected_slot_") != std::string::npos);
     CHECK(editor_body.find("ApplyChanges") == std::string::npos && editor_body.find("edit_->Apply") == std::string::npos);
     CHECK(editor_body.find("InputText(\"##name\"") != std::string::npos && editor_body.find("NumberControl(ui, \"name\"") == std::string::npos);
     CHECK(header.find("CharacterNav nav_;") != std::string::npos);
@@ -3782,17 +3926,15 @@ void TestEditorSummary() {
     CHECK(editor.find("DescribeIdentity(character, saved,") != std::string::npos);
     CHECK(page.find("part.changed ? ImGui::GetColorU32(ui.theme().accent)") != std::string::npos && editor.find("DrawIdentity(") != std::string::npos);
     CHECK(editor.find("Unsaved changes") == std::string::npos && editor.find("ColorName(") == std::string::npos);
-    // One line: the name and the details on one baseline, centred in the row the caller gives; no second text row.
     const std::string draw = FunctionBody(page, "void EditorPage::DrawIdentity(");
-    CHECK(draw.find("IdentityLineOf(ui, row_height)") != std::string::npos && draw.find("GetTextLineHeightWithSpacing") == std::string::npos);
+    CHECK(draw.find("IdentityLineOf(ui, 0.0f)") != std::string::npos);
     CHECK(Count(draw, "draw->AddText(") == 3 && draw.find("at.y + line.name_y") != std::string::npos &&
           draw.find("at.y + line.detail_y") != std::string::npos);
     const std::string size = FunctionBody(page, "ImVec2 EditorPage::IdentitySize(");
     CHECK(size.find("IdentityLineOf(ui, 0.0f).height") != std::string::npos);
     const std::string line = FunctionBody(page, "IdentityLine EditorPage::IdentityLineOf(");
     CHECK(Count(line, "GetFontBaked()->Ascent") == 2 && line.find("LayoutIdentityLine(") != std::string::npos);
-    // The same helper on both pages: the editor centres the line on its summary row, Appearance on the line itself.
-    CHECK(Count(page, "DrawIdentity(ui, ") == 2 && editor.find("identity, layout.height);") != std::string::npos);
+    CHECK(Count(page, "DrawIdentity(ui, ") == 2 && editor.find("(layout.height - text_size.y) * 0.5f") != std::string::npos);
     const std::string view = FunctionBody(page, "void EditorPage::DrawAppearance(");
     CHECK(Count(view, "DrawIdentity(") == 1 && view.find("ui.Spacer(") == std::string::npos && view.find("ColorName(") == std::string::npos);
     CHECK(view.find("ImGui::Dummy(identity_size);") < view.find("DrawCustom(ui, character, look);"));
@@ -3987,18 +4129,18 @@ void TestEditorFixedLayout() {
     CHECK(editor.find("LayoutLabelRow(") == std::string::npos && editor.find("kFieldMinWidth") == std::string::npos);
     CHECK(editor.find("ImGuiTableFlags_Scroll") == std::string::npos && editor.find("BeginChild") == std::string::npos);
     CHECK(editor.find("const auto label =") == std::string::npos);
-    const size_t row_name = editor.find("ui.Row(Tr(\"Name\")");
+    const size_t row_name = editor.find("(ui, \"Name\", true");
     const size_t name = editor.find("InputText(\"##name\"");
-    const size_t row_level = editor.find("ui.Row(Tr(\"Level\")");
+    const size_t row_level = editor.find("(ui, \"Level\", false");
     const size_t level = editor.find("NumberControl(ui, \"level\"");
-    const size_t row_skill = editor.find("ui.Row(Tr(\"Skill Points\")");
+    const size_t row_skill = editor.find("(ui, \"Skill Points\", false");
     const size_t skill = editor.find("NumberControl(ui, \"skill_points\"");
-    const size_t row_gold = editor.find("ui.Row(Tr(\"Gold\")");
+    const size_t row_gold = editor.find("(ui, \"Gold\", false");
     const size_t gold = editor.find("NumberControl(ui, \"gold\"");
     const size_t row_stats = editor.find("ui.Heading(Tr(\"Stats\"));");
-    const size_t row_current = editor.find("ui.Row(Tr(\"Current HP\")");
+    const size_t row_current = editor.find("(ui, \"Current HP\", false");
     const size_t current = editor.find("NumberControl(ui, \"hp_current\"");
-    const size_t row_max = editor.find("ui.Row(Tr(\"Max HP\")");
+    const size_t row_max = editor.find("(ui, \"Max HP\", false");
     const size_t maximum = editor.find("NumberControl(ui, \"hp_max\"");
     const size_t row_str = editor.find("stat_row(Tr(\"STR (Strength)\")");
     const size_t row_con = editor.find("stat_row(Tr(\"CON (Constitution)\")");
@@ -4021,8 +4163,12 @@ void TestEditorFixedLayout() {
     CHECK(editor.find("HP Override") == std::string::npos && editor.find("Use Game Value") == std::string::npos);
     CHECK(editor.find("Reset Override") == std::string::npos && editor.find("Auto") == std::string::npos);
     CHECK(page.find("HP Override") == std::string::npos && page.find("Use Game Value") == std::string::npos);
-    CHECK(Count(editor, "ui.Row(") == 7 && Count(editor, "stat_row(") == 6 && Count(editor, "ui.EndRows();") == 1);
-    CHECK(editor.find("ui.Row(Tr(\"Level\"));") != std::string::npos);
+    CHECK(Count(editor, "const IntegrityFieldRow ") == 7 && Count(editor, "stat_row(") == 6 &&
+          Count(editor, "ui.EndRows();") == 1);
+    CHECK(Count(editor, ".DrawHint()") == 7 && editor.find("DrawFieldIntegrityMark") == std::string::npos);
+    CHECK(editor.find("Gold is shared by every character in this DATA slot; editing it affects only the Gold Held Leaderboard.") != std::string::npos &&
+          editor.find("Gameplay edits affect competitive Leaderboards, but do not prevent normal or online play.") != std::string::npos &&
+          editor.find("Name and appearance changes are always safe.") != std::string::npos);
     CHECK(editor.find("stored value is level minus one") == std::string::npos);
     const std::string portuguese = ReadSource("launcher/localization/pt_br_ui_text.cpp");
     CHECK(portuguese.find("stored value is level minus one") == std::string::npos);
@@ -4258,7 +4404,8 @@ void TestAppearanceUx() {
     }
     CHECK(Count(page, "Tr(\"Color\")") == 1 && FunctionBody(page, "std::string EditorPage::ColorName(").find("Tr(\"Color\")") != std::string::npos);
     CHECK(page.find("Current Color") == std::string::npos);
-    CHECK(appearance_view.find("DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, identity_size.y);") < appearance_view.find("DrawCustom(ui, character, look);"));
+    CHECK(appearance_view.find("DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, integrity)") <
+          appearance_view.find("DrawCustom(ui, character, look);"));
     const std::string identity = FunctionBody(page, "void EditorPage::DrawIdentity(");
     CHECK(identity.find("ui.fonts().semibold") < identity.find("identity.name") && identity.find("identity.parts") != std::string::npos);
     const std::string custom = FunctionBody(page, "void EditorPage::DrawCustom(");
@@ -6377,9 +6524,15 @@ void TestRealHelmetHiddenOverlay(const fs::path& base, const fs::path& source_di
     fs::remove_all(user);
     WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{0, 2}, {0, 2}, {1, 3}}));
     CustomStore store(CustomStorePath(user));
-    store.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kFighter}, Hidden(2, {"helmet"}));
-    store.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kFighter}, Painted(2, {"helmet"}, {200, 40, 40}));
-    store.Set({"CUSA10454", "SAVEDATA00", 0, 2, CharacterClass::kAmazon}, HairLook({30, 90, 230}));
+    CustomLook hidden = Hidden(2, {"helmet"});
+    hidden.identity = IdentityFor(0, 0x1d);
+    CustomLook painted = Painted(2, {"helmet"}, {200, 40, 40});
+    painted.identity = IdentityFor(0, 0x1e);
+    CustomLook hair = HairLook({30, 90, 230});
+    hair.identity = IdentityFor(0, 0x1f);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 0, CharacterClass::kFighter}, hidden);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 1, CharacterClass::kFighter}, painted);
+    store.Set({"CUSA10454", "SAVEDATA00", 0, 2, CharacterClass::kAmazon}, hair);
     std::vector<std::string> notes;
     const std::vector<CustomInstance> planned = PlanCustomInstances(store, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
     CHECK(planned.size() == 3);
@@ -6455,14 +6608,17 @@ void TestRemoteLookParity(const fs::path& base, const fs::path& source_dir) {
     fs::remove_all(user);
     WriteSaveFor(user, "CUSA10454", "SAVEDATA00", SaveWithCharacters({{0, 0}, {2, 1}, {0, 0}}));
     CustomLook fighter{true, 0, {}};
+    fighter.identity = IdentityFor(0, 0x1d);
     fighter.SetPartColor("armor", Rgb{0x22, 0xaa, 0x55});
     fighter.SetPartHidden("helmet", true);
     fighter.SetPartColor("horns", Rgb{0x22, 0x55, 0xff});
     fighter.SetPartColor("shield_accent", Rgb{0xdd, 0x22, 0x22});
     CustomLook elf{true, 1, {}};
+    elf.identity = IdentityFor(0, 0x1e);
     elf.SetPartHidden("hood", true);
     elf.SetPartColor("bow", Rgb{0x10, 0xc0, 0x40});
     CustomLook red_fighter{true, 0, {}};
+    red_fighter.identity = IdentityFor(0, 0x1f);
     red_fighter.SetPartColor("armor", Rgb{0xcc, 0x10, 0x10});
     red_fighter.SetPartColor("sword", Rgb{0xff, 0xd0, 0x00});
     CustomStore store(CustomStorePath(user));
@@ -8149,8 +8305,10 @@ void TestCompactSummary() {
     CHECK(view.find("PreviewCrop(character.klass, color)") != std::string::npos && view.find("FitArt(") != std::string::npos);
     CHECK(view.find("InvisibleButton(\"##figure\", ImVec2(avail.x, figure_height))") != std::string::npos);
     CHECK(view.find("fit.x - float(crop->x0) * fit.scale") != std::string::npos); // hit testing follows the crop
-    CHECK(view.find("DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, identity_size.y)") < view.find("DrawCustom(ui, character, look);"));
+    CHECK(view.find("DrawIdentity(ui, ImGui::GetCursorScreenPos(), identity, integrity)") < view.find("DrawCustom(ui, character, look);"));
     CHECK(view.find("TitleWithButton(ui, Tr(\"Appearance\"), Tr(\"Back to Character Editor\"), ButtonIcon::kBack)") < view.find("BeginTable("));
+    CHECK(Count(view, "DrawSafeNote(") == 1 &&
+          view.find("DrawSafeNote(ui, \"Appearance changes do not affect Leaderboard eligibility.\")") != std::string::npos);
     const std::string portuguese = ReadSource("launcher/localization/pt_br_ui_text.cpp");
     for (const char* text : {"\nTattoo\tTatuagem\n", "\nBodice\t", "\nBoots\t"}) CHECK(portuguese.find(text) != std::string::npos);
     CHECK(portuguese.find("\nBack to Character Editor\tVoltar ao editor de personagem\n") != std::string::npos);
@@ -8474,8 +8632,12 @@ std::string RealCombination(const fs::path& base, const fs::path& source_dir, co
     CopyRegionFiles(learned, EditorCacheDir(user), CharacterClass::kAmazon);
     WriteSaveFor(user, build.title_id, "SAVEDATA00", SaveWithCharacters({{1, 3}, {1, 3}}));
     CustomStore store(CustomStorePath(user));
-    store.Set({build.title_id, "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, HairLook({30, 90, 230}));
-    store.Set({build.title_id, "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, HairLook({200, 0, 0}));
+    CustomLook blue = HairLook({30, 90, 230});
+    blue.identity = IdentityFor(0, 0x1d);
+    CustomLook red = HairLook({200, 0, 0});
+    red.identity = IdentityFor(0, 0x1e);
+    store.Set({build.title_id, "SAVEDATA00", 0, 0, CharacterClass::kAmazon}, blue);
+    store.Set({build.title_id, "SAVEDATA00", 0, 1, CharacterClass::kAmazon}, red);
     CHECK(store.Save());
 
     struct Built {
@@ -9245,6 +9407,7 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
          [=] {
              TestInstanceKeys();
              TestRuntimeInstances(base);
+             TestLooksBelongToCharacters(base);
              TestCustomStore(base);
              TestAppearanceHandlers();
              TestWizardMenuPortraitSelection();

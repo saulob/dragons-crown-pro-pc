@@ -47,7 +47,7 @@ public:
     static constexpr double kRefreshSeconds = 30.0;
     static constexpr double kLobbyWatchSeconds = 1.0;
     // The Leaderboards format this launcher reads in full (docs/ONLINE.md, Lobby protocol).
-    static constexpr int kLeaderboardsFormat = 4;
+    static constexpr int kLeaderboardsFormat = 5;
     // A lobby older than a page needs is asked again on a new sign-in, first after this, then less and less often: it may
     // have been updated since this link greeted it.
     static constexpr double kRenegotiateSeconds = 120.0;
@@ -60,7 +60,7 @@ public:
 
     // Every launcher frame. Off stops the link; on keeps one, started again for another lobby, build or online name.
     void Update(bool on, const net::OnlineConfig& config, const std::string& game, double now);
-    // The installed game's title id: the hello reports the integrity of its saves (save_integrity.h).
+    // The installed game's title id: the hello reports the integrity of its saves (character_integrity.h).
     void SetSaveTitle(std::string title_id) { title_ = std::move(title_id); }
 
     // The lists change at once; the lobby's answer and a fresh read follow.

@@ -10,7 +10,7 @@
 #include "hp_override.h"
 #include "save_data.h"
 #include "save_discovery.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 
 namespace dcp {
 
@@ -67,7 +67,7 @@ struct ApplyOutcome {
     }
 };
 
-// The save container an Apply marks when IsGameplayEdit says it changes gameplay.
+// The save container whose changed characters and shared resources (GameplayEditScopes) an Apply marks.
 struct IntegrityTarget {
     std::filesystem::path user_dir;
     SaveKey key;

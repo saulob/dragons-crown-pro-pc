@@ -3,6 +3,7 @@
 // imports keep their offline behaviour (runtime_services.c) and the bundled NpToolkit2 module.
 #ifndef DCP_RUNTIME_ONLINE_H
 #define DCP_RUNTIME_ONLINE_H
+#include <stddef.h>
 #include <stdint.h>
 
 #include "runtime_online_overlay.h"
@@ -25,8 +26,12 @@ int runtime_online_check_imports(const char (*names)[128], const unsigned char *
                                  uintptr_t (*resolve)(const char *name, int is_data));
 /* 1 when the game goes online: Online Play on, a supported build whose online imports resolve, and an identity. */
 int runtime_online_active(void);
-/* What the lobby hello reports as integrity_flags (runtime_integrity_hello_flags); -1 or no source leaves it out. */
-void runtime_online_set_integrity_source(int (*flags)(void));
+/* What the lobby hello reports as integrity_flags (runtime_integrity_session_flags); -1 or no source leaves it out.
+ * `online` starts the background snapshot the multiplayer reads; nothing on the game or link thread scans the saves. */
+void runtime_online_set_integrity_source(int (*flags)(void), int online);
+/* Sends a private combat attribute to the room's members (Combat Statistics). The room owner only; the payload is
+ * whatever combat_remote_encode produced. 0 when nothing was sent. */
+int combat_remote_publish(const uint8_t *data, size_t size);
 /* The System type line of the game's player card for an online id ("Windows · v0.8.0"); valid until the next call on
  * the same thread. */
 const char *runtime_online_system_type(const char *online_id);
@@ -103,6 +108,8 @@ PageLink page_link();
 struct RoomView {
     int slot = 0;
     int members = 0;
+    uint16_t me = 0;
+    uint16_t owner = 0;
 };
 RoomView room_view();
 

@@ -286,6 +286,13 @@ CharacterStats AllCustom() {
     return {1000, 2000, 3000, 4000, 5000, 6000};
 }
 
+// The identity WriteCharacter gives a character written with `seed`.
+std::array<uint8_t, kCharIdentityBytes> SeedIdentity(uint8_t seed) {
+    std::array<uint8_t, kCharIdentityBytes> identity{};
+    for (size_t i = 0; i < identity.size(); ++i) identity[i] = uint8_t(seed + i);
+    return identity;
+}
+
 void SetOnly(CharacterOverride& override, uint16_t field, uint16_t value) {
     override = CharacterOverride{};
     override.Set(field, value);
@@ -489,6 +496,7 @@ void TestEveryStatLiveAndStatus(const fs::path& root) {
     for (size_t i = 0; i < fields.size(); ++i) {
         CharacterOverride one;
         SetOnly(one, fields[i], values[i]);
+        one.identity = all->identity; // the Editor's entries belong to their character
         store.Set(key, one);
         entries = PlanCharacterOverrides(store, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
         CHECK(entries.size() == 1);
@@ -505,6 +513,7 @@ void TestEveryStatLiveAndStatus(const fs::path& root) {
     // Native recalculation (class, level, equipment) runs first; only the overridden field is final.
     CharacterOverride str_only;
     SetOnly(str_only, CHARACTER_OVERRIDE_STRENGTH, 1000);
+    str_only.identity = all->identity;
     store.Set(key, str_only);
     entries = PlanCharacterOverrides(store, DiscoverSaves(user, "CUSA10454"), "CUSA10454", notes);
     character_override_hooks_set_entries(entries.data(), entries.size());
@@ -560,6 +569,7 @@ void TestNameOnlyApplyKeepsNativeAndExisting(const fs::path& root) {
 
     CharacterOverride str;
     str.Set(CHARACTER_OVERRIDE_STRENGTH, 1000);
+    str.identity = SeedIdentity(0x41);
     store.Set(key, str);
     CHECK(store.Save());
     SaveEdit second(DiscoverSaves(user, "CUSA10454")[0], BackupFolder(user));
@@ -606,6 +616,8 @@ void TestIsolationIdentityRemoteAndSidecar(const fs::path& root) {
     CharacterOverride b;
     b.Set(CHARACTER_OVERRIDE_STRENGTH, 2000);
     b.Set(CHARACTER_OVERRIDE_CONSTITUTION, 2100);
+    a.identity = SeedIdentity(0x31);
+    b.identity = SeedIdentity(0x61);
     store.Set(key1, a);
     store.Set(key2, b);
     CHECK(store.Save());
@@ -747,6 +759,61 @@ void TestIsolationIdentityRemoteAndSidecar(const fs::path& root) {
 
 // The override follows the character it was made for, not the slot: a new character of the same class in that slot, an
 // import or a restore keeps its native stats.
+const char* g_test_campaign_title = nullptr;
+const char* g_test_campaign_dir = nullptr;
+
+unsigned TestCampaign(char* title, size_t title_size, char* dir, size_t dir_size) {
+    if (!g_test_campaign_title) return 0;
+    std::snprintf(title, title_size, "%s", g_test_campaign_title);
+    std::snprintf(dir, dir_size, "%s", g_test_campaign_dir);
+    return 1;
+}
+
+// The same identity bytes in two save containers are two characters: each override follows the container the game has
+// mounted, never the other character.
+void TestSameIdentityDifferentContainers(const fs::path& root) {
+    const fs::path user = root / "identity_containers";
+    for (const char* dir : {"SAVEDATA00", "SAVEDATA01"}) {
+        std::vector<uint8_t> raw = MakeSave();
+        WriteCharacter(raw, 0, 0, "HERO", CharacterClass::kFighter, 9, 300, 300, 0x31, kNative);
+        FinalizeAndWrite(user / "savedata" / "1" / "CUSA10209" / dir / "SAVE0.DAT", raw);
+    }
+    CharacterOverrideStore store(CharacterOverrideStorePath(user));
+    const CustomKey first{"CUSA10209", "SAVEDATA00", 0, 0, CharacterClass::kFighter};
+    const CustomKey second{"CUSA10209", "SAVEDATA01", 0, 0, CharacterClass::kFighter};
+    CharacterOverride a;
+    a.Set(CHARACTER_OVERRIDE_STRENGTH, 1000);
+    a.identity = SeedIdentity(0x31);
+    CharacterOverride b;
+    b.Set(CHARACTER_OVERRIDE_STRENGTH, 2000);
+    b.identity = SeedIdentity(0x31);
+    store.Set(first, a);
+    store.Set(second, b);
+    CHECK(store.Save());
+
+    std::vector<std::string> notes;
+    const std::vector<CharacterOverrideEntry> entries =
+        PlanCharacterOverrides(store, DiscoverSaves(user, "CUSA10209"), "CUSA10209", notes);
+    CHECK(entries.size() == 2);
+    CHECK(entries.size() == 2 && std::string(entries[0].save_dir) != std::string(entries[1].save_dir));
+
+    character_override_hooks_set_entries(entries.data(), entries.size());
+    character_override_hooks_set_campaign(TestCampaign);
+    FakeSavedRecord record;
+    record.Init(CharacterClass::kFighter, 0x31);
+    for (const auto& [dir, strength] : {std::pair{"SAVEDATA00", 1000}, std::pair{"SAVEDATA01", 2000}}) {
+        g_test_campaign_title = "CUSA10209";
+        g_test_campaign_dir = dir;
+        const CharacterOverrideEntry* found = character_override_of_status_record(record.Addr());
+        CHECK(found && found->strength == strength);
+    }
+    g_test_campaign_title = "CUSA10454";
+    g_test_campaign_dir = "SAVEDATA00";
+    CHECK(character_override_of_status_record(record.Addr()) == nullptr);
+    character_override_hooks_set_campaign(nullptr);
+    character_override_hooks_set_entries(nullptr, 0);
+}
+
 void TestOverrideStaysWithItsCharacter(const fs::path& root) {
     const fs::path user = root / "bound_user";
     const fs::path save_path = user / "savedata" / "1" / "CUSA10209" / "SAVEDATA00" / "SAVE0.DAT";
@@ -798,15 +865,32 @@ void TestOverrideStaysWithItsCharacter(const fs::path& root) {
     bytes[present_at] = CHARACTER_OVERRIDE_MAX_HP;
     CHECK(!parsed.Parse(bytes)); // a Max HP of zero
 
-    // Version 2 has no identity: it still loads, and the next Apply binds it.
+    // Version 2 has no identity: it still loads, but it names only a slot, so it is kept and not applied. An edit of the
+    // character there binds it.
     std::vector<uint8_t> v2 = saved.Serialize();
     v2[4] = 2;
     v2.resize(v2.size() - kCharIdentityBytes);
     WriteAll(CharacterOverrideStorePath(user), v2);
     CharacterOverrideStore legacy(CharacterOverrideStorePath(user));
-    CHECK(legacy.Load() && legacy.Get(key) && !legacy.Get(key)->Bound() && planned().size() == 1);
+    CHECK(legacy.Load() && legacy.Get(key) && !legacy.Get(key)->Bound() && planned().empty());
     SyncCharacterOverrides(legacy, edit.working(), edit.persisted(), "CUSA10209", "SAVEDATA00");
-    CHECK(legacy.Get(key)->Bound() && legacy.Get(key)->luck == 400);
+    CHECK(legacy.Get(key) && !legacy.Get(key)->Bound() && legacy.Get(key)->luck == 400);
+    SaveEdit binding(DiscoverSaves(user, "CUSA10209")[0], BackupFolder(user));
+    stats.luck = 450;
+    CHECK(binding.working().SetStats(0, 0, stats));
+    SyncCharacterOverrides(legacy, binding.working(), binding.persisted(), "CUSA10209", "SAVEDATA00");
+    CHECK(legacy.Get(key)->Bound() && legacy.Get(key)->luck == 450);
+
+    // A version 2 entry whose values are not those of the character now in the slot (created after the edited one was
+    // deleted) is never applied to it, and an Apply on that save keeps it without giving it to the newcomer.
+    WriteAll(CharacterOverrideStorePath(user), v2);
+    write("NEWBIE", 0x75);
+    CHECK(planned().empty());
+    CharacterOverrideStore unbound(CharacterOverrideStorePath(user));
+    CHECK(unbound.Load());
+    SaveEdit newcomer(DiscoverSaves(user, "CUSA10209")[0], BackupFolder(user));
+    SyncCharacterOverrides(unbound, newcomer.working(), newcomer.persisted(), "CUSA10209", "SAVEDATA00");
+    CHECK(unbound.Get(key) && !unbound.Get(key)->Bound());
 }
 
 // Minimal PS4 SELF parser to extract the executable PT_LOAD segment from real eboot.bin files.
@@ -976,6 +1060,7 @@ int main() {
     TestEveryStatLiveAndStatus(temp);
     TestNameOnlyApplyKeepsNativeAndExisting(temp);
     TestIsolationIdentityRemoteAndSidecar(temp);
+    TestSameIdentityDifferentContainers(temp);
     TestOverrideStaysWithItsCharacter(temp);
     TestNativeExecutableEvidence();
 

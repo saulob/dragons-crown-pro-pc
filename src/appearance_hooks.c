@@ -232,6 +232,7 @@ int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites
 static const AppearanceInstance *instances;
 static size_t instance_count;
 static AppearanceRecordOfUnit record_of_unit;
+static AppearanceCampaign campaign;
 static AppearanceWeaponName weapon_names[APPEARANCE_WEAPON_COUNT];
 static _Atomic uint64_t party;
 static AppearanceRemoteOf remote_of;
@@ -287,6 +288,8 @@ void appearance_hooks_set_record_of_unit(AppearanceRecordOfUnit function) {
     atomic_store(&party, 0);
 }
 
+void appearance_hooks_set_campaign(AppearanceCampaign function) { campaign = function; }
+
 void appearance_hooks_set_online(AppearanceRemoteOf of, AppearanceRemoteSerial serial, AppearanceLocalSeen seen) {
     remote_of = of;
     remote_serial = serial;
@@ -331,13 +334,21 @@ int appearance_same_identity(const uint8_t *a, const uint8_t *b) {
     return !memcmp(a, b, 6) && !memcmp(a + 8, b + 8, APPEARANCE_IDENTITY_BYTES - 8);
 }
 
+static int instance_in_campaign(const AppearanceInstance *instance) {
+    if (instance->remote || !instance->title_id[0] || !instance->save_dir[0] || !campaign) return 1;
+    char title[APPEARANCE_SAVE_TITLE_BYTES], dir[APPEARANCE_SAVE_DIR_BYTES];
+    if (!campaign(title, sizeof(title), dir, sizeof(dir))) return 0;
+    return !strcmp(title, instance->title_id) && !strcmp(dir, instance->save_dir);
+}
+
 const AppearanceInstance *appearance_instance_of_record(uint64_t record, int klass, int color) {
     if (!record || !instance_count) return NULL;
     if (guest_u8(record + APPEARANCE_RECORD_CLASS) != klass || guest_u8(record + APPEARANCE_RECORD_COLOR) != color) return NULL;
     const uint8_t *identity = (const uint8_t *)(uintptr_t)(record + APPEARANCE_RECORD_IDENTITY);
     for (size_t i = 0; i < instance_count; ++i) {
         const AppearanceInstance *instance = &instances[i];
-        if (instance->klass == klass && instance->color == color && appearance_same_identity(instance->identity, identity))
+        if (instance->klass == klass && instance->color == color && instance_in_campaign(instance) &&
+            appearance_same_identity(instance->identity, identity))
             return instance;
     }
     return NULL;

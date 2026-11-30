@@ -1,17 +1,20 @@
 #include "character_sync.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <system_error>
+#include <tuple>
 
 #include "difficulty.h"
 #include "net/crypto.h"
 #include "save_data.h"
 #include "save_discovery.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 
 namespace dcp::character_sync {
 namespace {
@@ -28,27 +31,152 @@ const char* DifficultyWire(int raw) {
     }
 }
 
-// The identity bytes the game compares (appearance_same_identity: 0..5 and 8..17) plus the class; nullopt for a record
-// without one, which cannot be told apart from another.
-std::optional<std::string> IdOf(const SaveModel& model, const CharacterView& c) {
-    const std::span<const uint8_t> bytes = model.bytes().subspan(c.record_offset + kCharIdentity, kCharIdentityBytes);
-    std::vector<uint8_t> key(bytes.begin(), bytes.begin() + 6);
-    key.insert(key.end(), bytes.begin() + 8, bytes.end());
-    const auto all = [&](uint8_t v) { return std::all_of(key.begin(), key.end(), [&](uint8_t b) { return b == v; }); };
+} // namespace
+
+const char* ClassWire(int klass) {
+    return klass >= 0 && klass < int(std::size(kClassWire)) ? kClassWire[klass] : nullptr;
+}
+
+std::optional<std::string> IdentityOf(std::span<const uint8_t, 18> bytes, int klass) {
+    if (!ClassWire(klass)) return std::nullopt;
+    std::array<uint8_t, 17> key{};
+    std::copy_n(bytes.begin(), 6, key.begin());
+    std::copy(bytes.begin() + 8, bytes.end(), key.begin() + 6);
+    const auto all = [&](uint8_t v) { return std::all_of(key.begin(), key.end() - 1, [v](uint8_t b) { return b == v; }); };
     if (all(0) || all(0xCC)) return std::nullopt;
-    key.push_back(uint8_t(c.klass));
+    key.back() = static_cast<uint8_t>(klass);
     const net::Digest digest = net::sha256(key.data(), key.size());
     return net::hex_encode(digest.data(), digest.size()).substr(0, 32);
 }
 
-bool Better(const Character& a, const Character& b) {
-    if ((a.integrity == 0) != (b.integrity == 0)) return a.integrity == 0;
-    return a.level > b.level;
+namespace {
+
+template <typename Visit>
+void ForEachIdentified(std::span<const DiscoveredSave> saves, Visit visit) {
+    for (const DiscoveredSave& save : saves) {
+        if (!ProTitleInfo(save.title_id) || !save.error.empty() || !save.model.valid()) continue;
+        for (const DataSlotView& slot : save.model.slots()) {
+            for (const CharacterView& view : slot.characters) {
+                if (!view.present) continue;
+                const auto bytes = save.model.bytes().subspan(view.record_offset + kCharIdentity, kCharIdentityBytes);
+                if (const auto id = IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(bytes), int(view.klass)))
+                    visit(save, view, *id);
+            }
+        }
+    }
 }
 
 } // namespace
 
+namespace {
+
+using Roster = std::vector<std::tuple<std::string, std::string, int>>;
+
+std::string HashId(const std::string& text) {
+    const net::Digest digest = net::sha256(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    return net::hex_encode(digest.data(), digest.size()).substr(0, 32);
+}
+
+std::string SaveText(const DiscoveredSave& save) { return save.title_id + "|" + save.dir_name; }
+
+Roster RosterOf(const DiscoveredSave& save) {
+    Roster roster;
+    if (!ProTitleInfo(save.title_id) || !save.error.empty() || !save.model.valid()) return roster;
+    for (const DataSlotView& slot : save.model.slots()) {
+        for (const CharacterView& view : slot.characters) {
+            if (!view.present) continue;
+            const auto bytes = save.model.bytes().subspan(view.record_offset + kCharIdentity, kCharIdentityBytes);
+            const std::optional<std::string> native = IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(bytes), int(view.klass));
+            roster.emplace_back(native.value_or(std::string()), view.name, int(view.klass));
+        }
+    }
+    std::sort(roster.begin(), roster.end());
+    return roster;
+}
+
+} // namespace
+
+bool SameCharacters(const DiscoveredSave& a, const DiscoveredSave& b) {
+    const Roster first = RosterOf(a);
+    return !first.empty() && first == RosterOf(b);
+}
+
+CharacterIds::CharacterIds(std::span<const DiscoveredSave> saves) {
+    std::map<Roster, std::string> canonical;
+    std::map<std::string, std::string> copies;
+    for (const DiscoveredSave& save : saves) {
+        if (!ProTitleInfo(save.title_id)) continue;
+        const Roster roster = RosterOf(save);
+        const std::string text = SaveText(save);
+        if (roster.empty()) {
+            copies[text] = text;
+            continue;
+        }
+        const auto [it, added] = canonical.emplace(roster, text);
+        copies[text] = it->second;
+    }
+
+    struct Group {
+        std::string native, name, title_id, save_dir;
+    };
+    std::map<std::tuple<std::string, std::string, std::string>, Group> groups;
+    for (const DiscoveredSave& save : saves) {
+        if (!ProTitleInfo(save.title_id)) continue;
+        for (const DataSlotView& slot : save.model.slots()) {
+            for (const CharacterView& view : slot.characters) {
+                if (!view.present) continue;
+                const auto bytes = save.model.bytes().subspan(view.record_offset + kCharIdentity, kCharIdentityBytes);
+                const auto native = IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(bytes), int(view.klass));
+                if (!native) continue;
+                const std::string copy = copies[SaveText(save)];
+                const auto [it, added] = groups.emplace(std::tuple(*native, view.name, copy),
+                                                        Group{*native, view.name, save.title_id, save.dir_name});
+                (void)it;
+                (void)added;
+            }
+        }
+    }
+
+    std::map<std::string, std::vector<const Group*>> by_native;
+    for (const auto& [key, group] : groups) by_native[group.native].push_back(&group);
+    for (auto& [native, list] : by_native) {
+        std::sort(list.begin(), list.end(), [](const Group* a, const Group* b) {
+            return std::tie(a->name, a->title_id, a->save_dir) < std::tie(b->name, b->title_id, b->save_dir);
+        });
+        std::set<std::string> seen_names;
+        for (size_t i = 0; i < list.size(); ++i) {
+            const Group& group = *list[i];
+            const bool first_with_name = seen_names.insert(group.name).second;
+            std::string id;
+            if (i == 0) id = native;
+            else if (first_with_name) id = HashId("dcp-character|" + native + "|" + group.name);
+            else id = HashId("dcp-character|" + native + "|" + group.name + "|" + group.title_id + "|" + group.save_dir);
+            entries_.push_back({group.title_id, group.save_dir, group.native, group.name, std::move(id)});
+        }
+    }
+}
+
+std::string CharacterIds::Published(std::string_view title_id, std::string_view save_dir, const std::string& native,
+                                    const std::string& name) const {
+    for (const Entry& entry : entries_) {
+        if (entry.title_id == title_id && entry.save_dir == save_dir && entry.native == native && entry.name == name)
+            return entry.id;
+    }
+    return Published(native, name);
+}
+
+std::string CharacterIds::Published(const std::string& native, const std::string& name) const {
+    std::string first;
+    for (const Entry& entry : entries_) {
+        if (entry.native != native || entry.name != name) continue;
+        if (entry.id == native) return native;
+        if (first.empty()) first = entry.id;
+    }
+    return first.empty() ? native : first;
+}
+
 Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& integrity_of) {
+    const CharacterIds ids(saves);
     std::map<std::string, Character> by_id;
     std::optional<uint32_t> clean_gold, any_gold;
     int any_gold_integrity = -1;
@@ -59,19 +187,25 @@ Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& in
             complete = false;
             continue;
         }
-        const std::optional<uint32_t> flags = integrity_of(save.title_id, save.dir_name);
-        const int integrity = flags ? int(*flags & kIntegrityKnownBits) : -1;
+        const int integrity = integrity_of(save.title_id, save.dir_name, kSharedScope);
         for (const DataSlotView& slot : save.model.slots()) {
             bool holds = false;
             for (const CharacterView& view : slot.characters) {
                 if (!view.present) continue;
                 holds = true;
-                const std::optional<std::string> id = IdOf(save.model, view);
-                if (!id) continue;
-                Character c{*id, view.name, int(view.klass), SaveModel::DisplayedLevel(view.level_stored), view.difficulty, integrity};
+                const auto bytes = save.model.bytes().subspan(view.record_offset + kCharIdentity, kCharIdentityBytes);
+                const auto native = IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(bytes), int(view.klass));
+                if (!native) continue;
+                const std::string id = ids.Published(save.title_id, save.dir_name, *native, view.name);
+                Character c{id, view.name, int(view.klass), SaveModel::DisplayedLevel(view.level_stored), view.difficulty,
+                            integrity_of(save.title_id, save.dir_name, *native)};
                 if (c.name.empty()) c.name = std::string(ClassName(view.klass));
-                const auto [it, added] = by_id.emplace(*id, c);
-                if (!added && Better(c, it->second)) it->second = c;
+                const auto [it, added] = by_id.emplace(id, c);
+                if (added) continue;
+                // Copies of one character (another container or title) share its integrity; the furthest copy is shown.
+                const int integrity = MergeCharacterIntegrity(it->second.integrity, c.integrity);
+                if (c.level > it->second.level) it->second = c;
+                it->second.integrity = integrity;
             }
             if (!holds) continue;
             if (integrity == 0) clean_gold = std::max(clean_gold.value_or(0), slot.gold);
@@ -100,19 +234,21 @@ Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& in
 
 Snapshot ReadSnapshot(const std::filesystem::path& user_dir) {
     const std::vector<DiscoveredSave> saves = DiscoverSaves(user_dir, "");
-    return SnapshotOf(saves, [&](std::string_view title_id, std::string_view save_dir) {
-        return SaveIntegrityFlags(user_dir, saves, title_id, save_dir);
+    CharacterIntegrityReader reader(user_dir, saves);
+    return SnapshotOf(saves, [&](std::string_view title_id, std::string_view save_dir, std::string_view scope) {
+        return reader.Scope({std::string(title_id), std::string(save_dir)}, scope);
     });
 }
 
 net::Json BodyOf(const Snapshot& snapshot) {
     net::Json characters = net::Json::Array();
     for (const Character& c : snapshot.characters) {
-        if (c.klass < 0 || c.klass >= int(std::size(kClassWire))) continue;
+        const char* klass = ClassWire(c.klass);
+        if (!klass) continue;
         net::Json item = net::Json::Object();
         item.set("id", c.id);
         item.set("name", c.name);
-        item.set("class", kClassWire[c.klass]);
+        item.set("class", klass);
         item.set("level", c.level);
         if (const char* difficulty = DifficultyWire(c.difficulty)) item.set("difficulty", difficulty);
         if (c.integrity >= 0) item.set("integrity", c.integrity);

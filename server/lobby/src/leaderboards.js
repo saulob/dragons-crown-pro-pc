@@ -9,7 +9,7 @@ import { idsMask, maskIds, readCollection, unionMask } from './trophy_collection
 
 // 2: Players (stages and level) and Trophies boards, trophy statistics and player search. 3: Leaderboard Participation and
 // the shared trophy collection. 4: characters, Gold Held, Favorite Class and the class breakdowns of Community.
-export const LEADERBOARDS_FORMAT = 4;
+export const LEADERBOARDS_FORMAT = 5;
 export const NOT_PARTICIPATING = 'not_participating';
 export const SEARCH_CHARS = 16;
 export const TROPHY_SET = /^NPWR\d{5}_\d{2}$/;
@@ -48,7 +48,16 @@ export const BOARDS = {
   trophy_collection: { table: 'lb_trophy_sync', boss: 'none' },
   gold_held: { table: 'lb_gold', boss: 'none', snapshot: true },
   character_level: { table: 'lb_characters', boss: 'none', snapshot: true },
+  total_damage: { table: 'lb_combat_stats', boss: 'none' },
+  highest_hit: { table: 'lb_combat_stats', boss: 'none' },
+  enemies_defeated: { table: 'lb_combat_stats', boss: 'none' },
+  critical_hits: { table: 'lb_combat_stats', boss: 'none' },
+  damage_taken: { table: 'lb_combat', boss: 'none' },
 };
+// Combat Statistics kept per character: the sums, and Highest Hit as the largest single hit.
+export const COMBAT_STATS = ['total_damage', 'highest_hit', 'enemies_defeated', 'critical_hits'];
+export const COMBAT_METRICS = [...COMBAT_STATS, 'damage_taken'];
+const COMBAT_TABLES = new Set(['lb_combat', 'lb_combat_stats']);
 // Boards whose rows also name each player's Favorite Class.
 const PLAYER_BOARDS = new Set(['stages_cleared', 'stages_played', 'highest_level', 'gold_held']);
 // What a player is told about a result that did not rank, or ranked without its time.
@@ -104,11 +113,25 @@ export const LEADERBOARDS_SCHEMA = [
   `CREATE INDEX IF NOT EXISTS lb_characters_clean ON lb_characters (clean_level)`,
   `CREATE TABLE IF NOT EXISTS lb_gold (account TEXT PRIMARY KEY, amount INTEGER NOT NULL, integrity INTEGER,
      reached INTEGER NOT NULL, synced INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS lb_combat (period TEXT NOT NULL, account TEXT NOT NULL, id TEXT NOT NULL,
+     class INTEGER NOT NULL, damage_taken INTEGER NOT NULL CHECK (typeof(damage_taken) = 'integer' AND damage_taken > 0),
+     reached INTEGER NOT NULL, PRIMARY KEY (period, account, id))`,
+  `CREATE INDEX IF NOT EXISTS lb_combat_class ON lb_combat (period, class)`,
+  `CREATE TABLE IF NOT EXISTS lb_combat_receipts (account TEXT NOT NULL, id TEXT NOT NULL,
+     PRIMARY KEY (account, id)) WITHOUT ROWID`,
+  `CREATE TABLE IF NOT EXISTS lb_combat_stats (period TEXT NOT NULL, account TEXT NOT NULL, id TEXT NOT NULL,
+     class INTEGER NOT NULL,
+     total_damage INTEGER NOT NULL CHECK (typeof(total_damage) = 'integer' AND total_damage >= 0),
+     highest_hit INTEGER NOT NULL CHECK (typeof(highest_hit) = 'integer' AND highest_hit >= 0),
+     enemies_defeated INTEGER NOT NULL CHECK (typeof(enemies_defeated) = 'integer' AND enemies_defeated >= 0),
+     critical_hits INTEGER NOT NULL CHECK (typeof(critical_hits) = 'integer' AND critical_hits >= 0),
+     reached INTEGER NOT NULL, PRIMARY KEY (period, account, id))`,
+  `CREATE INDEX IF NOT EXISTS lb_combat_stats_class ON lb_combat_stats (period, class)`,
 ];
 
 export const LEADERBOARDS_TABLES = ['lb_boss', 'lb_characters', 'lb_encounter_members', 'lb_encounters', 'lb_events', 'lb_gold',
   'lb_notes', 'lb_participation', 'lb_pending', 'lb_player', 'lb_run', 'lb_trophies', 'lb_trophy_grades', 'lb_trophy_hunters',
-  'lb_trophy_sync'];
+  'lb_trophy_sync', 'lb_combat', 'lb_combat_receipts', 'lb_combat_stats'];
 const HIDDEN = 'SELECT account FROM lb_participation WHERE visible = 0';
 const RANKED_ACCOUNTS = [
   `SELECT DISTINCT account FROM lb_boss WHERE period = 'all'`,
@@ -118,8 +141,12 @@ const RANKED_ACCOUNTS = [
   'SELECT DISTINCT account FROM lb_trophy_sync',
   'SELECT account FROM lb_gold WHERE integrity = 0 AND amount > 0',
   'SELECT DISTINCT account FROM lb_characters WHERE clean_level > 0',
+  `SELECT DISTINCT s.account FROM lb_combat s JOIN lb_characters c
+     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.clean_level > 0`,
+  `SELECT DISTINCT s.account FROM lb_combat_stats s JOIN lb_characters c
+     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.clean_level > 0`,
 ];
-const PERIOD_TABLES = ['lb_boss', 'lb_run', 'lb_player', 'lb_trophy_hunters'];
+const PERIOD_TABLES = ['lb_boss', 'lb_run', 'lb_player', 'lb_trophy_hunters', 'lb_combat', 'lb_combat_stats'];
 
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
@@ -182,8 +209,9 @@ export function readQuery(msg) {
   if (board.boss === 'required' && q.boss < 0) throw new Refused('filters');
   if (board.exact && (q.difficulty < 0 || q.mode < 0)) throw new Refused('filters');
   if (board.snapshot && q.period !== 'all') throw new Refused('filters');
-  if (board.table === 'lb_player' || board.table === 'lb_characters' || trophies) q.mode = -1;
-  if (board.table === 'lb_player' || trophies) q.difficulty = -1;
+  const combat = COMBAT_TABLES.has(board.table);
+  if (board.table === 'lb_player' || board.table === 'lb_characters' || combat || trophies) q.mode = -1;
+  if (board.table === 'lb_player' || combat || trophies) q.difficulty = -1;
   if (board.table === 'lb_gold') q.klass = q.difficulty = q.mode = -1;
   if (trophies) {
     q.klass = -1;
@@ -197,6 +225,8 @@ const queryKey = (q, period) => [q.board, period, q.klass, q.difficulty, q.mode,
 
 // Ties: the earlier result ranks first, then the account, so the order never changes between two reads.
 const byAccount = (a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0);
+const byCharacter = (a, b) => byAccount(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const descendingDecimal = (a, b) => b.length - a.length || (a > b ? -1 : a < b ? 1 : 0);
 const RANKINGS = {
   most_wins: (a, b) => b.wins - a.wins || a.reached - b.reached || byAccount(a, b),
   fastest: (a, b) => a.ms - b.ms || a.at - b.at || byAccount(a, b),
@@ -212,9 +242,50 @@ const RANKINGS = {
   trophy_collection: (a, b) => b.total - a.total || b.platinum - a.platinum || b.gold - a.gold || b.silver - a.silver
     || a.reached - b.reached || byAccount(a, b),
   gold_held: (a, b) => b.amount - a.amount || a.reached - b.reached || byAccount(a, b),
-  character_level: (a, b) => b.level - a.level || a.reached - b.reached || byAccount(a, b)
-    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  character_level: (a, b) => b.level - a.level || a.reached - b.reached || byCharacter(a, b),
+  ...Object.fromEntries(COMBAT_METRICS.map((metric) => [metric,
+    (a, b) => descendingDecimal(a.value, b.value) || a.reached - b.reached || byCharacter(a, b)])),
 };
+
+const COMBAT_ID = /^[0-9a-f]{32}$/;
+const COMBAT_AMOUNT = /^(0|[1-9][0-9]{0,9})$/;
+const COMBAT_MAX_BATCH_AMOUNT = 1_000_000_000n;
+const MAX_SQL_INTEGER = 9223372036854775807n;
+
+// A decimal string of 0..1,000,000,000: one adventure's amount, compared as BigInt so no digit is lost.
+function combatAmount(value) {
+  if (typeof value !== 'string' || !COMBAT_AMOUNT.test(value) || BigInt(value) > COMBAT_MAX_BATCH_AMOUNT) {
+    throw new Refused('character');
+  }
+  return BigInt(value);
+}
+
+// Format 1 carries Damage Taken alone; format 2 every metric, where Highest Hit is one of the hits Total Damage sums.
+function readCombatBatch(event) {
+  if ((event?.format !== 1 && event?.format !== 2) || event.integrity !== 0 || event.attempt_flags !== 0 ||
+      event.publish !== true || !COMBAT_ID.test(typeof event.id === 'string' ? event.id : '') ||
+      !Array.isArray(event.characters) || event.characters.length < 1 || event.characters.length > 4) {
+    throw new Refused('batch');
+  }
+  const ids = new Set();
+  return event.characters.map((entry) => {
+    const id = entry?.id;
+    const klass = CLASS_IDS.indexOf(entry?.class);
+    if (typeof id !== 'string' || !COMBAT_ID.test(id) || ids.has(id) || klass < 0) throw new Refused('character');
+    ids.add(id);
+    const taken = combatAmount(entry.damage_taken);
+    if (event.format === 1) {
+      if (taken === 0n) throw new Refused('character');
+      return { id, klass, taken, stats: null };
+    }
+    const stats = Object.fromEntries(COMBAT_STATS.map((metric) => [metric, combatAmount(entry[metric])]));
+    if (stats.highest_hit > stats.total_damage || (stats.total_damage > 0n) !== (stats.highest_hit > 0n) ||
+        (taken === 0n && COMBAT_STATS.every((metric) => stats[metric] === 0n))) {
+      throw new Refused('character');
+    }
+    return { id, klass, taken, stats };
+  });
+}
 
 // A result's reasons that keep it off every board; the timing reasons only keep its time off.
 export const resultBits = (reasons) => reasons & ~TIME_BITS;
@@ -243,6 +314,76 @@ export class Leaderboards {
     this.cache = new Map();
     this.memo = new Map();
     for (const statement of LEADERBOARDS_SCHEMA) sql.run(statement);
+  }
+
+  reportCombat(account, events, now, transaction) {
+    if (!Array.isArray(events) || events.length < 1 || events.length > 20) throw new Refused('events');
+    const periods = periodKeys(now);
+    const results = events.map((event) => {
+      const id = typeof event?.id === 'string' && COMBAT_ID.test(event.id) ? event.id : '';
+      try {
+        const entries = readCombatBatch(event);
+        const status = transaction(() => {
+          if (this.sql.get('SELECT 1 AS seen FROM lb_combat_receipts WHERE account = ? AND id = ?', account, id))
+            return 'duplicate';
+          for (const entry of entries) {
+            const known = this.sql.get('SELECT class, integrity FROM lb_characters WHERE account = ? AND id = ?', account, entry.id);
+            if (!known) return 'retry';
+            if (known.class !== entry.klass) throw new Refused('class');
+            // The character's integrity now, as its last sync reported it: a level reached while clean does not vouch for it.
+            if (known.integrity !== 0) throw new Refused('integrity');
+          }
+          for (const entry of entries) this.checkCombat(account, entry);
+          for (const entry of entries) {
+            for (const period of periods) this.addCombat(account, period, entry, now);
+          }
+          this.sql.run('INSERT INTO lb_combat_receipts(account, id) VALUES (?, ?)', account, id);
+          return 'accepted';
+        });
+        if (status === 'accepted') this.version += 1;
+        return { id, status };
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error;
+        return { id, status: 'rejected', reason: error.message };
+      }
+    });
+    return { results };
+  }
+
+  // The 'all' rows are the largest of a character's rows, so a sum that fits there fits in every period.
+  checkCombat(account, entry) {
+    const taken = this.sql.get(`SELECT class, CAST(damage_taken AS TEXT) AS damage_taken FROM lb_combat
+      WHERE period = 'all' AND account = ? AND id = ?`, account, entry.id);
+    const stats = this.sql.get(`SELECT class, CAST(total_damage AS TEXT) AS total_damage,
+      CAST(enemies_defeated AS TEXT) AS enemies_defeated, CAST(critical_hits AS TEXT) AS critical_hits
+      FROM lb_combat_stats WHERE period = 'all' AND account = ? AND id = ?`, account, entry.id);
+    for (const previous of [taken, stats]) if (previous && previous.class !== entry.klass) throw new Refused('class');
+    const fits = (before, add) => !before || BigInt(before) + add <= MAX_SQL_INTEGER;
+    if (!fits(taken?.damage_taken, entry.taken)) throw new Refused('overflow');
+    if (entry.stats && ['total_damage', 'enemies_defeated', 'critical_hits'].some((m) => !fits(stats?.[m], entry.stats[m]))) {
+      throw new Refused('overflow');
+    }
+  }
+
+  addCombat(account, period, entry, now) {
+    if (entry.taken > 0n) {
+      this.sql.run(`INSERT INTO lb_combat(period, account, id, class, damage_taken, reached)
+        VALUES (?, ?, ?, ?, CAST(? AS INTEGER), ?)
+        ON CONFLICT(period, account, id) DO UPDATE SET
+        damage_taken = lb_combat.damage_taken + excluded.damage_taken, reached = excluded.reached`,
+      period, account, entry.id, entry.klass, entry.taken.toString(), now);
+    }
+    if (!entry.stats) return;
+    const s = entry.stats;
+    this.sql.run(`INSERT INTO lb_combat_stats(period, account, id, class, total_damage, highest_hit, enemies_defeated,
+      critical_hits, reached) VALUES (?, ?, ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER),
+      CAST(? AS INTEGER), ?)
+      ON CONFLICT(period, account, id) DO UPDATE SET total_damage = lb_combat_stats.total_damage + excluded.total_damage,
+      highest_hit = MAX(lb_combat_stats.highest_hit, excluded.highest_hit),
+      enemies_defeated = lb_combat_stats.enemies_defeated + excluded.enemies_defeated,
+      critical_hits = lb_combat_stats.critical_hits + excluded.critical_hits, reached = excluded.reached`,
+    period, account, entry.id, entry.klass, s.total_damage.toString(), s.highest_hit.toString(),
+    s.enemies_defeated.toString(), s.critical_hits.toString(), now);
   }
 
   // Every stored Boss Battle event passes here, inside its store transaction. Fight membership is kept for every event,
@@ -509,6 +650,16 @@ export class Leaderboards {
       for (const r of this.sql.all(`SELECT account, amount, reached FROM lb_gold WHERE ${sql}`, ...args)) {
         best.set(r.account, { account: r.account, amount: r.amount, reached: r.reached });
       }
+    } else if (COMBAT_METRICS.includes(q.board)) {
+      // The metric name comes from COMBAT_METRICS, never from the request.
+      const table = BOARDS[q.board].table;
+      for (const r of this.sql.all(`SELECT s.account, s.id, c.name, s.class,
+        CAST(s.${q.board} AS TEXT) AS value, s.reached FROM ${table} s JOIN lb_characters c
+        ON c.account = s.account AND c.id = s.id AND c.class = s.class
+        WHERE s.period = ? AND c.clean_level > 0 AND s.${q.board} > 0 AND (? < 0 OR s.class = ?)`, period, q.klass, q.klass)) {
+        best.set(`${r.account}|${r.id}`, { account: r.account, id: r.id, class: r.class, character: r.name, value: r.value,
+          reached: r.reached });
+      }
     } else if (q.board === 'character_level') {
       // Every character of an account ranks on its own, keyed by the account and the game's character identity.
       for (const r of this.sql.all(`SELECT account, id, name, class, difficulty, clean_level, clean_at FROM lb_characters
@@ -580,6 +731,8 @@ export class Leaderboards {
     else if (board === 'gold_held') row.amount = e.amount;
     else if (board === 'character_level') {
       Object.assign(row, { character: e.character, level: e.level, difficulty: DIFFICULTIES[e.difficulty] ?? null });
+    } else if (COMBAT_METRICS.includes(board)) {
+      Object.assign(row, { character: e.character, [board]: e.value });
     } else if (board === 'trophy_hunters' || board === 'trophy_collection') {
       Object.assign(row, { platinum: e.platinum, gold: e.gold, silver: e.silver, bronze: e.bronze, total: e.total });
       if (e.of) row.completion = e.total / e.of;
@@ -608,6 +761,84 @@ export class Leaderboards {
         trophies_earned: this.sql.get(`SELECT COALESCE(SUM(count), 0) AS n FROM lb_trophy_sync WHERE account NOT IN (${HIDDEN})`).n,
         clean_trophy_unlocks: this.sql.get('SELECT COUNT(*) AS n FROM lb_trophies').n,
       };
+    });
+  }
+
+  // A character's competitive combat records; a metric without a record is null, never 0.
+  myCombat(viewer) {
+    const rows = new Map();
+    const of = (r) => {
+      if (!rows.has(r.id)) {
+        rows.set(r.id, { id: r.id, name: r.name, class: CLASS_IDS[r.class],
+          ...Object.fromEntries(COMBAT_METRICS.map((m) => [m, null])) });
+      }
+      return rows.get(r.id);
+    };
+    for (const r of this.sql.all(`SELECT s.id, c.name, c.class, CAST(s.damage_taken AS TEXT) AS damage_taken
+      FROM lb_combat s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
+      WHERE s.period = 'all' AND s.account = ? AND c.clean_level > 0`, viewer)) of(r).damage_taken = r.damage_taken;
+    for (const r of this.sql.all(`SELECT s.id, c.name, c.class, CAST(s.total_damage AS TEXT) AS total_damage,
+      CAST(s.highest_hit AS TEXT) AS highest_hit, CAST(s.enemies_defeated AS TEXT) AS enemies_defeated,
+      CAST(s.critical_hits AS TEXT) AS critical_hits
+      FROM lb_combat_stats s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
+      WHERE s.period = 'all' AND s.account = ? AND c.clean_level > 0`, viewer)) {
+      Object.assign(of(r), Object.fromEntries(COMBAT_STATS.map((m) => [m, r[m]])));
+    }
+    const key = (row) => BigInt(row.total_damage ?? row.damage_taken ?? '0');
+    return [...rows.values()].sort((a, b) => (key(a) > key(b) ? -1 : key(a) < key(b) ? 1 : a.name < b.name ? -1 : 1));
+  }
+
+  // What the dashboard shows of Combat Statistics: every stored record, public or not, amounts as decimal strings.
+  combatAdmin() {
+    const stats = this.sql.get(`SELECT COUNT(*) AS characters, COUNT(DISTINCT account) AS accounts,
+      CAST(SUM(total_damage) AS TEXT) AS total_damage, CAST(MAX(highest_hit) AS TEXT) AS highest_hit,
+      CAST(SUM(enemies_defeated) AS TEXT) AS enemies_defeated, CAST(SUM(critical_hits) AS TEXT) AS critical_hits,
+      MAX(reached) AS last FROM lb_combat_stats WHERE period = 'all'`);
+    const taken = this.sql.get(`SELECT COUNT(*) AS characters, CAST(SUM(damage_taken) AS TEXT) AS damage_taken,
+      MAX(reached) AS last FROM lb_combat WHERE period = 'all'`);
+    const people = this.sql.get(`SELECT COUNT(DISTINCT account) AS accounts, COUNT(*) AS characters FROM (
+      SELECT account, id FROM lb_combat_stats WHERE period = 'all' UNION SELECT account, id FROM lb_combat WHERE period = 'all')`);
+    const classes = new Map();
+    const of = (klass) => {
+      if (!classes.has(klass)) {
+        classes.set(klass, { class: CLASS_IDS[klass] ?? null, characters: 0, total_damage: null, highest_hit: null,
+          enemies_defeated: null, critical_hits: null, damage_taken: null });
+      }
+      return classes.get(klass);
+    };
+    for (const r of this.sql.all(`SELECT class, COUNT(*) AS n, CAST(SUM(total_damage) AS TEXT) AS total_damage,
+      CAST(MAX(highest_hit) AS TEXT) AS highest_hit, CAST(SUM(enemies_defeated) AS TEXT) AS enemies_defeated,
+      CAST(SUM(critical_hits) AS TEXT) AS critical_hits FROM lb_combat_stats WHERE period = 'all' GROUP BY class`)) {
+      Object.assign(of(r.class), { characters: r.n, total_damage: r.total_damage, highest_hit: r.highest_hit,
+        enemies_defeated: r.enemies_defeated, critical_hits: r.critical_hits });
+    }
+    for (const r of this.sql.all(`SELECT class, COUNT(*) AS n, CAST(SUM(damage_taken) AS TEXT) AS damage_taken
+      FROM lb_combat WHERE period = 'all' GROUP BY class`)) {
+      const row = of(r.class);
+      row.characters = Math.max(row.characters, r.n);
+      row.damage_taken = r.damage_taken;
+    }
+    const last = Math.max(stats.last ?? 0, taken.last ?? 0);
+    return {
+      participants: people.accounts, characters: people.characters,
+      total_damage: stats.total_damage, highest_hit: stats.highest_hit, enemies_defeated: stats.enemies_defeated,
+      critical_hits: stats.critical_hits, damage_taken: taken.damage_taken,
+      accepted_batches: this.sql.get('SELECT COUNT(*) AS n FROM lb_combat_receipts').n,
+      last_accepted: last > 0 ? last : null,
+      classes: [...classes.values()].filter((c) => c.class).sort((a, b) => b.characters - a.characters),
+    };
+  }
+
+  // The community's clean, public combat totals, as decimal strings.
+  combatTotals() {
+    return this.remember('combat_totals', SUMMARY_TTL_MS, () => {
+      const r = this.sql.get(`SELECT CAST(COALESCE(SUM(s.total_damage), 0) AS TEXT) AS total_damage,
+        CAST(COALESCE(SUM(s.enemies_defeated), 0) AS TEXT) AS enemies_defeated,
+        CAST(COALESCE(SUM(s.critical_hits), 0) AS TEXT) AS critical_hits, COUNT(*) AS characters
+        FROM lb_combat_stats s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
+        WHERE s.period = 'all' AND c.clean_level > 0 AND s.account NOT IN (${HIDDEN})`);
+      return { total_damage: r.total_damage, enemies_defeated: r.enemies_defeated, critical_hits: r.critical_hits,
+        characters: r.characters };
     });
   }
 
@@ -721,7 +952,7 @@ export class Leaderboards {
       const before = old.get(c.id);
       old.delete(c.id);
       const clean = c.integrity === 0;
-      const cleanLevel = clean ? c.level : before?.clean_level ?? 0;
+      const cleanLevel = clean ? Math.max(c.level, before?.clean_level ?? 0) : before?.clean_level ?? 0;
       const cleanAt = !before || cleanLevel !== before.clean_level ? (cleanLevel > 0 ? now : 0) : before.clean_at;
       if (before && before.name === c.name && before.class === c.class && before.level === c.level
         && before.difficulty === c.difficulty && before.integrity === c.integrity && before.clean_level === cleanLevel) continue;
@@ -873,8 +1104,8 @@ export class Leaderboards {
     });
   }
 
-  // The player's own ranked records, waiting results and notes. `integrity` is what this sign-in reported.
-  mine(viewer, integrity, np = null) {
+  // The player's own ranked records, waiting results and notes. No integrity of the account: each character has its own.
+  mine(viewer, np = null) {
     const bosses = BOSS_IDS.map((id) => ({ boss: id, wins: 0, ms: null }));
     for (const r of this.sql.all(`SELECT boss, class, difficulty, mode, wins, best_ms, best_at, best_level FROM lb_boss
       WHERE account = ? AND period = 'all'`, viewer)) {
@@ -914,14 +1145,16 @@ export class Leaderboards {
       WHERE account = ? ORDER BY level DESC, id ASC`, viewer).map((r) => ({ name: r.name, class: CLASS_IDS[r.class] ?? null,
       level: r.level, difficulty: DIFFICULTIES[r.difficulty] ?? null, integrity: r.integrity, ranked_level: r.clean_level || null }));
     const gold = this.sql.get('SELECT amount, integrity FROM lb_gold WHERE account = ?', viewer);
+    const combat = visible ? this.myCombat(viewer) : [];
     return {
-      name: this.people.nameOf(viewer), integrity: Number.isInteger(integrity) ? integrity : null,
+      name: this.people.nameOf(viewer),
       participating: visible,
       players: { stages_played: stages.played, stages_cleared: stages.cleared, best_level: stages.level, classes,
         favorite: CLASS_IDS[this.favorites().get(viewer)] ?? null, rank: rankIn('stages_cleared') },
       gold: gold ? { amount: gold.amount, integrity: gold.integrity,
         rank: visible && gold.integrity === 0 ? rankIn('gold_held') : null } : null,
       characters,
+      combat,
       trophies,
       wins: bosses.reduce((n, b) => n + b.wins, 0), mastery: bosses.filter((b) => b.wins > 0).length, bosses_total: BOSS_IDS.length,
       best_boss: timed.length ? { boss: timed[0].boss, ms: timed[0].ms } : null,

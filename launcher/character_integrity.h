@@ -1,0 +1,168 @@
+// Character integrity (docs/ONLINE.md, Character integrity): which characters of a SAVE0.DAT container, and its shared
+// resources, had gameplay cheats or gameplay Editor changes. Kept in user/online_integrity.dat; a mark is never cleared.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "hp_override.h"
+#include "save_data.h"
+#include "save_discovery.h"
+
+namespace dcp {
+
+inline constexpr uint32_t kIntegrityCheatUsed = 1u << 0;
+inline constexpr uint32_t kIntegrityInventoryEditorUsed = 1u << 1;
+inline constexpr uint32_t kIntegrityKnownBits = kIntegrityCheatUsed | kIntegrityInventoryEditorUsed;
+// Only in a scoped mark: kept from a save-wide mark whose character could not be told. History only: it makes no
+// character unclean.
+inline constexpr uint32_t kIntegrityUnattributed = 1u << 2;
+// Only on the shared scope: a cheat whose character could not be resolved; every character of the container reads as
+// unknown until it has marks of its own.
+inline constexpr uint32_t kIntegrityUnresolved = 1u << 3;
+inline constexpr uint32_t kIntegrityScopedBits = kIntegrityKnownBits | kIntegrityUnattributed | kIntegrityUnresolved;
+// The scope of save-wide resources (gold, storage, shared progress); every other scope is a character id (32 hex).
+inline constexpr std::string_view kSharedScope = "shared";
+
+// One save container: the title id and the savedata directory holding SAVE0.DAT.
+struct SaveKey {
+    std::string title_id;
+    std::string save_dir;
+    bool operator==(const SaveKey&) const = default;
+    auto operator<=>(const SaveKey&) const = default;
+};
+
+bool ValidSaveKey(const SaveKey& key);
+bool ValidScope(std::string_view scope);
+
+struct ScopedMark {
+    SaveKey save;
+    std::string scope;
+    uint32_t flags = 0;
+    bool operator==(const ScopedMark&) const = default;
+};
+
+// user/online_integrity.dat. Written atomically; an unreadable or newer file is never overwritten. A save-wide mark
+// (`Mark`) is the version 1 record; a scoped mark makes the file version 2, which older builds read as unknown.
+class CharacterIntegrityStore {
+public:
+    explicit CharacterIntegrityStore(std::filesystem::path path) : path_(std::move(path)) {}
+    bool Load();
+    bool Save() const;
+    const std::filesystem::path& path() const { return path_; }
+    const std::string& error() const { return error_; }
+
+    // Every cheat and Editor bit of the container, whatever its scope: the account's hello.
+    uint32_t Flags(const SaveKey& key) const;
+    uint32_t TitleFlags(std::string_view title_id) const;
+    // Adds bits; nothing removes them.
+    void Mark(const SaveKey& key, uint32_t bits);
+    void MarkScope(const SaveKey& key, std::string_view scope, uint32_t bits);
+    // Only for undoing a mark this process just added (an Editor Apply that failed).
+    void UnmarkScope(const SaveKey& key, std::string_view scope, uint32_t bits);
+    uint32_t ScopeFlags(const SaveKey& key, std::string_view scope) const;
+    // A character's or the shared scope's integrity in this container as the Leaderboards read it: 0 clean, the bits it
+    // carries, or -1 when it cannot be told (a save-wide mark not migrated yet, an unresolved cheat).
+    int ScopeIntegrity(const SaveKey& key, std::string_view scope) const;
+    // Turns a save-wide mark into scoped ones: the characters with evidence are edited; the shared scope keeps the old
+    // bits with kIntegrityUnattributed; every other character stays clean. false when nothing changed.
+    bool MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited);
+    const std::vector<std::pair<SaveKey, uint32_t>>& entries() const { return entries_; }
+    const std::vector<ScopedMark>& scoped() const { return scoped_; }
+
+    std::vector<uint8_t> Serialize() const;
+    bool Parse(std::span<const uint8_t> bytes);
+
+private:
+    uint32_t SaveWideFlags(const SaveKey& key) const;
+
+    std::filesystem::path path_;
+    std::vector<std::pair<SaveKey, uint32_t>> entries_;
+    std::vector<ScopedMark> scoped_;
+    mutable std::string error_;
+};
+
+std::filesystem::path CharacterIntegrityStorePath(const std::filesystem::path& user_dir);
+
+enum class MarkResult { kAlreadySet, kMarked, kFailed };
+
+// Reads the file again, adds the bits and writes it back, so marks another process wrote are kept.
+MarkResult MarkSaveIntegrity(const std::filesystem::path& user_dir, const SaveKey& key, uint32_t bits,
+                             std::string* error = nullptr);
+
+// A scope and the bits a mark added to it.
+using AddedMark = std::pair<std::string, uint32_t>;
+
+// Marks every scope, re-reading the file first as MarkSaveIntegrity does. `added` receives the bits that were new.
+MarkResult MarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey& key, std::span<const std::string> scopes,
+                               uint32_t bits, std::string* error = nullptr, std::vector<AddedMark>* added = nullptr);
+
+// Takes back exactly what MarkIntegrityScopes added, keeping every mark written since by anyone else.
+bool UnmarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey& key, std::span<const AddedMark> added);
+
+// A present character's id: the game's own identity block and the class, hashed as the Leaderboards sync it.
+std::optional<std::string> CharacterScope(const SaveModel& model, const CharacterView& character);
+
+// The scopes a persisted Editor change touches: each present character whose record changed anywhere except its names
+// and native colour, and `kSharedScope` for any other change outside the CRC. Empty for a cosmetic change.
+std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after);
+
+// The characters of this valid save that character_overrides.dat holds a stat override for (same slot, class and
+// identity), as scopes.
+std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save);
+
+// The store with character_overrides.dat's evidence recorded per character and every save-wide mark of these saves
+// migrated (MigrateSaveWide). nullopt when the state cannot be read.
+std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
+                                                std::string_view title_id);
+
+// The flags of one container (save_dir given) or of every container of the title (save_dir empty), after recording what
+// character_overrides.dat proves. nullopt when the state cannot be read, which is never clean.
+std::optional<uint32_t> SaveIntegrityFlags(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
+                                           std::string_view title_id, std::string_view save_dir);
+
+// SaveIntegrityFlags over the saves found under user_dir, as the hello's integrity_flags: -1 when unknown.
+int SessionIntegrityFlags(const std::filesystem::path& user_dir, std::string_view title_id, std::string_view save_dir);
+
+// One character's integrity over its copies (the same native id and name in containers holding the same characters): the
+// marks of all copies, so evidence in one is never hidden by another; -1 only when a copy cannot be told and none has
+// marks.
+int MergeCharacterIntegrity(int a, int b);
+
+// The native id and name of the character of that container known by `id`, its native or its published id.
+std::optional<std::pair<std::string, std::string>> NativeCharacterIn(std::span<const DiscoveredSave> saves, const SaveKey& key,
+                                                                     std::string_view id);
+
+// Reads each title's store once, migrated as LoadCharacterIntegrity does.
+class CharacterIntegrityReader {
+public:
+    CharacterIntegrityReader(std::filesystem::path user_dir, std::span<const DiscoveredSave> saves)
+        : user_dir_(std::move(user_dir)), saves_(saves) {}
+    int Scope(const SaveKey& key, std::string_view scope);
+    // MergeCharacterIntegrity over the character in `reference` and in the containers that hold the same characters
+    // (character_sync::SameCharacters); 0 when none holds it. Another container with the same native id is not a copy.
+    int Character(const SaveKey& reference, std::string_view id, std::string_view name);
+
+private:
+    std::filesystem::path user_dir_;
+    std::span<const DiscoveredSave> saves_;
+    std::vector<std::pair<std::string, std::optional<CharacterIntegrityStore>>> stores_;
+};
+
+} // namespace dcp
+
+// For the runtime. The flags (0 to 3), or -1 when unknown; a NULL or empty save_dir means every container of the title.
+extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* title_id, const char* save_dir);
+// Marks each scope (a 32 hex character id or "shared"). 1 when the bits are recorded.
+extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
+                                              const char* const* scopes, int count, unsigned bits);
+// One character's integrity over all its copies (CharacterIntegrityReader::Character), by its native or published id: 0 to
+// 3, or -1 when unknown. title_id and save_dir name the mounted container, which must be readable.
+extern "C" int dcp_character_integrity(const char* user_dir, const char* title_id, const char* save_dir,
+                                            const char* character);

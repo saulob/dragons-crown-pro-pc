@@ -432,7 +432,11 @@ CustomLook EditableLook(const std::optional<CustomLook>& stored, uint8_t base) {
 
 CustomLook StorableLook(CustomLook look) {
     look.Tidy();
-    if (!look.HasData()) return CustomLook{false, look.base, {}};
+    if (!look.HasData()) {
+        CustomLook native{false, look.base, {}};
+        native.identity = look.identity;
+        return native;
+    }
     look.enabled = true;
     return look;
 }

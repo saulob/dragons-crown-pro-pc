@@ -592,7 +592,7 @@ test('difficulty older than the selected period is left out, and platform and ro
 
 const integrityCards = (page) => page.get('integrity-live').find((n) => n.hasClass('card')).map((c) => c.textContent);
 
-test('Online Integrity follows Boss Battle Online and shows Clean, Cheat, Editor, Both and Unknown', async () => {
+test('Online Integrity follows Boss Battle Online and shows every character integrity state', async () => {
   const boss = ADMIN_HTML.indexOf('>Boss Battle Online<');
   const section = ADMIN_HTML.indexOf('>Online Integrity<');
   assert.ok(boss > 0 && boss < section && section < ADMIN_HTML.indexOf('>Historical activity<'));
@@ -603,16 +603,18 @@ test('Online Integrity follows Boss Battle Online and shows Clean, Cheat, Editor
     assert.equal(client.hello(flags === undefined ? fields : { ...fields, integrity_flags: flags }).code, 'ok');
   }
   const page = await dashboard(env, 30);
-  assert.deepEqual(integrityCards(page), ['Clean now2', 'Cheat now1', 'Editor now1', 'Both now1', 'Unknown now1']);
+  assert.deepEqual(integrityCards(page), ['Clean now2', 'Cheats Used now1', 'Editor Used now1', 'Cheats & Editor Used now1', 'Unknown now1']);
   const sessions = page.get('d-integrity').textContent;
-  for (const label of ['Clean', 'Cheat', 'Editor', 'Both', 'Unknown']) assert.ok(sessions.includes(label), label);
+  for (const label of ['Clean', 'Cheats Used', 'Editor Used', 'Cheats & Editor Used', 'Unknown']) {
+    assert.ok(sessions.includes(label), label);
+  }
   assert.ok(page.get('integrity-note').textContent.includes('Clean online is not required'));
   assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
 });
 
 test('with nobody online every integrity state shows 0 and the session rows say No data yet', async () => {
   const page = await dashboard(makeLobby({ cleanOnlineRequired: true }), 30);
-  assert.deepEqual(integrityCards(page), ['Clean now0', 'Cheat now0', 'Editor now0', 'Both now0', 'Unknown now0']);
+  assert.deepEqual(integrityCards(page), ['Clean now0', 'Cheats Used now0', 'Editor Used now0', 'Cheats & Editor Used now0', 'Unknown now0']);
   assert.ok(page.get('d-integrity').textContent.includes('No data yet'));
   assert.ok(page.get('integrity-note').textContent.includes('Clean online is required'));
 });
@@ -641,11 +643,51 @@ test('Boss Battle Results shows every requested indicator, a dash for a rate wit
   assert.ok(text.includes('Boss Attempts2') && text.includes('Bosses Defeated1') && text.includes('Win Rate50%'), text);
   assert.ok(page.get('bt-played').textContent.includes('Kraken'));
   assert.ok(page.get('bt-classes').textContent.includes('Dwarf'));
-  assert.ok(page.get('bt-integrity').textContent.includes('Save: Unknown1'));
+  assert.ok(page.get('bt-integrity').textContent.includes('Character: Unknown1'));
   assert.ok(page.get('bt-health').textContent.includes('Accepted2'));
   assert.ok(page.get('bt-hardest').textContent.includes('No boss has enough'));
   page.get('bt-period').value = 'all';
   page.get('bt-period').fire('change');
   assert.ok(page.get('bt-cards').textContent.includes('Boss Attempts2'));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('Combat Statistics without records says so: no NaN, no zero totals passed off as data', async () => {
+  const env = makeLobby();
+  const page = await dashboard(env, 30);
+  const cards = page.get('cb-cards').textContent;
+  assert.ok(cards.includes('Combat Participants') && cards.includes('Total Damage–'), cards);
+  assert.ok(page.get('cb-classes').textContent.includes('No combat record yet.'));
+  assert.ok(page.get('cb-batches-note').textContent.startsWith('No combat batch has reached this Worker version yet'));
+  assert.ok(page.get('cb-note').textContent.includes('Last accepted batch: none yet.'));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('Combat Statistics shows exact totals, classes and batch answers by reason', async () => {
+  const env = makeLobby();
+  const now = env.clock.now;
+  env.host.sql.run(`INSERT INTO lb_combat_stats VALUES ('all', 'a', ?, 2, 9007199254740993, 4000, 12, 5, ?)`, 'x'.repeat(32), now);
+  env.host.sql.run(`INSERT INTO lb_combat_stats VALUES ('all', 'b', ?, 5, 100, 60, 1, 0, ?)`, 'y'.repeat(32), now - 1000);
+  env.host.sql.run(`INSERT INTO lb_combat VALUES ('all', 'a', ?, 2, 321, ?)`, 'x'.repeat(32), now);
+  env.host.sql.run(`INSERT INTO lb_combat_receipts VALUES ('a', ?)`, '1'.repeat(32));
+  const day = metricsDay(now);
+  for (const [key, n] of [['combat:accepted', 3], ['combat:duplicate', 2], ['combat:rejected:integrity', 4],
+    ['combat:rejected:batch', 1], ['combat:not_participating', 6]]) {
+    env.host.sql.run('INSERT INTO boss_telemetry_health (day, key, n) VALUES (?, ?, ?)', day, key, n);
+  }
+  const page = await dashboard(env, 30);
+  const cards = page.get('cb-cards').textContent;
+  for (const text of ['Combat Participants2', 'Characters with Combat Records2', 'Total Damage9,007,199,254,741,093',
+    'Highest Hit4,000', 'Enemies Defeated13', 'Critical Hits5', 'Damage Taken321', 'Accepted Batches1']) {
+    assert.ok(cards.includes(text), text);
+  }
+  const classes = page.get('cb-classes').textContent;
+  assert.ok(classes.includes('elf') && classes.includes('wizard') && classes.includes('9,007,199,254,740,993'));
+  const batches = page.get('cb-batches').textContent;
+  for (const text of ['Total Combat Batches10', 'Accepted Batches3', 'Rejected Batches5', 'Duplicate Batches2',
+    'Not Participating6']) assert.ok(batches.includes(text), text);
+  const reasons = page.get('cb-reasons').textContent;
+  assert.ok(reasons.indexOf('Character not clean (Save Integrity)') < reasons.indexOf('Invalid batch (format or fields)'));
+  assert.ok(page.get('cb-note').textContent.includes(new Date(now).toISOString()));
   assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
 });

@@ -74,7 +74,6 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kUnlockGalleryKey, "0"},
     {kEnableBossBattleKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
-    {kShareStatisticsAskedKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},

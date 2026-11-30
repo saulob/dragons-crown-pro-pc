@@ -9,6 +9,7 @@
 #include <time.h>
 #include <inttypes.h>
 #include "dcp_sdl_compat.h"
+#include "dcp_build_id.h"
 #include "dcp_video_backend.h"
 #include "runtime.h"
 #include "trophies/trophy_runtime.h"
@@ -37,6 +38,7 @@
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
 #include "boss_battle_telemetry.h"
+#include "combat_hooks.h"
 #include "cyrillic_glyphs.h"
 #include "hangul_glyphs.h"
 #include "latin_glyphs.h"
@@ -111,11 +113,15 @@ static void native_frames_sleep(uint64_t ns) {
 
 static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
 
-/* A cheat changed gameplay: the boss fight in progress can no longer rank, and the campaign save (never its isolated
- * copy) is marked. */
+/* A cheat changed gameplay: the boss fight and the combat interval in progress can no longer rank. */
 static void cheat_used(void) {
     boss_battle_telemetry_cheat_used();
-    runtime_integrity_cheat_used();
+    combat_statistics_cheat_used();
+}
+/* Who gained: those characters or the shared resources of the campaign save (never its isolated copy) are marked. */
+static void cheat_benefit(int benefit, uint64_t unit_or_owner) {
+    runtime_integrity_cheat_benefit(benefit, unit_or_owner);
+    combat_statistics_integrity_changed();
 }
 /* For failures after the GPU threads started: exit() would run destructors under them. */
 static void fail_running(const char *message) { fprintf(stderr, "ERROR: %s\n", message); runtime_log_flush(); _exit(1); }
@@ -639,6 +645,9 @@ static int extend_archive(const char *archive, uint64_t length, const DcpFilePat
     free(table);
     return extended;
 }
+static unsigned campaign_now(char *title, size_t title_size, char *dir, size_t dir_size) {
+    return runtime_savedata_campaign(title,title_size,dir,dir_size);
+}
 /* Each customized character gets its own atlas entry, and only the hooked atlas-name sites hand it out, for that
  * character. Online, other players' looks arrive as recipes and are built into textures reserved here. */
 static void install_custom_appearance(const char *image_dir, const char *app0, const char *user_dir, int online,
@@ -667,8 +676,10 @@ static void install_custom_appearance(const char *image_dir, const char *app0, c
         return;
     }
     appearance_hooks_set_instances(instances,instance_count);
+    appearance_hooks_set_campaign(campaign_now);
     if (!appearance_hooks_install(image,size,entry,&sites,stubs,stubs_size)) {
         appearance_hooks_set_instances(NULL,0);
+        appearance_hooks_set_campaign(NULL);
         return;
     }
     if (online && dcp_remote_appearance_start(runtime_file_overlay_replace)) {
@@ -695,8 +706,10 @@ static void install_character_overrides(const char *build_key, const char *image
     }
     sites.player_update=player_update;
     character_override_hooks_set_entries(entries,count);
+    character_override_hooks_set_campaign(campaign_now);
     if (!character_override_hooks_install(image,size,entry,&sites,stubs,stubs_size)) {
         character_override_hooks_set_entries(NULL,0);
+        character_override_hooks_set_campaign(NULL);
         printf("Character override unavailable for %s: hook installation failed\n",
                build_key && *build_key ? build_key : "unknown");
     }
@@ -803,6 +816,7 @@ int main(int argc, char **argv) {
         char stamp[32];
         strftime(stamp,sizeof(stamp),"%Y-%m-%dT%H:%M:%S",localtime(&now));
         printf("[run] %s\n[run] %s\n[run] log %s\n[run] prepared root %s\n",stamp,command_line(argc,argv),log_path,app0);
+        dcp_build_id_log();
         atexit(runtime_log_flush);
         runtime_log_set_detailed(dcp_detailed_logging(settings_file));
         runtime_log_install_cleanup();
@@ -915,7 +929,8 @@ int main(int argc, char **argv) {
     }
     runtime_cheats_set_online(runtime_online_play_enabled());
     runtime_cheats_set_use_sink(cheat_used);
-    runtime_online_set_integrity_source(runtime_integrity_hello_flags);
+    runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
                          dcp_saved_movement_speed(settings_file), dcp_saved_damage_taken(settings_file),
                          dcp_saved_damage_multiplier(settings_file));
@@ -1088,8 +1103,10 @@ int main(int argc, char **argv) {
     const size_t appearance_stub_area = known_build ? appearance_hooks_stub_bytes() : 0;
     const size_t comms_stub_area = known_build && runtime_online_active() ? comms_bridge_stub_bytes() : 0;
     const size_t character_override_stub_area = known_build ? character_override_hooks_stub_bytes() : 0;
-    const size_t hook_bytes = round_page(message_stub_offset + default_message_stub_bytes() + appearance_stub_area +
-                                         comms_stub_area + character_override_stub_area);
+    const size_t combat_stub_offset = message_stub_offset + default_message_stub_bytes() + appearance_stub_area +
+                                      comms_stub_area + character_override_stub_area;
+    const size_t combat_stub_area = known_build ? combat_hook_stub_bytes() : 0;
+    const size_t hook_bytes = round_page(combat_stub_offset + combat_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1326,9 +1343,15 @@ int main(int argc, char **argv) {
     boss_battle_telemetry_service_start(settings_file,user_dir,dcp_share_boss_battle_statistics(settings_file),
                                         runtime_online_play_enabled() && dcp_leaderboards_publish(settings_file));
     boss_battle_online_set_room_handoff(early_story_session_room_handoff);
-    boss_battle_install(image,size,entry,known_build ? build_key : NULL,online_play,early_story_located ? &early_story_sites : NULL,
+    const int boss_scene_installed = boss_battle_install(image,size,entry,known_build ? build_key : NULL,online_play,early_story_located ? &early_story_sites : NULL,
                         image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area,
                         boss_battle_stub_area);
+    /* An adventure opens and closes on the Boss Battle scene hook: without it nothing would ever be recorded. */
+    if (!boss_scene_installed)
+        printf("Combat Statistics: unavailable: the scene hook it follows adventures with is not installed\n");
+    else if (combat_hook_install(image,size,entry,known_build ? build_key : NULL,image+round_page(size)+combat_stub_offset,
+                                 combat_stub_area))
+        combat_statistics_service_start(settings_file,user_dir,runtime_online_play_enabled());
     const unsigned endgame_applied=endgame_unlocks_install(image,size,entry,known_build ? build_key : NULL,endgame_requested,
                                                            image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area+boss_battle_stub_area,
                                                            endgame_stub_area);

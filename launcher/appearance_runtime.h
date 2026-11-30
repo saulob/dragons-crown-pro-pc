@@ -49,8 +49,15 @@ struct CustomInstance {
     std::vector<std::pair<size_t, std::string>> weapon_entries; // weapon index, entry; only for weapons the look changes
 };
 
-// The instances for a title: every saved character with an active look, each on its own atlas. Characters the game
-// could not tell apart are left native; `notes` says why an entry was not used.
+// The identity block of a saved character, the one looks and stat overrides belong to.
+std::array<uint8_t, kCharIdentityBytes> IdentityOf(const SaveModel& model, const CharacterView& character);
+
+// Looks from stores before version 4 name a slot, not a character. The character now there may be a new one with the
+// same class, colour and name, so none is given an owner: each stays in the store undrawn. One note per such look.
+std::vector<std::string> LegacyLookNotes(const CustomStore& store);
+
+// The instances for a title: every saved character with an active look of its own, each on its own atlas. Characters the
+// game could not tell apart are left native; `notes` says why a look was not used.
 std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const std::vector<DiscoveredSave>& saves,
                                                 std::string_view title_id, std::vector<std::string>& notes);
 

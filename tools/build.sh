@@ -9,7 +9,7 @@
 #   tools/build.sh --editor   build and run only the Character Editor release tests (no game build)
 #   tools/build.sh --save-page build and run the Save page (PS3 layouts 36 and 38, RPCS3, backups of every region, Import
 #                              backup, chooser filters), Character Editor quick, Inventory Editor, stat override, save-data,
-#                              save integrity, launcher language and parity tests (no game build)
+#                              Character Integrity, launcher language and parity tests (no game build)
 #   tools/build.sh --appearance-store build and run the appearance store regression (synthetic version 3 store, recovery,
 #                              copy kept before replacing, file state after a rollback, the Appearance Editor after every
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
@@ -222,7 +222,7 @@ fi
 if ((save_page)); then
     step 'Building the Save page test targets'
     ninja -C "$build_dir" dcp-save-page-tests dcp-save-editor-tests dcp-inventory-editor-tests dcp-character-override-tests \
-        dcp-savedata-tests dcp-save-integrity-tests dcp-launcher-tests dcp-build-parity-tests
+        dcp-savedata-tests dcp-character-integrity-tests dcp-launcher-tests dcp-build-parity-tests
     failed=0
     save_page_log=$(mktemp)
     if ! run_test 'Save page tests' "$build_dir/bin/dcp-save-page-tests" | tee "$save_page_log"; then failed=1; fi
@@ -238,14 +238,14 @@ if ((save_page)); then
     run_test 'Inventory Editor tests' "$build_dir/bin/dcp-inventory-editor-tests" || failed=1
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests" || failed=1
     run_test 'save-data tests' "$build_dir/bin/dcp-savedata-tests" || failed=1
-    run_test 'Online save integrity tests' "$build_dir/bin/dcp-save-integrity-tests" || failed=1
+    run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests" || failed=1
     run_test 'Launcher UI language tests' "$build_dir/bin/dcp-launcher-tests" launcher-language || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
 fi
 if ((appearance_store)); then
     step 'Building the appearance store test targets (synthetic store fixture; the user folder is never read)'
-    ninja -C "$build_dir" dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests         dcp-save-integrity-tests dcp-appearance-online-tests dcp-runtime-overlay-tests dcp-launcher-tests dcp-build-parity-tests
+    ninja -C "$build_dir" dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests         dcp-character-integrity-tests dcp-appearance-online-tests dcp-runtime-overlay-tests dcp-launcher-tests dcp-build-parity-tests
     failed=0
     group_log=$(mktemp)
     # The store regression and the Appearance Editor after every import and restore must have run and passed.
@@ -258,7 +258,7 @@ if ((appearance_store)); then
     run_test 'Character Editor quick groups' "$build_dir/bin/dcp-save-editor-tests" quick || failed=1
     run_test 'Inventory Editor tests' "$build_dir/bin/dcp-inventory-editor-tests" || failed=1
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests" || failed=1
-    run_test 'Online save integrity tests' "$build_dir/bin/dcp-save-integrity-tests" || failed=1
+    run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests" || failed=1
     run_test 'online appearance tests' "$build_dir/bin/dcp-appearance-online-tests" || failed=1
     run_test 'runtime file overlay tests' "$build_dir/bin/dcp-runtime-overlay-tests" || failed=1
     run_test 'Launcher UI language tests' "$build_dir/bin/dcp-launcher-tests" launcher-language || failed=1
@@ -331,10 +331,11 @@ if ((korean)); then
 fi
 step 'Building'
 targets=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-save-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 [[ -x $loader ]] || die "Missing $loader"
+if [[ -f $build_dir/generated/dcp_build_id.txt ]]; then cat "$build_dir/generated/dcp_build_id.txt"; fi
 
 if ((test)); then
     start_editor
@@ -366,7 +367,7 @@ if ((test)); then
     run_test 'online appearance tests (recipe, room session, remote textures, seat-aware hooks)' "$build_dir/bin/dcp-appearance-online-tests"
     run_test 'test progress reporter tests' "$build_dir/bin/dcp-test-progress-tests"
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests"
-    run_test 'K7M4Q online save integrity tests' "$build_dir/bin/dcp-save-integrity-tests"
+    run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests"
     run_test 'Save page tests' "$build_dir/bin/dcp-save-page-tests"
     run_test 'Inventory Editor tests' "$build_dir/bin/dcp-inventory-editor-tests"
     run_test 'cursor visibility tests' "$build_dir/bin/dcp-cursor-tests"
@@ -380,6 +381,7 @@ if ((test)); then
     run_test 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' "$build_dir/bin/dcp-pipeline-cache-tests"
     run_test 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' "$build_dir/bin/dcp-gpu-compat-tests"
     run_test 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' "$build_dir/bin/dcp-vulkan-compat-tests"
+    run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier and descriptor set fallbacks on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
     run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"

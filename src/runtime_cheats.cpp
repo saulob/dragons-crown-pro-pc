@@ -26,6 +26,7 @@ std::atomic<bool> g_online{false};
 int (*g_slot_human)(int slot) = nullptr;
 void (*g_player_observer)(uint64_t unit) = nullptr;
 std::atomic<void (*)(void)> g_use_sink{nullptr};
+std::atomic<void (*)(int, uint64_t)> g_benefit_sink{nullptr};
 
 bool Valid(int cheat) {
     return cheat >= 0 && static_cast<size_t>(cheat) < dcp::cheats::kCheatCount;
@@ -179,6 +180,10 @@ extern "C" void runtime_cheats_set_use_sink(void (*sink)(void)) {
     g_use_sink.store(sink, std::memory_order_release);
 }
 
+extern "C" void runtime_cheats_set_benefit_sink(void (*sink)(int benefit, uint64_t unit_or_owner)) {
+    g_benefit_sink.store(sink, std::memory_order_release);
+}
+
 extern "C" void runtime_cheat_used(void) {
     if (OnlineSessionActive()) {
         return;
@@ -186,6 +191,32 @@ extern "C" void runtime_cheat_used(void) {
     if (void (*sink)(void) = g_use_sink.load(std::memory_order_acquire)) {
         sink();
     }
+}
+
+namespace {
+
+void CheatBenefit(int benefit, uint64_t unit_or_owner) {
+    if (OnlineSessionActive()) {
+        return;
+    }
+    runtime_cheat_used();
+    if (void (*sink)(int, uint64_t) = g_benefit_sink.load(std::memory_order_acquire)) {
+        sink(benefit, unit_or_owner);
+    }
+}
+
+} // namespace
+
+extern "C" void runtime_cheat_used_by(uint64_t unit_or_owner) {
+    CheatBenefit(CHEAT_BENEFIT_UNIT, unit_or_owner);
+}
+
+extern "C" void runtime_cheat_used_shared(void) {
+    CheatBenefit(CHEAT_BENEFIT_SHARED, 0);
+}
+
+extern "C" void runtime_cheat_used_party(void) {
+    CheatBenefit(CHEAT_BENEFIT_PARTY, 0);
 }
 
 extern "C" void runtime_cheat_toggle(int cheat) {

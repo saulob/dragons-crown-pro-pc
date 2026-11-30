@@ -55,7 +55,7 @@ test('hello advertises the relay and its largest payload; a client that did not 
   const e = env();
   const modern = player(e);
   assert.deepEqual(modern.helloReply.capabilities, { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-      save_integrity: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 4 });
+      save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 5 });
   assert.equal(modern.helloReply.capabilities.relay_max_payload, RELAY.maxPayload);
   const legacy = player(e, { relay: false });
   assert.equal(legacy.helloReply.code, 'ok');

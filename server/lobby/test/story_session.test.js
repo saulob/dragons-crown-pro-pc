@@ -27,7 +27,7 @@ test('the attribute id is private and hello advertises story_session next to the
     const reply = env.connect().hello(fields);
     assert.equal(reply.code, 'ok');
     assert.deepEqual(reply.capabilities, { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
-      save_integrity: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 4 });
+      save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 5 });
     assert.equal(reply.capabilities.relay_supported, true);
     assert.equal(typeof reply.capabilities.relay_max_payload, 'number');
   }

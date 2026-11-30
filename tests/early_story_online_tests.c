@@ -89,7 +89,8 @@ static void test_threshold_and_rooms(void) {
     early_story_set_active(0);
     early_story_set_hosting(1);
     early_story_grant_access();
-    CHECK(!early_story_access_ready() && !early_story_hosts_story_room(10) && early_story_room_flags(0x10, 10) == 0x10);
+    CHECK(!early_story_access_ready() && !early_story_hosts_story_room(10) && !early_story_host_keeps_town_room(10) &&
+          early_story_room_flags(0x10, 10) == 0x10);
     early_story_set_active(1);
     early_story_set_hosting(1);
     for (int step = -1; step <= 60; ++step) CHECK(!early_story_hosts_story_room(step));
@@ -100,6 +101,8 @@ static void test_threshold_and_rooms(void) {
     CHECK(early_story_hosts_story_room(0) && early_story_hosts_story_room(3) && early_story_hosts_story_room(4) &&
           early_story_hosts_story_room(44));
     CHECK(!early_story_hosts_story_room(45) && !early_story_hosts_story_room(60) && !early_story_hosts_story_room(-1));
+    for (int step = 0; step <= 60; ++step) CHECK(early_story_host_keeps_town_room(step));
+    CHECK(!early_story_host_keeps_town_room(-1));
     CHECK(early_story_room_flags(0x4, 0) == (0x4 | EARLY_STORY_ROOM_HIDDEN) && early_story_room_flags(0x4, 30) == (0x4 | EARLY_STORY_ROOM_HIDDEN));
     CHECK(early_story_room_flags(0x4, 45) == 0x4 && early_story_room_flags(0x4, -1) == 0x4);
     CHECK(early_story_room_attr_value(0) == 1 && early_story_room_attr_value(30) == 31 && early_story_room_attr_value(45) == 0 &&
@@ -135,7 +138,8 @@ static void test_host_setting(void) {
     early_story_set_hosting(1);
     early_story_grant_access();
     early_story_set_active(0);
-    CHECK(!early_story_access_ready() && !early_story_hosts_story_room(4) && !early_story_online_unlocked(4));
+    CHECK(!early_story_access_ready() && !early_story_hosts_story_room(4) && !early_story_host_keeps_town_room(4) &&
+          !early_story_online_unlocked(4));
     early_story_set_active(1);
 }
 
@@ -1185,13 +1189,17 @@ static void test_host_room_wish(void) {
     CHECK(room_wish_calls == 2);
     town_in_use = fake_town;
 
-    /* a character past the original unlock keeps the game's own room lifecycle */
+    /* a character past the original unlock keeps a normal room in Hydeland: the town keeps it and friends read the
+     * Castle Gate, but the room carries no story session attribute or hidden flag */
     room_world(EARLY_STORY_ORIGINAL_STEP, 1);
     settle_prompt();
-    CHECK(room_wish_calls == 0 && !early_story_host_room_wanted() && town_left_to_the_game());
+    CHECK(room_wish_calls == 1 && early_story_host_room_wanted() && town_keeps_rooms());
+    CHECK(!early_story_hosts_story_room(EARLY_STORY_ORIGINAL_STEP) &&
+          early_story_room_attr_value(EARLY_STORY_ORIGINAL_STEP) == 0 &&
+          early_story_room_flags(0x4, EARLY_STORY_ORIGINAL_STEP) == 0x4);
     room_world(60, 1);
     settle_prompt();
-    CHECK(room_wish_calls == 0 && town_left_to_the_game());
+    CHECK(room_wish_calls == 1 && early_story_host_room_wanted() && !town_left_to_the_game());
 
     /* the setting off, the feature inactive, no access yet: the game's own wish; a visiting guest is no host either */
     room_world(0, 1);
@@ -1256,7 +1264,7 @@ static void test_host_room_wish(void) {
     }
     room_world(EARLY_STORY_ORIGINAL_STEP, 1);
     settle_prompt();
-    CHECK(advertised_location(0, EARLY_STORY_AREA_TOWN) == 0);
+    CHECK(advertised_location(0, EARLY_STORY_AREA_TOWN) == EARLY_STORY_ROOM_WISH_GATE);
     room_world(0, 1);
     early_story_set_hosting(0);
     settle_prompt();

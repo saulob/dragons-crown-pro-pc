@@ -25,7 +25,7 @@ class LauncherSettings;
 // (OnlineClient) runs on every launcher frame, not only while the page is shown.
 class OnlinePage {
 public:
-    // `save_title` names the installed game's title id, whose saves the sign-in reports (save_integrity.h).
+    // `save_title` names the installed game's title id, whose saves the sign-in reports (character_integrity.h).
     explicit OnlinePage(std::filesystem::path user_dir, std::function<std::string()> save_title = {})
         : user_dir_(user_dir), client_(std::move(user_dir)), save_title_(std::move(save_title)) {}
     ~OnlinePage();
@@ -42,6 +42,8 @@ public:
     }
     void Draw(trg::Ui& ui);
     OnlineClient& client() { return client_; }
+    // An Editor Apply changed the save: read the characters again on the next Tick (never on the UI thread).
+    void InvalidateCharacters();
     // The installed game's folder, for the trophy collection the Leaderboards share; empty without a game.
     void SetTrophyGame(std::function<std::filesystem::path()> app0) { trophy_game_ = std::move(app0); }
 
@@ -57,7 +59,7 @@ private:
     struct CharacterJob;
     void SyncTrophies(LauncherSettings& settings, double now);
     void SyncCharacters(LauncherSettings& settings, double now);
-    void DrawSaveIntegrity(trg::Ui& ui);
+    void DrawCharacterIntegrity(trg::Ui& ui);
     void RunTest(trg::Ui& ui);
     void ClearTest();
     void RecordFinishedTest(LauncherSettings& settings, bool online_on);
@@ -100,9 +102,11 @@ private:
     bool characters_read_ = false, characters_pending_ = false;
     double characters_check_at_ = 0, characters_retry_at_ = 0;
     std::string characters_stamp_, characters_account_, characters_signature_;
+    uint64_t characters_epoch_ = 0; // changes when an Apply invalidates a read already in flight
     std::optional<net::Json> characters_body_;
-    // The save integrity the hello reports, read with the characters; -2 before the first read.
-    int save_integrity_ = -2;
+    // Each synced character's own integrity, read with the characters.
+    std::vector<int> character_integrity_;
+    bool character_integrity_read_ = false;
     int updated_minutes_ = -1;
     std::string updated_text_;
 };

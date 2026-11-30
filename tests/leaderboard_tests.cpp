@@ -1,10 +1,13 @@
 // The Leaderboards page's data without a window or a network: boards and filters, request bodies, answers, the request
 // cache, the trophy collection body, and the rules that keep participation tied to Online Play.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -12,11 +15,16 @@
 #include <cmath>
 
 #include "character_sync.h"
+#include "character_integrity.h"
+#include "combat_records.h"
+#include "combat_remote.h"
 #include "leaderboard_model.h"
+#include "localization/ui_text.h"
 #include "page_icons.h"
 #include "online_client.h"
 #include "online_settings.h"
 #include "save_data.h"
+#include "settings.h"
 #include "save_discovery.h"
 #include "options.h"
 #include "trg/settings.h"
@@ -78,8 +86,8 @@ void TestNavigation() {
     }
     CHECK(online >= 0 && leaderboards == online + 1);
     CHECK(kTabs[0] == Tab::kPlayers && std::string(TabLabel(kTabs[1])) == "Characters" && std::string(TabLabel(kTabs[2])) == "Trophies");
-    CHECK(std::string(TabLabel(kTabs[3])) == "Boss Battle" && std::string(TabLabel(kTabs[4])) == "Community");
-    CHECK(std::size(kTabs) == 6 && std::string(TabLabel(kTabs[5])) == "My Records");
+    CHECK(kTabs[3] == Tab::kCombat && std::string(TabLabel(kTabs[4])) == "Boss Battle" && std::string(TabLabel(kTabs[5])) == "Community");
+    CHECK(std::size(kTabs) == 7 && std::string(TabLabel(kTabs[6])) == "My Records");
     CHECK(TabNeedsVersion(Tab::kPlayers) == 3 && TabNeedsVersion(Tab::kTrophies) == 3 && TabNeedsVersion(Tab::kBossBattle) == 1);
     CHECK(TabNeedsVersion(Tab::kCharacters) == 4 && TabNeedsVersion(Tab::kCommunity) == 1 && TabNeedsVersion(Tab::kMyRecords) == 1);
     // Gold Held sits with the Players boards but needs format 4; the older Players boards still work on a format 3 lobby.
@@ -88,7 +96,15 @@ void TestNavigation() {
     CHECK(kCharacterBoards[0] == Board::kCharacterLevel && BoardNeedsVersion(Board::kCharacterLevel) == 4);
     CHECK(std::string(BoardLabel(Board::kGoldHeld)) == "Gold Held" && std::string(BoardHelp(Board::kGoldHeld)).find("not the gold earned") !=
                                                                           std::string::npos);
-    CHECK(dcp::OnlineClient::kLeaderboardsFormat == 4);
+    CHECK(dcp::OnlineClient::kLeaderboardsFormat == 5 && TabNeedsVersion(Tab::kCombat) == 5);
+    CHECK(std::size(kCombatBoards) == 5 && kCombatBoards[0] == Board::kTotalDamage && kCombatBoards[1] == Board::kHighestHit);
+    CHECK(kCombatBoards[2] == Board::kEnemiesDefeated && kCombatBoards[3] == Board::kCriticalHits &&
+          kCombatBoards[4] == Board::kDamageTaken);
+    for (const Board board : kCombatBoards) {
+        CHECK(BoardNeedsVersion(board) == 5 && IsCombatBoard(board) && BoardUsesClass(board) && !BoardIsSnapshot(board));
+        CHECK(ColumnsFor(board, {}).back() == Column::kCombat && std::string(ColumnLabel(Column::kCombat, board)) == BoardLabel(board));
+    }
+    CHECK(!IsCombatBoard(Board::kCharacterLevel));
     // Fight All lives inside Boss Battle as All 20 Bosses.
     CHECK(std::string(BoardLabel(Board::kFightAllClears)).rfind("All 20 Bosses", 0) == 0);
     CHECK(std::string(BoardHelp(Board::kFightAllClears)).find("Fight All") != std::string::npos);
@@ -162,31 +178,68 @@ void TestColumns() {
     CHECK(std::string(ColumnLabel(Column::kFavorite, Board::kStagesPlayed)) == "Favorite Class");
 }
 
-// The five integrity states: green clean, red never ranks, grey unknown; never the warning yellow.
+// The five integrity states of a character: green clean, red never ranks, grey unknown; never the warning yellow. Shared
+// resources have their own words; no account or save is classified.
 void TestIntegrity() {
     const IntegrityInfo clean = DescribeIntegrity(0);
-    CHECK(std::string(clean.label) == "Clean Save" && std::string(clean.detail) == "Eligible for competitive leaderboards" &&
+    CHECK(std::string(clean.label) == "Clean Character" && std::string(clean.detail) == "Eligible for competitive leaderboards" &&
           clean.tone == IntegrityTone::kClean);
     const char* labels[] = {"Cheats Used", "Editor Used", "Cheats & Editor Used"};
     for (int flags = 1; flags <= 3; ++flags) {
         const IntegrityInfo info = DescribeIntegrity(flags);
         CHECK(std::string(info.label) == labels[flags - 1] && info.tone == IntegrityTone::kIneligible &&
-              std::string(info.detail) == "Not eligible for competitive leaderboards");
+              std::string(info.detail) == "Not eligible for new competitive Leaderboard results.");
     }
     for (const std::optional<int> unknown : {std::optional<int>(), std::optional<int>(-1), std::optional<int>(9)}) {
         const IntegrityInfo info = DescribeIntegrity(unknown);
-        CHECK(std::string(info.label) == "Unknown Integrity" && info.tone == IntegrityTone::kUnknown &&
-              std::string(info.detail) == "Save integrity could not be verified");
+        CHECK(std::string(info.label) == "Unknown Character Integrity" && info.tone == IntegrityTone::kUnknown &&
+              std::string(info.detail) == "Character integrity could not be verified");
     }
+    const IntegrityInfo gold = DescribeIntegrity(0, IntegrityScope::kShared);
+    CHECK(std::string(gold.label) == "Clean Resources" && std::string(gold.detail) == "Gold Held is eligible");
+    CHECK(std::string(DescribeIntegrity(2, IntegrityScope::kShared).detail) == "Gold Held is not eligible");
+    CHECK(std::string(DescribeIntegrity(-1, IntegrityScope::kShared).label) == "Unknown Resource Integrity");
+
+    // An account with a clean Fighter, an edited Dwarf, a clean Wizard and one unreadable character.
+    const std::vector<int> account{0, 2, 0, -1, 7};
+    const std::vector<IntegrityCount> counts = CountCharacterIntegrity(account);
+    CHECK(counts.size() == 3 && counts[0].count == 2 && std::string(counts[0].info.count) == "Clean Characters");
+    CHECK(counts[1].count == 1 && std::string(counts[1].info.count) == "Editor Used");
+    CHECK(counts[2].count == 2 && std::string(counts[2].info.count) == "Unknown" && counts[2].info.tone == IntegrityTone::kUnknown);
+    CHECK(CountCharacterIntegrity(std::vector<int>{}).empty());
     CHECK(std::string(NoteLabel("editor")) == "Editor Used" && std::string(NoteLabel("cheats")) == "Cheats Used");
     const fs::path source(DCP_SOURCE_DIR);
     const std::string badge = ReadAll(source / "launcher" / "integrity_badge.cpp");
-    CHECK(badge.find("warn_dot") == std::string::npos && badge.find("good_dot") != std::string::npos);
+    CHECK(badge.find("Affects ranking eligibility") != std::string::npos && badge.find("Affects integrity") == std::string::npos);
+    CHECK(badge.find("DrawIntegrityMark(") != std::string::npos && badge.find("Clean Character") != std::string::npos);
+    CHECK(badge.find("IntegrityFieldRow::DrawHint") != std::string::npos &&
+          badge.find("if (!hovered && !focused) return;") != std::string::npos);
     const std::string page = ReadAll(source / "launcher" / "leaderboard_page.cpp");
-    CHECK(page.find("Gameplay Editor Changes") == std::string::npos && page.find("DrawIntegrityBadge(ui, mine.integrity, true)") !=
-                                                                          std::string::npos);
-    CHECK(ReadAll(source / "launcher" / "save_page.cpp").find("DrawIntegrityRow(ui, \"Online integrity\"") != std::string::npos);
-    CHECK(ReadAll(source / "launcher" / "online_page.cpp").find("DrawIntegrityRow(ui, \"Save integrity\"") != std::string::npos);
+    // My Records and Local Records name no integrity of the account or the save: only characters and Gold Held have one.
+    CHECK(page.find("Gameplay Editor Changes") == std::string::npos && page.find("mine.integrity") == std::string::npos &&
+          page.find("save_integrity") == std::string::npos);
+    CHECK(page.find("DrawIntegrityBadge(ui, c.integrity, false)") != std::string::npos &&
+          page.find("DrawIntegrityBadge(ui, mine.gold_integrity, false, leaderboards::IntegrityScope::kShared)") != std::string::npos &&
+          page.find("DrawCharacterCounts(ui, integrities)") != std::string::npos && page.find("\"Results not ranked:\"") != std::string::npos);
+    CHECK(page.find("mine.gold_rank") == std::string::npos && page.find("ranks at Lv") == std::string::npos);
+    const std::string saves = ReadAll(source / "launcher" / "save_page.cpp");
+    CHECK(saves.find("DrawCharacterIntegrityRow(ui, \"Character Integrity\"") != std::string::npos &&
+          saves.find("\"Online integrity\"") == std::string::npos);
+    const std::string online = ReadAll(source / "launcher" / "online_page.cpp");
+    CHECK(online.find("DrawCharacterIntegrityRow(ui, \"Character Integrity\"") != std::string::npos &&
+          online.find("SessionIntegrityFlags") == std::string::npos);
+    CHECK(online.find("Only clean characters qualify for competitive Leaderboards.") != std::string::npos &&
+          online.find("Names, colors and appearance changes are safe.") != std::string::npos &&
+          online.find("DrawSafeNote(ui, kIntegritySafe, kIntegrityHelp)") != std::string::npos);
+    // The words of the old save-wide classification are gone from the launcher, the game and both languages.
+    for (const char* file : {"launcher/leaderboard_model.cpp", "launcher/leaderboard_page.cpp", "launcher/online_page.cpp",
+                             "launcher/save_page.cpp", "launcher/save_page_model.h", "launcher/editor_page.cpp",
+                             "src/runtime_matching2.cpp", "launcher/localization/pt_br_ui_text.cpp"}) {
+        const std::string text = ReadAll(source / file);
+        for (const char* old : {"Clean Save", "Unknown Integrity\"", "Save integrity could not", "accepts only clean saves",
+                                "save's integrity", "Save Integrity\t", "Save integrity\t", "Online integrity"})
+            CHECK(text.find(old) == std::string::npos);
+    }
 }
 
 void TestAnswers() {
@@ -215,7 +268,7 @@ void TestAnswers() {
     CHECK(rarest.size() == 2 && rarest[0].trophy == 0 && rarest[1].trophy == 7);
     CHECK(!ParseTrophyStats(Parse("{}")));
 
-    const auto mine = ParseMyRecords(Parse(R"({"name":"Alice","integrity":0,"participating":false,"wins":3,"bosses":[],
+    const auto mine = ParseMyRecords(Parse(R"({"name":"Alice","integrity":2,"participating":false,"wins":3,"bosses":[],
         "players":{"stages_played":9,"stages_cleared":5,"best_level":31,"classes":["elf","nope"],"rank":2},
         "trophies":{"total":1,"platinum":0,"gold":0,"silver":0,"bronze":1,"rank":4,
                     "collection":{"count":20,"total":49,"platinum":0,"gold":2,"silver":5,"bronze":13,"rank":1}},
@@ -223,7 +276,7 @@ void TestAnswers() {
     CHECK(mine && !mine->participating && mine->stages_cleared == 5 && mine->best_level == 31 && mine->players_rank == 2);
     CHECK(mine && mine->classes.size() == 1 && mine->has_collection && mine->collection_count == 20 && mine->collection_rank == 1);
     CHECK(mine && mine->trophies_total == 1 && mine->notes.size() == 1);
-    CHECK(std::string(NoteLabel("party")) == "Ineligible Party Member" && std::string(IntegrityLabel(std::nullopt)) == "Unknown Integrity");
+    CHECK(std::string(NoteLabel("party")) == "Ineligible Party Member" && std::string(IntegrityLabel(std::nullopt)) == "Unknown Character Integrity");
     CHECK(mine && mine->favorite.empty() && !mine->has_gold && mine->characters.empty());
 
     // Format 4: Favorite Class, characters, Gold Held, and Community's separate class breakdowns.
@@ -368,7 +421,8 @@ struct SaveBuilder {
     }
 };
 
-// Characters once each by the game's own identity, the best clean copy first; Gold Held a balance of clean saves only.
+// Characters once each by the game's own identity, with the integrity of all their copies (an edit proven in one copy is
+// never hidden by another) and the furthest copy shown; Gold Held a balance of clean saves only.
 void TestCharacterSnapshot() {
     namespace cs = dcp::character_sync;
     std::vector<dcp::DiscoveredSave> saves;
@@ -376,21 +430,23 @@ void TestCharacterSnapshot() {
                         .Character(0, 0, "Lia", 2, 40, 4, 10)
                         .Character(0, 1, "Grum", 3, 10, 99, 40)
                         .Character(0, 2, "Ghost", 0, 70, 0, 0)
+                        .Character(0, 5, "Wiz", 5, 5, 7, 70)
                         .Gold(0, 5000)
                         .Gold(1, 99999)
                         .Save("CUSA10454", "CLEAN"));
-    // A backup copy that was edited later: the same Lia at a higher level, and a character only it has.
+    // A copy of that save, edited later: the same roster, Lia at a higher level.
     saves.push_back(SaveBuilder()
                         .Character(1, 0, "Lia", 2, 60, 4, 10)
+                        .Character(1, 1, "Grum", 3, 10, 99, 40)
+                        .Character(1, 2, "Ghost", 0, 70, 0, 0)
                         .Character(1, 5, "Wiz", 5, 5, 7, 70)
                         .Gold(1, 900000)
                         .Save("CUSA07001", "EDITED"));
-    const auto integrity = [](std::string_view, std::string_view dir) -> std::optional<uint32_t> {
-        return dir == "CLEAN" ? std::optional<uint32_t>(0) : std::optional<uint32_t>(2);
-    };
+    const auto integrity = [](std::string_view, std::string_view dir, std::string_view) { return dir == "CLEAN" ? 0 : 2; };
     const cs::Snapshot snapshot = cs::SnapshotOf(saves, integrity);
     CHECK(snapshot.complete && snapshot.characters.size() == 3);
-    CHECK(snapshot.characters[0].name == "Lia" && snapshot.characters[0].level == 40 && snapshot.characters[0].integrity == 0);
+    CHECK(snapshot.characters[0].name == "Lia" && snapshot.characters[0].level == 60 && snapshot.characters[0].integrity == 2);
+    CHECK(snapshot.characters[1].integrity == 2); // every copy of the edited save
     CHECK(snapshot.characters[1].name == "Grum" && snapshot.characters[2].name == "Wiz" && snapshot.characters[2].integrity == 2);
     CHECK(snapshot.gold == 5000u && snapshot.gold_integrity == 0);
     // The same identity in another class is another character; one id per identity and class.
@@ -399,7 +455,7 @@ void TestCharacterSnapshot() {
     const Json body = cs::BodyOf(snapshot);
     CHECK(body["format"].as_int() == 1 && body["characters"].items().size() == 3 && body["gold"]["amount"].as_int() == 5000);
     const Json& lia = body["characters"].items()[0];
-    CHECK(lia["class"].as_string() == "elf" && lia["difficulty"].as_string() == "infernal" && lia["integrity"].as_int() == 0);
+    CHECK(lia["class"].as_string() == "elf" && lia["difficulty"].as_string() == "infernal" && lia["integrity"].as_int() == 2);
     CHECK(body["characters"].items()[1]["difficulty"].as_string() == "ultimate" && !body["characters"].items()[2].has("difficulty"));
     const std::string text = body.dump();
     CHECK(text.find("CUSA") == std::string::npos && text.find("EDITED") == std::string::npos && !body.has("inventory"));
@@ -408,9 +464,62 @@ void TestCharacterSnapshot() {
     // Without a clean save the largest balance still goes, with its flags, so a ranked gold leaves the board.
     const cs::Snapshot edited = cs::SnapshotOf(std::span(saves).subspan(1), integrity);
     CHECK(edited.gold == 900000u && edited.gold_integrity == 2);
-    const cs::Snapshot unknown = cs::SnapshotOf(saves, [](std::string_view, std::string_view) { return std::optional<uint32_t>(); });
+    const cs::Snapshot unknown = cs::SnapshotOf(saves, [](std::string_view, std::string_view, std::string_view) { return -1; });
     CHECK(unknown.gold == 900000u && unknown.gold_integrity == -1 && !cs::BodyOf(unknown)["gold"].has("integrity"));
     CHECK(!cs::BodyOf(unknown)["characters"].items()[0].has("integrity"));
+    const std::string wizard_id = snapshot.characters[2].id;
+    const cs::Snapshot per_character = cs::SnapshotOf(saves, [&](std::string_view, std::string_view, std::string_view scope) {
+        return scope == wizard_id ? 2 : 0;
+    });
+    CHECK(per_character.characters[2].integrity == 2 && per_character.characters[0].integrity == 0);
+    CHECK(per_character.characters[1].integrity == 0 && per_character.gold_integrity == 0 && per_character.gold == 900000u);
+
+    // A character in two titles and two DATA slots, as an imported save leaves it: the copy without a record reads unknown,
+    // the other proves an edit at the same level. The proof wins, whichever copy is read first; a copy that only cannot be
+    // read keeps an otherwise clean character unknown.
+    std::vector<dcp::DiscoveredSave> copies;
+    copies.push_back(SaveBuilder().Character(0, 0, "George", 3, 101, 4, 90).Character(1, 0, "George", 3, 71, 4, 90)
+                         .Character(0, 1, "Lex", 0, 24, 2, 120).Save("CUSA10209", "SAVEDATA00"));
+    copies.push_back(SaveBuilder().Character(0, 0, "George", 3, 101, 4, 90).Character(1, 0, "George", 3, 71, 4, 90)
+                         .Character(0, 1, "Lex", 0, 24, 2, 120).Save("CUSA10454", "SAVEDATA00"));
+    for (const bool reversed : {false, true}) {
+        if (reversed) std::swap(copies[0], copies[1]);
+        const cs::Snapshot merged = cs::SnapshotOf(copies, [](std::string_view title, std::string_view, std::string_view scope) {
+            if (scope == dcp::kSharedScope) return 0;
+            return title == "CUSA10454" ? 2 : -1;
+        });
+        CHECK(merged.characters.size() == 2 && merged.characters[0].name == "George" && merged.characters[0].level == 101);
+        CHECK(merged.characters[0].integrity == 2 && merged.characters[1].integrity == 2);
+        const cs::Snapshot unread = cs::SnapshotOf(copies, [](std::string_view title, std::string_view, std::string_view) {
+            return title == "CUSA10454" ? 0 : -1;
+        });
+        CHECK(unread.characters[0].integrity == -1 && unread.characters[1].integrity == -1);
+        const cs::Snapshot clean = cs::SnapshotOf(copies, [](std::string_view, std::string_view, std::string_view) { return 0; });
+        CHECK(clean.characters[0].integrity == 0 && clean.characters[1].integrity == 0);
+    }
+
+    // Two independent characters may share the game's identity bytes and even the name. Their saves do not hold the same
+    // characters, so they stay two: both are sent, and one's integrity never becomes the other's.
+    std::vector<dcp::DiscoveredSave> collisions;
+    collisions.push_back(SaveBuilder().Character(0, 0, "Lia", 2, 40, 4, 10).Character(0, 1, "Grum", 3, 10, 99, 40)
+                             .Save("CUSA10454", "SAVEDATA00"));
+    collisions.push_back(SaveBuilder().Character(0, 0, "Lia", 2, 55, 4, 10).Character(0, 1, "Wiz", 5, 5, 7, 70)
+                             .Save("CUSA10209", "SAVEDATA00"));
+    const cs::Snapshot split = cs::SnapshotOf(collisions, [](std::string_view title, std::string_view, std::string_view) {
+        return title == "CUSA10454" ? 2 : 0;
+    });
+    int lia_count = 0;
+    std::set<std::string> lia_ids;
+    std::multiset<int> lia_integrity;
+    for (const cs::Character& c : split.characters) {
+        if (c.name != "Lia") continue;
+        ++lia_count;
+        lia_ids.insert(c.id);
+        lia_integrity.insert(c.integrity);
+    }
+    CHECK(lia_count == 2 && lia_ids.size() == 2);
+    CHECK((lia_integrity == std::multiset<int>{0, 2}));
+    CHECK(split.characters.size() == 4);
 
     // A save that cannot be read (the game may be writing it) makes the snapshot incomplete: never sent.
     dcp::DiscoveredSave broken;
@@ -487,7 +596,34 @@ void TestShowMe() {
         {"boss":"kraken","attempts":12}]})"));
     CHECK(community && community->most_played.size() == 2 && community->most_played[0].count == 40);
     const std::string page = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "leaderboard_page.cpp");
-    CHECK(page.find("\"Find Me\"") == std::string::npos && page.find("ui.AccentButton(\"Show Me\"") != std::string::npos);
+    // Show Me is a normal button led by the gold star of the player's own rows; an empty board shows no star.
+    CHECK(page.find("\"Find Me\"") == std::string::npos && page.find("AccentButton(\"Show Me\"") == std::string::npos);
+    const size_t show_me = page.find("bool LeaderboardPage::DrawShowMe(");
+    const std::string show_me_body = page.substr(show_me, page.find("\n}\n", show_me) - show_me);
+    CHECK(show_me_body.find("ImGui::Button(\"##show_me\"") != std::string::npos &&
+          show_me_body.find("Star(draw,") != std::string::npos && show_me_body.find("ui.theme().accent") != std::string::npos &&
+          show_me_body.find("GetColorU32(ImGuiCol_Text)") != std::string::npos);
+    const size_t empty = page.find("if (shown->rows.empty() && current) {");
+    const std::string empty_body = page.substr(empty, page.find("return;", empty) - empty);
+    CHECK(empty_body.find("Star(") == std::string::npos && empty_body.find("BoardEmptyHint(board)") != std::string::npos);
+    // Each board says how its first record is set, never by a clean save, never repeating the heading.
+    for (const Board board : {Board::kMostWins, Board::kFightAllClears, Board::kStagesCleared, Board::kGoldHeld,
+                              Board::kCharacterLevel, Board::kTrophyHunters, Board::kTrophyCollection, Board::kTotalDamage}) {
+        const std::string hint = BoardEmptyHint(board);
+        CHECK(hint.find("clean save") == std::string::npos && hint.find("No ranked players yet") == std::string::npos);
+        const auto& rows = dcp::localization::PortugueseBrazilUiText().rows;
+        CHECK(std::ranges::any_of(rows, [&](const auto& row) { return row.english == hint && !row.text.empty() && row.text != hint; }));
+    }
+    CHECK(std::string(BoardEmptyHint(Board::kFastest)).find("Defeat a boss") != std::string::npos);
+    CHECK(std::string(BoardEmptyHint(Board::kEnemiesDefeated)).find("Combat statistics") != std::string::npos &&
+          std::string(BoardEmptyHint(Board::kDamageTaken)).find("cleared or not") != std::string::npos);
+    CHECK(std::string(BoardEmptyHint(Board::kStagesPlayed)).find("Clear a stage") != std::string::npos);
+    for (const Board board : {Board::kGoldHeld, Board::kCharacterLevel})
+        CHECK(std::string(BoardHelp(board)).find("clean save") == std::string::npos);
+    // The Combat badge is centred on the character dropdown's frame.
+    const size_t combat_badge = page.find("DrawIntegrityBadge(ui, local->integrity, false);");
+    CHECK(combat_badge != std::string::npos &&
+          page.rfind("(ImGui::GetFrameHeight() - badge_line) * 0.5f", combat_badge) > page.rfind("ImGui::SameLine();", combat_badge));
     CHECK(page.find("SetScrollHereY(0.5f)") != std::string::npos && page.find("\"MOST CREATED CLASSES\"") != std::string::npos);
 }
 
@@ -526,10 +662,54 @@ void TestParticipationRules() {
     CHECK(!dcp::LeaderboardsConfirmed(settings));
     settings.Set(dcp::kLeaderboardsNoticeKey, "3");
     CHECK(dcp::LeaderboardsConfirmed(settings) && dcp::LeaderboardsPublishing(settings));
+    settings.Set(dcp::kLeaderboardsNoticeKey, "4");
+    CHECK(dcp::LeaderboardsConfirmed(settings) && dcp::LeaderboardsPublishing(settings));
     settings.Set(dcp::kLeaderboardParticipationKey, "0");
     CHECK(dcp::LeaderboardsConfirmed(settings) && !dcp::LeaderboardsPublishing(settings));
     CHECK(dcp::IsOnlineSetting(dcp::kLeaderboardParticipationKey) && dcp::IsOnlineSetting(dcp::kLeaderboardsNoticeKey));
     CHECK(dcp::OnlineConfigOf(settings).leaderboard_participation == false);
+
+    TempDir dir;
+    const fs::path file = dir.path() / "dcp.ini";
+    const auto saved = [&] {
+        dcp::LauncherSettings reopened(file);
+        return std::pair{std::atoi(reopened.Get(dcp::kLeaderboardsNoticeKey, "0").c_str()),
+                         reopened.GetBool(dcp::kLeaderboardParticipationKey, true)};
+    };
+    {
+        std::ofstream(file) << "online_enabled = 1\nleaderboards_notice = 3\n";
+        dcp::LauncherSettings existing(file);
+        CHECK(dcp::LeaderboardsConfirmed(existing) && dcp::LeaderboardsPublishing(existing));
+    }
+    CHECK((saved() == std::pair{dcp::kLeaderboardsNoticeVersion, true}));
+    std::ofstream(file) << "online_enabled = 1\nleaderboards_notice = 3\nleaderboard_participation = 0\n";
+    {
+        dcp::LauncherSettings off(file);
+        CHECK(dcp::LeaderboardsConfirmed(off) && !dcp::LeaderboardsPublishing(off));
+    }
+    CHECK((saved() == std::pair{dcp::kLeaderboardsNoticeVersion, false}));
+    std::ofstream(file) << "online_enabled = 1\n";
+    {
+        dcp::LauncherSettings newcomer(file);
+        CHECK(!dcp::LeaderboardsConfirmed(newcomer));
+        CHECK(dcp::ConfirmLeaderboards(newcomer));
+    }
+    CHECK((saved() == std::pair{dcp::kLeaderboardsNoticeVersion, true}));
+    const fs::path root(DCP_SOURCE_DIR);
+    for (const char* file_name : {"launcher/leaderboard_page.cpp", "launcher/online_settings.cpp", "launcher/online_settings.h",
+                                  "launcher/localization/pt_br_ui_text.cpp", "src/boss_battle_telemetry_service.cpp"}) {
+        const std::string text = ReadAll(root / file_name);
+        for (const char* gone : {"Publish your Combat Statistics", "Publish Combat Statistics", "Until you confirm",
+                                 "CombatConfirmed", "kCombatNotice", "combat-notice", "publishing was not confirmed"}) {
+            CHECK(text.find(gone) == std::string::npos);
+        }
+    }
+    const std::string banner = ReadAll(root / "launcher" / "leaderboard_page.cpp");
+    CHECK(banner.find("if (!LeaderboardsConfirmed(ui.settings()) && DrawLeaderboardsNotice(ui) && hooks_.confirm_notice) "
+                      "hooks_.confirm_notice();\n}") != std::string::npos);
+    const std::string service = ReadAll(root / "src" / "boss_battle_telemetry_service.cpp");
+    CHECK(service.find("bool CombatPublishing(const std::filesystem::path& path) {\n    const LauncherSettings settings(path);\n"
+                       "    return LeaderboardsPublishing(settings);\n}") != std::string::npos);
     trg::MemorySettings fresh;
     CHECK(dcp::OnlineConfigOf(fresh).leaderboard_participation);
 
@@ -545,6 +725,293 @@ void TestParticipationRules() {
     CHECK(page.find("boss.report") == std::string::npos && page.find("cache_->Busy()") != std::string::npos);
     const std::string loader = ReadAll(source / "src" / "loader.c");
     CHECK(loader.find("runtime_online_play_enabled() && dcp_leaderboards_publish(settings_file)") != std::string::npos);
+}
+
+void TestCombatRecords() {
+    using namespace dcp::combat;
+    constexpr auto max = std::numeric_limits<int64_t>::max();
+    CHECK(ParseAmount("9223372036854775807") == max && !ParseAmount("9223372036854775808"));
+    CHECK(ParseAmount("0") == 0 && !ParseAmount("00") && !ParseAmount("-1") && !ParseAmount("1e3") && !ParseAmount("12 HP"));
+    CHECK(!ParseAmount("") && !ParseAmount("01"));
+
+    const auto rank = ParseRankPage(Parse(R"({"board":"total_damage","rows":[{"rank":1,"total_damage":"9007199254740993",
+        "damage_taken":"5"},{"rank":2}],"total":2})"));
+    CHECK(rank && rank->rows[0].combat == 9007199254740993LL && !rank->rows[1].combat);
+    const auto taken = ParseRankPage(Parse(R"({"board":"damage_taken","rows":[{"rank":1,"total_damage":"9","damage_taken":"5"}],
+        "total":1})"));
+    CHECK(taken && taken->rows[0].combat == 5);
+    const auto other = ParseRankPage(Parse(R"({"board":"most_wins","rows":[{"rank":1,"damage_taken":"5"}],"total":1})"));
+    CHECK(other && !other->rows[0].combat);
+
+    const auto mine = ParseMyRecords(Parse(R"({"bosses":[],"combat":[
+        {"id":"a","name":"A","class":"elf","damage_taken":"9223372036854775807","total_damage":null,"highest_hit":"0"},
+        {"id":"b","name":"B","class":"elf","damage_taken":"9223372036854775808"},
+        {"id":"c","name":"C","class":"nobody","total_damage":"1"}]})"));
+    CHECK(mine && mine->combat.size() == 1 && mine->combat[0].id == "a");
+    CHECK(At(mine->combat[0].totals, Metric::kDamageTaken) == max && !At(mine->combat[0].totals, Metric::kTotalDamage));
+    CHECK(At(mine->combat[0].totals, Metric::kHighestHit) == 0);
+    const auto legacy = ParseMyRecords(Parse(R"({"bosses":[]})"));
+    CHECK(legacy && legacy->combat.empty());
+
+    Totals a{}, b{};
+    At(a, Metric::kTotalDamage) = 10, At(a, Metric::kHighestHit) = 7;
+    At(b, Metric::kTotalDamage) = 5, At(b, Metric::kHighestHit) = 3, At(b, Metric::kCriticalHits) = 1;
+    CHECK(Merge(a, b) && At(a, Metric::kTotalDamage) == 15 && At(a, Metric::kHighestHit) == 7 && At(a, Metric::kCriticalHits) == 1);
+    CHECK(!At(a, Metric::kEnemiesDefeated));
+    Totals full{};
+    At(full, Metric::kTotalDamage) = max;
+    const Totals before = a;
+    CHECK(!Merge(a, full) && a == before);
+
+    TempDir dir;
+    const std::string id(32, 'a');
+    const std::string other_id(32, 'b');
+    CHECK(dcp::combat::ReadLocalRecords(dir.path()).empty());
+    {
+        std::ofstream first(dir.path() / "combat_statistics.txt");
+        first << "DCPCOMBAT 1\n" << id << " 2 30\n";
+    }
+    const auto upgraded = dcp::combat::ReadLocalRecords(dir.path());
+    CHECK(upgraded.size() == 1 && At(upgraded[0].totals, Metric::kDamageTaken) == 30 &&
+          !At(upgraded[0].totals, Metric::kTotalDamage));
+    Totals adventure{};
+    for (const Metric metric : kMetrics) At(adventure, metric) = 0;
+    At(adventure, Metric::kTotalDamage) = 900, At(adventure, Metric::kHighestHit) = 120, At(adventure, Metric::kEnemiesDefeated) = 4;
+    const std::string stage1(32, '1'), stage2(32, '2'), stage3(32, '3');
+    const Record first[] = {{id, 2, adventure}, {other_id, 1, adventure}};
+    CHECK(AddLocalRecords(dir.path(), first, stage1) == Saved::kSaved);
+    CHECK(AddLocalRecords(dir.path(), first, stage1) == Saved::kAlreadySaved);
+    At(adventure, Metric::kHighestHit) = 80;
+    const Record second[] = {{id, 2, adventure}};
+    CHECK(AddLocalRecords(dir.path(), second, stage2) == Saved::kSaved);
+    const Record wrong_class[] = {{id, 3, adventure}};
+    CHECK(AddLocalRecords(dir.path(), wrong_class, stage3) == Saved::kFailed);
+    CHECK(AddLocalRecords(dir.path(), second, "not an id") == Saved::kFailed);
+    Totals empty{};
+    for (const Metric metric : kMetrics) At(empty, metric) = 0;
+    const Record nothing[] = {{id, 2, empty}};
+    CHECK(AddLocalRecords(dir.path(), nothing, stage3) == Saved::kFailed);
+    Totals oversized = adventure;
+    At(oversized, Metric::kTotalDamage) = kBatchLimit + 1;
+    const Record too_big[] = {{id, 2, oversized}};
+    CHECK(AddLocalRecords(dir.path(), too_big, stage3) == Saved::kFailed);
+    const auto rows = dcp::combat::ReadLocalRecords(dir.path());
+    CHECK(rows.size() == 2 && rows[0].id == id);
+    CHECK(At(rows[0].totals, Metric::kTotalDamage) == 1800 && At(rows[0].totals, Metric::kHighestHit) == 120);
+    CHECK(At(rows[0].totals, Metric::kEnemiesDefeated) == 8 && At(rows[0].totals, Metric::kDamageTaken) == 30);
+    CHECK(At(rows[1].totals, Metric::kTotalDamage) == 900);
+
+    Recovered recovered;
+    CHECK(RecoverOpenAdventure(dir.path(), &recovered) == Saved::kNothing && recovered.records.empty());
+    Totals partial{};
+    for (const Metric metric : kMetrics) At(partial, metric) = 0;
+    At(partial, Metric::kTotalDamage) = 13521, At(partial, Metric::kHighestHit) = 645, At(partial, Metric::kEnemiesDefeated) = 10;
+    const Record in_progress[] = {{other_id, 1, partial}};
+    const std::vector<std::string> ranked{other_id};
+    CHECK(SaveOpenAdventure(dir.path(), stage3, in_progress, ranked));
+    CHECK(fs::exists(dir.path() / "combat_statistics_open.txt"));
+    CHECK(RecoverOpenAdventure(dir.path(), &recovered) == Saved::kSaved && recovered.records.size() == 1);
+    CHECK(recovered.adventure == stage3 && recovered.eligible.size() == 1 && recovered.eligible[0].id == other_id);
+    CHECK(!fs::exists(dir.path() / "combat_statistics_open.txt"));
+    CHECK(At(dcp::combat::ReadLocalRecords(dir.path())[1].totals, Metric::kTotalDamage) == 900 + 13521);
+    CHECK(SaveOpenAdventure(dir.path(), stage3, in_progress));
+    recovered = {};
+    CHECK(RecoverOpenAdventure(dir.path(), &recovered) == Saved::kAlreadySaved && recovered.eligible.empty());
+    CHECK(At(dcp::combat::ReadLocalRecords(dir.path())[1].totals, Metric::kTotalDamage) == 900 + 13521);
+    CHECK(!fs::exists(dir.path() / "combat_statistics_open.txt"));
+    CHECK(AddLocalRecords(dir.path(), in_progress, stage3) == Saved::kAlreadySaved);
+    {
+        std::ofstream(dir.path() / "combat_statistics_open.txt") << "garbage\n";
+    }
+    CHECK(RecoverOpenAdventure(dir.path(), &recovered) == Saved::kNothing);
+    CHECK(!fs::exists(dir.path() / "combat_statistics_open.txt"));
+
+    // A checkpoint written clean, then a cheat: the game dies before the next checkpoint, and the recovery ranks nobody
+    // but still keeps the local totals.
+    char stage4[33];
+    std::snprintf(stage4, sizeof(stage4), "%032x", 0xc4);
+    CHECK(SaveOpenAdventure(dir.path(), stage4, in_progress, ranked));
+    CHECK(RevokeOpenAdventure(dir.path(), std::string(32, 'e')) && RevokeOpenAdventure(dir.path(), stage4));
+    CHECK(RevokeOpenAdventure(dir.path(), stage4));
+    recovered = {};
+    CHECK(RecoverOpenAdventure(dir.path(), &recovered) == Saved::kSaved && recovered.records.size() == 1 &&
+          recovered.eligible.empty());
+    CHECK(At(dcp::combat::ReadLocalRecords(dir.path())[1].totals, Metric::kTotalDamage) == 900 + 2 * 13521);
+    CHECK(RevokeOpenAdventure(dir.path(), stage4)); // nothing open
+    for (int i = 0; i < 70; ++i) {
+        char adventure_id[33];
+        std::snprintf(adventure_id, sizeof(adventure_id), "%032x", 0x1000 + i);
+        const Record each[] = {{other_id, 1, partial}};
+        CHECK(AddLocalRecords(dir.path(), each, adventure_id) == Saved::kSaved);
+    }
+    CHECK(AddLocalRecords(dir.path(), in_progress, std::string(28, '0') + "1045") == Saved::kAlreadySaved);
+    CHECK(AddLocalRecords(dir.path(), in_progress, std::string(28, '0') + "1000") == Saved::kSaved);
+
+    const auto batch = BatchOf(rows, std::string(32, 'c'));
+    CHECK(batch["kind"].as_string() == "combat" && batch["format"].as_int() == 2 && batch["integrity"].as_int() == 0);
+    const dcp::net::Json& character = batch["characters"].items()[0];
+    CHECK(character["class"].as_string() == "elf" && character["total_damage"].as_string() == "1800");
+    CHECK(character["highest_hit"].as_string() == "120" && character["critical_hits"].as_string() == "0");
+
+    Adventure clean;
+    clean.publishing = true;
+    clean.cheat_epoch_start = clean.cheat_epoch_end = 4;
+    CHECK(Eligible(clean, 0) && IneligibleReason(clean) == nullptr && CharacterIneligibleReason(0) == nullptr);
+    const auto reason = [&](auto change) {
+        Adventure adventure = clean;
+        change(adventure);
+        const char* why = IneligibleReason(adventure);
+        return std::string(why ? why : "");
+    };
+    CHECK(reason([](Adventure& a) { a.cheat_epoch_end = 5; }) == "a cheat was used during the adventure");
+    CHECK(reason([](Adventure& a) { a.cheats_now = true; }) == "a cheat was used during the adventure");
+    CHECK(reason([](Adventure& a) { a.incomplete = true; }).starts_with("a character could not be identified"));
+    CHECK(reason([](Adventure& a) { a.remote_incomplete = true; }).starts_with("the host's combat results are unavailable"));
+    CHECK(reason([](Adventure& a) { a.publishing = false; }).starts_with("Leaderboards publishing is off"));
+    CHECK(std::string(CharacterIneligibleReason(2)) == "character has Editor changes");
+    CHECK(std::string(CharacterIneligibleReason(1)) == "character has cheats used");
+    CHECK(std::string(CharacterIneligibleReason(-1)) == "character integrity unknown");
+    CHECK(!Eligible(clean, 2) && !Eligible(clean, -1) && Eligible(clean, 0));
+    CHECK(StageEndOf(4) == StageEnd::kLeft && StageEndOf(3) == StageEnd::kFailed && StageEndOf(0) == StageEnd::kCleared);
+    CHECK(StageEndOf(11) == StageEnd::kCleared && StageEndOf(-1) == StageEnd::kLeft);
+    CHECK(IntegrityText(2) == "Editor changes" && IntegrityText(3) == "cheats used, Editor changes");
+    CHECK(IntegrityText(0) == "clean" && IntegrityText(-1) == "unknown");
+
+    struct Frame {
+        int act, round;
+        bool seats;
+    };
+    const auto steps = [](std::initializer_list<Frame> frames) {
+        std::vector<SceneStep> out;
+        bool open = false;
+        for (const Frame& f : frames) {
+            const SceneStep step = StepOf(f.act, f.round, open, f.seats);
+            if (step == SceneStep::kOpen) open = true;
+            else if (step != SceneStep::kNone && step != SceneStep::kContinue) open = false;
+            if (step != SceneStep::kNone && step != SceneStep::kContinue) out.push_back(step);
+        }
+        return out;
+    };
+    using S = SceneStep;
+    const std::vector<S> town_after_stage = steps({{0, 9, true}, {2, 9, true}, {0, 3, true}, {1, 3, true}, {5, 3, true},
+                                                   {5, 3, true}, {5, 9, true}, {0, 9, true}});
+    CHECK((town_after_stage == std::vector{S::kOpen, S::kFinishStage}));
+    const std::vector<S> continued = steps({{0, 3, true}, {5, 3, true}, {0, 4, true}, {5, 4, true}, {0, 9, true}});
+    CHECK((continued == std::vector{S::kOpen, S::kFinishStage, S::kOpen, S::kFinishStage}));
+    const std::vector<S> abandoned = steps({{0, 3, true}, {0, 9, true}});
+    CHECK((abandoned == std::vector{S::kOpen, S::kFinishTown}));
+    const std::vector<S> title = steps({{0, 3, true}, {-1, -1, false}, {0, 9, true}});
+    CHECK((title == std::vector{S::kOpen, S::kFinishTitle}));
+    const std::vector<S> idle = steps({{0, 3, false}, {0, -1, true}, {-1, -1, false}});
+    CHECK(idle.empty());
+
+    const fs::path source(DCP_SOURCE_DIR);
+    for (const char* file : {"src/boss_battle_telemetry_service.cpp", "src/combat_hooks.cpp", "launcher/combat_records.cpp"}) {
+        const std::string text = ReadAll(source / file);
+        CHECK(text.find("DEBUG_SAULO") == std::string::npos && text.find("getenv") == std::string::npos);
+    }
+    const std::string service = ReadAll(source / "src" / "boss_battle_telemetry_service.cpp");
+    CHECK(service.find("Combat Statistics: adventure ended: %s; competitive: %s") != std::string::npos);
+    for (const char* file : {"launcher/leaderboard_page.cpp", "launcher/launcher.cpp"}) {
+        const std::string text = ReadAll(source / file);
+        CHECK(text.find("Share (Recommended)") == std::string::npos && text.find("Share Boss Battle Statistics?") == std::string::npos &&
+              text.find("Not now") == std::string::npos && text.find("share_statistics_asked") == std::string::npos);
+    }
+    CHECK(ReadAll(source / "launcher" / "settings.cpp").find("share_statistics_asked") == std::string::npos);
+    CHECK(ReadAll(source / "launcher" / "settings.h").find("kShareStatisticsAskedKey") == std::string::npos);
+    CHECK(ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp").find("Compartilhar (recomendado)") ==
+          std::string::npos);
+    CHECK(ReadAll(source / "launcher" / "home_page.cpp").find("Tr(\"Not enough gameplay data yet\")") != std::string::npos);
+
+    Filters filters;
+    filters.period = 2;
+    filters.klass = 3;
+    const auto request = RankingsBody(Board::kTotalDamage, filters, 0, {}, "Elf");
+    CHECK(request["board"].as_string() == "total_damage" && request["period"].as_string() == "week" &&
+          request["class"].as_string() == "elf" && request["search"].as_string() == "Elf");
+}
+
+void TestCombatRemote() {
+    uint8_t key[8] = {};
+    CHECK(combat_remote_key("0123456789abcdef0123456789abcdef", key));
+    CHECK(key[0] == 0x01 && key[1] == 0x23 && key[7] == 0xef);
+    CHECK(!combat_remote_key("0123456789abcde", key));
+    CHECK(!combat_remote_key("0123456789abcdeg0123456789abcdef", key));
+    CHECK(COMBAT_REMOTE_SIZE <= 0x100);
+
+    CombatRemoteSnapshot sent{};
+    combat_remote_key("0123456789abcdef0123456789abcdef", sent.adventure);
+    sent.round = 5;
+    sent.count = 2;
+    for (int i = 0; i < 2; ++i) {
+        sent.characters[i].seat = uint8_t(i);
+        sent.characters[i].klass = uint8_t(i + 1);
+        for (int b = 0; b < COMBAT_REMOTE_IDENTITY; ++b) sent.characters[i].identity[b] = uint8_t(0x40 + i + b);
+        for (int m = 0; m < COMBAT_REMOTE_METRICS; ++m) sent.characters[i].totals[m] = uint32_t(100 * (i + 1) + m);
+    }
+    uint8_t payload[COMBAT_REMOTE_SIZE] = {};
+    const size_t size = combat_remote_encode(&sent, payload);
+    CHECK(size == COMBAT_REMOTE_HEADER + 2 * COMBAT_REMOTE_ENTRY);
+    CombatRemoteSnapshot got{};
+    CHECK(combat_remote_decode(payload, size, &got) && got.round == 5 && got.count == 2 &&
+          std::memcmp(got.adventure, sent.adventure, 8) == 0);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(combat_remote_same(&got.characters[i], &sent.characters[i]));
+        for (int m = 0; m < COMBAT_REMOTE_METRICS; ++m)
+            CHECK(got.characters[i].totals[m] == sent.characters[i].totals[m]);
+    }
+    CHECK(!combat_remote_decode(payload, size - 1, &got));
+    CHECK(!combat_remote_decode(payload, size + 1, &got));
+    uint8_t other = payload[0];
+    payload[0] = 0;
+    CHECK(!combat_remote_decode(payload, size, &got));
+    payload[0] = other;
+    CHECK(!combat_remote_decode(nullptr, size, &got));
+
+    CombatRemoteSnapshot bad = sent;
+    bad.characters[0].seat = 4;
+    CHECK(combat_remote_encode(&bad, payload) == 0);
+    bad = sent;
+    bad.characters[0].klass = 6;
+    CHECK(combat_remote_encode(&bad, payload) == 0);
+    bad = sent;
+    bad.characters[0].totals[0] = COMBAT_REMOTE_LIMIT + 1;
+    CHECK(combat_remote_encode(&bad, payload) == 0);
+    bad = sent;
+    bad.count = COMBAT_REMOTE_MAX + 1;
+    CHECK(combat_remote_encode(&bad, payload) == 0);
+
+    CHECK(combat_remote_grows(&sent, &sent));
+    CHECK(combat_remote_equal(&sent, &sent));
+    CombatRemoteSnapshot next = sent;
+    next.characters[0].totals[0] += 5;
+    CHECK(combat_remote_grows(&sent, &next));
+    CHECK(!combat_remote_equal(&sent, &next));
+    next.characters[1].totals[3] -= 1;
+    CHECK(!combat_remote_grows(&sent, &next));
+    next = sent;
+    next.characters[0].identity[0] ^= 0xff;
+    next.characters[0].totals[0] = 0;
+    CHECK(combat_remote_grows(&sent, &next));
+
+    uint32_t totals[COMBAT_REMOTE_METRICS] = {10, 20, 1, 0};
+    CombatRemoteCharacter character = sent.characters[0];
+    character.totals[0] = 10;
+    character.totals[1] = 19;
+    character.totals[2] = 2;
+    character.totals[3] = 0;
+    CHECK(combat_remote_merge(totals, &character));
+    CHECK(totals[0] == 10 && totals[1] == 20 && totals[2] == 2 && totals[3] == 0);
+    CHECK(!combat_remote_merge(totals, &character));
+    character.totals[0] = 11;
+    character.totals[1] = 25;
+    CHECK(combat_remote_merge(totals, &character));
+    CHECK(totals[0] == 11 && totals[1] == 25);
+
+    CombatRemoteCharacter other_character = character;
+    other_character.seat = 1;
+    other_character.identity[0] ^= 0xff;
+    CHECK(!combat_remote_same(&character, &other_character));
 }
 
 void TestIconAndLicense() {
@@ -574,6 +1041,8 @@ int main() {
     TestShowMe();
     TestRankIcons();
     TestParticipationRules();
+    TestCombatRecords();
+    TestCombatRemote();
     TestIconAndLicense();
     if (failures) {
         std::printf("%d Leaderboards check(s) failed\n", failures);

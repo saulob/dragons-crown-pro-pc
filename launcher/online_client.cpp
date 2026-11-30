@@ -6,7 +6,7 @@
 
 #include "net/identity.h"
 #include "net/online_version.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 
 namespace dcp {
 namespace {
@@ -118,7 +118,7 @@ void OnlineClient::Start(const net::OnlineConfig& config, const std::string& gam
     options.url = url_;
     options.hello = [identity, name, game, user_dir = user_dir_, title = title_, participation = participation_] {
         net::Json hello = net::hello_body(identity, name, game, true);
-        net::set_integrity_flags(hello, HelloIntegrityFlags(user_dir, title, ""));
+        net::set_integrity_flags(hello, SessionIntegrityFlags(user_dir, title, ""));
         hello.set("leaderboard_participation", participation->load());
         return hello;
     };

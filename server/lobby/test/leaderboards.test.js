@@ -58,7 +58,7 @@ test('hello advertises leaderboards; every read needs a sign-in', () => {
   assert.equal(bare.call('leaderboards.summary').code, 'no_session');
   assert.equal(bare.call('leaderboards.rankings', { board: 'most_wins' }).code, 'no_session');
   const client = env.connect();
-  assert.equal(client.hello(GAME).capabilities.leaderboards, 4);
+  assert.equal(client.hello(GAME).capabilities.leaderboards, 5);
 });
 
 test('empty boards answer with no rows, not an error, and the summary counts zero', () => {
@@ -428,13 +428,14 @@ test('community statistics separate live activity, individual wins and collectiv
   assert.equal(typeof c.since, 'number');
 });
 
-test('My Records reports the integrity this sign-in declared and unknown for an older client', () => {
+test('My Records classifies no account: the sign-in integrity never reaches it, old or new client', () => {
   const env = makeLobby();
-  const a = player(env, 'Alice', { integrity_flags: 0 });
-  assert.equal(a.call('leaderboards.me').integrity, 0);
+  const a = player(env, 'Alice', { integrity_flags: 2 });
+  assert.equal(a.call('leaderboards.me').code, 'ok');
+  assert.ok(!('integrity' in a.call('leaderboards.me')));
   const b = env.connect('198.51.100.200');
   b.hello({ version: '1.6.0', name: 'Old' });
-  assert.equal(b.call('leaderboards.me').integrity, null);
+  assert.ok(!('integrity' in b.call('leaderboards.me')));
 });
 
 test('reads are rate limited per account', () => {

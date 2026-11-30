@@ -163,7 +163,7 @@ void GUEST_HOOK_ABI GoldStoreHook(GuestRegs* regs) {
     const int32_t after = static_cast<int32_t>(regs->*Value);
     const int32_t kept = ProtectedGold(true, before, after);
     if (kept != after) {
-        runtime_cheat_used();
+        runtime_cheat_used_shared();
     }
     regs->*Value = static_cast<uint32_t>(kept);
 }
@@ -187,7 +187,7 @@ void MultiplyHpLoss(const HostMemory& memory, uint64_t owner, uint64_t unit, Uni
     const int32_t before_hit = MultipliedHpBeforeHit(multiplier, kind, hp, amount, g_kraken_trace.HpFloor(memory, owner));
     if (before_hit != hp) {
         HostMemory::Store<int32_t>(unit + kUnitHpOffset, before_hit);
-        runtime_cheat_used();
+        runtime_cheat_used_party();
     }
 }
 
@@ -273,7 +273,7 @@ void GUEST_HOOK_ABI LethalCheckHook(GuestRegs* regs) {
         hit = DamageAboveFloor(hit, amount, memory.S32(unit + kUnitHpOffset), floor);
     }
     if (hit != amount) {
-        runtime_cheat_used();
+        runtime_cheat_used_party();
     }
     regs->rax = static_cast<uint32_t>(hit);
 }
@@ -308,7 +308,7 @@ void GUEST_HOOK_ABI HealthDamageHook(GuestRegs* regs) {
     const int32_t kept = FrozenHealthDelta(true, IsFrozen(memory, unit), amount);
     const int32_t scaled = ScaledDamageTaken(taken, kind, kept);
     if (scaled != amount) {
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
     regs->rcx = static_cast<uint32_t>(scaled);
 }
@@ -329,7 +329,7 @@ void GUEST_HOOK_ABI ManaCostHook(GuestRegs* regs) {
         consume = ProtectedAllyConsumeFlag(true, IsAlly(HostMemory{}, regs->rdi), consume);
     }
     if (consume != requested) {
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->rdi);
     }
     regs->rcx = consume;
 }
@@ -346,7 +346,7 @@ void GUEST_HOOK_ABI ManaDrainHook(GuestRegs* regs) {
                           (ally && SuppressesAllyManaDelta(true, IsAlly(HostMemory{}, regs->rdi), delta));
     if (suppress) {
         regs->skip = 1;
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->rdi);
     }
 }
 
@@ -363,7 +363,7 @@ void GUEST_HOOK_ABI ArrowHook(GuestRegs* regs) {
     const int32_t amount = static_cast<int32_t>(regs->rsi);
     const int32_t kept = ProtectedArrowAmount(true, kind, true, amount);
     if (kept != amount) {
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->rdi);
     }
     regs->rsi = static_cast<uint32_t>(kept);
 }
@@ -378,7 +378,7 @@ void GUEST_HOOK_ABI ExperienceHook(GuestRegs* regs) {
     const int64_t gained = static_cast<int64_t>(regs->rax);
     const int64_t multiplied = MultipliedExperience(multiplier, gained);
     if (multiplied != gained) {
-        runtime_cheat_used();
+        runtime_cheat_used_party();
     }
     regs->rax = static_cast<uint64_t>(multiplied);
 }
@@ -396,7 +396,7 @@ void GUEST_HOOK_ABI MovementHook(GuestRegs* regs) {
     const float scaled = ScaledWalkMultiplier(movement_speed, kind, multiplier);
     if (scaled != multiplier) {
         std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(multiplier_address)), &scaled, sizeof(scaled));
-        runtime_cheat_used();
+        runtime_cheat_used_by(memory.U64(regs->rbp - 0x80));
     }
 }
 
@@ -408,7 +408,7 @@ void GUEST_HOOK_ABI LivesHook(GuestRegs* regs) {
     const int32_t lives = static_cast<int32_t>(regs->rax);
     const int32_t kept = ProtectedLivesInput(true, Classify(regs->r13), lives);
     if (kept != lives) {
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->r13);
     }
     regs->rax = static_cast<uint32_t>(kept);
 }
@@ -434,7 +434,7 @@ void GUEST_HOOK_ABI DurabilityHook(GuestRegs* regs) {
     }
     if (kept != delta) {
         std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(delta_address)), &kept, sizeof(kept));
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
 }
 
@@ -450,7 +450,7 @@ void GUEST_HOOK_ABI SkillPointsHook(GuestRegs* regs) {
     const bool human = index == kPlayerOneSlot || (index > kPlayerOneSlot && index <= kLastPartySlot && SlotHuman(index));
     const int32_t kept = ProtectedSkillPoints(true, human, before, after);
     if (kept != after) {
-        runtime_cheat_used();
+        runtime_cheat_used_party();
     }
     regs->r13 = (regs->r13 & ~uint64_t{0xffff}) | static_cast<uint16_t>(kept);
 }
@@ -459,7 +459,7 @@ void GUEST_HOOK_ABI SkillPointsHook(GuestRegs* regs) {
 void GUEST_HOOK_ABI SkillUseHook(GuestRegs* regs) {
     if (KeepsSkillUse(HostMemory{}, regs->r12, regs->rdi)) {
         regs->skip = 1;
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->r12);
     }
 }
 
@@ -470,7 +470,7 @@ void GUEST_HOOK_ABI SkillUseMirrorHook(GuestRegs* regs) {
     if (KeepsSkillUse(HostMemory{}, regs->r12, BagItem(regs->rdi, static_cast<uint32_t>(regs->rsi)))) {
         regs->rax = 0;
         regs->skip = 1;
-        runtime_cheat_used();
+        runtime_cheat_used_by(regs->r12);
     }
 }
 
@@ -494,7 +494,7 @@ void GUEST_HOOK_ABI SkillItemWearHook(GuestRegs* regs) {
     if (PreservedSkillUse(skill_item ? player_skills : player_items, kind, uses) ||
         PreservedAllySkillUse(skill_item ? ally_skills : ally_items, is_ally, uses)) {
         regs->skip = 1;
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
 }
 
@@ -509,7 +509,7 @@ void GUEST_HOOK_ABI SkillBudgetHook(GuestRegs* regs) {
     const int32_t raised = SkillAllowance(true, allowance, static_cast<int32_t>(regs->r14),
                                           static_cast<int32_t>(regs->r13), available);
     if (raised != allowance) {
-        runtime_cheat_used();
+        runtime_cheat_used_party();
     }
     regs->r12 = static_cast<uint32_t>(raised);
 }
@@ -559,7 +559,7 @@ bool ApplyDurabilityRefill(uint64_t unit) {
         const int32_t maximum = memory.S32(item + kItemMaxDurabilityOffset);
         if (NeedsDurabilityRefill(memory.U32(item + kItemFlagsOffset), memory.S32(item + kItemDurabilityOffset), maximum)) {
             g_guest.set_durability(list, static_cast<int32_t>(slot), maximum);
-            runtime_cheat_used();
+            runtime_cheat_used_by(unit);
         }
     }
     return true;
@@ -618,7 +618,7 @@ void HoldFrozenHealth(uint64_t unit) {
     const int32_t held = g_frozen.Hold(slot, unit, hp, NowMs());
     if (held != hp && hp > 0 && UnitAlive(memory, unit)) {
         HostMemory::Store<int32_t>(unit + kUnitHpOffset, held);
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
 }
 
@@ -631,7 +631,7 @@ void ApplyHealthAction(uint64_t unit, bool low) {
     g_applying_health_action = true;
     g_guest.refill(unit, 1, 0, 1);
     g_applying_health_action = false;
-    runtime_cheat_used();
+    runtime_cheat_used_by(unit);
     int32_t hp = memory.S32(unit + kUnitHpOffset);
     if (low) {
         hp = LowHealth(hp);
@@ -701,7 +701,7 @@ void ApplyAddGold(uint64_t unit) {
     const int32_t increase = GoldIncrease(before);
     if (increase > 0) {
         g_guest.add_gold(context, increase);
-        runtime_cheat_used();
+        runtime_cheat_used_shared();
     }
     std::printf("Cheats: Add 1,000 Gold, %d -> %d\n", before, g_guest.get_gold(context));
 }
@@ -722,7 +722,7 @@ void ApplyAddSkillPoints(uint64_t unit) {
         std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(record + kSkillPointsOffset)), &value, sizeof(value));
         std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(unit + kSkillPointsMirrorOffset)), &value,
                     sizeof(value));
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
     std::printf("Cheats: Add 100 Skill Points, %d -> %d\n", before, after);
 }
@@ -766,7 +766,7 @@ void ApplyAddLevel(uint64_t unit) {
     HostMemory::Store<int32_t>(record + kRecordXpPoolOffset, pool);
     HostMemory::Store<int32_t>(record + kRecordXpProgressOffset, 0);
     g_guest.set_level(record, static_cast<uint32_t>(next_level));
-    runtime_cheat_used();
+    runtime_cheat_used_by(unit);
 
     int32_t skill_points = static_cast<int16_t>(memory.Load<uint16_t>(record + kSkillPointsOffset));
     if (SkillPointsForLevel(next_level) != 0 && skill_points < kSkillPointsMaximum) {
@@ -798,7 +798,7 @@ void HoldArrows(uint64_t unit) {
     const int32_t held = HeldArrowCount(true, UnitKind::HumanPlayer, IsElf(memory, owner), count);
     if (held != count) {
         std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(owner + kArrowCountOffset)), &held, sizeof(held));
-        runtime_cheat_used();
+        runtime_cheat_used_by(unit);
     }
 }
 

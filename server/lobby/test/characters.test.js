@@ -40,14 +40,14 @@ const report = (client, events) => {
   return reply.results;
 };
 
-test('the lobby advertises Leaderboards format 4 on every greeting, a reconnect included', () => {
+test('the lobby advertises the current Leaderboards format on every greeting, a reconnect included', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');
-  assert.equal(LEADERBOARDS_FORMAT, 4);
+  assert.equal(LEADERBOARDS_FORMAT, 5);
   a.drop();
   const again = env.connect('198.51.100.77');
   Object.assign(again, { account: a.account, secret: a.secret });
-  assert.equal(again.hello({ ...GAME, name: 'Alice' }).capabilities.leaderboards, 4);
+  assert.equal(again.hello({ ...GAME, name: 'Alice' }).capabilities.leaderboards, LEADERBOARDS_FORMAT);
   const restarted = new (env.lobby.constructor)(env.host, {});
   assert.equal(typeof restarted.leaderboards.syncCharacters, 'function');
   for (const table of ['lb_characters', 'lb_gold']) {
@@ -102,6 +102,15 @@ test('a copy edited later keeps its earlier clean record; an Editor or unknown s
   const mine = a.call('leaderboards.me').characters;
   assert.deepEqual(mine.map((c) => [c.name, c.level, c.integrity, c.ranked_level]),
     [['Hero1', 99, 2, 30], ['Hero3', 70, 0, 70], ['Hero2', 12, 2, null]]);
+});
+
+test('a lower later snapshot keeps the highest clean level, so a migration never takes a ranking back', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  sync(a, [character(1, { level: 50 })]);
+  sync(a, [character(1, { level: 40 })]);
+  assert.deepEqual(board(a, { board: 'character_level' }).rows.map((r) => r.level), [50]);
+  assert.deepEqual(a.call('leaderboards.me').characters.map((c) => [c.level, c.ranked_level]), [[40, 50]]);
 });
 
 test('Gold Held is one balance per account: clean only, never per character, and a lower balance lowers the rank', () => {
@@ -214,10 +223,10 @@ test('CLEAN_ONLINE_REQUIRED=false: a cheating or edited save plays and reads the
   assert.equal(board(clean, { board: 'trophy_hunters', np: NP }).total, 0);
 });
 
-test('CLEAN_ONLINE_REQUIRED=true only gates presence sign-ins; the competitive rules are the same', () => {
+test('CLEAN_ONLINE_REQUIRED=true never refuses a sign-in for an edited character; the competitive rules are the same', () => {
   const env = makeLobby({ cleanOnlineRequired: true });
-  const refused = env.connect('198.51.100.200').hello({ ...GAME, name: 'Edited', integrity_flags: 2 });
-  assert.equal(refused.code, 'save_integrity_marked');
+  const edited = env.connect('198.51.100.200').hello({ ...GAME, name: 'Edited', integrity_flags: 2 });
+  assert.equal(edited.code, 'ok');
   const clean = player(env, 'Clean');
   report(clean, [stage(), stage({ integrity: null })]);
   assert.equal(board(clean, { board: 'stages_cleared' }).rows[0].count, 1);

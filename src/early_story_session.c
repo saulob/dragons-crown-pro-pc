@@ -182,6 +182,10 @@ int early_story_hosts_story_room(int own_step) {
     return atomic_load(&active_flag) && atomic_load(&access_flag) && own_step >= 0 && own_step < EARLY_STORY_ORIGINAL_STEP;
 }
 
+int early_story_host_keeps_town_room(int own_step) {
+    return atomic_load(&active_flag) && atomic_load(&access_flag) && own_step >= 0;
+}
+
 int early_story_room_attr_value(int own_step) {
     return early_story_hosts_story_room(own_step) ? own_step + 1 : 0;
 }

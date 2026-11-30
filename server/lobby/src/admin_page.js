@@ -159,6 +159,17 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <h2>Leaderboards Errors</h2>
       <div class="scroll"><table id="lb-errors"></table></div>
     </div>
+    <h2 class="section">Combat Statistics</h2>
+    <div class="panel">
+      <p id="cb-note" class="muted"></p>
+      <div class="cards" id="cb-cards"></div>
+      <h2>By Class</h2>
+      <div class="scroll"><table id="cb-classes"></table></div>
+      <h2>Combat Batches</h2>
+      <p id="cb-batches-note" class="muted"></p>
+      <div class="cards" id="cb-batches"></div>
+      <div class="scroll"><table id="cb-reasons"></table></div>
+    </div>
     <h2 class="section">Online Integrity</h2>
     <div class="panel">
       <p id="integrity-note" class="muted"></p>
@@ -597,8 +608,8 @@ export const ADMIN_JS = String.raw`(function () {
   };
   var REJECTS = { lobby_protocol: 'Sign-in refused: different lobby protocol', online_protocol: 'Room join refused: different online protocol',
     story_session: 'Room join refused: client without story session support',
-    save_integrity_unknown: 'Sign-in refused: save integrity not reported (clean online required)',
-    save_integrity_marked: 'Sign-in refused: save used with gameplay cheats or Editor changes (clean online required)' };
+    save_integrity_unknown: 'Room refused: character integrity not reported (clean online required)',
+    save_integrity_marked: 'Room refused: character used with gameplay cheats or Editor changes (clean online required)' };
 
   function readStored(key) {
     try { return sessionStorage.getItem(key) || ''; } catch (e) { return ''; }
@@ -1136,6 +1147,60 @@ export const ADMIN_JS = String.raw`(function () {
     }));
   }
 
+  // Amounts arrive as decimal strings so 64-bit totals keep every digit; null is a figure with no record yet.
+  function bigAmount(value) {
+    if (value === null || value === undefined) return '–';
+    return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  var COMBAT_REASONS = { batch: 'Invalid batch (format or fields)', character: 'Invalid character or amounts',
+    class: 'Class does not match the synced character', integrity: 'Character not clean (Character Integrity)',
+    overflow: 'Total would overflow' };
+
+  function combat(data) {
+    var cards = $('cb-cards');
+    var batches = $('cb-batches');
+    [cards, batches].forEach(clear);
+    if (!data) {
+      $('cb-note').textContent = 'The service has not reported Combat Statistics: an older Worker, or a read failed.';
+      $('cb-batches-note').textContent = '';
+      ['cb-classes', 'cb-reasons'].forEach(function (id) { clear($(id)); });
+      return;
+    }
+    $('cb-note').textContent = 'Every accepted combat record, public or not: clean, cleared solo and local co-op adventures. ' +
+      'Last accepted batch: ' + (data.last_accepted ? new Date(data.last_accepted).toISOString() : 'none yet') + '.';
+    [['Combat Participants', fmt(data.participants)], ['Characters with Combat Records', fmt(data.characters)],
+      ['Total Damage', bigAmount(data.total_damage)], ['Highest Hit', bigAmount(data.highest_hit)],
+      ['Enemies Defeated', bigAmount(data.enemies_defeated)], ['Critical Hits', bigAmount(data.critical_hits)],
+      ['Damage Taken', bigAmount(data.damage_taken)], ['Accepted Batches', fmt(data.accepted_batches)]]
+      .forEach(function (c) { cards.appendChild(card(c[0], c[1])); });
+    if (!data.classes.length) nothing($('cb-classes'), 'No combat record yet.');
+    else {
+      table($('cb-classes'), ['Class', 'Characters', 'Total Damage', 'Highest Hit', 'Enemies Defeated', 'Critical Hits',
+        'Damage Taken'], data.classes.map(function (c) {
+        return [c.class, fmt(c.characters), bigAmount(c.total_damage), bigAmount(c.highest_hit), bigAmount(c.enemies_defeated),
+          bigAmount(c.critical_hits), bigAmount(c.damage_taken)];
+      }));
+    }
+    var b = data.batches;
+    if (!b || !b.since) {
+      $('cb-batches-note').textContent = 'No combat batch has reached this Worker version yet; answers are counted from ' +
+        'the first one, for the last 30 days.';
+      nothing($('cb-reasons'), 'No refused batch.');
+      return;
+    }
+    $('cb-batches-note').textContent = 'Batch answers since ' + b.since + ' (kept 30 days). Retry waits for the character sync; ' +
+      'Not Participating is a client whose Leaderboard Participation is off.';
+    [['Total Combat Batches', fmt(b.accepted + b.duplicate + b.retry + b.rejected)], ['Accepted Batches', fmt(b.accepted)],
+      ['Rejected Batches', fmt(b.rejected)], ['Duplicate Batches', fmt(b.duplicate)], ['Waiting for Sync', fmt(b.retry)],
+      ['Not Participating', fmt(b.not_participating)]]
+      .forEach(function (c) { batches.appendChild(card(c[0], c[1])); });
+    if (!b.reasons.length) { nothing($('cb-reasons'), 'No refused batch.'); return; }
+    table($('cb-reasons'), ['Refused because', 'Batches'], b.reasons.map(function (r) {
+      return [COMBAT_REASONS[r.reason] || r.reason, fmt(r.n)];
+    }));
+  }
+
   function bossTelemetry(data) {
     if (data !== undefined) bossResults = data;
     data = bossResults;
@@ -1191,8 +1256,8 @@ export const ADMIN_JS = String.raw`(function () {
       [[fmt(fa.runs), fmt(fa.clears), fmt(fa.deaths), fmt(fa.quits), fmt(fa.interrupted), ratio(fa.completion_rate),
         fa.average_progress === null ? '–' : (Math.round(fa.average_progress * 10) / 10) + ' / 20',
         fa.best_progress === null ? '–' : fa.best_progress + ' / 20']]);
-    var rows = [['Clean', p.integrity.clean], ['Cheat Used', p.integrity.cheat], ['Editor Modified', p.integrity.editor],
-      ['Both', p.integrity.both], ['Unknown', p.integrity.unknown]].map(function (r) { return ['Save: ' + r[0], fmt(r[1])]; });
+    var rows = [['Clean', p.integrity.clean], ['Cheats Used', p.integrity.cheat], ['Editor Used', p.integrity.editor],
+      ['Cheats & Editor Used', p.integrity.both], ['Unknown', p.integrity.unknown]].map(function (r) { return ['Character: ' + r[0], fmt(r[1])]; });
     Object.keys(REASON_NAMES).forEach(function (k) { rows.push([REASON_NAMES[k], fmt(p.reasons[k])]); });
     table($('bt-integrity'), ['Integrity', 'Attempts'], rows);
     var h = data.health;
@@ -1208,7 +1273,7 @@ export const ADMIN_JS = String.raw`(function () {
     else nothing($('bt-health-detail'), 'No rejection and no client version recorded.');
   }
 
-  var INTEGRITY = { clean: 'Clean', cheat: 'Cheat', editor: 'Editor', both: 'Both', unknown: 'Unknown' };
+  var INTEGRITY = { clean: 'Clean', cheat: 'Cheats Used', editor: 'Editor Used', both: 'Cheats & Editor Used', unknown: 'Unknown' };
 
   function integrity(summary, history) {
     var live = $('integrity-live');
@@ -1218,10 +1283,12 @@ export const ADMIN_JS = String.raw`(function () {
     ordered(summary.live.integrity || [], INTEGRITY).forEach(function (i) {
       live.appendChild(card(INTEGRITY[i.value] + ' now', fmt(i.count)));
     });
-    $('integrity-note').textContent = 'Players online now by the save integrity their client reported at sign-in. Clean: no gameplay cheats ' +
-      'or gameplay Editor changes were recorded for the save. Cheat, Editor and Both: they were. Unknown: the client reported nothing ' +
-      '(an older version), which is never treated as clean. ' + (summary.clean_online_required
-      ? 'Clean online is required: only Clean sign-ins are accepted.' : 'Clean online is not required: every state is accepted and only observed.') +
+    $('integrity-note').textContent = 'Players online now by the character integrity their client last reported for the characters ' +
+      'it plays (an older client: its whole save at sign-in). Clean: no gameplay cheats or Editor changes were recorded for ' +
+      'those characters. The other states: they were. Unknown: the client reported nothing (an older version), which is never ' +
+      'treated as clean. ' + (summary.clean_online_required
+      ? 'Clean online is required: only Clean players may create or join a room; signing in is always accepted.'
+      : 'Clean online is not required: every state is accepted and only observed.') +
       ' This is a signal from official clients, not anti-cheat; nothing here names a player.';
     rows(range, 'Sessions · last ' + history.days + ' days', ordered(history.dimensions.integrity || [], INTEGRITY),
       function (v) { return INTEGRITY[v]; });
@@ -1635,6 +1702,7 @@ export const ADMIN_JS = String.raw`(function () {
     bossTelemetry(summary.boss ? summary.boss.telemetry || null : null);
     trophies(summary.boss ? summary.boss.trophies || null : null);
     leaderboardErrors(summary.boss ? summary.boss.leaderboard_errors || null : null);
+    combat(summary.boss ? summary.boss.combat || null : null);
     integrity(summary, history);
     comms(summary.comms);
     health(history);

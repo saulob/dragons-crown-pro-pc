@@ -131,17 +131,6 @@ bool RestoreOverrides(const std::filesystem::path& path, const std::optional<std
     return store.Parse(*previous) && store.Save();
 }
 
-// Only undoes the mark this Apply added: the Apply never happened.
-bool RestoreIntegrity(const std::filesystem::path& path, const std::optional<std::vector<uint8_t>>& previous) {
-    std::error_code ec;
-    if (!previous) {
-        std::filesystem::remove(path, ec);
-        return !std::filesystem::exists(path, ec);
-    }
-    SaveIntegrityStore store(path);
-    return store.Parse(*previous) && store.Save();
-}
-
 } // namespace
 
 ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& saved,
@@ -150,12 +139,13 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
     ApplyOutcome outcome;
     const bool custom_dirty = !(working == saved);
     const bool override_dirty = override_working && override_saved && !(*override_working == *override_saved);
-    const bool gameplay = integrity && edit && edit->dirty() && IsGameplayEdit(edit->persisted(), edit->working());
+    const std::vector<std::string> scopes =
+        integrity && edit && edit->dirty() ? GameplayEditScopes(edit->persisted(), edit->working()) : std::vector<std::string>{};
+    const bool gameplay = !scopes.empty();
     const std::optional<std::vector<uint8_t>> prev_custom = custom_dirty ? Snapshot(saved.path()) : std::nullopt;
     const std::optional<std::vector<uint8_t>> prev_override =
         override_dirty ? Snapshot(override_saved->path()) : std::nullopt;
-    const std::optional<std::vector<uint8_t>> prev_integrity =
-        gameplay ? Snapshot(SaveIntegrityStorePath(integrity->user_dir)) : std::nullopt;
+    std::vector<AddedMark> added_integrity;
     auto rollback = [&]() {
         bool ok = true;
         if (outcome.custom_written) {
@@ -173,7 +163,8 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
             outcome.override_written = false;
         }
         if (outcome.integrity_marked) {
-            ok &= RestoreIntegrity(SaveIntegrityStorePath(integrity->user_dir), prev_integrity);
+            // Only the bits this Apply added: the Apply never happened. Marks the game wrote meanwhile stay.
+            ok &= UnmarkIntegrityScopes(integrity->user_dir, integrity->key, added_integrity);
             outcome.integrity_marked = false;
         }
         outcome.rolled_back = ok;
@@ -182,7 +173,8 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
         if (outcome.custom_written || outcome.override_written || outcome.integrity_marked) rollback();
     };
     if (gameplay) {
-        const MarkResult marked = MarkSaveIntegrity(integrity->user_dir, integrity->key, kIntegrityGameplayEditorUsed);
+        const MarkResult marked =
+            MarkIntegrityScopes(integrity->user_dir, integrity->key, scopes, kIntegrityInventoryEditorUsed, nullptr, &added_integrity);
         if (marked == MarkResult::kFailed) {
             outcome.integrity_failed = true;
             return outcome;

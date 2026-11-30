@@ -11,6 +11,7 @@
 #include <random>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "appearance_custom.h"
@@ -55,10 +56,10 @@ public:
     // (msgsheet/SystemMsg_<suffix>.fms) and the port's translation shown over it. `selection` is the save the Save
     // page chose; when that page replaces a save, the Editor reloads before it can write again.
     EditorPage(LauncherHost& host, std::filesystem::path user_dir, std::function<EditorGame()> game,
-               std::function<EditorLanguage()> language, const SaveSelection* selection = nullptr);
+               std::function<EditorLanguage()> language, const SaveSelection* selection = nullptr,
+               std::function<void()> on_applied = nullptr);
 
     void Refresh();
-
     bool dirty() const {
         return (edit_ && edit_->dirty()) || !(custom_working_ == custom_saved_) ||
                !(override_working_ == override_saved_);
@@ -99,12 +100,17 @@ private:
                         int height);
 
     std::optional<CustomKey> CurrentKey() const;
+    std::array<uint8_t, kCharIdentityBytes> SelectedIdentity() const;
+    std::optional<CustomLook> OwnLook() const;
     CustomLook CurrentLook(const CharacterView& character) const;
     void SetLook(const CustomLook& look);
     void RestoreLook(const std::optional<CustomLook>& stored);
     IdentityLine IdentityLineOf(trg::Ui& ui, float row_height) const;
-    ImVec2 IdentitySize(trg::Ui& ui, const CharacterIdentity& identity) const;
-    void DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, float row_height);
+    ImVec2 IdentitySize(trg::Ui& ui, const CharacterIdentity& identity, std::optional<int> integrity) const;
+    void DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, std::optional<int> integrity);
+    void ReloadIntegrity();
+    std::optional<int> CharacterIntegrityOf(const CharacterView& persisted) const;
+    std::optional<int> SelectedIntegrity() const;
     std::optional<PixelBox> PreviewCrop(CharacterClass klass, int color);
     void DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look);
     void DrawDifficulty(trg::Ui& ui, const CharacterView& character, bool changed);
@@ -186,6 +192,10 @@ private:
     char number_buffer_[16] = {};
 
     std::optional<SaveEdit> edit_;
+    // The persisted character integrity of the selected save, reloaded when the save is; an Apply updates it at once.
+    std::optional<CharacterIntegrityStore> integrity_store_;
+    SaveKey integrity_key_;
+    std::function<void()> on_applied_;
     CustomStore custom_saved_;
     CustomStore custom_working_;
     std::string logged_availability_; // the last Appearance availability written to the log

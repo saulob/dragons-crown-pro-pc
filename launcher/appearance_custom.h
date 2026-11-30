@@ -119,7 +119,11 @@ struct CustomLook {
     std::vector<PartLook> parts; // the original outfit's; the only colours this build draws and edits
     std::string costume = {};    // the costume another launcher put on, kept as read (empty: the original outfit)
     std::vector<CostumeColors> wardrobe = {}; // that launcher's per-costume colours, kept as read
+    // Whose look this is (the save record's identity block); zero in stores before version 4, which name only a slot.
+    std::array<uint8_t, kCharIdentityBytes> identity = {};
     bool operator==(const CustomLook&) const = default;
+    bool Bound() const { return identity != std::array<uint8_t, kCharIdentityBytes>{}; }
+    bool BelongsTo(std::span<const uint8_t> character_identity) const;
     bool KeepsCostume() const { return !costume.empty() || !wardrobe.empty(); }
     bool HasData() const { return OverrideCount() > 0 || KeepsCostume(); } // an override or a kept costume
     const PartLook* Find(std::string_view key) const;
@@ -149,10 +153,12 @@ struct CustomKey {
     std::string Text() const;
 };
 
-// Store versions: 2 (every launcher since the Appearance Editor) and 3 (2 plus the costume and wardrobe of each look,
-// written by the Summer Collection launchers only when a look has one).
+// Store versions: 2 (every launcher since the Appearance Editor), 3 (2 plus the costume and wardrobe of each look,
+// written by the Summer Collection launchers only when a look has one) and 4 (3 plus the identity of the character each
+// look belongs to, written once any look has one).
 inline constexpr uint32_t kCustomStoreVersion = 2;
 inline constexpr uint32_t kCustomStoreCostumeVersion = 3;
+inline constexpr uint32_t kCustomStoreIdentityVersion = 4;
 
 // What reading user/character_appearance.dat found.
 enum class CustomStoreState {
@@ -203,8 +209,13 @@ public:
     // exactly these looks.
     bool RefreshFileState(const std::filesystem::path& known_copy = {}) const;
 
-    std::optional<CustomLook> Get(const CustomKey& key) const;
-    void Set(const CustomKey& key, const CustomLook& look); // an empty, disabled look removes the entry
+    // The look of the character `identity` at `key` only; with no identity, the look from before identities there.
+    std::optional<CustomLook> Get(const CustomKey& key, std::span<const uint8_t> identity = {}) const;
+    // That look, or else the one the same character has at another record of the same DATA slot. Looks from before
+    // identities are never returned: they belong to whoever held the slot then.
+    std::optional<CustomLook> Find(const CustomKey& key, std::span<const uint8_t> identity) const;
+    // Replaces the entry of the same key and identity; an empty, disabled look removes it.
+    void Set(const CustomKey& key, const CustomLook& look);
     const std::vector<std::pair<CustomKey, CustomLook>>& entries() const { return entries_; }
     bool operator==(const CustomStore& other) const { return entries_ == other.entries_; }
 

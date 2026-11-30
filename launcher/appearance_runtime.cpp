@@ -15,6 +15,7 @@
 #include <png.h>
 
 #include "character_art.h"
+#include "character_sync.h"
 #include "cpk_patch.h"
 #include "dcp_launcher.h"
 #include "fighter_bare_head.h"
@@ -118,18 +119,6 @@ std::optional<Mbs> WizardHoodFiles(const CpkArchive& archive, const CharacterArt
     return native;
 }
 
-const CharacterView* SavedCharacter(const std::vector<DiscoveredSave>& saves, const CustomKey& key, const SaveModel** model) {
-    for (const DiscoveredSave& save : saves) {
-        if (save.title_id != key.title_id || save.dir_name != key.save_dir || !save.model.valid()) continue;
-        const CharacterView* character = save.model.Character(key.data_slot, key.character_slot);
-        if (character && character->present && character->klass == key.klass) {
-            *model = &save.model;
-            return character;
-        }
-    }
-    return nullptr;
-}
-
 // The bytes the game compares, as appearance_same_identity does.
 std::vector<uint8_t> ComparedIdentity(const std::array<uint8_t, kCharIdentityBytes>& identity) {
     std::vector<uint8_t> compared(identity.begin(), identity.begin() + 6);
@@ -203,39 +192,69 @@ std::string CustomWeaponEntry(const CustomInstanceKey& key, size_t weapon) {
     return InstanceName(WeaponAtlasName(key.klass, weapons[weapon]), key);
 }
 
+std::array<uint8_t, kCharIdentityBytes> IdentityOf(const SaveModel& model, const CharacterView& character) {
+    std::array<uint8_t, kCharIdentityBytes> identity{};
+    std::memcpy(identity.data(), model.bytes().data() + character.record_offset + kCharIdentity, kCharIdentityBytes);
+    return identity;
+}
+
+std::vector<std::string> LegacyLookNotes(const CustomStore& store) {
+    std::vector<std::string> notes;
+    // A store before version 4 names only a slot. A character created later there may have the same class, native colour
+    // and even name, so no look is given to it: every one stays in the file, undrawn.
+    for (const auto& [key, look] : store.entries()) {
+        if (look.Bound()) continue;
+        notes.push_back("look saved before character identities for " + key.Text() +
+                        ": its owner cannot be proven; kept, not drawn");
+    }
+    return notes;
+}
+
 std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const std::vector<DiscoveredSave>& saves,
                                                 std::string_view title_id, std::vector<std::string>& notes) {
     std::vector<CustomInstance> planned;
-    for (const auto& [key, look] : store.entries()) {
-        if (key.title_id != title_id || !look.active()) continue;
-        const SaveModel* model = nullptr;
-        const CharacterView* character = SavedCharacter(saves, key, &model);
-        if (!character || !character->color_valid()) {
-            notes.push_back("no saved character for " + key.Text());
-            continue;
+    for (std::string& note : LegacyLookNotes(store)) notes.push_back(std::move(note));
+    for (const DiscoveredSave& save : saves) {
+        if (save.title_id != title_id || !save.model.valid()) continue;
+        for (const DataSlotView& slot : save.model.slots()) {
+            for (const CharacterView& character : slot.characters) {
+                if (!character.present || !character.color_valid()) continue;
+                const int data_slot = int(&slot - save.model.slots().data());
+                const CustomKey key{save.title_id, save.dir_name, data_slot, character.slot, character.klass};
+                const std::array<uint8_t, kCharIdentityBytes> identity = IdentityOf(save.model, character);
+                if (!Identifiable(identity)) continue;
+                const std::optional<CustomLook> look = store.Find(key, identity);
+                if (!look || !look->active()) continue;
+                CustomInstance instance;
+                instance.key = key;
+                instance.instance = {key.data_slot, key.character_slot, key.klass, int(character.color), CustomLookHash(*look)};
+                instance.name = character.name;
+                instance.identity = identity;
+                instance.look = *look;
+                instance.entry = CustomInstanceEntry(instance.instance);
+                for (size_t w = 0; w < WeaponTexturesOf(key.klass).size(); ++w) {
+                    if (WeaponChanged(key.klass, w, *look))
+                        instance.weapon_entries.emplace_back(w, CustomWeaponEntry(instance.instance, w));
+                }
+                planned.push_back(std::move(instance));
+            }
         }
-        CustomInstance instance;
-        instance.key = key;
-        instance.instance = {key.data_slot, key.character_slot, key.klass, int(character->color), CustomLookHash(look)};
-        instance.name = character->name;
-        std::memcpy(instance.identity.data(), model->bytes().data() + character->record_offset + kCharIdentity,
-                    kCharIdentityBytes);
-        if (!Identifiable(instance.identity)) {
-            notes.push_back(key.Text() + " has no character identity; left native");
-            continue;
-        }
-        instance.look = look;
-        instance.entry = CustomInstanceEntry(instance.instance);
-        for (size_t w = 0; w < WeaponTexturesOf(key.klass).size(); ++w) {
-            if (WeaponChanged(key.klass, w, look)) instance.weapon_entries.emplace_back(w, CustomWeaponEntry(instance.instance, w));
-        }
-        planned.push_back(std::move(instance));
     }
-    // A character saved twice (two save folders) is one character to the game: one look, or none.
-    std::map<std::vector<uint8_t>, std::vector<size_t>> by_identity;
-    for (size_t i = 0; i < planned.size(); ++i) by_identity[ComparedIdentity(planned[i].identity)].push_back(i);
+    // A character saved twice (two save folders) is one character to the game: one look, or none. The published id is
+    // shared only by copies, so two independent characters with the same identity and name stay apart.
+    const character_sync::CharacterIds ids(saves);
+    std::map<std::string, std::vector<size_t>> by_identity;
+    for (size_t i = 0; i < planned.size(); ++i) {
+        const CustomInstance& instance = planned[i];
+        const auto native = character_sync::IdentityOf(instance.identity, int(instance.instance.klass));
+        const std::string id = native ? ids.Published(instance.key.title_id, instance.key.save_dir, *native, instance.name)
+                                      : "raw:" + std::string(reinterpret_cast<const char*>(instance.identity.data()),
+                                                              instance.identity.size());
+        by_identity[id].push_back(i);
+    }
     std::vector<bool> dropped(planned.size(), false);
-    for (const auto& [identity, indices] : by_identity) {
+    for (const auto& entry : by_identity) {
+        const std::vector<size_t>& indices = entry.second;
         for (size_t n = 1; n < indices.size(); ++n) {
             const CustomInstance& first = planned[indices.front()];
             const CustomInstance& other = planned[indices[n]];
@@ -399,6 +418,8 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
         std::memcpy(served.identity, instance.identity.data(), kCharIdentityBytes);
         served.klass = uint8_t(klass);
         served.color = uint8_t(instance.instance.base);
+        CopyText(served.title_id, sizeof(served.title_id), instance.key.title_id);
+        CopyText(served.save_dir, sizeof(served.save_dir), instance.key.save_dir);
         if (klass == CharacterClass::kWizard && instance.look.WizardHoodStyle() == HoodStyle::kUp && !wizard_menu_png.empty()) {
             if (!tried_menu) {
                 tried_menu = true;

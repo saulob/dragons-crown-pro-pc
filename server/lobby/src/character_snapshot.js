@@ -1,6 +1,6 @@
 // A player's characters and Gold Held as the launcher or the game reads them from the save (docs/ONLINE.md, Characters):
-// the game's own character identity hashed by the client, name, class, level, difficulty and the save's integrity flags.
-// A snapshot of the client's saves, never proof of clean play.
+// the game's own character identity hashed by the client, name, class, level, difficulty and each character's integrity
+// flags. A snapshot of the client's saves, never proof of clean play.
 import { CLASS_IDS } from './boss_telemetry.js';
 import { DIFFICULTIES } from './difficulty.js';
 
@@ -18,7 +18,7 @@ class Refused extends Error {
   }
 }
 
-// 0..3 as the save integrity flags; anything absent or null is unknown, which is never clean.
+// 0..3 as the character integrity flags; anything absent or null is unknown, which is never clean.
 function readIntegrity(value) {
   if (value === undefined || value === null) return null;
   if (!Number.isInteger(value) || value < 0 || value > 3) throw new Refused('integrity');

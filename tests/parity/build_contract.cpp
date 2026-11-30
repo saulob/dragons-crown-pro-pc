@@ -17,6 +17,7 @@
 #include "boss_battle.h"
 #include "boss_battle_online.h"
 #include "cheat_hooks.h"
+#include "combat_hooks.h"
 #include "comms_bridge.h"
 #include "cyrillic_glyphs.h"
 #include "dcp_launcher.h"
@@ -172,6 +173,7 @@ Subject MakeSubject(const GameBuild& build, const GameBuild& layout, uint64_t sh
     fixture_character_override(fx);
     fixture_default_messages(fx);
     fixture_comms(fx);
+    fixture_combat(fx, key.c_str());
     if (tables_move) PlantStartupSave(fx, build.label);
     if (shift) fx_shift(fx, shift);
     if (!tables_move) PlantStartupSave(fx, build.label);
@@ -407,6 +409,10 @@ bool Kraken(Run& run) {
     return kraken_fix_install(run.image, run.size, run.entry, run.key, run.stubs, kraken_fix_stub_bytes()) == 1;
 }
 
+bool Combat(Run& run) {
+    return combat_hook_install(run.image, run.size, run.entry, run.key, run.stubs, combat_hook_stub_bytes()) == 1;
+}
+
 bool Touch(Run& run) {
     return touch_absolute_install(run.image, run.size, run.entry, run.key, run.stubs, touch_absolute_stub_bytes()) == 1;
 }
@@ -536,6 +542,8 @@ const std::vector<Feature>& Features() {
          [](const GameBuild& b) { return fixture_lists_kraken(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
         {"Native frames", NativeFrames,
          [](const GameBuild& b) { return fixture_lists_native_frames(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
+        {"Combat Statistics", Combat,
+         [](const GameBuild& b) { return fixture_lists_combat(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
         {"Touchscreen mode", Touch, Shared, kNone, fixture_touch},
         {"Default messages", DefaultMessages, Shared, kOptional, fixture_default_messages},
         {"Appearance Editor hooks", Appearance, Shared, kNone, fixture_appearance},
@@ -730,6 +738,7 @@ constexpr LauncherBuildUse kLauncherBuildUses[] = {
     // Page inputs, build selection and display metadata.
     {kOnlinePageBuildUse, false, true},
     {"EditorGame{RootsOf(paths_), build_}"},
+    {R"(title = std::string(build_ ? build_->title_id : "")] {)"}, // Leaderboards local save integrity
     {"LauncherDisplayLanguage(build_, LauncherLanguage())"},
     {"[this] { return build_; },", false, true}, // SavePageHooks
     {"ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr)"},
@@ -815,6 +824,7 @@ constexpr Installer kInstallers[] = {
     {"appearance_hooks_install", "Appearance Editor hooks"},
     {"boss_battle_install", "Boss Battle"},
     {"character_override_hooks_install", "Character stat hooks"},
+    {"combat_hook_install", "Combat Statistics"},
     {"comms_bridge_install", "Quick Chat"},
     {"cyrillic_glyphs_install", "Text fonts"},
     {"dcp_crash_dump_install", nullptr},

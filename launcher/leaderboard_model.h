@@ -9,14 +9,16 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <span>
 #include <vector>
 
+#include "combat_records.h"
 #include "net/json.h"
 
 namespace dcp::leaderboards {
 
-enum class Tab { kPlayers, kCharacters, kTrophies, kBossBattle, kCommunity, kMyRecords };
-inline constexpr Tab kTabs[] = {Tab::kPlayers, Tab::kCharacters, Tab::kTrophies, Tab::kBossBattle, Tab::kCommunity,
+enum class Tab { kPlayers, kCharacters, kTrophies, kCombat, kBossBattle, kCommunity, kMyRecords };
+inline constexpr Tab kTabs[] = {Tab::kPlayers, Tab::kCharacters, Tab::kTrophies, Tab::kCombat, Tab::kBossBattle, Tab::kCommunity,
                                 Tab::kMyRecords};
 const char* TabLabel(Tab tab);
 // The lobby's Leaderboards version a tab needs: Characters 4, Players and Trophies 3, the others 1.
@@ -24,12 +26,17 @@ int TabNeedsVersion(Tab tab);
 
 enum class Board {
     kMostWins, kFastest, kMastery, kFightAllFastest, kFightAllClears, kFightAllProgress,
-    kStagesCleared, kStagesPlayed, kHighestLevel, kTrophyHunters, kTrophyCollection, kGoldHeld, kCharacterLevel
+    kStagesCleared, kStagesPlayed, kHighestLevel, kTrophyHunters, kTrophyCollection, kGoldHeld, kCharacterLevel, kDamageTaken,
+    kTotalDamage, kHighestHit, kEnemiesDefeated, kCriticalHits
 };
 // The shared collection first; the clean new unlocks are the competitive board.
 inline constexpr Board kTrophyBoards[] = {Board::kTrophyCollection, Board::kTrophyHunters};
 inline constexpr Board kPlayerBoards[] = {Board::kStagesCleared, Board::kStagesPlayed, Board::kHighestLevel, Board::kGoldHeld};
 inline constexpr Board kCharacterBoards[] = {Board::kCharacterLevel};
+// Healing Done has no board: the game restores HP on paths that do not say who healed.
+inline constexpr Board kCombatBoards[] = {Board::kTotalDamage, Board::kHighestHit, Board::kEnemiesDefeated,
+                                          Board::kCriticalHits, Board::kDamageTaken};
+bool IsCombatBoard(Board board);
 // The lobby's Leaderboards version a board needs (Gold Held and characters: 4).
 int BoardNeedsVersion(Board board);
 // A snapshot of the saves, not a history: All Time only.
@@ -43,6 +50,8 @@ const char* BoardWire(Board board);
 const char* BoardLabel(Board board);
 // One line for the board's tooltip.
 const char* BoardHelp(Board board);
+// Under "No ranked players yet.": how this board's first record is set.
+const char* BoardEmptyHint(Board board);
 // Time boards compare one difficulty and one play mode (and Fastest Boss Kill one boss); never "All".
 bool BoardIsTimed(Board board);
 bool BoardUsesBoss(Board board);
@@ -100,7 +109,7 @@ const char* ModeLabel(std::string_view wire);
 const char* BossLabel(std::string_view wire);
 
 enum class Column { kRank, kPlayer, kClass, kLevel, kWins, kTime, kDate, kBosses, kProgress, kClears, kCount, kTrophyGrades,
-                    kCompletion, kFavorite, kCharacter, kDifficulty, kGold };
+                    kCompletion, kFavorite, kCharacter, kDifficulty, kGold, kCombat };
 // A class column only where a row stands for one class: a class filter, or a result's own class.
 std::vector<Column> ColumnsFor(Board board, const Filters& filters);
 // The footer's noun for `count` rows: "ranked player(s)", or "ranked character(s)" on Characters.
@@ -121,6 +130,7 @@ struct RankRow {
     std::string character;  // Characters: the in-game name
     std::string difficulty; // Characters: the character's difficulty, "" when unknown
     int64_t amount = 0;     // Gold Held
+    std::optional<int64_t> combat; // a Combat board's metric, exact to 64 bits
 };
 struct RankPage {
     int64_t total = 0;
@@ -184,6 +194,8 @@ struct Community {
     std::vector<NamedCount> class_characters, class_stages;
     int64_t total_characters = 0, ranked_characters = 0;
     std::string most_played_class;
+    // Capability 5: the clean, public combat totals.
+    std::optional<int64_t> combat_damage, combat_kills, combat_crits;
 };
 std::optional<Community> ParseCommunity(const net::Json& body);
 
@@ -230,18 +242,24 @@ struct RankedBoss {
 struct MyCharacter {
     std::string name, klass, difficulty;
     int level = 0;
-    std::optional<int> integrity;   // its save's flags at the last sync; empty when unknown
-    std::optional<int> ranked_level; // the level it ranks with: reached while its save was clean
+    std::optional<int> integrity;   // the character's own at the last sync; empty when unknown
+    std::optional<int> ranked_level; // the level it ranks with: reached while the character was clean
+};
+struct CombatCharacter {
+    std::string id; // the game's character identity, as Characters syncs it
+    std::string name, klass;
+    combat::Totals totals{}; // nullopt: no record of that metric, which is not 0
+    std::optional<int> integrity; // this character's own (local records only); empty when unknown
 };
 struct MyRecords {
     std::string name;
-    std::optional<int> integrity; // 0..3 as the sign-in reported; empty when unknown
     std::string favorite;
     bool has_gold = false;
     int64_t gold = 0;
     std::optional<int> gold_integrity;
     std::optional<int64_t> gold_rank;
     std::vector<MyCharacter> characters;
+    std::vector<CombatCharacter> combat;
     int64_t wins = 0, mastery = 0, bosses_total = kBosses;
     std::optional<std::string> best_boss;
     int64_t best_boss_ms = -1;
@@ -263,15 +281,24 @@ struct MyRecords {
 };
 std::optional<MyRecords> ParseMyRecords(const net::Json& body);
 
-// Save integrity as every page shows it: green when clean, red when it can never rank, grey when it could not be read.
+// Integrity as every page shows it: green when clean, red when it can never rank, grey when it could not be read. A
+// character's is its own; shared resources (Gold Held) have theirs. No account or save has one.
 enum class IntegrityTone { kClean, kIneligible, kUnknown };
+enum class IntegrityScope { kCharacter, kShared };
 struct IntegrityInfo {
     const char* label;
     const char* detail;
+    const char* count; // the label after a count of characters
     IntegrityTone tone;
 };
-IntegrityInfo DescribeIntegrity(std::optional<int> integrity);
+IntegrityInfo DescribeIntegrity(std::optional<int> integrity, IntegrityScope scope = IntegrityScope::kCharacter);
 const char* IntegrityLabel(std::optional<int> integrity);
+// How many characters have each integrity, in a fixed order (clean first), only the ones present. -1 is unknown.
+struct IntegrityCount {
+    IntegrityInfo info;
+    int count = 0;
+};
+std::vector<IntegrityCount> CountCharacterIntegrity(std::span<const int> integrities);
 
 // boss_battle.dat (src/boss_battle_record.h): every Boss Battle result on this PC, cheats included.
 struct LocalBoss {

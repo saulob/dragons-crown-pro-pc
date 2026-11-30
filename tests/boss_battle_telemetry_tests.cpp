@@ -68,7 +68,7 @@ struct Game {
 } game;
 
 int CheatsActive() { return game.cheats; }
-int SaveIntegrity() { return game.save; }
+int CharacterIntegrity() { return game.save; }
 int SeatHuman(int slot) { return slot == 0 ? 1 : game.seat; }
 int OnlineView(BossBattleTelemetryOnline* out) {
     *out = game.online;
@@ -81,7 +81,7 @@ void Reset() {
     boss_battle_telemetry_reset();
     const BossBattleTelemetrySink sink = {Started, Finished, RunFinished, NewId, nullptr};
     boss_battle_telemetry_set_sink(&sink);
-    const BossBattleTelemetryProbes probes = {CheatsActive, SaveIntegrity, SeatHuman, nullptr};
+    const BossBattleTelemetryProbes probes = {CheatsActive, CharacterIntegrity, SeatHuman, nullptr};
     boss_battle_telemetry_set_probes(&probes);
     boss_battle_telemetry_set_online_source(OnlineView);
 }
@@ -562,7 +562,7 @@ void ResetStages() {
     local = LocalPlayer{};
     const BossBattleTelemetrySink sink = {Started, Finished, RunFinished, NewId, StageFinished};
     boss_battle_telemetry_set_sink(&sink);
-    const BossBattleTelemetryProbes probes = {CheatsActive, SaveIntegrity, SeatHuman, LocalPlayerProbe};
+    const BossBattleTelemetryProbes probes = {CheatsActive, CharacterIntegrity, SeatHuman, LocalPlayerProbe};
     boss_battle_telemetry_set_probes(&probes);
 }
 
@@ -735,6 +735,39 @@ void TestConsent() {
     }
 }
 
+void TestCombatBatchRetry() {
+    TempDir dir;
+    const auto file = dir.path() / "combat.dat";
+    const bt::Consent publish{false, true}, share{true, false};
+    uint64_t now = 1'800'000'000'000ull;
+    auto batch = Json::Object();
+    batch.set("kind", "combat");
+    batch.set("id", Id(1));
+    {
+        bt::Sender sender(bt::Queue(file, 50), [](const auto&) { return bt::Delivery{}; },
+                          "1.6.0", [&] { return now; }, publish);
+        sender.Publish(batch);
+        sender.Step();
+        CHECK(sender.pending() == 1 && sender.next_try_ms() == now + bt::kRetryFirstMs);
+    }
+    bt::Queue queue(file, 50);
+    CHECK(queue.Load(now, share) == 1 && queue.Pending() == 0);
+    CHECK(queue.Load(now, publish) == 0 && queue.Pending() == 1);
+    now += bt::kRetryFirstMs;
+    bt::Sender sender(std::move(queue), [&](const auto& events) {
+        CHECK(events.size() == 1 && events[0]["id"].as_string() == Id(1));
+        CHECK(events[0]["publish"].as_bool() && !events[0]["share"].as_bool(true));
+        bt::Delivery answer;
+        answer.kind = bt::Delivery::Kind::kAnswered;
+        answer.results.push_back({Id(1), "duplicate", ""});
+        return answer;
+    }, "1.6.0", [&] { return now; }, publish);
+    sender.Step();
+    CHECK(sender.pending() == 0);
+    bt::Queue restored(file, 50);
+    CHECK(restored.Load(now, publish) == 0 && restored.Pending() == 0);
+}
+
 } // namespace
 
 int main() {
@@ -749,6 +782,7 @@ int main() {
     TestSender();
     TestSenderThread();
     TestConsent();
+    TestCombatBatchRetry();
     TestStages();
     TestTrophyEvents();
     if (failures) {

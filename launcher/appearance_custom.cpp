@@ -11,6 +11,7 @@
 #include <memory>
 #include <set>
 
+#include "appearance_hooks.h"
 #include "fighter_horns.h"
 #include "game_texture.h"
 #include <cctype>
@@ -635,7 +636,7 @@ bool ReadRecord(Cursor& in, uint32_t version, std::string& key_text, CustomLook&
     uint8_t enabled = 0;
     if (!in.Text(key_text) || !in.U8(enabled) || !in.U8(look.base) || !ReadParts(in, look.parts, true)) return false;
     look.enabled = enabled != 0;
-    if (version != kCustomStoreCostumeVersion) return true;
+    if (version == kCustomStoreVersion) return true;
     uint8_t kept = 0;
     if (!in.Text(look.costume) || !in.U8(kept)) return false;
     for (uint8_t w = 0; w < kept; ++w) {
@@ -643,7 +644,15 @@ bool ReadRecord(Cursor& in, uint32_t version, std::string& key_text, CustomLook&
         if (!in.Text(colors.costume) || !in.U8(colors.variant) || !ReadParts(in, colors.parts)) return false;
         look.wardrobe.push_back(std::move(colors));
     }
+    if (version != kCustomStoreIdentityVersion) return true;
+    for (uint8_t& byte : look.identity) {
+        if (!in.U8(byte)) return false;
+    }
     return true;
+}
+
+bool SameOwner(const CustomLook& look, std::span<const uint8_t> identity) {
+    return look.Bound() ? look.BelongsTo(identity) : std::ranges::all_of(identity, [](uint8_t b) { return b == 0; });
 }
 
 bool SameBytes(const std::filesystem::path& path, std::span<const uint8_t> bytes) {
@@ -666,18 +675,20 @@ const char* CustomStoreStateName(CustomStoreState state) {
 }
 
 std::vector<uint8_t> CustomStore::Serialize() const {
-    // Version 2 while no look keeps a costume, so every launcher reads the file; version 3 keeps the costumes.
+    // The oldest version that holds every look, so launchers before identities still read a store without any.
+    const bool bound = std::any_of(entries_.begin(), entries_.end(), [](const auto& entry) { return entry.second.Bound(); });
     const bool costumes = std::any_of(entries_.begin(), entries_.end(), [](const auto& entry) { return entry.second.KeepsCostume(); });
+    const uint32_t version = bound ? kCustomStoreIdentityVersion : costumes ? kCustomStoreCostumeVersion : kCustomStoreVersion;
     std::vector<uint8_t> out;
     Put32(out, kMagic);
-    Put32(out, costumes ? kCustomStoreCostumeVersion : kCustomStoreVersion);
+    Put32(out, version);
     Put32(out, uint32_t(entries_.size()));
     for (const auto& [key, look] : entries_) {
         PutText(out, key.Text());
         out.push_back(look.enabled ? 1 : 0);
         out.push_back(look.base);
         PutParts(out, look.parts, key.klass == CharacterClass::kWizard);
-        if (!costumes) continue;
+        if (version == kCustomStoreVersion) continue;
         PutText(out, look.costume);
         const size_t kept = std::min<size_t>(look.wardrobe.size(), 255);
         out.push_back(uint8_t(kept));
@@ -686,6 +697,7 @@ std::vector<uint8_t> CustomStore::Serialize() const {
             out.push_back(look.wardrobe[w].variant);
             PutParts(out, look.wardrobe[w].parts);
         }
+        if (version == kCustomStoreIdentityVersion) out.insert(out.end(), look.identity.begin(), look.identity.end());
     }
     return out;
 }
@@ -731,8 +743,8 @@ bool CustomStore::Parse(std::span<const uint8_t> bytes) {
     }
     report_.version = version;
     report_.declared = count;
-    if (version != kCustomStoreVersion && version != kCustomStoreCostumeVersion) {
-        report_.problems.push_back("store version " + std::to_string(version) + " is not one this launcher reads (2 or 3)");
+    if (version != kCustomStoreVersion && version != kCustomStoreCostumeVersion && version != kCustomStoreIdentityVersion) {
+        report_.problems.push_back("store version " + std::to_string(version) + " is not one this launcher reads (2 to 4)");
         return finish(CustomStoreState::kUnreadable);
     }
     for (uint32_t i = 0; i < count; ++i) {
@@ -761,7 +773,8 @@ bool CustomStore::Parse(std::span<const uint8_t> bytes) {
                  std::to_string(kNativeColorCount - 1));
             continue;
         }
-        if (std::any_of(entries_.begin(), entries_.end(), [&](const auto& entry) { return entry.first == *key; })) {
+        if (std::any_of(entries_.begin(), entries_.end(),
+                        [&](const auto& entry) { return entry.first == *key && SameOwner(entry.second, look.identity); })) {
             ++report_.skipped;
             note(where + " (" + key_text + "): left out, the same character as an earlier record");
             continue;
@@ -920,9 +933,28 @@ bool RestoreCustomStoreBytes(const std::filesystem::path& path, std::span<const 
     return WriteAtomic(path, std::vector<uint8_t>(bytes.begin(), bytes.end())) && SameBytes(path, bytes);
 }
 
-std::optional<CustomLook> CustomStore::Get(const CustomKey& key) const {
+bool CustomLook::BelongsTo(std::span<const uint8_t> character_identity) const {
+    return Bound() && character_identity.size() == identity.size() &&
+           appearance_same_identity(identity.data(), character_identity.data()) != 0;
+}
+
+std::optional<CustomLook> CustomStore::Get(const CustomKey& key, std::span<const uint8_t> identity) const {
     for (const auto& [stored, look] : entries_) {
-        if (stored == key) return look;
+        if (stored == key && SameOwner(look, identity)) return look;
+    }
+    return std::nullopt;
+}
+
+std::optional<CustomLook> CustomStore::Find(const CustomKey& key, std::span<const uint8_t> identity) const {
+    if (std::ranges::all_of(identity, [](uint8_t b) { return b == 0; })) return std::nullopt;
+    const std::optional<CustomLook> here = Get(key, identity);
+    if (here && here->Bound()) return here;
+    // Identities repeat across save containers (the game builds them from the console's address and a per-save count),
+    // so a look follows its character only within one DATA slot of one container.
+    for (const auto& [stored, look] : entries_) {
+        if (stored.title_id == key.title_id && stored.save_dir == key.save_dir && stored.data_slot == key.data_slot &&
+            stored.klass == key.klass && look.BelongsTo(identity))
+            return look;
     }
     return std::nullopt;
 }
@@ -935,7 +967,7 @@ void CustomStore::Set(const CustomKey& key, const CustomLook& look) {
     tidy.Tidy();
     const bool empty = !tidy.enabled && tidy.parts.empty() && !tidy.KeepsCostume();
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-        if (it->first == key) {
+        if (it->first == key && SameOwner(it->second, look.identity)) {
             if (empty) entries_.erase(it);
             else it->second = tidy;
             return;
@@ -947,7 +979,7 @@ void CustomStore::Set(const CustomKey& key, const CustomLook& look) {
 std::vector<std::string> DescribeCustomChanges(const CustomStore& before, const CustomStore& after) {
     std::vector<std::string> lines;
     for (const auto& [key, look] : after.entries()) {
-        const std::optional<CustomLook> old = before.Get(key);
+        const std::optional<CustomLook> old = before.Get(key, look.identity);
         if (old && *old == look) continue;
         lines.push_back(std::string(look.enabled ? "Custom " : "Native ") + std::string(ClassName(key.klass)) + " DATA " +
                         std::to_string(key.data_slot + 1) + " slot " + std::to_string(key.character_slot + 1) +
@@ -967,7 +999,7 @@ std::vector<std::string> DescribeCustomChanges(const CustomStore& before, const 
         }
     }
     for (const auto& [key, look] : before.entries()) {
-        if (!after.Get(key)) lines.push_back("Custom removed " + std::string(ClassName(key.klass)) + " DATA " +
+        if (!after.Get(key, look.identity)) lines.push_back("Custom removed " + std::string(ClassName(key.klass)) + " DATA " +
                                              std::to_string(key.data_slot + 1) + " slot " + std::to_string(key.character_slot + 1));
     }
     return lines;

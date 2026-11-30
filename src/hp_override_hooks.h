@@ -60,6 +60,8 @@ typedef struct {
     uint16_t intelligence;
     uint16_t magic_resistance;
     uint16_t luck;
+    char title_id[16]; /* the save container the entry belongs to; empty: any (tests and older callers) */
+    char save_dir[32];
 } CharacterOverrideEntry;
 
 typedef struct {
@@ -93,6 +95,10 @@ typedef uint64_t (*CharacterOverrideRecordOfUnit)(uint64_t unit);
  * updates through `address` is looked up. */
 void character_override_hooks_set_player_update(uint64_t address);
 void character_override_hooks_set_record_of_unit(CharacterOverrideRecordOfUnit record_of_unit);
+
+/* The save the game has mounted: (title id, save directory), 0 when none. Entries of another container never match. */
+typedef unsigned (*CharacterOverrideCampaign)(char *title_id, size_t title_size, char *save_dir, size_t dir_size);
+void character_override_hooks_set_campaign(CharacterOverrideCampaign campaign);
 
 size_t character_override_hooks_stub_bytes(void);
 

@@ -64,6 +64,7 @@ void fixture_appearance(Fx *fx);
 void fixture_character_override(Fx *fx);
 void fixture_default_messages(Fx *fx);
 void fixture_comms(Fx *fx);
+void fixture_combat(Fx *fx, const char *layout);
 
 /* A second, complete copy of the searched code, at a free place. */
 void fixture_skip_intro_again(Fx *fx);
@@ -74,6 +75,7 @@ void fixture_menu_buttons_again(Fx *fx);
 int fixture_lists_item_attack_cap(const char *game);
 int fixture_lists_kraken(const char *game);
 int fixture_lists_native_frames(const char *game);
+int fixture_lists_combat(const char *game);
 
 #ifdef __cplusplus
 }

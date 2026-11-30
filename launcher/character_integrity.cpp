@@ -1,0 +1,678 @@
+#include "character_integrity.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <fstream>
+#include <iterator>
+#include <set>
+
+#include "character_sync.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+#include <thread>
+
+namespace dcp {
+namespace {
+
+constexpr uint32_t kMagic = 0x49504344; // "DCPI"
+constexpr uint32_t kVersion = 1;
+constexpr uint32_t kScopedVersion = 2;
+constexpr size_t kScopeChars = 32;
+constexpr size_t kTitleChars = 15;
+constexpr size_t kDirChars = 31;
+constexpr int kMarkAttempts = 3;
+constexpr auto kLockWait = std::chrono::milliseconds(1500);
+
+void Put32(std::vector<uint8_t>& out, uint32_t value) {
+    for (int i = 0; i < 4; ++i) out.push_back(uint8_t(value >> (8 * i)));
+}
+
+void PutText(std::vector<uint8_t>& out, std::string_view text) {
+    out.push_back(uint8_t(text.size()));
+    out.insert(out.end(), text.begin(), text.end());
+}
+
+class Cursor {
+public:
+    explicit Cursor(std::span<const uint8_t> bytes) : bytes_(bytes) {}
+    bool U32(uint32_t& v) {
+        if (at_ + 4 > bytes_.size()) return false;
+        v = 0;
+        for (int i = 0; i < 4; ++i) v |= uint32_t(bytes_[at_++]) << (8 * i);
+        return true;
+    }
+    bool Text(std::string& v) {
+        if (at_ + 1 > bytes_.size()) return false;
+        const size_t n = bytes_[at_++];
+        if (at_ + n > bytes_.size()) return false;
+        v.assign(reinterpret_cast<const char*>(bytes_.data() + at_), n);
+        at_ += n;
+        return true;
+    }
+    bool done() const { return at_ == bytes_.size(); }
+
+private:
+    std::span<const uint8_t> bytes_;
+    size_t at_ = 0;
+};
+
+bool ValidName(std::string_view text, size_t max) {
+    return !text.empty() && text.size() <= max && text.front() != '.' &&
+           std::ranges::all_of(text, [](char c) { return c > 0x20 && c < 0x7F && c != '/' && c != '\\' && c != '|'; });
+}
+
+std::optional<std::vector<uint8_t>> ReadAll(const std::filesystem::path& path, bool& readable) {
+    std::error_code ec;
+    readable = true;
+    if (!std::filesystem::exists(path, ec)) {
+        readable = !ec;
+        return std::nullopt;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        readable = false;
+        return std::nullopt;
+    }
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) readable = false;
+    return bytes;
+}
+
+// The launcher and the game can both write the file: each writer has its own temporary name.
+std::filesystem::path TemporaryFor(const std::filesystem::path& path) {
+    static std::atomic<uint64_t> counter{0};
+    const uint64_t stamp = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+    return path.string() + ".tmp" + std::to_string(stamp ^ (counter.fetch_add(1) << 48));
+}
+
+bool WriteAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    const std::filesystem::path temporary = TemporaryFor(path);
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        if (!out.flush()) {
+            out.close();
+            std::filesystem::remove(temporary, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(temporary, path, ec);
+    if (ec) std::filesystem::remove(temporary, ec);
+    return !ec;
+}
+
+// The launcher and every game process hold this OS lock around a read-modify-write of the file, so a rename never
+// replaces marks the writer did not read. The OS releases it when a process dies; the lock file itself is never removed.
+class WriteLock {
+public:
+    explicit WriteLock(const std::filesystem::path& store) {
+        std::error_code ec;
+        std::filesystem::create_directories(store.parent_path(), ec);
+        const std::filesystem::path path = store.string() + ".lock";
+        const auto give_up = std::chrono::steady_clock::now() + kLockWait;
+#ifdef _WIN32
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) return;
+        for (;;) {
+            OVERLAPPED at{};
+            if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at)) {
+                held_ = true;
+                return;
+            }
+            if (std::chrono::steady_clock::now() >= give_up) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#else
+        fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd_ < 0) return;
+        for (;;) {
+            if (flock(fd_, LOCK_EX | LOCK_NB) == 0) {
+                held_ = true;
+                return;
+            }
+            if (std::chrono::steady_clock::now() >= give_up) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#endif
+    }
+    ~WriteLock() {
+#ifdef _WIN32
+        if (handle_ == INVALID_HANDLE_VALUE) return;
+        if (held_) {
+            OVERLAPPED at{};
+            UnlockFileEx(handle_, 0, 1, 0, &at);
+        }
+        CloseHandle(handle_);
+#else
+        if (fd_ < 0) return;
+        if (held_) flock(fd_, LOCK_UN);
+        close(fd_);
+#endif
+    }
+    WriteLock(const WriteLock&) = delete;
+    WriteLock& operator=(const WriteLock&) = delete;
+    bool held() const { return held_; }
+
+private:
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+    bool held_ = false;
+};
+
+} // namespace
+
+bool ValidSaveKey(const SaveKey& key) {
+    return ValidName(key.title_id, kTitleChars) && ValidName(key.save_dir, kDirChars);
+}
+
+std::filesystem::path CharacterIntegrityStorePath(const std::filesystem::path& user_dir) {
+    return user_dir / "online_integrity.dat";
+}
+
+bool ValidScope(std::string_view scope) {
+    return scope == kSharedScope ||
+           (scope.size() == kScopeChars && scope.find_first_not_of("0123456789abcdef") == std::string_view::npos);
+}
+
+uint32_t CharacterIntegrityStore::SaveWideFlags(const SaveKey& key) const {
+    for (const auto& [stored, flags] : entries_) {
+        if (stored == key) return flags;
+    }
+    return 0;
+}
+
+uint32_t CharacterIntegrityStore::Flags(const SaveKey& key) const {
+    uint32_t flags = SaveWideFlags(key);
+    for (const ScopedMark& mark : scoped_) {
+        if (mark.save == key) flags |= mark.flags & kIntegrityKnownBits;
+    }
+    return flags;
+}
+
+uint32_t CharacterIntegrityStore::TitleFlags(std::string_view title_id) const {
+    uint32_t flags = 0;
+    for (const auto& [stored, bits] : entries_) {
+        if (stored.title_id == title_id) flags |= bits;
+    }
+    for (const ScopedMark& mark : scoped_) {
+        if (mark.save.title_id == title_id) flags |= mark.flags & kIntegrityKnownBits;
+    }
+    return flags;
+}
+
+uint32_t CharacterIntegrityStore::ScopeFlags(const SaveKey& key, std::string_view scope) const {
+    for (const ScopedMark& mark : scoped_) {
+        if (mark.save == key && mark.scope == scope) return mark.flags;
+    }
+    return 0;
+}
+
+void CharacterIntegrityStore::MarkScope(const SaveKey& key, std::string_view scope, uint32_t bits) {
+    bits &= kIntegrityScopedBits;
+    if (bits == 0 || !ValidSaveKey(key) || !ValidScope(scope)) return;
+    const std::string name(scope);
+    const auto at = std::ranges::find_if(scoped_, [&](const ScopedMark& m) { return !(std::tie(m.save, m.scope) < std::tie(key, name)); });
+    if (at != scoped_.end() && at->save == key && at->scope == name) {
+        at->flags |= bits;
+    } else {
+        scoped_.insert(at, {key, name, bits});
+    }
+}
+
+void CharacterIntegrityStore::UnmarkScope(const SaveKey& key, std::string_view scope, uint32_t bits) {
+    const auto at = std::ranges::find_if(scoped_, [&](const ScopedMark& m) { return m.save == key && m.scope == scope; });
+    if (at == scoped_.end()) return;
+    at->flags &= ~bits;
+    if (at->flags == 0) scoped_.erase(at);
+}
+
+int CharacterIntegrityStore::ScopeIntegrity(const SaveKey& key, std::string_view scope) const {
+    const uint32_t own = ScopeFlags(key, scope);
+    if (own & kIntegrityKnownBits) return int(own & kIntegrityKnownBits);
+    if (SaveWideFlags(key)) return -1;
+    return ScopeFlags(key, kSharedScope) & kIntegrityUnresolved ? -1 : 0;
+}
+
+bool CharacterIntegrityStore::MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited) {
+    const uint32_t save_wide = SaveWideFlags(key);
+    // No character is proven: the save-wide mark stays, so every character of the container reads unknown rather than
+    // clean.
+    if (!save_wide || edited.empty()) return false;
+    for (const std::string& id : edited) MarkScope(key, id, kIntegrityInventoryEditorUsed);
+    MarkScope(key, kSharedScope, save_wide | kIntegrityUnattributed);
+    std::erase_if(entries_, [&](const auto& entry) { return entry.first == key; });
+    return true;
+}
+
+void CharacterIntegrityStore::Mark(const SaveKey& key, uint32_t bits) {
+    bits &= kIntegrityKnownBits;
+    if (bits == 0 || !ValidSaveKey(key)) return;
+    const auto at = std::ranges::lower_bound(entries_, key, {}, &std::pair<SaveKey, uint32_t>::first);
+    if (at != entries_.end() && at->first == key) {
+        at->second |= bits;
+    } else {
+        entries_.insert(at, {key, bits});
+    }
+}
+
+std::vector<uint8_t> CharacterIntegrityStore::Serialize() const {
+    std::vector<uint8_t> out;
+    Put32(out, kMagic);
+    Put32(out, scoped_.empty() ? kVersion : kScopedVersion);
+    Put32(out, uint32_t(entries_.size()));
+    for (const auto& [key, flags] : entries_) {
+        PutText(out, key.title_id);
+        PutText(out, key.save_dir);
+        Put32(out, flags);
+    }
+    if (scoped_.empty()) return out;
+    Put32(out, uint32_t(scoped_.size()));
+    for (const ScopedMark& mark : scoped_) {
+        PutText(out, mark.save.title_id);
+        PutText(out, mark.save.save_dir);
+        PutText(out, mark.scope);
+        Put32(out, mark.flags);
+    }
+    return out;
+}
+
+bool CharacterIntegrityStore::Parse(std::span<const uint8_t> bytes) {
+    Cursor in(bytes);
+    uint32_t magic = 0, version = 0, count = 0;
+    if (!in.U32(magic) || magic != kMagic || !in.U32(version)) {
+        error_ = "unrecognized online integrity data";
+        return false;
+    }
+    if (version != kVersion && version != kScopedVersion) {
+        error_ = "online integrity file version " + std::to_string(version) + " is not supported";
+        return false;
+    }
+    if (!in.U32(count)) {
+        error_ = "online integrity file is truncated";
+        return false;
+    }
+    std::vector<std::pair<SaveKey, uint32_t>> entries;
+    for (uint32_t i = 0; i < count; ++i) {
+        SaveKey key;
+        uint32_t flags = 0;
+        if (!in.Text(key.title_id) || !in.Text(key.save_dir) || !in.U32(flags)) {
+            error_ = "online integrity file is truncated";
+            return false;
+        }
+        const bool ordered = entries.empty() || entries.back().first < key;
+        if (!ValidSaveKey(key) || flags == 0 || (flags & ~kIntegrityKnownBits) != 0 || !ordered) {
+            error_ = "online integrity file has a malformed entry";
+            return false;
+        }
+        entries.emplace_back(std::move(key), flags);
+    }
+    std::vector<ScopedMark> scoped;
+    if (version == kScopedVersion) {
+        if (!in.U32(count)) {
+            error_ = "online integrity file is truncated";
+            return false;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            ScopedMark mark;
+            if (!in.Text(mark.save.title_id) || !in.Text(mark.save.save_dir) || !in.Text(mark.scope) || !in.U32(mark.flags)) {
+                error_ = "online integrity file is truncated";
+                return false;
+            }
+            const bool ordered =
+                scoped.empty() || std::tie(scoped.back().save, scoped.back().scope) < std::tie(mark.save, mark.scope);
+            if (!ValidSaveKey(mark.save) || !ValidScope(mark.scope) || mark.flags == 0 ||
+                (mark.flags & ~kIntegrityScopedBits) != 0 || !ordered) {
+                error_ = "online integrity file has a malformed entry";
+                return false;
+            }
+            scoped.push_back(std::move(mark));
+        }
+        if (scoped.empty()) {
+            error_ = "online integrity file has a malformed entry";
+            return false;
+        }
+    }
+    if (!in.done()) {
+        error_ = "online integrity file has trailing data";
+        return false;
+    }
+    entries_ = std::move(entries);
+    scoped_ = std::move(scoped);
+    error_.clear();
+    return true;
+}
+
+bool CharacterIntegrityStore::Load() {
+    entries_.clear();
+    scoped_.clear();
+    error_.clear();
+    bool readable = true;
+    const std::optional<std::vector<uint8_t>> bytes = ReadAll(path_, readable);
+    if (!readable) {
+        error_ = "the online integrity file cannot be read";
+        return false;
+    }
+    return !bytes || Parse(*bytes);
+}
+
+bool CharacterIntegrityStore::Save() const {
+    return error_.empty() && WriteAtomic(path_, Serialize());
+}
+
+MarkResult MarkSaveIntegrity(const std::filesystem::path& user_dir, const SaveKey& key, uint32_t bits, std::string* error) {
+    bits &= kIntegrityKnownBits;
+    if (bits == 0 || !ValidSaveKey(key)) {
+        if (error) *error = "invalid save key";
+        return MarkResult::kFailed;
+    }
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    const WriteLock lock(store.path());
+    if (!lock.held()) {
+        if (error) *error = "the online integrity file is busy";
+        return MarkResult::kFailed;
+    }
+    bool wrote = false;
+    for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
+        if (!store.Load()) break;
+        const auto& entries = store.entries();
+        const auto stored = std::ranges::find(entries, key, &std::pair<SaveKey, uint32_t>::first);
+        if (stored != entries.end() && (stored->second & bits) == bits) return wrote ? MarkResult::kMarked : MarkResult::kAlreadySet;
+        store.Mark(key, bits);
+        if (!store.Save()) break;
+        wrote = true;
+    }
+    if (error) *error = store.error().empty() ? "the online integrity file could not be written" : store.error();
+    return MarkResult::kFailed;
+}
+
+MarkResult MarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey& key, std::span<const std::string> scopes,
+                               uint32_t bits, std::string* error, std::vector<AddedMark>* added) {
+    bits &= kIntegrityScopedBits;
+    const bool valid = bits != 0 && ValidSaveKey(key) && !scopes.empty() &&
+                       std::ranges::all_of(scopes, [](const std::string& scope) { return ValidScope(scope); });
+    if (!valid) {
+        if (error) *error = "invalid save key or scope";
+        return MarkResult::kFailed;
+    }
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    const WriteLock lock(store.path());
+    if (!lock.held()) {
+        if (error) *error = "the online integrity file is busy";
+        return MarkResult::kFailed;
+    }
+    std::vector<AddedMark> fresh;
+    bool wrote = false;
+    for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
+        if (!store.Load()) break;
+        const bool marked = std::ranges::all_of(scopes, [&](const std::string& scope) {
+            return (store.ScopeFlags(key, scope) & bits) == bits;
+        });
+        if (marked) {
+            if (added) *added = std::move(fresh);
+            return wrote ? MarkResult::kMarked : MarkResult::kAlreadySet;
+        }
+        for (const std::string& scope : scopes) {
+            const uint32_t missing = bits & ~store.ScopeFlags(key, scope);
+            if (!missing) continue;
+            const auto known = std::ranges::find(fresh, scope, &AddedMark::first);
+            if (known != fresh.end()) known->second |= missing;
+            else fresh.emplace_back(scope, missing);
+            store.MarkScope(key, scope, bits);
+        }
+        if (!store.Save()) break;
+        wrote = true;
+    }
+    if (added) *added = std::move(fresh);
+    if (error) *error = store.error().empty() ? "the online integrity file could not be written" : store.error();
+    return MarkResult::kFailed;
+}
+
+bool UnmarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey& key, std::span<const AddedMark> added) {
+    if (added.empty()) return true;
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    const WriteLock lock(store.path());
+    if (!lock.held() || !store.Load()) return false;
+    for (const auto& [scope, bits] : added) store.UnmarkScope(key, scope, bits);
+    return store.Save();
+}
+
+std::optional<std::string> CharacterScope(const SaveModel& model, const CharacterView& character) {
+    if (!character.present || character.record_offset + kCharIdentity + kCharIdentityBytes > model.bytes().size()) {
+        return std::nullopt;
+    }
+    const auto identity = model.bytes().subspan(character.record_offset + kCharIdentity, kCharIdentityBytes);
+    return character_sync::IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(identity), int(character.klass));
+}
+
+namespace {
+
+// The game's own record starts 0xD0 into the editor's record (see kCharDifficulty), so a character's bytes are those.
+constexpr size_t kGameRecordStart = 0xD0;
+
+struct CharacterBytes {
+    size_t begin, end;
+    std::string scope;
+};
+
+std::vector<CharacterBytes> PresentCharacters(const SaveModel& model) {
+    std::vector<CharacterBytes> ranges;
+    for (const DataSlotView& slot : model.slots()) {
+        for (const CharacterView& character : slot.characters) {
+            const std::optional<std::string> scope = CharacterScope(model, character);
+            if (!scope) continue;
+            const size_t begin = character.record_offset + kGameRecordStart;
+            ranges.push_back({begin, begin + kCharacterStride, *scope});
+        }
+    }
+    return ranges;
+}
+
+} // namespace
+
+std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after) {
+    const std::span<const uint8_t> old_bytes = before.bytes();
+    std::vector<uint8_t> masked(after.bytes().begin(), after.bytes().end());
+    std::set<std::string> scopes;
+    if (!before.valid() || masked.size() != old_bytes.size()) {
+        for (const SaveModel* model : {&before, &after}) {
+            for (CharacterBytes& character : PresentCharacters(*model)) scopes.insert(std::move(character.scope));
+        }
+        scopes.insert(std::string(kSharedScope));
+        return {scopes.begin(), scopes.end()};
+    }
+    const auto restore = [&](size_t offset, size_t length) {
+        std::copy_n(old_bytes.begin() + std::ptrdiff_t(offset), length, masked.begin() + std::ptrdiff_t(offset));
+    };
+    restore(kSaveCrcOffset, kSaveMagicOffset);
+    for (const DataSlotView& slot : before.slots()) {
+        for (const CharacterView& character : slot.characters) {
+            if (!character.present) continue;
+            restore(character.record_offset + kCharName, kCharNameBytes);
+            restore(character.record_offset + kCharNameSecond, kCharNameBytes);
+            restore(character.record_offset + kCharColor, 1);
+        }
+    }
+    std::vector<CharacterBytes> characters = PresentCharacters(before);
+    for (CharacterBytes& added : PresentCharacters(after)) {
+        if (std::ranges::none_of(characters, [&](const CharacterBytes& c) { return c.begin == added.begin; }))
+            characters.push_back(std::move(added));
+    }
+    for (size_t at = 0; at < masked.size(); ++at) {
+        if (masked[at] == old_bytes[at]) continue;
+        const auto owner = std::ranges::find_if(characters, [&](const CharacterBytes& c) { return at >= c.begin && at < c.end; });
+        if (owner == characters.end()) {
+            scopes.insert(std::string(kSharedScope));
+            continue;
+        }
+        scopes.insert(owner->scope);
+        at = owner->end - 1;
+    }
+    return {scopes.begin(), scopes.end()};
+}
+
+std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save) {
+    std::vector<std::string> scopes;
+    if (!save.model.valid()) return scopes;
+    for (const auto& [key, entry] : overrides.entries()) {
+        if (!entry.Any() || key.title_id != save.title_id || key.save_dir != save.dir_name) continue;
+        const CharacterView* character = save.model.Character(key.data_slot, key.character_slot);
+        if (!character || !character->present || character->klass != key.klass) continue;
+        const std::span<const uint8_t> identity =
+            save.model.bytes().subspan(character->record_offset + kCharIdentity, kCharIdentityBytes);
+        if (!entry.Bound() || !entry.BelongsTo(identity)) continue;
+        const std::optional<std::string> scope = CharacterScope(save.model, *character);
+        if (scope && std::ranges::find(scopes, *scope) == scopes.end()) scopes.push_back(*scope);
+    }
+    return scopes;
+}
+
+std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
+                                                std::string_view title_id) {
+    if (title_id.empty()) return std::nullopt;
+    CharacterOverrideStore overrides(CharacterOverrideStorePath(user_dir));
+    if (!overrides.Load()) return std::nullopt;
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    const WriteLock lock(store.path());
+    for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
+        if (!store.Load()) return std::nullopt;
+        bool changed = false;
+        for (const DiscoveredSave& save : saves) {
+            if (save.title_id != title_id || !save.model.valid()) continue;
+            const SaveKey key{save.title_id, save.dir_name};
+            const std::vector<std::string> edited = OverrideEvidenceScopes(overrides, save);
+            for (const std::string& scope : edited) {
+                if (store.ScopeFlags(key, scope) & kIntegrityInventoryEditorUsed) continue;
+                store.MarkScope(key, scope, kIntegrityInventoryEditorUsed);
+                changed = true;
+            }
+            changed |= store.MigrateSaveWide(key, edited);
+        }
+        // Without the lock the recorded evidence is still read, and written by the next caller that gets it.
+        if (!changed || !lock.held() || store.Save()) return store;
+    }
+    return std::nullopt;
+}
+
+std::optional<uint32_t> SaveIntegrityFlags(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
+                                           std::string_view title_id, std::string_view save_dir) {
+    const auto flags_of = [&](const CharacterIntegrityStore& store) {
+        return save_dir.empty() ? store.TitleFlags(title_id) : store.Flags({std::string(title_id), std::string(save_dir)});
+    };
+    if (const std::optional<CharacterIntegrityStore> store = LoadCharacterIntegrity(user_dir, saves, title_id)) return flags_of(*store);
+    // Without character_overrides.dat the state is unknown, unless the Editor bit is recorded already.
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    if (title_id.empty() || !store.Load()) return std::nullopt;
+    const uint32_t flags = flags_of(store);
+    return flags & kIntegrityInventoryEditorUsed ? std::optional<uint32_t>(flags) : std::nullopt;
+}
+
+int SessionIntegrityFlags(const std::filesystem::path& user_dir, std::string_view title_id, std::string_view save_dir) {
+    if (title_id.empty()) return -1;
+    const std::vector<DiscoveredSave> saves = DiscoverSaves(user_dir, title_id);
+    const std::optional<uint32_t> flags = SaveIntegrityFlags(user_dir, saves, title_id, save_dir);
+    return flags ? int(*flags) : -1;
+}
+
+int MergeCharacterIntegrity(int a, int b) {
+    if (a > 0 || b > 0) return std::max(a, 0) | std::max(b, 0);
+    return a < 0 || b < 0 ? -1 : 0;
+}
+
+int CharacterIntegrityReader::Scope(const SaveKey& key, std::string_view scope) {
+    auto it = std::ranges::find(stores_, key.title_id, &std::pair<std::string, std::optional<CharacterIntegrityStore>>::first);
+    if (it == stores_.end()) {
+        stores_.emplace_back(key.title_id, LoadCharacterIntegrity(user_dir_, saves_, key.title_id));
+        it = stores_.end() - 1;
+    }
+    return it->second ? it->second->ScopeIntegrity(key, scope) : -1;
+}
+
+int CharacterIntegrityReader::Character(const SaveKey& reference, std::string_view id, std::string_view name) {
+    const DiscoveredSave* first = nullptr;
+    for (const DiscoveredSave& save : saves_) {
+        if (save.title_id == reference.title_id && save.dir_name == reference.save_dir && save.model.valid()) {
+            first = &save;
+            break;
+        }
+    }
+    if (!first) return Scope(reference, id);
+    int merged = 0;
+    for (const DiscoveredSave& save : saves_) {
+        if (!save.model.valid()) continue;
+        const SaveKey key{save.title_id, save.dir_name};
+        if (!(key == reference) && !character_sync::SameCharacters(*first, save)) continue;
+        bool holds = false;
+        for (const DataSlotView& slot : save.model.slots()) {
+            for (const CharacterView& character : slot.characters) {
+                holds |= character.present && character.name == name && CharacterScope(save.model, character) == id;
+            }
+        }
+        if (holds) merged = MergeCharacterIntegrity(merged, Scope(key, id));
+    }
+    return merged;
+}
+
+std::optional<std::pair<std::string, std::string>> NativeCharacterIn(std::span<const DiscoveredSave> saves, const SaveKey& key,
+                                                                     std::string_view id) {
+    const character_sync::CharacterIds ids(saves);
+    for (const DiscoveredSave& save : saves) {
+        if (save.title_id != key.title_id || save.dir_name != key.save_dir || !save.model.valid()) continue;
+        for (const DataSlotView& slot : save.model.slots()) {
+            for (const CharacterView& character : slot.characters) {
+                const std::optional<std::string> native = CharacterScope(save.model, character);
+                if (native && (*native == id ||
+                               ids.Published(save.title_id, save.dir_name, *native, character.name) == id))
+                    return std::pair{*native, character.name};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace dcp
+
+extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* title_id, const char* save_dir) {
+    if (!user_dir || !title_id) return -1;
+    return dcp::SessionIntegrityFlags(user_dir, title_id, save_dir ? save_dir : "");
+}
+
+extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
+                                              const char* const* names, int count, unsigned bits) {
+    if (!user_dir || !title_id || !save_dir || count <= 0 || !names) return 0;
+    std::vector<std::string> scopes;
+    for (int i = 0; i < count; ++i) {
+        if (!names[i] || !dcp::ValidScope(names[i])) return 0;
+        scopes.emplace_back(names[i]);
+    }
+    return dcp::MarkIntegrityScopes(user_dir, {title_id, save_dir}, scopes, bits) != dcp::MarkResult::kFailed ? 1 : 0;
+}
+
+extern "C" int dcp_character_integrity(const char* user_dir, const char* title_id, const char* save_dir,
+                                            const char* character) {
+    if (!user_dir || !title_id || !save_dir || !character || !dcp::ValidScope(character)) return -1;
+    const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
+    dcp::CharacterIntegrityReader reader(user_dir, saves);
+    const dcp::SaveKey key{title_id, save_dir};
+    const auto found = dcp::NativeCharacterIn(saves, key, character);
+    if (!found) return reader.Scope(key, character);
+    return reader.Character(key, found->first, found->second);
+}

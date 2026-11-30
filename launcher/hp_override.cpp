@@ -176,14 +176,21 @@ bool CharacterOverride::BelongsTo(std::span<const uint8_t> character_identity) c
            appearance_same_identity(identity.data(), character_identity.data()) != 0;
 }
 
+bool CharacterOverride::OwnedBy(std::span<const uint8_t> character_identity, const CharacterView& character) const {
+    (void)character;
+    return Bound() && BelongsTo(character_identity);
+}
+
 std::filesystem::path CharacterOverrideStorePath(const std::filesystem::path& user_dir) {
     return user_dir / "character_overrides.dat";
 }
 
 void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& working, const SaveModel& persisted,
                             std::string_view title_id, std::string_view save_dir) {
-    const auto sync = [](CharacterOverride& next, uint16_t field, uint16_t value, uint16_t before, bool zero_clears) {
+    int changed = 0;
+    const auto sync = [&](CharacterOverride& next, uint16_t field, uint16_t value, uint16_t before, bool zero_clears) {
         if (value == before) return;
+        ++changed;
         if (zero_clears && value == 0) next.Clear(field);
         else next.Set(field, value);
     };
@@ -195,12 +202,22 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
             const CharacterView& character = after->characters[index];
             if (!character.present) continue;
             const CustomKey key{std::string(title_id), std::string(save_dir), slot, index, character.klass};
-            CharacterOverride next = store.Get(key).value_or(CharacterOverride{});
+            const CharacterOverride stored = store.Get(key).value_or(CharacterOverride{});
             const std::span<const uint8_t> identity =
                 working.bytes().subspan(character.record_offset + kCharIdentity, kCharIdentityBytes);
-            if (next.Bound() && !next.BelongsTo(identity)) next = CharacterOverride{};
-            std::ranges::copy(identity, next.identity.begin());
             const CharacterView& old = before->characters[index];
+            const bool edited = old.hp_max != character.hp_max ||
+                                old.stats.strength != character.stats.strength ||
+                                old.stats.constitution != character.stats.constitution ||
+                                old.stats.dexterity != character.stats.dexterity ||
+                                old.stats.intelligence != character.stats.intelligence ||
+                                old.stats.magic_resistance != character.stats.magic_resistance ||
+                                old.stats.luck != character.stats.luck;
+            if (stored.Any() && !stored.Bound() && !edited) continue; // an earlier character's; kept, not applied
+            CharacterOverride next = stored;
+            if (next.Any() && next.Bound() && !next.BelongsTo(identity)) next = CharacterOverride{};
+            if (next.Any() && !next.Bound()) next = CharacterOverride{}; // this edit is the current character's
+            changed = 0;
             sync(next, CHARACTER_OVERRIDE_MAX_HP, character.hp_max, old.hp_max, true);
             sync(next, CHARACTER_OVERRIDE_STRENGTH, character.stats.strength, old.stats.strength, false);
             sync(next, CHARACTER_OVERRIDE_CONSTITUTION, character.stats.constitution, old.stats.constitution, false);
@@ -209,8 +226,9 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
             sync(next, CHARACTER_OVERRIDE_MAGIC_RESISTANCE, character.stats.magic_resistance,
                  old.stats.magic_resistance, false);
             sync(next, CHARACTER_OVERRIDE_LUCK, character.stats.luck, old.stats.luck, false);
+            if (next.Any()) std::ranges::copy(identity, next.identity.begin());
             if (next.Any()) store.Set(key, next);
-            else store.Clear(key);
+            else if (stored.Any() || changed != 0) store.Clear(key);
         }
     }
 }

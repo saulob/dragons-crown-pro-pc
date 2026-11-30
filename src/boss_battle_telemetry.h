@@ -160,6 +160,14 @@ void boss_battle_telemetry_attempt_abandon(void);
 /* Every scene frame outside a Boss Battle session: a stage opens on its first frame away from town and closes at its
  * stage-end act, whose `end_kind` decides the outcome. Leaving without that act (title, crash) reports nothing. */
 void boss_battle_telemetry_scene(int act, int round, int end_kind);
+void combat_statistics_service_start(const char *settings_file, const char *user_dir, int online_play);
+void combat_statistics_cheat_used(void);
+int combat_statistics_party_integrity(void);
+/* A character integrity mark was written: the next combat_statistics_party_integrity reads the file again. */
+void combat_statistics_integrity_changed(void);
+/* The host's cumulative combat totals for this client's seats, from a private room attribute. Validated and applied on
+ * the next scene frame; 0 when the sender is not the host or the payload is not one. */
+void combat_remote_internal_update(uint16_t from, const uint8_t *data, size_t size);
 
 void boss_battle_telemetry_run_begin(void);
 void boss_battle_telemetry_run_end(BossBattleTelemetryRunOutcome outcome, int cleared, uint32_t combat_ms);

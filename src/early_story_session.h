@@ -97,6 +97,9 @@ int early_story_visiting(void);
 
 /* Whether a character at `own_step` hosts a story session room, and what the host publishes. */
 int early_story_hosts_story_room(int own_step);
+/* Whether a host at `own_step` keeps a room in every town location, Hydeland included. A character past the
+ * game's own unlock keeps a normal room there; one before it keeps a story session room. */
+int early_story_host_keeps_town_room(int own_step);
 int early_story_room_attr_value(int own_step);
 uint32_t early_story_room_flags(uint32_t flags, int own_step);
 

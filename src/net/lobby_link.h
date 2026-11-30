@@ -68,7 +68,7 @@ bool appearance_capability(const Json& hello_reply);
 // Whether the lobby takes a `udp` report's `endpoint` on another address than the one it observes.
 bool udp_endpoint_capability(const Json& hello_reply);
 
-// Save integrity (docs/ONLINE.md): bit 0 gameplay cheats used, bit 1 gameplay Editor changes; 0 is clean. A hello
+// Character integrity (docs/ONLINE.md): bit 0 gameplay cheats used, bit 1 gameplay Editor changes; 0 is clean. A hello
 // without `integrity_flags` is unknown, never clean.
 inline constexpr int kIntegrityFlagsMax = 3;
 inline constexpr char kSaveIntegrityUnknown[] = "save_integrity_unknown";

@@ -112,7 +112,7 @@ std::atomic<int> frames_per_tick{1};
 
 static bool LeaderboardsOnly(const Json& event) {
     const std::string& kind = event["kind"].as_string();
-    return kind == "stage" || kind == "trophy" || kind == "trophy_set";
+    return kind == "stage" || kind == "trophy" || kind == "trophy_set" || kind == "combat";
 }
 
 void Stamp(Json& event, const Consent& consent, int frames) {
@@ -407,7 +407,7 @@ void Sender::Deliver(uint64_t now) {
         next_try_ms_ = now + retry_ms_;
         std::printf("Boss Battle Telemetry: delivery deferred, %zu result(s) kept, next try in %llu s (%s)\n", queue_.Pending(),
                     (unsigned long long)(retry_ms_ / 1000),
-                    delivery.kind == Delivery::Kind::kUnsupported ? "the lobby does not take Boss Battle results yet"
+                    delivery.kind == Delivery::Kind::kUnsupported && delivery.error.empty() ? "the lobby does not take Boss Battle results yet"
                     : delivery.kind == Delivery::Kind::kLimited   ? "the lobby asked to slow down"
                                                                   : delivery.error.c_str());
         return;

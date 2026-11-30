@@ -194,6 +194,7 @@ int character_override_hooks_locate(const uint8_t *image, uint64_t size, Charact
 static const CharacterOverrideEntry *entries;
 static size_t entry_count;
 static CharacterOverrideRecordOfUnit record_of_unit;
+static CharacterOverrideCampaign campaign;
 static _Atomic uint64_t party;
 static uint64_t player_update;
 static _Atomic int logged_max[SEAT_COUNT];
@@ -243,6 +244,8 @@ static uint64_t seat_record(uint64_t unit) {
     return seats + PARTY_SEATS + (uint64_t)slot * SEAT_SIZE;
 }
 
+void character_override_hooks_set_campaign(CharacterOverrideCampaign function) { campaign = function; }
+
 void character_override_hooks_set_player_update(uint64_t address) {
     player_update = address;
 }
@@ -258,13 +261,21 @@ void character_override_hooks_set_record_of_unit(CharacterOverrideRecordOfUnit f
     atomic_store(&party, 0);
 }
 
+static int entry_in_campaign(const CharacterOverrideEntry *entry) {
+    if (!entry->title_id[0] || !entry->save_dir[0] || !campaign) return 1;
+    char title[16], dir[32];
+    if (!campaign(title, sizeof(title), dir, sizeof(dir))) return 0;
+    return !strcmp(title, entry->title_id) && !strcmp(dir, entry->save_dir);
+}
+
 const CharacterOverrideEntry *character_override_of_status_record(uint64_t record) {
     if (!record || !entry_count) return NULL;
     const uint8_t klass = guest_u8(record + APPEARANCE_RECORD_CLASS);
     const uint8_t *identity = (const uint8_t *)(uintptr_t)(record + APPEARANCE_RECORD_IDENTITY);
     for (size_t i = 0; i < entry_count; ++i) {
         const CharacterOverrideEntry *entry = &entries[i];
-        if (entry->present && entry->klass == klass && appearance_same_identity(entry->identity, identity))
+        if (entry->present && entry->klass == klass && entry_in_campaign(entry) &&
+            appearance_same_identity(entry->identity, identity))
             return entry;
     }
     return NULL;

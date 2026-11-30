@@ -17,7 +17,7 @@ static OnlinePrompt town_prompt;
 static uint64_t current_town;
 static int shortcut_requested, hint_blocked;
 static _Atomic(EarlyStoryRoomWishFn) room_wish_function;
-static uint64_t room_wish_town;
+static uint64_t room_wish_town, room_reason_town;
 static _Atomic uint32_t blocked_writes;
 static atomic_uint writers_logged;
 static atomic_int visit_baseline = EARLY_STORY_NO_STEP;
@@ -48,7 +48,7 @@ static void shortcut_reset(void) {
     network_shortcut_reset();
     shortcut_requested = 0;
     hint_blocked = 0;
-    room_wish_town = 0;
+    room_wish_town = room_reason_town = 0;
     hide_hint();
 }
 
@@ -185,7 +185,10 @@ static uint8_t guest_u8(uint64_t at) {
 
 static void log_prompt(OnlinePromptStep step) {
     if (step == ONLINE_PROMPT_SHOWN) printf("Early Story Online: Hydeland online prompt shown\n");
-    if (step == ONLINE_PROMPT_FINISHED) printf("Early Story Online: Hydeland online prompt finished\n");
+    if (step != ONLINE_PROMPT_FINISHED) return;
+    const int online = online_native_online(hydeland_town_manager(current_town));
+    printf("Early Story Online: Hydeland online prompt finished, the game is %s\n",
+           online < 0 ? "in an unknown online state" : online ? "online" : "offline");
 }
 
 static void run_prompt(void) {
@@ -223,7 +226,7 @@ void early_story_online_set_room_wish(EarlyStoryRoomWishFn room_wish) {
 }
 
 int early_story_host_room_wanted(void) {
-    return early_story_hosting() && !early_story_visiting() && early_story_hosts_story_room(early_story_own_step());
+    return early_story_hosting() && !early_story_visiting() && early_story_host_keeps_town_room(early_story_own_step());
 }
 
 int early_story_town_room_wanted(void) {
@@ -234,8 +237,18 @@ int early_story_town_room_wanted(void) {
  * once per town visit after it. */
 static void wish_host_room(uint64_t manager) {
     const EarlyStoryRoomWishFn room_wish = atomic_load(&room_wish_function);
-    if (!room_wish || room_wish_town == current_town || !early_story_host_room_wanted()) return;
+    if (!room_wish || room_wish_town == current_town) return;
+    const int step = early_story_own_step();
+    if (!early_story_host_room_wanted()) {
+        if (room_reason_town == current_town) return;
+        room_reason_town = current_town;
+        if (early_story_visiting())
+            printf("Early Story Online: no room in Hydeland while visiting another player's story\n");
+        return;
+    }
     room_wish_town = current_town;
+    printf("Early Story Online: %s room wanted in Hydeland at story step %d\n",
+           early_story_hosts_story_room(step) ? "story" : "online", step);
     room_wish(guest_u64(manager + EARLY_STORY_MANAGER_SCENE));
 }
 

@@ -24,6 +24,11 @@ namespace {
 
 using namespace leaderboards;
 
+// The key My Records and the Editor share: a character's name, class and difficulty.
+std::string RankedKey(const std::string& name, const std::string& klass, const std::string& difficulty) {
+    return name + "\n" + klass + "\n" + difficulty;
+}
+
 const ImVec4 kGold(0.98f, 0.79f, 0.30f, 1.0f);
 // The Leaderboards read one step larger than the launcher's settings pages: dense tables of names and numbers.
 constexpr float kGrow = 1.5f;
@@ -36,19 +41,16 @@ const ImVec4 kBronze(0.84f, 0.55f, 0.32f, 1.0f);
 const ImVec4 kPlatinum(0.62f, 0.80f, 1.0f, 1.0f);
 
 const char* kCleanPlayHelp =
-    "Competitive boards list only eligible results: no gameplay cheats, no gameplay Editor changes and a known save "
-    "integrity. Save integrity is a record this port keeps; it is not tamper-proof anti-cheat.";
+    "Competitive Leaderboards show eligible results earned with clean characters. Gold Held uses shared resources' eligibility.";
 const char* kNoticeTitle = "Leaderboards are part of Online Play";
 const char* kNoticeText =
-    "With Leaderboard Participation on, your Online Name, eligible results (stages, level, classes, Boss Battle), your "
-    "characters' names, classes and levels, your Gold Held and your trophy collection appear in public Leaderboards. "
-    "Results from before you confirm are never published.";
+    "With Leaderboard Participation on, your Online Name, eligible results (stages, level, classes, Boss Battle and combat "
+    "statistics and other competitive results), your characters' names, classes and levels, your Gold Held and your trophy "
+    "collection appear in public Leaderboards. Results from before you confirm are never published.";
 const char* kOfflineText = "Online Play is required to participate in the Leaderboards";
 const char* kParticipationOff = "Leaderboard participation is disabled";
 const char* kParticipationOffText = "Enable Leaderboard Participation to compete and view global rankings";
-const char* kFirstRecord = "No ranked players yet. Clear a stage with Online Play on and a clean save to set the first record.";
 constexpr double kNotRankedSeconds = 4.0;
-const char* kFirstSnapshot = "Characters and Gold Held appear here once clean saves are synced with Online Play on.";
 
 ImVec4 GradeColor(int grade) {
     switch (grade) {
@@ -308,6 +310,18 @@ void LeaderboardPage::PollLocal() {
     local_job_.reset();
 }
 
+void LeaderboardPage::InvalidateLocal() {
+    local_job_.reset();
+    local_.reset();
+    last_frame_ = -10;
+}
+
+int LeaderboardPage::RankedLevel(const std::string& name, const std::string& klass,
+                                 const std::string& difficulty) const {
+    const auto found = ranked_levels_.find(RankedKey(name, klass, difficulty));
+    return found == ranked_levels_.end() ? 0 : found->second;
+}
+
 std::string LeaderboardPage::NpCommId() const {
     return local_ && local_->trophies ? local_->trophies->np_comm_id : std::string();
 }
@@ -345,18 +359,19 @@ void LeaderboardPage::Draw(trg::Ui& ui) {
         boss_shown_.reset();
         trophy_shown_.reset();
         character_shown_.reset();
+        combat_shown_.reset();
     }
 
     KeepClearOfScrollbar(std::floor(trg::layout::kContentPadding * ui.scale()));
     ImGui::PushFont(nullptr, kBodySize);
     DrawBanner(ui, access, online_on, participating_);
-    DrawSharePrompt(ui);
     DrawTop(ui, access);
     DrawTabs(ui, access, now);
     switch (tab_) {
     case Tab::kPlayers: DrawPlayers(ui, now); break;
     case Tab::kCharacters: DrawCharacters(ui, now); break;
     case Tab::kTrophies: DrawTrophies(ui, now); break;
+    case Tab::kCombat: DrawCombat(ui, now); break;
     case Tab::kBossBattle: DrawBossBattle(ui, now); break;
     case Tab::kCommunity: DrawCommunity(ui, now); break;
     case Tab::kMyRecords: DrawMyRecords(ui, now); break;
@@ -387,21 +402,6 @@ void LeaderboardPage::DrawBanner(trg::Ui& ui, Access, bool online_on, bool parti
         return;
     }
     if (!LeaderboardsConfirmed(ui.settings()) && DrawLeaderboardsNotice(ui) && hooks_.confirm_notice) hooks_.confirm_notice();
-}
-
-void LeaderboardPage::DrawSharePrompt(trg::Ui& ui) {
-    if (!hooks_.share_prompt_needed || !hooks_.share_prompt_needed()) return;
-    const trg::Theme& t = ui.theme();
-    BeginCard("share-prompt", Panel(t), t.border_panel, 1.0f);
-    ImGui::PushFont(ui.fonts().semibold, 0.0f);
-    ImGui::TextWrapped("%s", Tr("Share Boss Battle Statistics?"));
-    ImGui::PopFont();
-    Dim(ui, Tr("Helps the community statistics. No name, save or inventory is sent. You can change it on the Gameplay page."));
-    if (ui.AccentButton("Share (Recommended)", ImVec2(0, 0)) && hooks_.answer_share_prompt) hooks_.answer_share_prompt(true);
-    ImGui::SameLine();
-    if (ImGui::Button(Tr("Not now")) && hooks_.answer_share_prompt) hooks_.answer_share_prompt(false);
-    EndCard();
-    ui.Spacer(4);
 }
 
 void LeaderboardPage::DrawCards(trg::Ui& ui, const std::vector<std::pair<std::string, std::string>>& cards, int columns) {
@@ -626,6 +626,14 @@ void LeaderboardPage::DrawBossBattle(trg::Ui& ui, double now) {
     DrawBoard(ui, kBossBoards, std::size(kBossBoards), boss_board_, boss_filters_, boss_page_, boss_search_, boss_shown_, now);
 }
 
+void LeaderboardPage::DrawCombat(trg::Ui& ui, double now) {
+    if (DrawTabGate(ui, access_)) return;
+    Title(ui, BoardLabel(combat_board_));
+    DrawBoard(ui, kCombatBoards, std::size(kCombatBoards), combat_board_, combat_filters_, combat_page_, combat_search_,
+              combat_shown_, now);
+    Dim(ui, Tr(BoardHelp(combat_board_)));
+}
+
 void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, Board& board, Filters& filters, int& page,
                                 Search& search, std::optional<RankPage>& shown, double now) {
     const float s = ui.scale();
@@ -669,7 +677,8 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
     row.Item(100.0f * s);
     PickChoice("##scope", "Scope", kScopes, filters.scope);
     row.Item(std::max(150.0f * s, row.Left()));
-    const char* hint = board == Board::kCharacterLevel ? "Search player or character" : "Search player";
+    const char* hint = board == Board::kCharacterLevel || IsCombatBoard(board) ? "Search player or character"
+                                                                              : "Search player";
     if (ImGui::InputTextWithHint("##search", Tr(hint), search.text, sizeof(search.text))) search.edited_at = now;
     const bool done = ImGui::IsItemDeactivatedAfterEdit();
     if (search.edited_at >= 0 && (done || now - search.edited_at > 0.5)) {
@@ -691,14 +700,15 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
     if (DrawVersionGate(ui, BoardNeedsVersion(board), BoardLabel(board))) return;
     const float line_top = ImGui::GetCursorPosY();
     const bool competitive = board != Board::kTrophyCollection;
+    ImGui::PushFont(ui.fonts().semibold, kHelpSize);
     if (competitive) {
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float mark = std::round(12.0f * s);
-        DrawShield(ImGui::GetWindowDrawList(), ImVec2(at.x, at.y + 3.0f * s), mark, trg::Col(ui.theme().good_dot));
-        ImGui::Dummy(ImVec2(mark, mark + 4.0f * s));
+        const float line = ImGui::GetTextLineHeight();
+        const float mark = std::round(std::min(line, 12.0f * s));
+        DrawShield(ImGui::GetWindowDrawList(), ImVec2(at.x, at.y + (line - mark) * 0.5f), mark, trg::Col(ui.theme().good_dot));
+        ImGui::Dummy(ImVec2(mark, line));
         ImGui::SameLine(0.0f, 5.0f * s);
     }
-    ImGui::PushFont(ui.fonts().semibold, kHelpSize);
     ImGui::TextColored(competitive ? ui.theme().good_dot : ui.theme().dim, "%s",
                        Tr(competitive ? "Clean Play Only" : "Shared collections, older trophies included"));
     ImGui::PopFont();
@@ -725,16 +735,12 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
     if (!shown) return;
     if (shown->rows.empty() && current) {
         ui.Spacer(8);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        Star(ImGui::GetWindowDrawList(), ImVec2(at.x + 8.0f * s, at.y + 9.0f * s), 8.0f * s, trg::Col(ui.theme().accent));
-        ImGui::Dummy(ImVec2(18.0f * s, 16.0f * s));
-        ImGui::SameLine();
         ImGui::PushFont(ui.fonts().semibold, 0.0f);
         ImGui::TextUnformatted(Tr(!search.applied.empty() ? "No player matches this search."
                                   : filters.scope == 1     ? "None of your friends is ranked here yet."
                                                            : "No ranked players yet."));
         ImGui::PopFont();
-        if (search.applied.empty() && filters.scope == 0) Dim(ui, Tr(BoardIsSnapshot(board) ? kFirstSnapshot : kFirstRecord));
+        if (search.applied.empty() && filters.scope == 0) Dim(ui, Tr(BoardEmptyHint(board)));
         return;
     }
     const int scroll_row = show_me_.Take(key, current);
@@ -743,11 +749,13 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
     if (!shown->search) DrawPager(ui, board, *shown, page);
 }
 
-// Show Me, gold, at the right end of the Clean Play Only line; true when pressed. The note for a player not ranked here
-// stays a few seconds to its left.
+// Show Me, a normal button with the gold star of the player's own rows, at the right end of the Clean Play Only line;
+// true when pressed. The note for a player not ranked here stays a few seconds to its left.
 bool LeaderboardPage::DrawShowMe(trg::Ui& ui, float line_top, double now) {
     const char* label = Tr("Show Me");
-    const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    const float s = ui.scale();
+    const float star = std::round(12.0f * s), gap = std::round(6.0f * s);
+    const float width = star + gap + ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     const float right = ImGui::GetContentRegionMax().x;
     if (now < not_ranked_until_) {
         const char* note = Tr("You are not ranked in this category yet");
@@ -760,7 +768,15 @@ bool LeaderboardPage::DrawShowMe(trg::Ui& ui, float line_top, double now) {
     }
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(), right - width));
     ImGui::SetCursorPosY(line_top);
-    return ui.AccentButton("Show Me", ImVec2(width, 0));
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::Button("##show_me", ImVec2(width, 0));
+    const float height = ImGui::GetItemRectSize().y, middle = at.y + std::floor(height * 0.5f);
+    const float left = at.x + ImGui::GetStyle().FramePadding.x;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    Star(draw, ImVec2(left + star * 0.5f, middle), star * 0.5f, trg::Col(ui.theme().accent));
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    draw->AddText(ImVec2(left + star + gap, middle - std::floor(text.y * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), label);
+    return pressed;
 }
 
 // The search's result count and Clear Search, right under the search field and only while a search is active.
@@ -845,6 +861,14 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const Filters& filters
     const float medal = std::round(24.0f * s);
     if (ImGui::BeginTable("##ranking", count, kTableFlags)) {
         for (const Column column : columns) {
+            if (column == Column::kCombat) {
+                const float label = ImGui::CalcTextSize(Tr(ColumnLabel(column, board))).x;
+                float width = label;
+                for (const RankRow& row : page.rows)
+                    if (row.combat) width = std::max(width, ImGui::CalcTextSize(CountText(*row.combat).c_str()).x);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, width + 8.0f * s);
+                continue;
+            }
             float weight = 0.9f;
             if (column == Column::kRank) weight = 0.5f;
             if (column == Column::kPlayer) weight = 2.4f;
@@ -989,6 +1013,10 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const Filters& filters
                     ImGui::TextColored(kGold, "%s", text.c_str());
                     break;
                 }
+                case Column::kCombat:
+                    text_line();
+                    RightAligned(row.combat ? CountText(*row.combat) : "--", row.combat ? t.accent : t.dim);
+                    break;
                 case Column::kLevel:
                     text_line();
                     RightAligned(row.level > 0 ? std::to_string(row.level) : "--", t.text);
@@ -1302,6 +1330,11 @@ void LeaderboardPage::DrawCommunity(trg::Ui& ui, double now) {
         Dim(ui, Tr("Percentage of characters created for each class"));
         ui.Spacer(6);
     }
+    if (c->combat_damage) {
+        DrawCards(ui, {{"Total Damage Dealt", Optional(c->combat_damage)}, {"Enemies Defeated", Optional(c->combat_kills)},
+                       {"Critical Hits", Optional(c->combat_crits)}},
+                  3);
+    }
     const int columns = ImGui::GetContentRegionAvail().x < 640.0f * ui.scale() ? 1 : 2;
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(14.0f * ui.scale(), 0.0f));
     if (ImGui::BeginTable("##community", columns,
@@ -1360,7 +1393,6 @@ void LeaderboardPage::DrawProfile(trg::Ui& ui, const MyRecords& mine) {
     ImGui::PushFont(ui.fonts().bold, kSectionSize);
     ImGui::TextUnformatted(mine.name.c_str());
     ImGui::PopFont();
-    DrawIntegrityBadge(ui, mine.integrity, true);
     if (!mine.favorite.empty()) {
         ImGui::PushFont(nullptr, kHelpSize);
         ImGui::TextColored(t.dim, "%s %s", Tr("Favorite Class:"), Tr(ClassLabel(mine.favorite)));
@@ -1395,34 +1427,34 @@ void LeaderboardPage::DrawProfile(trg::Ui& ui, const MyRecords& mine) {
         for (const Note& note : mine.notes) {
             notes += (notes.empty() ? "" : "  \xC2\xB7  ") + std::string(Tr(NoteLabel(note.id))) + " " + CountText(note.count);
         }
-        Dim(ui, std::string(Tr("Not ranked:")) + " " + notes);
+        Dim(ui, std::string(Tr("Results not ranked:")) + " " + notes);
     }
 }
 
-// Gold Held and each synced character with its own save's integrity: a later Editor change shows on the character, while
-// the level it ranks with stays the one reached clean.
 void LeaderboardPage::DrawMyCharacters(trg::Ui& ui, const MyRecords& mine) {
     const trg::Theme& t = ui.theme();
     const float s = ui.scale();
     if (mine.has_gold) {
-        const float coin = std::round(18.0f * s);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        DrawCoins(ImGui::GetWindowDrawList(), at, coin);
-        ImGui::Dummy(ImVec2(coin, coin));
-        ImGui::SameLine(0.0f, 6.0f * s);
         ImGui::PushFont(ui.fonts().semibold, 0.0f);
+        const float line = ImGui::GetTextLineHeight();
+        const float coin = std::round(std::min(line, 18.0f * s));
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        DrawCoins(ImGui::GetWindowDrawList(), ImVec2(at.x, at.y + (line - coin) * 0.5f), coin);
+        ImGui::Dummy(ImVec2(coin, line));
+        ImGui::SameLine(0.0f, 6.0f * s);
         ImGui::TextColored(kGold, "%s %s", Tr("Gold Held"), CountText(mine.gold).c_str());
         ImGui::PopFont();
         ImGui::SameLine(0.0f, 10.0f * s);
-        DrawIntegrityBadge(ui, mine.gold_integrity, false);
-        if (mine.gold_rank) {
-            ImGui::SameLine(0.0f, 10.0f * s);
-            ImGui::TextColored(t.accent, "#%s", CountText(*mine.gold_rank).c_str());
-        }
+        DrawIntegrityBadge(ui, mine.gold_integrity, false, leaderboards::IntegrityScope::kShared);
     }
     if (mine.characters.empty()) return;
     ui.Spacer(4);
     Title(ui, "Characters");
+    std::vector<int> integrities;
+    for (const MyCharacter& c : mine.characters) integrities.push_back(c.integrity.value_or(-1));
+    ImGui::PushFont(nullptr, kHelpSize);
+    DrawCharacterCounts(ui, integrities);
+    ImGui::PopFont();
     PushTable(t);
     if (ImGui::BeginTable("##my_characters", 4, kTableFlags)) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.6f);
@@ -1454,11 +1486,6 @@ void LeaderboardPage::DrawMyCharacters(trg::Ui& ui, const MyRecords& mine) {
             cell();
             center(ImGui::GetTextLineHeight());
             DrawIntegrityBadge(ui, c.integrity, false);
-            if (c.ranked_level && *c.ranked_level != c.level) {
-                ImGui::SameLine(0.0f, 6.0f * s);
-                center(ImGui::GetTextLineHeight());
-                ImGui::TextColored(t.dim, "%s", TrValue("ranks at Lv " + std::to_string(*c.ranked_level)).c_str());
-            }
         }
         ImGui::EndTable();
     }
@@ -1468,8 +1495,6 @@ void LeaderboardPage::DrawMyCharacters(trg::Ui& ui, const MyRecords& mine) {
 void LeaderboardPage::DrawLocal(trg::Ui& ui, const MyRecords* mine) {
     const LocalRecords& local = local_->records;
     if (!ImGui::CollapsingHeader(Tr("Local Records"))) return;
-    const std::optional<int> integrity = local_->save_integrity >= 0 ? std::optional<int>(local_->save_integrity) : std::nullopt;
-    DrawIntegrityBadge(ui, integrity, true);
     ui.Spacer(4);
     DrawCards(ui,
               {{"Boss Wins", CountText(local.wins)},
@@ -1561,8 +1586,92 @@ void LeaderboardPage::DrawMyRecords(trg::Ui& ui, double now) {
         else DrawLoading(ui, "Loading...");
     }
     if (mine) DrawProfile(ui, *mine);
+    if (mine) {
+        ranked_levels_.clear();
+        for (const MyCharacter& character : mine->characters) {
+            if (character.ranked_level) {
+                ranked_levels_[RankedKey(character.name, character.klass, character.difficulty)] = *character.ranked_level;
+            }
+        }
+    }
     DrawLocal(ui, mine ? &*mine : nullptr);
+    DrawMyCombat(ui, mine ? &*mine : nullptr);
     DrawTrophyCollection(ui);
+}
+
+void LeaderboardPage::DrawMyCombat(trg::Ui& ui, const MyRecords* mine) {
+    if (!ImGui::CollapsingHeader(Tr("Combat Statistics"))) return;
+    const bool competitive = mine && ServerVersion() >= 5;
+    std::vector<const CombatCharacter*> characters;
+    const auto add = [&](const std::vector<CombatCharacter>& list) {
+        for (const CombatCharacter& c : list)
+            if (std::none_of(characters.begin(), characters.end(), [&](const CombatCharacter* k) { return k->id == c.id; }))
+                characters.push_back(&c);
+    };
+    add(local_->combat);
+    if (competitive) add(mine->combat);
+    if (characters.empty()) {
+        Dim(ui, Tr("No combat statistics available."));
+        return;
+    }
+    const auto find = [&](const std::vector<CombatCharacter>& list) -> const CombatCharacter* {
+        for (const CombatCharacter& c : list)
+            if (c.id == combat_character_) return &c;
+        return nullptr;
+    };
+    if (std::none_of(characters.begin(), characters.end(), [&](const CombatCharacter* c) { return c->id == combat_character_; }))
+        combat_character_ = characters.front()->id;
+    const auto name = [](const CombatCharacter& c) {
+        return (c.name.empty() ? std::string(Tr(ClassLabel(c.klass))) : c.name) + " (" + Tr(ClassLabel(c.klass)) + ")";
+    };
+    const CombatCharacter* selected = find(local_->combat);
+    if (!selected && competitive) selected = find(mine->combat);
+    ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 320.0f * ui.scale()));
+    if (ImGui::BeginCombo("##combat-character", name(*selected).c_str())) {
+        for (const CombatCharacter* c : characters)
+            if (ImGui::Selectable(name(*c).c_str(), c->id == combat_character_)) combat_character_ = c->id;
+        ImGui::EndCombo();
+    }
+    const CombatCharacter* local = find(local_->combat);
+    if (local) {
+        ImGui::SameLine();
+        ImGui::PushFont(ui.fonts().semibold, 0.0f);
+        const float badge_line = ImGui::GetTextLineHeight();
+        ImGui::PopFont();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::floor((ImGui::GetFrameHeight() - badge_line) * 0.5f));
+        DrawIntegrityBadge(ui, local->integrity, false);
+    }
+    const CombatCharacter* ranked = competitive ? find(mine->combat) : nullptr;
+    const auto& theme = ui.theme();
+    PushTable(theme);
+    if (ImGui::BeginTable("##combat-records", 3, kTableFlags)) {
+        const auto value = [](const CombatCharacter* c, combat::Metric metric) -> std::optional<int64_t> {
+            return c ? combat::At(c->totals, metric) : std::nullopt;
+        };
+        float width = std::max(ImGui::CalcTextSize(Tr("Local")).x, ImGui::CalcTextSize(Tr("Competitive")).x);
+        for (const combat::Metric metric : combat::kMetrics)
+            for (const CombatCharacter* c : {local, ranked})
+                if (const auto v = value(c, metric)) width = std::max(width, ImGui::CalcTextSize(CountText(*v).c_str()).x);
+        ImGui::TableSetupColumn(Tr("Statistic"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(Tr("Local"), ImGuiTableColumnFlags_WidthFixed, width + 8.0f * ui.scale());
+        ImGui::TableSetupColumn(Tr("Competitive"), ImGuiTableColumnFlags_WidthFixed, width + 8.0f * ui.scale());
+        ImGui::TableHeadersRow();
+        for (const combat::Metric metric : combat::kMetrics) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(Tr(combat::MetricLabel(metric)));
+            for (const CombatCharacter* c : {local, ranked}) {
+                ImGui::TableNextColumn();
+                const auto v = value(c, metric);
+                RightAligned(v ? CountText(*v) : "--", v ? theme.accent : theme.dim);
+            }
+        }
+        ImGui::EndTable();
+    }
+    PopTable();
+    Dim(ui, Tr("Local: every stage this PC played, whatever the character's integrity. Competitive: what this character "
+               "did while it and the session were clean, published to the Leaderboards. Healing Done is not tracked."));
+    if (!competitive) Dim(ui, Tr("Competitive combat records are unavailable."));
 }
 
 } // namespace dcp

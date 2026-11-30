@@ -88,7 +88,8 @@ redeploy (`.\tools\worker.ps1`); nothing in the repository deploys it.
 ### Save integrity
 
 `hello` takes an optional `integrity_flags`: an integer 0 to 3, bit 0 gameplay cheats used, bit 1 gameplay Editor
-changes, 0 clean ([docs/ONLINE.md](../../docs/ONLINE.md#save-integrity)). Any other value is `bad_request`
+changes (labelled Editor Used; it covers every gameplay Editor control), 0 clean
+([docs/ONLINE.md](../../docs/ONLINE.md#save-integrity)). Any other value is `bad_request`
 (`integrity_flags`); a hello without it is unknown (`null` on the attachment), never clean. The value lives only on the
 connection's attachment and is never sent to another player.
 

@@ -14,7 +14,7 @@
 #include "localization/ui_text.h"
 #include "page_margin.h"
 #include "integrity_badge.h"
-#include "save_integrity.h"
+#include "character_integrity.h"
 #include "trg/launcher.h"
 #include "utf8.h"
 
@@ -208,8 +208,27 @@ void SavePage::Select(int index) {
     pending_backup_.reset();
     const DiscoveredSave* save = Selected();
     if (save) selection_.save0 = save->save0_path;
-    integrity_ = save ? SaveIntegrityFlags(user_dir_, saves_, save->title_id, save->dir_name) : std::nullopt;
+    ReadIntegrity(save);
     RebuildBackups();
+}
+
+// Each character of the save once, with its integrity over its copies (containers holding the same characters).
+void SavePage::ReadIntegrity(const DiscoveredSave* save) {
+    character_integrity_.clear();
+    shared_integrity_.reset();
+    if (!save || !save->model.valid()) return;
+    CharacterIntegrityReader reader(user_dir_, saves_);
+    std::vector<std::pair<std::string, std::string>> seen;
+    for (const DataSlotView& slot : save->model.slots()) {
+        for (const CharacterView& character : slot.characters) {
+            const std::optional<std::string> id = character.present ? CharacterScope(save->model, character) : std::nullopt;
+            if (!id || std::ranges::find(seen, std::pair{*id, character.name}) != seen.end()) continue;
+            seen.emplace_back(*id, character.name);
+            character_integrity_.push_back(
+                reader.Character({save->title_id, save->dir_name}, *id, character.name));
+        }
+    }
+    shared_integrity_ = reader.Scope({save->title_id, save->dir_name}, kSharedScope);
 }
 
 void SavePage::RebuildBackups() {
@@ -296,8 +315,10 @@ void SavePage::DrawOverview(trg::Ui& ui, const DiscoveredSave& save) {
                  {"Characters", std::to_string(overview.characters)},
                  {"Modified", overview.modified},
                  {"File size", overview.size}});
-    DrawIntegrityRow(ui, "Online integrity", nullptr,
-                     integrity_ ? std::optional<int>(int(*integrity_ & kIntegrityKnownBits)) : std::nullopt);
+    DrawCharacterIntegrityRow(ui, "Character Integrity", nullptr, character_integrity_);
+    DrawIntegrityRow(ui, "Shared resources", nullptr,
+                     shared_integrity_ && *shared_integrity_ >= 0 ? shared_integrity_ : std::nullopt,
+                     leaderboards::IntegrityScope::kShared);
     ui.Help(kIntegrityHelp);
 }
 

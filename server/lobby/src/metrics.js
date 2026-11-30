@@ -67,7 +67,7 @@ export const sampleBucket = (ms) => ms - (ms % SAMPLE_MS);
 
 export const platformCategory = (text) => (PLATFORMS.includes(text) ? text : 'Other');
 
-// A hello's integrity_flags (docs/ONLINE.md, Save integrity) as a category; a client that sent none is unknown.
+// A client's integrity_flags (docs/ONLINE.md, Character integrity) as a category; a client that sent none is unknown.
 export const INTEGRITY = ['clean', 'cheat', 'editor', 'both'];
 export const integrityCategory = (flags) => (Number.isInteger(flags) && flags >= 0 && flags < INTEGRITY.length
   ? INTEGRITY[flags] : 'unknown');

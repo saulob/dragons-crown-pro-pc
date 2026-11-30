@@ -74,9 +74,16 @@ void runtime_cheat_observe_player(uint64_t unit);
 int runtime_cheat_enabled(int cheat);
 
 /* A cheat, a multiplier or an action has just changed gameplay. The hooks call it only where the game's value actually
- * differs; the loader's sink marks the save (runtime_integrity.h). Nothing happens while Online Play locks cheats. */
+ * differs; the loader's sink ends the session's competitive standing. Nothing happens while Online Play locks cheats.
+ * The _by forms also say who gained (runtime_integrity.h marks only them): one unit (or its owner), the save's shared
+ * resources (gold), or the local party (a multiplier on what every human seat earns). */
 void runtime_cheat_used(void);
+void runtime_cheat_used_by(uint64_t unit_or_owner);
+void runtime_cheat_used_shared(void);
+void runtime_cheat_used_party(void);
 void runtime_cheats_set_use_sink(void (*sink)(void));
+enum { CHEAT_BENEFIT_UNIT, CHEAT_BENEFIT_SHARED, CHEAT_BENEFIT_PARTY };
+void runtime_cheats_set_benefit_sink(void (*sink)(int benefit, uint64_t unit_or_owner));
 
 /* 1 once after a cheat that fills a resource (Infinite Mana, Durability) turned On, from the launcher's value at
  * the start or from the menu; the game thread asks when it holds a local human unit and fills it when this says 1. */

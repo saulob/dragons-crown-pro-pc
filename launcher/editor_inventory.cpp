@@ -11,6 +11,7 @@
 
 #include "editor_page.h"
 #include "host.h"
+#include "integrity_badge.h"
 #include "loading_view.h"
 #include "page_margin.h"
 #include "localization/ui_text.h"
@@ -19,6 +20,8 @@
 
 namespace dcp {
 namespace {
+
+constexpr char kEquipmentEligibilityHelp[] = "Equipment edits affect future competitive results for this character.";
 
 const char* CategoryLabel(ItemCategory category) {
     switch (category) {
@@ -201,7 +204,8 @@ void EditorPage::DrawInventorySummary(trg::Ui& ui, const CharacterView& characte
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const CharacterIdentity identity =
         DescribeIdentity(character, saved, Tr(ClassName(character.klass).data()), Tr("Lv"), Tr("Slot"));
-    const ImVec2 text_size = IdentitySize(ui, identity);
+    const std::optional<int> integrity = saved ? CharacterIntegrityOf(*saved) : std::nullopt;
+    const ImVec2 text_size = IdentitySize(ui, identity, integrity);
     const float gap = 12.0f * scale;
     const SummaryLayout layout = LayoutCharacterSummary(ImGui::GetContentRegionAvail().x,
                                                         kSummaryPortrait * scale + gap + text_size.x, 0.0f,
@@ -210,7 +214,8 @@ void EditorPage::DrawInventorySummary(trg::Ui& ui, const CharacterView& characte
     const ImVec2 portrait_min(origin.x, origin.y + (layout.height - layout.portrait) * 0.5f);
     DrawArt(ImGui::GetWindowDrawList(), Texture(face, 0, character.klass, 0), face, portrait_min,
             ImVec2(portrait_min.x + layout.portrait, portrait_min.y + layout.portrait));
-    DrawIdentity(ui, ImVec2(origin.x + layout.portrait + gap, origin.y), identity, layout.height);
+    const float text_top = origin.y + std::max(0.0f, (layout.height - text_size.y) * 0.5f);
+    DrawIdentity(ui, ImVec2(origin.x + layout.portrait + gap, text_top), identity, integrity);
     ImGui::Dummy(ImVec2(layout.portrait + gap + text_size.x, layout.height));
 }
 
@@ -229,6 +234,7 @@ void EditorPage::DrawInventory(trg::Ui& ui) {
         return;
     }
     DrawInventorySummary(ui, *character, PersistedCharacter());
+    DrawCompetitiveNote(ui, "Gameplay edits affect Leaderboard eligibility, not online play.", kEditedCharacterPlayHelp);
     ui.Help(Tr("Attack, durability, required level and the modifier values can be changed. "
                "Nothing is written until Apply Changes."));
     if (!Catalog().loaded()) ui.Help(Tr("Item names are unavailable because the game files could not be read."));
@@ -382,23 +388,28 @@ void EditorPage::DrawItemFields(trg::Ui& ui, const ItemDetail& detail) {
         DrawRank(ui, detail.rank);
     }
     if (detail.has_attack) {
-        ui.Row(Tr("Attack min"));
+        const IntegrityFieldRow min_row(ui, "Attack min", false, kEquipmentEligibilityHelp);
         ItemField(ui, record.ref, "attack_min", {0, 255}, 0.25f, saved.attack_min != record.attack_min);
-        ui.Row(Tr("Attack max"));
+        min_row.DrawHint();
+        const IntegrityFieldRow max_row(ui, "Attack max", false, kEquipmentEligibilityHelp);
         ItemField(ui, record.ref, "attack_max", {0, 255}, 0.25f, saved.attack_max != record.attack_max);
+        max_row.DrawHint();
     }
     if (detail.durability_editable) {
-        ui.Row(Tr("Durability"));
+        const IntegrityFieldRow durability_row(ui, "Durability", false, kEquipmentEligibilityHelp);
         ItemField(ui, record.ref, "durability", detail.durability_range, 1.0f, saved.durability != record.durability);
-        ui.Row(Tr("Max durability"));
+        durability_row.DrawHint();
+        const IntegrityFieldRow max_row(ui, "Max durability", false, kEquipmentEligibilityHelp);
         ItemField(ui, record.ref, "max_durability", detail.durability_max_range, 1.0f, saved.durability_max != record.durability_max);
+        max_row.DrawHint();
         if (detail.durability_max_range.max < kNormalMaxDurability) {
             ui.Help((std::string(Tr("Game limit:")) + " " + FormatThousands(detail.durability_max_range.max)).c_str());
         }
     }
     if (detail.level_editable) {
-        ui.Row(Tr("Required level"));
+        const IntegrityFieldRow row(ui, "Required level", false, kEquipmentEligibilityHelp);
         ItemField(ui, record.ref, "required_level", detail.level_range, 0.1f, saved.level_stored != record.level_stored);
+        row.DrawHint();
     }
     ui.EndRows();
 }
@@ -420,14 +431,17 @@ void EditorPage::DrawItemModifiers(trg::Ui& ui, const ItemDetail& detail) {
     const bool editable = detail.record.state == ItemState::kValid && IsGear(detail.record.definition);
     for (const ModifierLine& line : detail.modifiers) {
         if (!line.listed) continue;
-        ui.Row((TrValue(line.name) + (line.percent ? " (%)" : "")).c_str());
+        const std::string label = TrValue(line.name) + (line.percent ? " (%)" : "");
         if (!editable || !line.editable) {
+            ui.Row(label.c_str());
             ImGui::TextUnformatted(std::to_string(line.shown).c_str());
             continue;
         }
+        const IntegrityFieldRow row(ui, label.c_str(), false, kEquipmentEligibilityHelp);
         const size_t slot = size_t(line.slot);
         const bool changed = slot < saved.effects.size() && saved.effects[slot].value != detail.record.effects[slot].value;
         ItemField(ui, detail.record.ref, "modifier_" + std::to_string(line.slot), line.range, 0.25f, changed);
+        row.DrawHint();
     }
     ui.EndRows();
 }

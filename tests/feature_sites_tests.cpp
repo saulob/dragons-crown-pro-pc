@@ -18,6 +18,7 @@
 
 #include "build_scan.h"
 #include "cheat_hooks.h"
+#include "combat_hooks.h"
 #include "dcp_cheats.h"
 #include "dcp_launcher.h"
 #include "dcp_resolution.h"
@@ -362,6 +363,194 @@ void TestRealImages() {
                     located.ultrawide_report.expected);
     }
     std::printf("%zu of %zu supported builds have a local boot image\n", found, SupportedBuilds().size());
+}
+
+void TestCombatImages() {
+    struct Expected {
+        const char* build;
+        uint64_t health_write;
+    };
+    constexpr Expected kExpected[] = {
+        {"CUSA10454-1.00", 0xd8a83}, {"CUSA07001-1.00", 0xd80a3}, {"CUSA07001-1.02", 0xd8353},
+        {"CUSA07001-1.03", 0xd83a3}, {"CUSA10209-1.00", 0xd8233},
+    };
+    for (const GameBuild& build : SupportedBuilds()) {
+        const std::string key = std::string(build.title_id) + "-" + build.version;
+        Image image;
+        if (!LoadBootImage(build, image)) {
+            std::printf("%s: no local boot image; combat checks skipped\n", build.label);
+            continue;
+        }
+        const Expected* expected = nullptr;
+        for (const Expected& e : kExpected)
+            if (key == e.build) expected = &e;
+        CHECK(expected != nullptr);
+        if (!expected) continue;
+        const size_t size = image.bytes.size();
+        uint64_t site = 0;
+        CHECK(combat_hook_locate(image.bytes.data(), size, "unknown", &site) == 0);
+        CHECK(combat_hook_locate(image.bytes.data(), size, key.c_str(), &site) == 1 && site == expected->health_write);
+        // The builds without a local executable are found by the same signatures.
+        CHECK(combat_hook_locate(image.bytes.data(), size, "CUSA10487-1.03", &site) == 1 && site == expected->health_write);
+        image.bytes.resize(size + combat_hook_stub_bytes());
+        const auto install = [&](const char* name) {
+            return combat_hook_install(image.bytes.data(), size, image.entry, name, image.bytes.data() + size,
+                                       combat_hook_stub_bytes());
+        };
+        CHECK(install("unknown") == 0);
+        CHECK(install(key.c_str()) == 1);
+        CHECK(install(key.c_str()) == 0);
+    }
+}
+
+// The damage function's windows planted at the distances every local build has them.
+void TestCombatSearch() {
+    Image reference;
+    if (!LoadBootImage(SupportedBuilds().front(), reference)) {
+        std::printf("no local CUSA10454 image; combat search checks skipped\n");
+        return;
+    }
+    constexpr uint64_t kStore = 0xd8a78, kFrom = kStore - 0x6b0, kTo = kStore + 0x20;
+    std::vector<uint8_t> image(0x400000);
+    constexpr uint64_t kPlanted = 0x123450;
+    std::memcpy(image.data() + kPlanted - (kStore - kFrom), reference.bytes.data() + kFrom, kTo - kFrom);
+    uint64_t site = 0;
+    CHECK(combat_hook_locate(image.data(), image.size(), "CUSA10209-1.02", &site) == 1 && site == kPlanted + 11);
+    CHECK(combat_hook_locate(image.data(), image.size(), "CUSA10454-1.00", &site) == 1 && site == 0);
+    std::vector<uint8_t> twice = image;
+    std::memcpy(twice.data() + 0x300000, reference.bytes.data() + kStore, 26);
+    CHECK(combat_hook_locate(twice.data(), twice.size(), "CUSA10487-1.03", &site) == 1 && site == 0);
+    std::vector<uint8_t> moved = image;
+    moved[kPlanted - 0x2bc] ^= 0xff;
+    CHECK(combat_hook_locate(moved.data(), moved.size(), "CUSA10487-1.03", &site) == 1 && site == 0);
+}
+
+struct CombatScene {
+    std::vector<uint8_t> party = std::vector<uint8_t>(0xa8 + 4 * 0x23b0);
+    std::vector<uint8_t> frame = std::vector<uint8_t>(0x300);
+
+    CombatScene() {
+        for (int slot = 0; slot < 4; ++slot) Store(Seat(slot) + APPEARANCE_SEAT_OWNER, int32_t(-1));
+    }
+
+    struct Actor {
+        std::vector<uint8_t> unit = std::vector<uint8_t>(0xb00);
+        std::vector<uint8_t> owner = std::vector<uint8_t>(0x2a10);
+        uint64_t address() const { return reinterpret_cast<uintptr_t>(unit.data()); }
+    };
+
+    template <typename T>
+    static void Store(uint8_t* at, T value) { std::memcpy(at, &value, sizeof(value)); }
+
+    uint64_t seats() const { return reinterpret_cast<uintptr_t>(party.data()); }
+    uint64_t rbp() const { return reinterpret_cast<uintptr_t>(frame.data()) + frame.size(); }
+    uint8_t* Seat(int slot) { return party.data() + 0xa8 + slot * 0x23b0; }
+
+    static void Link(Actor& actor, uint32_t category, int32_t kind, int32_t hp) {
+        Store(actor.unit.data() + cheats::kUnitOwnerOffset, uint64_t(reinterpret_cast<uintptr_t>(actor.owner.data())));
+        Store(actor.owner.data() + cheats::kOwnerUnitOffset, actor.address());
+        Store(actor.owner.data() + cheats::kOwnerCategoryOffset, category);
+        Store(actor.owner.data() + dcp::combat::kOwnerKindOffset, kind);
+        Store(actor.unit.data() + cheats::kUnitHpOffset, hp);
+    }
+
+    void Player(Actor& actor, int slot, uint8_t klass, int32_t hp = 100) {
+        Link(actor, cheats::kHumanPlayerCategory, 5 + klass, hp);
+        Store(actor.unit.data() + cheats::kUnitPlayerSlotOffset, int32_t(slot));
+        actor.unit[cheats::kUnitClassOffset] = klass;
+        Store(Seat(slot) + APPEARANCE_SEAT_OWNER, int32_t(APPEARANCE_SEAT_LOCAL));
+        Store(Seat(slot) + 0x21e4, uint32_t(0));
+        Seat(slot)[APPEARANCE_RECORD_CLASS] = klass;
+        Seat(slot)[APPEARANCE_RECORD_IDENTITY] = uint8_t(0x40 + slot);
+    }
+
+    void Hit(const Actor* attacker, uint16_t flags = 0) {
+        Store(frame.data() + frame.size() - dcp::combat::kAttackerUnitFrame, attacker ? attacker->address() : uint64_t(0));
+        Store(frame.data() + frame.size() - dcp::combat::kAttackerOwnerFrame,
+              attacker ? uint64_t(reinterpret_cast<uintptr_t>(attacker->owner.data())) : uint64_t(0));
+        Store(frame.data() + frame.size() - dcp::combat::kHitFlagsFrame, flags);
+    }
+};
+
+void TestCombatAttribution() {
+    using namespace dcp::combat;
+    for (int32_t kind = 0; kind < 0x90; ++kind) {
+        const bool enemy = (kind >= 0xd && kind <= 0x2e) || (kind >= 0x31 && kind <= 0x47);
+        CHECK(IsEnemyKind(kind) == enemy);
+    }
+    CHECK(!IsEnemyKind(0x6d) && !IsEnemyKind(0x6e) && !IsEnemyKind(0x67) && !IsEnemyKind(0x82) && !IsEnemyKind(5));
+    CHECK(EffectiveLoss(40, 30) == 10 && EffectiveLoss(40, -10) == 40 && EffectiveLoss(40, 70) == 0 && EffectiveLoss(0, 0) == 0);
+
+    for (uint8_t klass = 0; klass < 6; ++klass) {
+        CombatScene scene;
+        CombatScene::Actor player, enemy, barrel, ally, villager;
+        const int slot = klass % 4;
+        scene.Player(player, slot, klass);
+        CombatScene::Link(enemy, 0, 0x17, 50);
+        CombatScene::Link(barrel, 0, 0x6d, 10);
+        CombatScene::Link(villager, 0, 0x67, 10);
+
+        scene.Hit(&player, kCriticalHitFlag);
+        HealthWrite write = InspectHealthWrite(scene.seats(), enemy.address(), 20, scene.rbp());
+        CHECK(write.discard == Discard::kNone && write.dealt == 30 && write.critical && write.attacker.klass == klass);
+        CHECK(!write.defeated);
+        CHECK(write.attacker.identity[0] == 0x40 + slot && write.taken == 0);
+        write = InspectHealthWrite(scene.seats(), enemy.address(), -999, scene.rbp());
+        CHECK(write.dealt == 50 && write.defeated);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).defeated);
+        scene.Hit(&player);
+        write = InspectHealthWrite(scene.seats(), enemy.address(), 70, scene.rbp());
+        CHECK(write.dealt == 0 && write.discard == Discard::kNone);
+        write = InspectHealthWrite(scene.seats(), enemy.address(), 49, scene.rbp());
+        CHECK(write.dealt == 1 && !write.critical);
+        CHECK(InspectHealthWrite(scene.seats(), barrel.address(), 0, scene.rbp()).discard == Discard::kNotEnemy);
+        CHECK(InspectHealthWrite(scene.seats(), villager.address(), 0, scene.rbp()).discard == Discard::kNotEnemy);
+
+        scene.Hit(&enemy);
+        write = InspectHealthWrite(scene.seats(), player.address(), 60, scene.rbp());
+        CHECK(write.taken == 40 && write.victim.klass == klass && write.dealt == 0);
+        scene.Hit(nullptr);
+        CHECK(InspectHealthWrite(scene.seats(), player.address(), 90, scene.rbp()).taken == 10);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kNoAttacker);
+        scene.Hit(&enemy);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kEnemyAttacker);
+        scene.Hit(&barrel);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kObjectAttacker);
+        CombatScene::Actor shot;
+        CombatScene::Link(shot, 0, 0x82, 1);
+        scene.Hit(&shot);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kOtherAttacker);
+
+        // An AI ally holds a human seat this client does not control.
+        const int ally_slot = (slot + 1) % 4;
+        scene.Player(ally, ally_slot, uint8_t((klass + 1) % 6));
+        CombatScene::Store(scene.Seat(ally_slot) + 0x21e4, uint32_t(1));
+        scene.Hit(&ally);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kAiAlly);
+        CHECK(LocalSeats(scene.seats()) == 1);
+        CombatScene::Store(scene.Seat(ally_slot) + 0x21e4, uint32_t(0));
+        CHECK(LocalSeats(scene.seats()) == 2);
+        write = InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp());
+        CHECK(write.dealt == 50 && write.attacker.klass == (klass + 1) % 6 && write.attacker.identity[0] == 0x40 + ally_slot);
+        CombatScene::Store(scene.Seat(ally_slot) + APPEARANCE_SEAT_OWNER, int32_t(APPEARANCE_SEAT_REMOTE));
+        CHECK(RemoteParty(scene.seats()));
+        write = InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp());
+        CHECK(write.discard == Discard::kNone && write.dealt == 50);
+        CHECK(write.attacker.status == Fighter::Status::kRemote && write.attacker.slot == ally_slot &&
+              write.attacker.klass == (klass + 1) % 6 && write.attacker.identity[0] == 0x40 + ally_slot);
+        CHECK(RemoteFighter(scene.seats(), ally.address()).status == Fighter::Status::kRemote);
+        CHECK(RemoteSeatFighter(scene.seats(), ally_slot).status == Fighter::Status::kRemote);
+        CHECK(RemoteSeatFighter(scene.seats(), slot).status == Fighter::Status::kIgnored);
+
+        CombatScene::Store(enemy.unit.data() + cheats::kUnitHpOffset, int32_t(0));
+        scene.Hit(&player);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).dealt == 0);
+        CombatScene::Store(enemy.unit.data() + cheats::kUnitHpOffset, int32_t(50));
+
+        scene.Seat(slot)[APPEARANCE_RECORD_CLASS] = uint8_t((klass + 1) % 6);
+        scene.Hit(&player);
+        CHECK(InspectHealthWrite(scene.seats(), enemy.address(), 0, scene.rbp()).discard == Discard::kUnknownFighter);
+    }
 }
 
 // --- synthetic images ---------------------------------------------------------------------------------------------
@@ -2148,8 +2337,18 @@ void TestEarlyStory() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "combat") {
+        TestCombatImages();
+        TestCombatSearch();
+        TestCombatAttribution();
+        std::printf("%d combat hook checks, %d failed\n", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
     TestRealImages();
+    TestCombatImages();
+    TestCombatSearch();
+    TestCombatAttribution();
     TestSyntheticLocators();
     TestLayout();
     TestParty();

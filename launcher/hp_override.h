@@ -30,6 +30,9 @@ struct CharacterOverride {
 
     bool Bound() const { return identity != std::array<uint8_t, kCharIdentityBytes>{}; }
     bool BelongsTo(std::span<const uint8_t> character_identity) const;
+    // Whether these are `character`'s. An entry from before identities names only a slot, and a character created later
+    // there can have the same values, so it never proves ownership.
+    bool OwnedBy(std::span<const uint8_t> character_identity, const CharacterView& character) const;
     bool Has(uint16_t field) const { return (present & field) != 0; }
     bool Any() const { return present != 0; }
     uint16_t Value(uint16_t field) const;

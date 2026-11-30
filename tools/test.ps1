@@ -20,7 +20,8 @@
   suites of the Boss Battle counters, results, dashboard and sessions, and reports their result alone.
 .PARAMETER Leaderboards
   Builds and runs only the Leaderboards suites (the page's boards, filters, answers, local records and answer cache; the
-  Statistics and Leaderboards consents of the result queue; the launcher page in headless frames) and the Worker suites of
+  Statistics and Leaderboards consents of the result queue; the launcher page in headless frames; the Combat Statistics
+  attribution and the host's remote totals for a guest, including the private room attribute) and the Worker suites of
   the leaderboards and shared results, and reports their result alone.
 .PARAMETER EarlyStorySession
   Builds and runs only the DCP-7G8RZV Early Story transition and session regression (the early-story-session group of
@@ -48,7 +49,7 @@
   imports, folders, ZIPs and single files of any .DAT name, conversion mutation tests, backup and restore safety, the full
   backup list of every region with its filters, Import backup and restore across regions, the Windows and Linux chooser
   filters and UI text), the Character Editor quick groups, the Inventory Editor tests, the character stat override tests,
-  the save-data tests, the online save integrity tests, the launcher language tests and the supported-build parity
+  the save-data tests, the Character Integrity tests, the launcher language tests and the supported-build parity
   contract on Windows and through WSL (tools/build.sh --save-page). Every PS3 and backup group must report PASS on both
   platforms. No game build, no window, no file chooser. The full run includes the same coverage.
 .PARAMETER AppearanceStore
@@ -59,15 +60,16 @@
   reopen and every Appearance action of the six classes, rollback byte for byte and the file state both stores re-read
   after it (recovered, unreadable and missing files), the game process reading what it can; the save-page-appearance group of dcp-save-page-tests: the Appearance Editor after Import PS4, PS3, RPCS3 layouts
   36 and 38, Import backup across regions and Restore backup), the Character Editor quick groups, the Inventory Editor,
-  character stat override, online save integrity, online appearance and runtime overlay suites, the launcher language
+  character stat override, Character Integrity, online appearance and runtime overlay suites, the launcher language
   group and the supported-build parity contract on Windows and through WSL (tools/build.sh --appearance-store). No game
   build, no window, no real appearance file: the user folder is never read or written.
 .PARAMETER WizardHoodStyle
   Builds the focused Appearance Editor, online appearance, integrity and overlay suites and the changed production objects.
   Runs the suites in an isolated temporary directory. Use -WizardHoodBuildDir to select an existing Ninja configuration.
-.PARAMETER SaveIntegrity
-  Builds and runs only the K7M4Q online save integrity tests (dcp-save-integrity-tests: online_integrity.dat, bits, save keys,
-  Editor Apply classification, character_overrides.dat backfill, hello field), the save-data tests (the campaign save a cheat
+.PARAMETER CharacterIntegrity
+  Builds and runs only the Character Integrity tests (dcp-character-integrity-tests: online_integrity.dat, bits, save keys,
+  Editor Apply classification, the Appearance Editor never marking, character_overrides.dat backfill, hello field), the stat
+  override tests (an override belongs to its character's identity), the save-data tests (the campaign save a cheat
   marks, Boss Battle isolation), the cheat tests (cheat use signal, Online Play lock), the Inventory Editor tests and the Worker
   tests (integrity_flags, clean_online_required, dashboard), and reports their result alone. No game, no window.
   The normal run includes all of them.
@@ -112,7 +114,7 @@
   contract and uses the build's real executable and prepared folder when available. The other suites add every locator, the
   site maps of the reported CUSA10209 1.02 and CUSA10487 1.03
   executables, the feature suites, the build identities, packages, languages, resolutions and archive patches (the
-  build-profiles group of dcp-launcher-tests), the headless Online page and save-integrity hello, the Editor's English and
+  build-profiles group of dcp-launcher-tests), the headless Online page and session integrity hello, the Editor's English and
   Portuguese sheets, a compile of the changed production sources and the online-instance build table. No game file is
   needed. No game, no window, no link of the game.
 .PARAMETER VoiceLanguage
@@ -167,7 +169,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$SaveIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir)
+param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 $script:StartClock = [datetime]::Now
@@ -183,7 +185,7 @@ if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -Lite
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
 
 if ($WizardHoodStyle) {
-    $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-save-integrity-tests', 'dcp-runtime-overlay-tests')
+    $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-character-integrity-tests', 'dcp-runtime-overlay-tests')
     $objects = @('launcher/CMakeFiles/dcp_launcher.dir/editor_page.cpp.obj',
                  'CMakeFiles/dragons_crown_pro.dir/src/appearance_session.cpp.obj',
                  'CMakeFiles/dragons_crown_pro.dir/src/appearance_net.cpp.obj')
@@ -459,7 +461,7 @@ $requiredSuites = 'dcp-build-parity-tests', 'dcp-boss-battle-tests', 'dcp-boss-b
                   'dcp-menu-buttons-tests', 'dcp-skip-offers-tests', 'dcp-exit-game-tests', 'dcp-feature-sites-tests', 'dcp-voice-tests',
                   'dcp-launcher-tests', 'dcp-launcher-startup-tests', 'dcp-korean-localization-tests', 'dcp-issue84-tests', 'dcp-item-attack-cap-tests',
                   'dcp-save-editor-tests', 'dcp-save-page-tests', 'dcp-inventory-editor-tests', 'dcp-character-override-tests',
-                  'dcp-save-integrity-tests'
+                  'dcp-character-integrity-tests'
 $supportedBuilds = 'CUSA10454 1.00 USA', 'CUSA10454 1.01 USA', 'CUSA07001 1.00 Japan', 'CUSA07001 1.02 Japan', 'CUSA07001 1.03 Japan',
                    'CUSA10209 1.00 Asia/Hong Kong', 'CUSA10209 1.02 Asia/Hong Kong', 'CUSA10487 1.03 Europe'
 
@@ -523,10 +525,11 @@ $tests = @(
     (Test-Step 'Save page tests (overview, DATA slots, backups, export, import, restore, PS3/Vita detection, Editor invalidation, page routing)' 'dcp-save-page-tests'),
     (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
     (Test-Step 'F3K8S Character stat override tests (per-field Apply semantics, STR/CON/DEX/INT/MGR/LUC live and status overrides, native fallback for untouched stats, Max HP and anti-Infinite-Health regressions, identity/multiplayer isolation, sidecar compatibility, native CUSA10454 1.00 and CUSA10209 1.00 paths)' 'dcp-character-override-tests'),
-    (Test-Step 'K7M4Q online save integrity tests (online_integrity.dat format, versions, corruption, atomic write, bits never cleared, save key isolation, Editor gameplay vs cosmetic Apply, failed and discarded Apply, character_overrides.dat backfill, hello field for every build)' 'dcp-save-integrity-tests' -Capture),
+    (Test-Step 'Character Integrity tests (online_integrity.dat format, versions, corruption, atomic write, bits never cleared, save key isolation, Editor gameplay vs cosmetic Apply, failed and discarded Apply, character_overrides.dat backfill, hello field for every build)' 'dcp-character-integrity-tests' -Capture),
     (Test-Step 'test progress reporter tests (percentage, bar, ETA, check counts, timing table, redirected output, injected clock)' 'dcp-test-progress-tests'),
     (Test-Step 'test progress runner tests (tools\_progress.ps1 on synthetic time: bar, percentage, ETA, spinner line, redirected output, timing)' -Script 'tests\progress_script_tests.ps1' -Capture),
     (Test-Step 'test runner tests (tools\_test_runner.ps1 and tools\_test_history.ps1: lanes, buffered output, failures, interrupted groups, history file)' -Script 'tests\test_runner_tests.ps1' -Capture -Timing),
+    (Test-Step 'build id tests (embedded constants, Git state, no local paths, same binary same id, a new build a new id)' -Script 'tests\build_id_tests.ps1' -Capture),
     (Test-Step 'tiling tests (GPU tile layouts and addresses)' 'dcp-tiling-tests'),
     (Test-Step 'renderer selection tests (Auto, Vulkan 1.3, 1.2 and 1.1, OpenGL, Direct3D 11, settings migration, requirements)' 'dcp-renderer-selection-tests'),
     (Test-Step 'OpenGL backend tests (detiler, emitted GLSL through glslang, no context)' 'dcp-opengl-backend-tests'),
@@ -601,20 +604,20 @@ $defaultFocusGroups = [ordered]@{
     'launcher language production compile' = @('GROUP|launcher-language-compile|PASS')
     'dcp-build-parity-tests contract' = @('GROUP|parity-contract|PASS')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $SaveIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $BuildParity -or $VoiceLanguage)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $BuildParity -or $VoiceLanguage)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
 $bossBattleTelemetrySuites = @('dcp-boss-battle-telemetry-tests', 'dcp-boss-battle-tests', 'dcp-boss-battle-online-tests',
                                'dcp-boss-battle-record-tests', 'dcp-boss-battle-menu-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
-$leaderboardsSuites = @('dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-tests', 'dcp-trophy-tests', 'dcp-launcher-tests')
+$leaderboardsSuites = @('dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-tests', 'dcp-feature-sites-tests', 'dcp-trophy-tests', 'dcp-launcher-tests')
 $earlyStorySessionSuites = 'dcp-net-tests', 'dcp-early-story-tests'
 $launcherRendererSuites = @('dcp-launcher-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
 $editorTranslationSuites = @('dcp-save-editor-tests')
 $editorReleaseSuites = @('dcp-save-editor-tests', 'dcp-runtime-overlay-tests', 'dcp-appearance-online-tests')
 $savePageSuites = @('dcp-save-page-tests', 'dcp-save-editor-tests', 'dcp-inventory-editor-tests', 'dcp-character-override-tests', 'dcp-savedata-tests',
-                    'dcp-save-integrity-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests')
+                    'dcp-character-integrity-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests')
 # The PS3 import and backup groups -SavePage requires from dcp-save-page-tests on Windows and on Linux: a group that is
 # missing fails the run.
 $savePageGroups = @('GROUP|save-page-ps3|PASS', 'GROUP|save-page-ps3-plaintext|PASS', 'GROUP|save-page-ps3-layout|PASS',
@@ -623,7 +626,7 @@ $savePageGroups = @('GROUP|save-page-ps3|PASS', 'GROUP|save-page-ps3-plaintext|P
                     'GROUP|save-page-archives|PASS', 'GROUP|save-page-backup-list|PASS', 'GROUP|save-page-backup-import|PASS',
                     'GROUP|save-page-choosers|PASS', 'GROUP|save-page-backup-localization|PASS', 'GROUP|save-page-appearance|PASS')
 $appearanceStoreSuites = @('dcp-save-editor-tests', 'dcp-save-page-tests', 'dcp-inventory-editor-tests', 'dcp-character-override-tests',
-                           'dcp-save-integrity-tests', 'dcp-appearance-online-tests', 'dcp-runtime-overlay-tests', 'dcp-launcher-tests',
+                           'dcp-character-integrity-tests', 'dcp-appearance-online-tests', 'dcp-runtime-overlay-tests', 'dcp-launcher-tests',
                            'dcp-build-parity-tests')
 # The groups -AppearanceStore requires on Windows and on Linux: a group that is missing fails the run.
 $appearanceStoreGroups = [ordered]@{
@@ -632,7 +635,7 @@ $appearanceStoreGroups = [ordered]@{
     'Linux appearance store tests (WSL)' = 'GROUP|editor-appearance-store|PASS'
 }
 $inventoryEditorSuites = @('dcp-inventory-editor-tests', 'dcp-save-editor-tests')
-$saveIntegritySuites = @('dcp-save-integrity-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests')
+$characterIntegritySuites = @('dcp-character-integrity-tests', 'dcp-character-override-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests')
 $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
 $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-options-menu-tests',
                                  'dcp-launcher-tests', 'dcp-build-parity-tests')
@@ -643,12 +646,12 @@ $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-
 $buildParitySuites = @('dcp-build-parity-tests', 'dcp-feature-sites-tests', 'dcp-boss-battle-tests', 'dcp-item-attack-cap-tests', 'dcp-kraken-fix-tests',
                        'dcp-skip-intro-tests', 'dcp-skip-offers-tests', 'dcp-gallery-unlock-tests', 'dcp-endgame-unlocks-tests', 'dcp-menu-buttons-tests',
                        'dcp-exit-game-tests', 'dcp-system-type-tests', 'dcp-build-diagnostics-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests',
-                       'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-save-integrity-tests')
+                       'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-character-integrity-tests')
 $buildParityGroups = [ordered]@{
     'dcp-build-parity-tests' = 'GROUP|parity-contract|PASS'
     'dcp-launcher-tests build-profiles' = 'GROUP|launcher-build-profiles|PASS'
     'dcp-launcher-tests online-page' = 'GROUP|launcher-online-page|PASS'
-    'dcp-save-integrity-tests' = 'GROUP|integrity-hello|PASS'
+    'dcp-character-integrity-tests' = 'GROUP|integrity-hello|PASS'
     'dcp-inventory-editor-tests localization' = 'GROUP|inventory-localization|PASS'
     'dcp-save-editor-tests localization' = 'GROUP|editor-localization|PASS'
     'build parity production compile' = 'GROUP|build-parity-compile|PASS'
@@ -674,10 +677,11 @@ if ($VoiceLanguage) {
     $requiredSuites = $bossBattleTelemetrySuites
 } elseif ($Leaderboards) {
     $tests = @(
-        ($tests | Where-Object { $leaderboardsSuites -contains $_.Exe -and $_.Exe -ne 'dcp-launcher-tests' })
-        (Test-Step 'launcher Leaderboards page, navigation and icons (dcp-launcher-tests)' 'dcp-launcher-tests' -Capture)
+        ($tests | Where-Object { $leaderboardsSuites -contains $_.Exe -and $_.Exe -notin @('dcp-launcher-tests', 'dcp-feature-sites-tests') })
+        (Test-Step 'launcher Leaderboards and Editor field hover, focus and layout in EN and PT-BR at 100%, 150% and 225% (headless)' 'dcp-launcher-tests' -Capture -Arguments @('leaderboards'))
+        (Test-Step 'Combat Statistics damage site, signature search and attribution (local boot images, headless)' 'dcp-feature-sites-tests' -Arguments @('combat'))
         (Test-Step 'Leaderboards Worker suites (node --test: rankings, characters, Gold Held, consents, periods, parties, Fight All, privacy, migration; in-process lobby, no network)' `
-            -Block { Invoke-WorkerTests @('leaderboards', 'game_records', 'characters', 'leaderboard_summary', 'boss_telemetry', 'boss_battle_session', 'dashboard', 'metrics', 'party', 'relay', 'story_session') } `
+            -Block { Invoke-WorkerTests @('leaderboards', 'combat_statistics', 'game_records', 'characters', 'leaderboard_summary', 'boss_telemetry', 'boss_battle_session', 'dashboard', 'metrics', 'party', 'relay', 'story_session') } `
             -Key 'Leaderboards Worker suites (node --test)')
     )
     $requiredSuites = $leaderboardsSuites
@@ -716,7 +720,7 @@ if ($VoiceLanguage) {
         (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
         (Test-Step 'F3K8S Character stat override tests (per-field Apply semantics, live and status overrides, sidecar compatibility)' 'dcp-character-override-tests'),
         (Test-Step 'save-data tests (mounts, Japanese startup save hook, the campaign save cheat use marks, Boss Battle isolation)' 'dcp-savedata-tests'),
-        (Test-Step 'Online save integrity tests (online_integrity.dat, marks kept across imports and restores)' 'dcp-save-integrity-tests'),
+        (Test-Step 'Character Integrity tests (online_integrity.dat, marks kept across imports and restores)' 'dcp-character-integrity-tests'),
         (Test-Step 'Launcher UI language (English and Portuguese (Brazil))' 'dcp-launcher-tests' `
             -Key 'dcp-launcher-tests launcher-language' -Arguments @('launcher-language')),
         (Test-Step 'Supported-build parity contract (eight builds, synthetic executables)' 'dcp-build-parity-tests' -Capture -Quiet `
@@ -734,7 +738,7 @@ if ($VoiceLanguage) {
             -Key 'dcp-save-editor-tests quick' -Arguments @('quick')),
         (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
         (Test-Step 'F3K8S Character stat override tests (per-field Apply semantics, live and status overrides, sidecar compatibility)' 'dcp-character-override-tests'),
-        (Test-Step 'Online save integrity tests (online_integrity.dat, Editor Apply classification)' 'dcp-save-integrity-tests'),
+        (Test-Step 'Character Integrity tests (online_integrity.dat, Editor Apply classification)' 'dcp-character-integrity-tests'),
         (Test-Step 'online appearance tests (recipe, room session, remote textures, seat-aware hooks)' 'dcp-appearance-online-tests'),
         (Test-Step 'runtime file overlay tests (borrowed patch data, read observer, swapped data, layered overlays)' 'dcp-runtime-overlay-tests'),
         (Test-Step 'Launcher UI language (English and Portuguese (Brazil))' 'dcp-launcher-tests' `
@@ -745,12 +749,12 @@ if ($VoiceLanguage) {
             -Key 'Linux appearance store tests (WSL)' -Lane 'linux' -Nominal 240)
     )
     $requiredSuites = $appearanceStoreSuites
-} elseif ($SaveIntegrity) {
+} elseif ($CharacterIntegrity) {
     $tests = @(
-        ($tests | Where-Object { $saveIntegritySuites -contains $_.Exe })
+        ($tests | Where-Object { $characterIntegritySuites -contains $_.Exe })
         ($tests | Where-Object { $_.Key -eq 'Worker tests (node --test)' })
     )
-    $requiredSuites = $saveIntegritySuites
+    $requiredSuites = $characterIntegritySuites
 } elseif ($InventoryEditor) {
     $tests = @(
         (Test-Step 'Inventory Editor tests (item records, catalog, edits, safety, Apply and Discard, navigation, page structure, Portuguese text)' 'dcp-inventory-editor-tests'),
@@ -824,8 +828,8 @@ Write-Step 'Building the focused tests'
 if ($tests.Exe -contains 'dcp-launcher-tests') {
     Remove-Item -LiteralPath (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') -Force -ErrorAction SilentlyContinue
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($SaveIntegrity) { & ninja -C $buildDir @saveIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-save-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
 }
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'Test build failed' }
 foreach ($test in $tests) {
@@ -1010,13 +1014,13 @@ if ($AppearanceStore) {
     if ($skipped.Count -eq 0) { Write-Host 'Appearance store tests passed on Windows and Linux.' -ForegroundColor Green }
     exit 0
 }
-if ($SaveIntegrity) {
+if ($CharacterIntegrity) {
     Write-Host ''
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
     }
-    Write-Host 'Online save integrity tests passed.' -ForegroundColor Green
+    Write-Host 'Character Integrity tests passed.' -ForegroundColor Green
     exit 0
 }
 if ($InventoryEditor) {

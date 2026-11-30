@@ -35,6 +35,20 @@ file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/dcp_version.h CONTENT "#defi
 ${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0\n#define DCP_FILE_VERSION_STRING \
 \"${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}.0\"\n#define DCP_VERSION_STRING \"${PROJECT_VERSION}\"\n")
 
+# The build id embedded in dragons_crown_pro (tools/BuildId.cmake). The generator target always runs, so only its small
+# object is rebuilt and the executable relinked: a new executable always carries an id of its own.
+set(DCP_BUILD_ID_SOURCE ${CMAKE_BINARY_DIR}/generated/dcp_build_id.c)
+set(DCP_BUILD_ID_TEXT ${CMAKE_BINARY_DIR}/generated/dcp_build_id.txt)
+set_source_files_properties(${DCP_BUILD_ID_SOURCE} PROPERTIES GENERATED TRUE)
+add_custom_target(dcp_build_id ALL
+    COMMAND ${CMAKE_COMMAND}
+        -DOUT_C=${DCP_BUILD_ID_SOURCE} -DOUT_TXT=${DCP_BUILD_ID_TEXT}
+        -DVERSION=${PROJECT_VERSION} -DCONFIG=$<CONFIG> -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_SOURCE_DIR}/tools/BuildId.cmake
+    BYPRODUCTS ${DCP_BUILD_ID_SOURCE} ${DCP_BUILD_ID_TEXT}
+    COMMENT "Writing the build id"
+    VERBATIM)
+
 find_package(SDL3 CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
@@ -83,7 +97,7 @@ set(DCP_RUNTIME_SOURCES
     src/boss_battle_hook.c
     src/boss_battle_online.c
     src/boss_battle_record.cpp
-    src/boss_battle_telemetry_sender.cpp src/boss_battle_telemetry_service.cpp
+    src/boss_battle_telemetry_sender.cpp src/boss_battle_telemetry_service.cpp src/combat_hooks.cpp
     src/boss_battle_text.c
     src/comms_bridge.cpp
     src/comms_session.cpp
@@ -114,6 +128,7 @@ set(DCP_RUNTIME_SOURCES
     src/runtime_fiber.c
     src/runtime_file.c
     src/runtime_font.c
+    src/runtime_integrity.c
     src/runtime_kernel.c
     src/runtime_memory.c
     src/runtime_matching2.cpp
@@ -153,12 +168,13 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/runtime_integrity.c src/discord_presence.cpp ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
     add_executable(dragons_crown_pro ${DCP_MAIN_SOURCES})
 endif()
+add_dependencies(dragons_crown_pro dcp_build_id)
 # Discord Rich Presence (docs/DISCORD.md): dcp.ini can override the application id. Not a cache variable: a configured
 # build folder would keep the id it cached first.
 set(DCP_DISCORD_CLIENT_ID "1568342665970458705")
@@ -469,7 +485,8 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     tests/parity/skip_intro_fixture.c tests/parity/skip_offers_fixture.c tests/parity/gallery_fixture.c
     tests/parity/menu_buttons_fixture.c tests/parity/endgame_fixture.c tests/parity/system_type_fixture.c
     tests/parity/exit_game_fixture.c tests/parity/ultrawide_fixture.c tests/parity/touch_fixture.c tests/parity/appearance_fixture.c
-    tests/parity/character_override_fixture.c tests/parity/default_message_fixture.c tests/parity/comms_fixture.cpp)
+    tests/parity/character_override_fixture.c tests/parity/default_message_fixture.c tests/parity/comms_fixture.cpp
+    tests/parity/combat_fixture.cpp)
 set_target_properties(dcp-build-parity-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-build-parity-tests PRIVATE src launcher tests/parity)
 target_compile_definitions(dcp-build-parity-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -482,7 +499,7 @@ endif()
 # The structural locators for Cheats, Voice Language and True Ultrawide: the local boot images against the static
 # tables, synthetic images with every refusal case, and the known-build-only rule (tools/test.ps1); not part of the
 # default build.
-add_executable(dcp-feature-sites-tests EXCLUDE_FROM_ALL tests/feature_sites_tests.cpp src/cheat_hooks.cpp
+add_executable(dcp-feature-sites-tests EXCLUDE_FROM_ALL tests/feature_sites_tests.cpp src/cheat_hooks.cpp src/combat_hooks.cpp
     src/runtime_cheats.cpp src/guest_hook.c src/party_hook.cpp src/ultrawide_hooks.c src/voice_hooks.c
     src/early_story_online.c src/early_story_session.c src/hydeland_town.c src/network_access.c src/network_hint.c src/online_prompt.c)
 set_target_properties(dcp-feature-sites-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

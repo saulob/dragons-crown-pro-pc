@@ -134,6 +134,8 @@ void boss_battle_campaign_reset(void);
 
 /* 1 from a successful begin until the campaign is put back: campaign saves and trophies are off limits. */
 int boss_battle_session_active(void);
+typedef void (*BossBattleSceneObserver)(int act, int round, int end_kind, uint64_t party);
+void boss_battle_set_scene_observer(BossBattleSceneObserver observer);
 
 /* The Inn menu offers the row: enabled, installed, and no session running. */
 int boss_battle_inn_row_wanted(void);

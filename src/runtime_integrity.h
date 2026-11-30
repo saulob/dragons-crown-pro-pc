@@ -1,18 +1,33 @@
-/* Online save integrity in the game process (docs/ONLINE.md, Save integrity). */
+/* Character integrity in the game process (docs/ONLINE.md, Character integrity). */
 #ifndef DCP_RUNTIME_INTEGRITY_H
 #define DCP_RUNTIME_INTEGRITY_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* The cheat-use sink (runtime_cheats_set_use_sink): marks the campaign save last mounted outside the Boss Battle copy,
- * once per save. Nothing is marked while isolated or before a campaign save was mounted. */
+/* The cheat-benefit sink (runtime_cheats_set_benefit_sink): marks, in the campaign save last mounted outside the Boss
+ * Battle copy, only what gained (runtime_cheats.h), each scope once per save. Nothing is marked while isolated or before a
+ * campaign save was mounted. runtime_integrity_cheat_used is the party form. */
+void runtime_integrity_cheat_benefit(int benefit, uint64_t unit_or_owner);
 void runtime_integrity_cheat_used(void);
 
 /* integrity_flags for the lobby hello: the mounted campaign save's, or every save of the title before one is mounted;
  * -1 when unknown. */
-int runtime_integrity_hello_flags(void);
+int runtime_integrity_session_flags(void);
+
+enum { RUNTIME_INTEGRITY_ROSTER = 4, RUNTIME_INTEGRITY_ID = 33 };
+/* Fills the character ids (32 hex) of the party's locally controlled human seats; returns how many. */
+typedef int (*RuntimeIntegrityRoster)(char ids[RUNTIME_INTEGRITY_ROSTER][RUNTIME_INTEGRITY_ID]);
+void runtime_integrity_set_roster(RuntimeIntegrityRoster roster);
+/* 1 with the id of the character a unit (or owner) belongs to when a human seat this PC controls plays it, 0 for any other
+ * unit (an AI ally, an enemy), -1 when that cannot be told. */
+typedef int (*RuntimeIntegrityUnitCharacter)(uint64_t unit_or_owner, char id[RUNTIME_INTEGRITY_ID]);
+void runtime_integrity_set_unit_character(RuntimeIntegrityUnitCharacter character);
+/* One character of the mounted campaign save: 0 clean, its cheat and Editor bits, or -1 when unknown. */
+int runtime_integrity_character_flags(const char *character);
 
 #ifdef __cplusplus
 }

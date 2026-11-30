@@ -2,6 +2,7 @@
  * called through its export names, as the guest calls it. No game files, no window. */
 #include "runtime_savedata.c"
 #include "startup_save_hook.h"
+#include "runtime_cheats.h"
 #include "runtime_integrity.h"
 #include <stdlib.h>
 #include <dirent.h>
@@ -31,21 +32,46 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
 int compat_remove_tree(const char *path) { (void)path; return 0; }
 #endif
 
-/* launcher/save_integrity.cpp, recorded instead of written. */
-static struct { int calls, fail; unsigned bits; char title[16], dir[33]; } marks;
+/* launcher/character_integrity.cpp, recorded instead of written. */
 static char flags_asked[80];
-int dcp_save_integrity_mark(const char *user, const char *title, const char *dir, unsigned bits) {
-    (void)user;
-    ++marks.calls;
-    marks.bits = bits;
-    snprintf(marks.title, sizeof(marks.title), "%s", title);
-    snprintf(marks.dir, sizeof(marks.dir), "%s", dir);
-    return !marks.fail;
-}
-int dcp_save_integrity_flags(const char *user, const char *title, const char *dir) {
+int dcp_session_integrity_flags(const char *user, const char *title, const char *dir) {
     (void)user;
     snprintf(flags_asked, sizeof(flags_asked), "%s/%s", title, dir ? dir : "*");
     return 2;
+}
+static struct { int calls, fail, count; unsigned bits; char ids[8][33], title[16], dir[33]; } character_marks;
+int dcp_character_integrity_mark(const char *user, const char *title, const char *dir, const char *const *scopes, int count,
+                                   unsigned bits) {
+    (void)user;
+    ++character_marks.calls;
+    character_marks.bits = bits;
+    snprintf(character_marks.title, sizeof(character_marks.title), "%s", title);
+    snprintf(character_marks.dir, sizeof(character_marks.dir), "%s", dir);
+    if (character_marks.fail) return 0;
+    for (int i = 0; i < count && character_marks.count < 8; ++i)
+        snprintf(character_marks.ids[character_marks.count++], 33, "%s", scopes[i]);
+    return 1;
+}
+
+/* a... units are this PC's human seats, b... an AI ally, anything else unknown. */
+static int fake_unit_character(uint64_t unit, char id[RUNTIME_INTEGRITY_ID]) {
+    if (unit == 0xa) {
+        snprintf(id, RUNTIME_INTEGRITY_ID, "%s", "a0000000000000000000000000000000");
+        return 1;
+    }
+    return unit == 0xb ? 0 : -1;
+}
+int dcp_character_integrity(const char *user, const char *title, const char *dir, const char *character) {
+    (void)user, (void)title, (void)dir;
+    return character && character[0] == 'e' ? 2 : 0;
+}
+
+static int roster_size;
+static int fake_roster(char ids[RUNTIME_INTEGRITY_ROSTER][RUNTIME_INTEGRITY_ID]) {
+    static const char *const party[] = {"a0000000000000000000000000000000", "b0000000000000000000000000000000",
+                                        "c0000000000000000000000000000000"};
+    for (int i = 0; i < roster_size; ++i) snprintf(ids[i], RUNTIME_INTEGRITY_ID, "%s", party[i]);
+    return roster_size;
 }
 
 typedef int32_t (ABI *InitializeFn)(const void *);
@@ -522,53 +548,108 @@ static void test_boss_battle_isolation_keeps_the_campaign_save(void) {
     end();
 }
 
-/* Online integrity: a cheat marks the campaign save last mounted, once per save; never before a campaign save was mounted,
- * and never while Boss Battle uses its copy. Runs first: nothing has been mounted in this process yet. */
+/* Character integrity: a cheat marks the campaign save last mounted, once per save; never before a campaign save was mounted,
+ * and never while Boss Battle uses its copy. Without a known party the character cannot be resolved: the save's shared
+ * scope says so (cheat | unresolved). Runs first: nothing has been mounted in this process yet. */
+#define UNRESOLVED_CHEAT 9u
 static void test_cheat_use_marks_only_the_campaign_save(void) {
     begin("integrity", "CUSA10209");
     char title[16] = "", dir[33] = "";
     MountResult mounted;
-    memset(&marks, 0, sizeof(marks));
+    memset(&character_marks, 0, sizeof(character_marks));
     CHECK(runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir)) == 0 && !runtime_savedata_campaign_marker());
     runtime_integrity_cheat_used();
-    CHECK(marks.calls == 0);
-    CHECK(runtime_integrity_hello_flags() == 2 && !strcmp(flags_asked, "CUSA10209/*"));
+    CHECK(character_marks.calls == 0);
+    CHECK(runtime_integrity_session_flags() == 2 && !strcmp(flags_asked, "CUSA10209/*"));
 
     CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &mounted) == 0);
     const unsigned first = runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir));
     CHECK(first && !strcmp(title, "CUSA10209") && !strcmp(dir, "SAVEDATA00") && runtime_savedata_campaign_marker() == first);
     runtime_integrity_cheat_used();
     runtime_integrity_cheat_used();
-    CHECK(marks.calls == 1 && marks.bits == 1 && !strcmp(marks.title, "CUSA10209") && !strcmp(marks.dir, "SAVEDATA00"));
-    CHECK(runtime_integrity_hello_flags() == 2 && !strcmp(flags_asked, "CUSA10209/SAVEDATA00"));
+    CHECK(character_marks.calls == 1 && character_marks.bits == UNRESOLVED_CHEAT && !strcmp(character_marks.ids[0], "shared") &&
+          !strcmp(character_marks.title, "CUSA10209") && !strcmp(character_marks.dir, "SAVEDATA00"));
+    CHECK(runtime_integrity_session_flags() == 2 && !strcmp(flags_asked, "CUSA10209/SAVEDATA00"));
     unmount_save(&mounted);
 
     CHECK(runtime_savedata_isolate() && runtime_savedata_campaign_marker() == 0);
     CHECK(mount_save(1, "SAVEDATA01", GUEST_CREATE_MODE, &mounted) == 0); /* a save made inside the Boss Battle copy */
     runtime_integrity_cheat_used();
-    CHECK(marks.calls == 1);
+    CHECK(character_marks.calls == 1);
     CHECK(runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir)) == first && !strcmp(dir, "SAVEDATA00"));
-    CHECK(runtime_integrity_hello_flags() == 2 && !strcmp(flags_asked, "CUSA10209/SAVEDATA00"));
+    CHECK(runtime_integrity_session_flags() == 2 && !strcmp(flags_asked, "CUSA10209/SAVEDATA00"));
     unmount_save(&mounted);
     runtime_savedata_release();
     runtime_integrity_cheat_used();
-    CHECK(marks.calls == 1 && runtime_savedata_campaign_marker() == first);
+    CHECK(character_marks.calls == 1 && runtime_savedata_campaign_marker() == first);
 
     CHECK(mount_save(1, "SAVEDATA01", GUEST_CREATE_MODE, &mounted) == 0);
     unmount_save(&mounted);
     runtime_integrity_cheat_used();
-    CHECK(marks.calls == 2 && !strcmp(marks.dir, "SAVEDATA01"));
+    CHECK(character_marks.calls == 2 && !strcmp(character_marks.dir, "SAVEDATA01"));
 
-    marks.fail = 1;
+    character_marks.fail = 1;
     CHECK(mount_save(1, "SAVEDATA02", GUEST_CREATE_MODE, &mounted) == 0);
     unmount_save(&mounted);
     for (int i = 0; i < 6; ++i) runtime_integrity_cheat_used();
-    CHECK(marks.calls == 5); /* a file that cannot be written is tried a few times, not on every hit */
+    CHECK(character_marks.calls == 5); /* a file that cannot be written is tried a few times, not on every hit */
+    character_marks.fail = 0;
+    end();
+}
+
+/* With the party known, a cheat marks each local human seat's character once per save, never the whole save. */
+static void test_cheat_use_marks_the_party_characters(void) {
+    begin("integrity-party", "CUSA10209");
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    runtime_integrity_set_roster(fake_roster);
+    roster_size = 1;
+    CHECK(mount_save(1, "SAVEDATA03", GUEST_CREATE_MODE, &mounted) == 0);
+    unmount_save(&mounted);
+    runtime_integrity_cheat_used();
+    runtime_integrity_cheat_used();
+    CHECK(character_marks.calls == 1 && character_marks.count == 1 && !strcmp(character_marks.ids[0], "a0000000000000000000000000000000"));
+    roster_size = 3;
+    runtime_integrity_cheat_used();
+    CHECK(character_marks.calls == 2 && character_marks.count == 3 && !strcmp(character_marks.ids[2], "c0000000000000000000000000000000"));
+    runtime_integrity_cheat_used();
+    CHECK(character_marks.calls == 2 && character_marks.bits == 1);
+    roster_size = 0;
+    runtime_integrity_cheat_used();
+    CHECK(character_marks.calls == 3 && character_marks.bits == UNRESOLVED_CHEAT && !strcmp(character_marks.ids[3], "shared"));
+    CHECK(runtime_integrity_character_flags("e0000000000000000000000000000000") == 2 &&
+          runtime_integrity_character_flags("a0000000000000000000000000000000") == 0);
+    runtime_integrity_set_roster(NULL);
+    end();
+}
+
+/* Each cheat marks only what gained: one character, the shared gold, or nothing beyond the session for an AI ally. */
+static void test_cheat_marks_only_its_beneficiary(void) {
+    begin("integrity-benefit", "CUSA10209");
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    runtime_integrity_set_unit_character(fake_unit_character);
+    CHECK(mount_save(1, "SAVEDATA04", GUEST_CREATE_MODE, &mounted) == 0);
+    unmount_save(&mounted);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xb);
+    CHECK(character_marks.calls == 0);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 1 && character_marks.count == 1 && !strcmp(character_marks.ids[0], "a0000000000000000000000000000000"));
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_SHARED, 0);
+    CHECK(character_marks.calls == 2 && !strcmp(character_marks.ids[1], "shared") && character_marks.bits == 1);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xc); /* unresolved: the shared scope again, now with bit 8 */
+    CHECK(character_marks.calls == 3 && !strcmp(character_marks.ids[2], "shared") && character_marks.bits == UNRESOLVED_CHEAT);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xc);
+    CHECK(character_marks.calls == 3 && !strcmp(character_marks.dir, "SAVEDATA04"));
+    runtime_integrity_set_unit_character(NULL);
     end();
 }
 
 int main(void) {
     test_cheat_use_marks_only_the_campaign_save();
+    test_cheat_use_marks_the_party_characters();
+    test_cheat_marks_only_its_beneficiary();
     test_missing_save_is_not_found_for_every_title();
     test_other_names_and_modes_are_not_found();
     test_guest_create_mount_then_existing_load();

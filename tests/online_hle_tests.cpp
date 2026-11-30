@@ -3,6 +3,7 @@
 // second player joins through the lobby protocol and connects over UDP. Needs DCP_TEST_LOBBY=ws://127.0.0.1:<port>/
 // pointing at a running development lobby (server/lobby/local/server.js).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -10,7 +11,9 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -27,6 +30,13 @@
 
 namespace fs = std::filesystem;
 using namespace dcp;
+
+std::vector<uint8_t> g_remote_combat;
+uint16_t g_remote_combat_from = 0;
+extern "C" void combat_remote_internal_update(uint16_t from, const uint8_t* data, size_t size) {
+    g_remote_combat.assign(data, data + size);
+    g_remote_combat_from = from;
+}
 
 namespace {
 
@@ -142,6 +152,23 @@ SYSV void OnSignal(uint16_t ctx, uint64_t room, uint16_t member, uint16_t event,
     g_seen.signals.push_back({member, event});
 }
 
+// The character integrity source the game registers: it may read files and wait for a file lock, so the port must never
+// call it with its own lock held. It asks for that lock from another thread and counts the calls where it was held.
+std::atomic<int> g_integrity_calls{0}, g_integrity_under_lock{0}, g_integrity_from_main{0};
+std::thread::id g_main_thread;
+int IntegrityProbe() {
+    ++g_integrity_calls;
+    if (std::this_thread::get_id() == g_main_thread) ++g_integrity_from_main;
+    auto reached = std::make_shared<std::atomic<bool>>(false);
+    std::thread([reached] {
+        online::room_view();
+        *reached = true;
+    }).detach();
+    for (int i = 0; i < 200 && !*reached; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (!*reached) ++g_integrity_under_lock;
+    return 0;
+}
+
 bool PumpUntil(const std::function<bool()>& done, int timeout_ms = 8000) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -159,6 +186,38 @@ const Seen::Request* RequestById(uint32_t id) {
 }
 
 const uint32_t kLoopback = net::parse_ip("127.0.0.1");
+
+// A directory of this run's own under the system temporary folder, never one a previous or parallel run left: a folder
+// that cannot be removed (a file still open) must not stop the tests. Empty when none could be made.
+fs::path RunDirectory(const char* prefix) {
+    std::error_code ec;
+    const fs::path temp = fs::weakly_canonical(fs::temp_directory_path(ec), ec);
+    if (ec || temp.empty() || temp == temp.root_path()) return {};
+    std::random_device random;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "%s-%08x%08x", prefix, random(), random());
+        const fs::path dir = temp / name;
+        if (fs::create_directory(dir, ec) && !ec) return dir;
+    }
+    return {};
+}
+
+// Removes only a directory RunDirectory made: directly under the temporary folder and named with that prefix.
+void RemoveRunDirectory(const fs::path& dir, const char* prefix) {
+    std::error_code ec;
+    const fs::path temp = fs::weakly_canonical(fs::temp_directory_path(ec), ec);
+    const fs::path canonical = fs::weakly_canonical(dir, ec);
+    const std::string name = canonical.filename().string();
+    if (ec || dir.empty() || canonical.parent_path() != temp || name.rfind(std::string(prefix) + "-", 0) != 0) return;
+    fs::remove_all(canonical, ec);
+}
+
+struct RunFolder {
+    const char* prefix;
+    fs::path path = RunDirectory(prefix);
+    ~RunFolder() { RemoveRunDirectory(path, prefix); }
+};
 
 void UseHost(const std::string& lobby, const fs::path& base) {
     g_settings.enabled = true;
@@ -207,8 +266,12 @@ std::string StunList(uint16_t port) {
 // address but nothing dials it: every socket here is bound to loopback.
 int RunEndpointScenario(const std::string& lobby_root, const std::string& observed, const std::string& udp_ip) {
     const std::string lobby = lobby_root + "?observed=" + observed;
-    const fs::path base = fs::temp_directory_path() / "dcp-online-endpoint-tests";
-    fs::remove_all(base);
+    const RunFolder folder{"dcp-online-endpoint-tests"};
+    if (folder.path.empty()) {
+        std::printf("FAILED: no temporary folder of its own\n");
+        return 1;
+    }
+    const fs::path& base = folder.path;
     UseHost(lobby, base);
 
     net::LobbySession probe;
@@ -863,6 +926,68 @@ void TestStoryHost(const std::string& url, const fs::path& base, uint16_t ctx, v
     std::printf("GROUP|story-host|%s\n", g_failures ? "FAIL" : "PASS");
 }
 
+// A host past the game's own unlock, in Hydeland: the town keeps a normal public room there (no story attribute, no
+// hidden flag) and a friend past the same unlock joins it as a normal guest.
+void TestTownHostPastOpening(const std::string& url, const fs::path& base, uint16_t ctx, void* opt[2]) {
+    early_story_set_hosting(1);
+    early_story_grant_access();
+    early_story_note_own_step(EARLY_STORY_ORIGINAL_STEP);
+    CHECK(early_story_host_keeps_town_room(EARLY_STORY_ORIGINAL_STEP) && early_story_hosting());
+    CHECK(!early_story_hosts_story_room(EARLY_STORY_ORIGINAL_STEP));
+
+    uint8_t bin_internal[0x18] = {}, ints[8 * 8] = {};
+    Wr<uint16_t>(bin_internal, 0, 0x57);
+    const std::vector<uint8_t> info(0x78, 0x51);
+    Wr<const uint8_t*>(bin_internal, 8, info.data());
+    Wr<uint64_t>(bin_internal, 0x10, info.size());
+    for (int i = 0; i < 8; ++i) Wr<uint16_t>(ints, size_t(i * 8), uint16_t(0x4c + i));
+    Wr<uint32_t>(ints, 1 * 8 + 4, 9);
+    uint8_t create[0xc0] = {};
+    Wr<uint16_t>(create, 0, 4);
+    Wr<uint32_t>(create, 8, 0x86000000u);
+    Wr<uint32_t>(create, 0xc, 1);
+    Wr<uint8_t*>(create, 0x60, bin_internal);
+    Wr<uint64_t>(create, 0x68, 1);
+    Wr<uint8_t*>(create, 0x70, ints);
+    Wr<uint64_t>(create, 0x78, 8);
+    uint32_t created = 0;
+    CHECK(Fn<Request>("sceNpMatching2CreateJoinRoomA")(ctx, create, opt, &created) == 0);
+    const Seen::Request* made = Await(created);
+    CHECK(made && made->error == 0 && made->internal_ids == std::vector<uint16_t>{0x57});
+    if (!made || made->error) return;
+    const uint64_t room = made->room;
+
+    RawPlayer guest(url, base, "TownGuest");
+    net::Json join = net::Json::Object();
+    join.set("room", net::u64_text(room));
+    auto joined = guest.Call("room.join", join);
+    CHECK(joined && Pairs((*joined)["room"]["bin_int"]) ==
+                        (std::vector<std::pair<int64_t, std::string>>{{0x57, net::hex_encode(info.data(), info.size())}}));
+    CHECK(joined && (*joined)["room"]["ints"].dump().find("[32513,0]") == std::string::npos);
+    CHECK(joined && ((*joined)["room"]["flags"].as_int() & int64_t(EARLY_STORY_ROOM_HIDDEN)) == 0);
+
+    // The host sends its private combat totals to the room; the lobby relays them to the member.
+    const uint8_t remote_payload[] = {1, 1, 2, 3, 4, 5, 6, 7, 8, 5, 0};
+    CHECK(combat_remote_publish(remote_payload, sizeof(remote_payload)));
+    bool relayed = false;
+    for (int attempt = 0; attempt < 5 && !relayed; ++attempt) {
+        auto event = guest.Event("room.internal", 500);
+        if (!event) break;
+        relayed = Pairs(event->body["bin_int"]) ==
+                  (std::vector<std::pair<int64_t, std::string>>{
+                      {0x7f05, net::hex_encode(remote_payload, sizeof(remote_payload))}});
+    }
+    CHECK(relayed);
+
+    uint8_t leave[16] = {};
+    Wr<uint64_t>(leave, 0, room);
+    uint32_t left = 0;
+    CHECK(Fn<Request>("sceNpMatching2LeaveRoom")(ctx, leave, opt, &left) == 0);
+    CHECK(Await(left) && Await(left)->error == 0);
+    early_story_set_hosting(0);
+    std::printf("GROUP|town-host-past-opening|%s\n", g_failures ? "FAIL" : "PASS");
+}
+
 // The runtime is a story room's guest: the owner's live state is read from the join answer and from room.internal and is
 // never given to the game; the game's own attributes and flags reach it as before. When the owner leaves, the story
 // session ends and the new owner (the runtime) publishes no story state and clears the room's story attribute.
@@ -964,27 +1089,40 @@ void TestStoryGuest(const std::string& url, const fs::path& base, uint16_t ctx, 
 } // namespace
 
 int main(int argc, char** argv) {
+    g_main_thread = std::this_thread::get_id();
     const char* url = std::getenv("DCP_TEST_LOBBY");
     if (!url || !*url) {
         std::printf("skipped: set DCP_TEST_LOBBY to a running development lobby\n");
         return 0;
     }
-    const fs::path base = fs::temp_directory_path() / "dcp-online-hle-tests";
-    fs::remove_all(base);
     if ((argc == 3 || argc == 4) && std::strcmp(argv[1], "--endpoint-scenario") == 0)
         return RunEndpointScenario(url, argv[2], argc == 4 ? argv[3] : "");
+    const RunFolder folder{"dcp-online-hle-tests"};
+    if (folder.path.empty()) {
+        std::printf("FAILED: no temporary folder of its own\n");
+        return 1;
+    }
+    const fs::path& base = folder.path;
     UseHost(url, base);
 
     using Register = int32_t SYSV (*)(uint16_t, void*, void*);
     using Status = int32_t SYSV (*)(uint16_t, uint64_t, uint16_t, int32_t*, uint32_t*, uint16_t*);
 
-    // Bring-up: context, start (lobby hello, story and Boss Battle session support declared), world list.
+    // The game declares its features at startup, before anything online.
     early_story_set_active(1);
     boss_battle_online_set_available(1);
     boss_battle_online_set_hosting(1);
     appearance_session_enable(AppearanceSet, AppearanceClear);
     const std::vector<uint8_t> my_look = {1, 0, 0, 2, 1, 2, 0x22, 0xaa, 0x55, 8, 1};
     appearance_session_set_local(0, my_look.data(), my_look.size());
+    runtime_online_set_integrity_source(IntegrityProbe, 1);
+
+    // Online without a room (a player at story step 45 in Hydeland): the friend list signs in to the lobby by itself.
+    online::friends_fetch();
+    CHECK(PumpUntil([] { return !online::friends_busy() && online::page_link().link == RUNTIME_ONLINE_LINK_UP; }));
+    CHECK(online::page_link().link == RUNTIME_ONLINE_LINK_UP && online::friends_result(nullptr).empty());
+
+    // Bring-up: context, start (lobby hello, story and Boss Battle session support declared), world list.
     CHECK(Fn<Init>("sceNpMatching2Initialize")(nullptr) == 0);
     uint16_t ctx = 0;
     CHECK(Fn<CreateContext>("sceNpMatching2CreateContextA")(nullptr, &ctx) == 0 && ctx == 1);
@@ -1271,6 +1409,7 @@ int main(int argc, char** argv) {
     self.close();
 
     TestStoryHost(url, base, ctx, opt);
+    TestTownHostPastOpening(url, base, ctx, opt);
     TestStoryGuest(url, base, ctx, opt);
     TestBossBattleHost(url, base, ctx, opt);
     TestBossBattleGuest(url, base, ctx, opt);
@@ -1282,6 +1421,7 @@ int main(int argc, char** argv) {
     CHECK(PumpUntil([] { return g_seen.context.size() >= 2; }));
     CHECK(g_seen.context.size() >= 2 && g_seen.context.back().first == 0x6f03);
     guest.stop();
+    CHECK(g_integrity_calls > 0 && g_integrity_under_lock == 0 && g_integrity_from_main == 0);
     std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "OK", g_failures);
     return g_failures ? 1 : 0;
 }
