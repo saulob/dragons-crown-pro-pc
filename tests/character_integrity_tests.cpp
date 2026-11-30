@@ -767,9 +767,9 @@ void TestSaveWideMigration(const fs::path& root) {
     CHECK(copy_integrity(fighter) == int(kEditor) && copy_integrity(wizard) == -1);
     const std::vector<DiscoveredSave> all = DiscoverSaves(user, "");
     CharacterIntegrityReader reader(user, all);
-    CHECK(reader.Scope(hk, fighter) == -1 && reader.Character(hk, fighter, "HERO") == int(kEditor) &&
-          reader.Character(hk, wizard, "MAGE") == -1);
-    CHECK(reader.Character(hk, std::string(32, 'e'), "NOBODY") == 0);
+    CHECK(reader.Scope(hk, fighter) == -1 && reader.Character(hk, fighter) == int(kEditor) &&
+          reader.Character(hk, wizard) == -1);
+    CHECK(reader.Character(hk, std::string(32, 'e')) == -1);
 
     // A store that cannot be read is unknown for every character, clean or not.
     const fs::path broken = TwoCharacterUser(root, "broken_user");
@@ -793,8 +793,10 @@ void TestIdentityCollisions(const fs::path& root) {
     CHECK(integrity(kUsa) == int(kCheat));
     CHECK(integrity(other) == 0);
 
-    // Replacing that save with a copy of the first makes the characters one again.
-    WriteFile(SaveFile(user, other), MakeTwoCharacterSave());
+    const auto before_copy = OpenEdit(user, other);
+    const auto copy = MakeTwoCharacterSave();
+    CHECK(character_sync::PrepareReplacement(user, before_copy.save(), copy));
+    WriteFile(SaveFile(user, other), copy);
     CHECK(integrity(other) == int(kCheat));
 }
 

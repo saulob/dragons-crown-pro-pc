@@ -393,15 +393,16 @@ int RunEndpointScenario(const std::string& lobby_root, const std::string& observ
 class RawPlayer {
 public:
     RawPlayer(const std::string& url, const fs::path& base, const std::string& name, bool boss_capable = true,
-              bool appearance = false) {
+              bool appearance = false, bool combat_room = false) {
         const net::Identity id = net::load_identity(base / name);
         net::LobbyLink::Options options;
         options.url = url;
-        options.hello = [id, name, boss_capable, appearance] {
+        options.hello = [id, name, boss_capable, appearance, combat_room] {
             net::Json hello = net::hello_body(id, name, "HLE-TEST", true);
             hello.set("story_session", true);
             if (boss_capable) hello.set("boss_battle_session", true);
             if (appearance) hello.set("appearance", true);
+            if (combat_room) hello.set("combat_room", true);
             return hello;
         };
         link_ = std::make_unique<net::LobbyLink>(std::move(options));
@@ -957,7 +958,7 @@ void TestTownHostPastOpening(const std::string& url, const fs::path& base, uint1
     if (!made || made->error) return;
     const uint64_t room = made->room;
 
-    RawPlayer guest(url, base, "TownGuest");
+    RawPlayer guest(url, base, "TownGuest", true, false, true);
     net::Json join = net::Json::Object();
     join.set("room", net::u64_text(room));
     auto joined = guest.Call("room.join", join);

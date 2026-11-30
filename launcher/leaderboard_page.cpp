@@ -24,11 +24,6 @@ namespace {
 
 using namespace leaderboards;
 
-// The key My Records and the Editor share: a character's name, class and difficulty.
-std::string RankedKey(const std::string& name, const std::string& klass, const std::string& difficulty) {
-    return name + "\n" + klass + "\n" + difficulty;
-}
-
 const ImVec4 kGold(0.98f, 0.79f, 0.30f, 1.0f);
 // The Leaderboards read one step larger than the launcher's settings pages: dense tables of names and numbers.
 constexpr float kGrow = 1.5f;
@@ -314,12 +309,6 @@ void LeaderboardPage::InvalidateLocal() {
     local_job_.reset();
     local_.reset();
     last_frame_ = -10;
-}
-
-int LeaderboardPage::RankedLevel(const std::string& name, const std::string& klass,
-                                 const std::string& difficulty) const {
-    const auto found = ranked_levels_.find(RankedKey(name, klass, difficulty));
-    return found == ranked_levels_.end() ? 0 : found->second;
 }
 
 std::string LeaderboardPage::NpCommId() const {
@@ -1586,14 +1575,6 @@ void LeaderboardPage::DrawMyRecords(trg::Ui& ui, double now) {
         else DrawLoading(ui, "Loading...");
     }
     if (mine) DrawProfile(ui, *mine);
-    if (mine) {
-        ranked_levels_.clear();
-        for (const MyCharacter& character : mine->characters) {
-            if (character.ranked_level) {
-                ranked_levels_[RankedKey(character.name, character.klass, character.difficulty)] = *character.ranked_level;
-            }
-        }
-    }
     DrawLocal(ui, mine ? &*mine : nullptr);
     DrawMyCombat(ui, mine ? &*mine : nullptr);
     DrawTrophyCollection(ui);

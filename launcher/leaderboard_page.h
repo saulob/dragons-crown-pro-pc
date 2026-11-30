@@ -80,7 +80,6 @@ public:
     // An Editor Apply changed the local save: the next Draw reads it again (on a worker thread).
     void InvalidateLocal();
     // The level this character ranks with, from the last My Records answer; 0 when it is not known.
-    int RankedLevel(const std::string& name, const std::string& klass, const std::string& difficulty) const;
 
 private:
     enum class Access { kOnlineOff, kConnecting, kUnreachable, kUnsupported, kReady };
@@ -171,7 +170,6 @@ private:
     std::optional<LocalSnapshot> local_;
     int last_frame_ = -10;
     // My Records' ranked levels, by name, class and difficulty: what a character keeps ranking with after an edit.
-    std::map<std::string, int> ranked_levels_;
 };
 
 } // namespace dcp

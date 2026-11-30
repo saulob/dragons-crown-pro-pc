@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include "editor_model.h"
+#include "character_sync.h"
 #include "file_browser.h"
 
 namespace dcp {
@@ -252,6 +253,11 @@ SaveOpResult BackupSave(const DiscoveredSave& save, const std::filesystem::path&
         result.error = "the save is not valid";
         return result;
     }
+    const auto user = character_sync::UserRootOfSave(save.save0_path);
+    if (!user.empty() && !character_sync::PrepareReplacement(user, save, bytes, true)) {
+        result.error = "could not record the character identities for the backup";
+        return result;
+    }
     result.backup = CreateBackup(backup_folder, save.save0_path, save.title_id, save.dir_name);
     if (!result.backup) {
         result.error = "could not create the backup";
@@ -477,6 +483,11 @@ SaveOpResult CommitImportPlan(const ImportPlan& plan, const DiscoveredSave& dest
         result.stale = *problem == kStaleDestination;
         return result;
     }
+    const auto user = character_sync::UserRootOfSave(destination.save0_path);
+    if (!user.empty() && !character_sync::PrepareReplacement(user, destination, plan.inspected.bytes)) {
+        result.error = "could not record the character identities before importing the save";
+        return result;
+    }
     if (std::optional<std::string> error =
             CommitImport(plan.inspected, destination.save0_path, backup_folder, destination.title_id, destination.dir_name)) {
         result.error = *error;
@@ -526,6 +537,14 @@ SaveOpResult RestoreToSave(const BackupInfo& backup, const DiscoveredSave& desti
         result.error = *problem;
         result.stale = *problem == kStaleDestination;
         return result;
+    }
+    const auto user = character_sync::UserRootOfSave(destination.save0_path);
+    if (!user.empty()) {
+        const SaveModel restored = SaveModel::FromFile(backup.file);
+        if (!restored.valid() || !character_sync::PrepareReplacement(user, destination, restored.bytes())) {
+            result.error = "could not record the character identities before restoring the save";
+            return result;
+        }
     }
     if (std::optional<std::string> error =
             RestoreBackup(backup, destination.save0_path, backup_folder, destination.title_id, destination.dir_name)) {

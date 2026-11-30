@@ -101,6 +101,7 @@ private:
 
     std::optional<CustomKey> CurrentKey() const;
     std::array<uint8_t, kCharIdentityBytes> SelectedIdentity() const;
+    std::string SelectedOwner() const;
     std::optional<CustomLook> OwnLook() const;
     CustomLook CurrentLook(const CharacterView& character) const;
     void SetLook(const CustomLook& look);
@@ -194,6 +195,7 @@ private:
     std::optional<SaveEdit> edit_;
     // The persisted character integrity of the selected save, reloaded when the save is; an Apply updates it at once.
     std::optional<CharacterIntegrityStore> integrity_store_;
+    std::optional<character_sync::CharacterIds> identities_;
     SaveKey integrity_key_;
     std::function<void()> on_applied_;
     CustomStore custom_saved_;

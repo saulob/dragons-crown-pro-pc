@@ -407,8 +407,10 @@ void TestSources() {
                              "src/runtime_online.cpp", "src/runtime_rudp.cpp"}) {
         CHECK(Source(file).find("party.report") == std::string::npos);
     }
-    // No telemetry-style words reach the client's network sources.
-    CHECK(Source("src/dcp_party.h").find("telemetry") == std::string::npos && matching.find("telemetry") == std::string::npos);
+    const std::string boss_header = "#include \"boss_battle_telemetry.h\"";
+    const size_t boss_include = matching.find(boss_header);
+    CHECK(Source("src/dcp_party.h").find("telemetry") == std::string::npos);
+    CHECK(boss_include != std::string::npos && Count(matching, "telemetry") == Count(matching, boss_header));
 }
 
 } // namespace

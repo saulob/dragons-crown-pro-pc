@@ -26,6 +26,7 @@
 #include "save_data.h"
 #include "settings.h"
 #include "save_discovery.h"
+#include "save_edit.h"
 #include "options.h"
 #include "trg/settings.h"
 #include "trophy_content.h"
@@ -96,7 +97,7 @@ void TestNavigation() {
     CHECK(kCharacterBoards[0] == Board::kCharacterLevel && BoardNeedsVersion(Board::kCharacterLevel) == 4);
     CHECK(std::string(BoardLabel(Board::kGoldHeld)) == "Gold Held" && std::string(BoardHelp(Board::kGoldHeld)).find("not the gold earned") !=
                                                                           std::string::npos);
-    CHECK(dcp::OnlineClient::kLeaderboardsFormat == 5 && TabNeedsVersion(Tab::kCombat) == 5);
+    CHECK(dcp::OnlineClient::kLeaderboardsFormat == 6 && TabNeedsVersion(Tab::kCombat) == 5);
     CHECK(std::size(kCombatBoards) == 5 && kCombatBoards[0] == Board::kTotalDamage && kCombatBoards[1] == Board::kHighestHit);
     CHECK(kCombatBoards[2] == Board::kEnemiesDefeated && kCombatBoards[3] == Board::kCriticalHits &&
           kCombatBoards[4] == Board::kDamageTaken);
@@ -405,6 +406,7 @@ struct SaveBuilder {
         U32(base, 0);
         bytes[base + dcp::kCharLevel] = uint8_t(level - 1);
         bytes[base + dcp::kCharClass] = uint8_t(klass);
+        bytes[base + dcp::kCharColor] = 0;
         bytes[base + dcp::kCharDifficulty] = uint8_t(difficulty);
         std::memset(bytes.data() + base + dcp::kCharName, 0, dcp::kCharNameBytes);
         std::memcpy(bytes.data() + base + dcp::kCharName, name, std::strlen(name));
@@ -421,114 +423,145 @@ struct SaveBuilder {
     }
 };
 
-// Characters once each by the game's own identity, with the integrity of all their copies (an edit proven in one copy is
-// never hidden by another) and the furthest copy shown; Gold Held a balance of clean saves only.
+void TestCharacterLineageOnDisk() {
+    namespace cs = dcp::character_sync;
+    TempDir dir;
+    const fs::path file = dir.path() / "savedata" / "1" / "CUSA10454" / "SAVEDATA00" / "SAVE0.DAT";
+    const fs::path lineage = dir.path() / "character_lineage.json";
+    fs::create_directories(file.parent_path());
+    const auto save = SaveBuilder().Character(0, 0, "Zoe", 2, 40, 4, 10).Save("CUSA10454", "SAVEDATA00");
+    const auto bytes = save.model.bytes();
+    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+
+    const auto first = cs::ReadSnapshot(dir.path());
+    CHECK(first.complete && first.characters.size() == 1);
+    if (!first.complete || first.characters.size() != 1) return;
+    const std::string id = first.characters.front().id;
+    CHECK(cs::PublishedId(id));
+    const auto ledger = Json::parse(ReadAll(lineage)).value_or(Json());
+    CHECK(ledger["version"].as_int() == 1 && ledger["current"].members().size() == 1);
+    CHECK(ledger["current"]["1/CUSA10454/SAVEDATA00"]["rows"].items().size() == 1);
+
+    const auto saves = dcp::DiscoverSaves(dir.path(), "CUSA10454");
+    CHECK(saves.size() == 1);
+    if (saves.size() != 1) return;
+    dcp::SaveEdit edit(saves.front(), dcp::BackupFolder(dir.path()));
+    CHECK(edit.working().SetLevel(0, 0, 41));
+    CHECK(edit.Apply() == dcp::SaveEdit::Result::kApplied);
+    CHECK(edit.working().SetName(0, 0, "Ana"));
+    CHECK(edit.Apply() == dcp::SaveEdit::Result::kApplied);
+
+    const auto reopened = cs::ReadSnapshot(dir.path());
+    CHECK(reopened.complete && reopened.characters.size() == 1);
+    CHECK(reopened.characters.size() == 1 && reopened.characters.front().id == id &&
+          reopened.characters.front().name == "Ana" && reopened.characters.front().level == 41);
+    const auto after_edits = Json::parse(ReadAll(lineage)).value_or(Json());
+    CHECK(after_edits["archives"].members().size() == 2 && after_edits["pending"].members().empty());
+
+    std::ofstream(lineage, std::ios::binary | std::ios::trunc) << "{}";
+    const auto malformed = cs::ReadSnapshot(dir.path());
+    CHECK(!malformed.complete && malformed.characters.empty());
+    CHECK(ReadAll(lineage) == "{}");
+}
+
 void TestCharacterSnapshot() {
     namespace cs = dcp::character_sync;
-    std::vector<dcp::DiscoveredSave> saves;
-    saves.push_back(SaveBuilder()
-                        .Character(0, 0, "Lia", 2, 40, 4, 10)
-                        .Character(0, 1, "Grum", 3, 10, 99, 40)
-                        .Character(0, 2, "Ghost", 0, 70, 0, 0)
-                        .Character(0, 5, "Wiz", 5, 5, 7, 70)
-                        .Gold(0, 5000)
-                        .Gold(1, 99999)
-                        .Save("CUSA10454", "CLEAN"));
-    // A copy of that save, edited later: the same roster, Lia at a higher level.
-    saves.push_back(SaveBuilder()
-                        .Character(1, 0, "Lia", 2, 60, 4, 10)
-                        .Character(1, 1, "Grum", 3, 10, 99, 40)
-                        .Character(1, 2, "Ghost", 0, 70, 0, 0)
-                        .Character(1, 5, "Wiz", 5, 5, 7, 70)
-                        .Gold(1, 900000)
-                        .Save("CUSA07001", "EDITED"));
-    const auto integrity = [](std::string_view, std::string_view dir, std::string_view) { return dir == "CLEAN" ? 0 : 2; };
-    const cs::Snapshot snapshot = cs::SnapshotOf(saves, integrity);
-    CHECK(snapshot.complete && snapshot.characters.size() == 3);
-    CHECK(snapshot.characters[0].name == "Lia" && snapshot.characters[0].level == 60 && snapshot.characters[0].integrity == 2);
-    CHECK(snapshot.characters[1].integrity == 2); // every copy of the edited save
-    CHECK(snapshot.characters[1].name == "Grum" && snapshot.characters[2].name == "Wiz" && snapshot.characters[2].integrity == 2);
-    CHECK(snapshot.gold == 5000u && snapshot.gold_integrity == 0);
-    // The same identity in another class is another character; one id per identity and class.
-    CHECK(snapshot.characters[0].id.size() == 32 && snapshot.characters[0].id != snapshot.characters[1].id);
+    TempDir dir;
+    const auto flags = [](std::string_view title, std::string_view, std::string_view) { return title == "CUSA10454" ? 0 : 2; };
+    auto first = SaveBuilder().Character(0, 0, "Zoe", 2, 40, 4, 10).Gold(0, 5000);
+    auto independent = SaveBuilder().Character(0, 0, "Zoe", 2, 40, 4, 10).Gold(0, 900000);
+    std::vector<dcp::DiscoveredSave> saves{first.Save("CUSA10454", "SAVEDATA00"), independent.Save("CUSA10209", "SAVEDATA00")};
+    const auto snapshot = [&] { return cs::SnapshotOf(saves, flags, cs::CharacterIds(dir.path(), saves)); };
+    auto get = [&](std::string_view title, int slot, int character) {
+        const auto save = std::ranges::find(saves, title, &dcp::DiscoveredSave::title_id);
+        CHECK(save != saves.end());
+        if (save == saves.end()) return std::string{};
+        const auto view = save->model.Character(slot, character);
+        CHECK(view && view->present);
+        return view && view->present ? cs::CharacterIds(dir.path(), saves).Published(*save, *view) : std::string{};
+    };
 
-    const Json body = cs::BodyOf(snapshot);
-    CHECK(body["format"].as_int() == 1 && body["characters"].items().size() == 3 && body["gold"]["amount"].as_int() == 5000);
-    const Json& lia = body["characters"].items()[0];
-    CHECK(lia["class"].as_string() == "elf" && lia["difficulty"].as_string() == "infernal" && lia["integrity"].as_int() == 2);
-    CHECK(body["characters"].items()[1]["difficulty"].as_string() == "ultimate" && !body["characters"].items()[2].has("difficulty"));
-    const std::string text = body.dump();
-    CHECK(text.find("CUSA") == std::string::npos && text.find("EDITED") == std::string::npos && !body.has("inventory"));
-    CHECK(cs::Signature(body) == cs::Signature(cs::BodyOf(cs::SnapshotOf(saves, integrity))));
+    const auto original = get("CUSA10454", 0, 0), other = get("CUSA10209", 0, 0);
+    CHECK(cs::PublishedId(original) && cs::PublishedId(other) && original != other);
+    const auto first_snapshot = snapshot();
+    CHECK(first_snapshot.complete && first_snapshot.characters.size() == 2);
+    CHECK(first_snapshot.gold == 5000u && first_snapshot.gold_integrity == 0);
+    const auto body = cs::BodyOf(first_snapshot);
+    CHECK(body["format"].as_int() == cs::kFormat && body["characters"].items().size() == 2);
+    CHECK(body.dump().find("CUSA") == std::string::npos && body.dump().find("SAVEDATA") == std::string::npos);
+    std::reverse(saves.begin(), saves.end());
+    CHECK(cs::Signature(body) == cs::Signature(cs::BodyOf(snapshot())));
 
-    // Without a clean save the largest balance still goes, with its flags, so a ranked gold leaves the board.
-    const cs::Snapshot edited = cs::SnapshotOf(std::span(saves).subspan(1), integrity);
-    CHECK(edited.gold == 900000u && edited.gold_integrity == 2);
-    const cs::Snapshot unknown = cs::SnapshotOf(saves, [](std::string_view, std::string_view, std::string_view) { return -1; });
-    CHECK(unknown.gold == 900000u && unknown.gold_integrity == -1 && !cs::BodyOf(unknown)["gold"].has("integrity"));
-    CHECK(!cs::BodyOf(unknown)["characters"].items()[0].has("integrity"));
-    const std::string wizard_id = snapshot.characters[2].id;
-    const cs::Snapshot per_character = cs::SnapshotOf(saves, [&](std::string_view, std::string_view, std::string_view scope) {
-        return scope == wizard_id ? 2 : 0;
-    });
-    CHECK(per_character.characters[2].integrity == 2 && per_character.characters[0].integrity == 0);
-    CHECK(per_character.characters[1].integrity == 0 && per_character.gold_integrity == 0 && per_character.gold == 900000u);
+    saves[1] = SaveBuilder().Character(0, 4, "Ana", 2, 45, dcp::kDifficultyUltimate, 10).Gold(0, 5000)
+                   .Save("CUSA10454", "SAVEDATA00");
+    saves.push_back(SaveBuilder().Character(0, 3, "A", 2, 99, 0, 10).Gold(0, 11).Save("CUSA10487", "SAVEDATA00"));
+    CHECK(get("CUSA10454", 0, 4) == original && get("CUSA10209", 0, 0) == other);
+    const auto third = get("CUSA10487", 0, 3);
+    CHECK(cs::PublishedId(third) && third != original && third != other);
+    const auto after_creation = snapshot();
+    CHECK(after_creation.complete && after_creation.characters.size() == 3);
+    CHECK(!after_creation.characters.empty() && after_creation.characters.front().id == third);
+    const auto restored_original = saves[1];
+    CHECK(cs::PrepareReplacement(dir.path(), restored_original, restored_original.model.bytes()));
+    saves[1] = SaveBuilder().Save("CUSA10454", "SAVEDATA00");
+    CHECK(snapshot().characters.size() == 2);
+    saves[1] = first.Save("CUSA10454", "SAVEDATA00");
+    const auto recreated = get("CUSA10454", 0, 0);
+    CHECK(cs::PublishedId(recreated) && recreated != original && recreated != other);
+    CHECK(cs::PrepareReplacement(dir.path(), saves[1], restored_original.model.bytes()));
+    saves[1] = restored_original;
+    CHECK(get("CUSA10454", 0, 4) == original);
 
-    // A character in two titles and two DATA slots, as an imported save leaves it: the copy without a record reads unknown,
-    // the other proves an edit at the same level. The proof wins, whichever copy is read first; a copy that only cannot be
-    // read keeps an otherwise clean character unknown.
-    std::vector<dcp::DiscoveredSave> copies;
-    copies.push_back(SaveBuilder().Character(0, 0, "George", 3, 101, 4, 90).Character(1, 0, "George", 3, 71, 4, 90)
-                         .Character(0, 1, "Lex", 0, 24, 2, 120).Save("CUSA10209", "SAVEDATA00"));
-    copies.push_back(SaveBuilder().Character(0, 0, "George", 3, 101, 4, 90).Character(1, 0, "George", 3, 71, 4, 90)
-                         .Character(0, 1, "Lex", 0, 24, 2, 120).Save("CUSA10454", "SAVEDATA00"));
-    for (const bool reversed : {false, true}) {
-        if (reversed) std::swap(copies[0], copies[1]);
-        const cs::Snapshot merged = cs::SnapshotOf(copies, [](std::string_view title, std::string_view, std::string_view scope) {
-            if (scope == dcp::kSharedScope) return 0;
-            return title == "CUSA10454" ? 2 : -1;
-        });
-        CHECK(merged.characters.size() == 2 && merged.characters[0].name == "George" && merged.characters[0].level == 101);
-        CHECK(merged.characters[0].integrity == 2 && merged.characters[1].integrity == 2);
-        const cs::Snapshot unread = cs::SnapshotOf(copies, [](std::string_view title, std::string_view, std::string_view) {
-            return title == "CUSA10454" ? 0 : -1;
-        });
-        CHECK(unread.characters[0].integrity == -1 && unread.characters[1].integrity == -1);
-        const cs::Snapshot clean = cs::SnapshotOf(copies, [](std::string_view, std::string_view, std::string_view) { return 0; });
-        CHECK(clean.characters[0].integrity == 0 && clean.characters[1].integrity == 0);
-    }
+    auto copy = restored_original;
+    copy.title_id = "CUSA07001";
+    saves.push_back(copy);
+    CHECK(get("CUSA07001", 0, 4) == original);
+    CHECK(snapshot().characters.size() == 3);
+    const auto with_copy = snapshot();
+    auto merged = std::ranges::find(with_copy.characters, original, &cs::Character::id);
+    CHECK(merged != with_copy.characters.end() && merged->integrity == 2 && merged->level == 45);
+    CHECK(cs::PrepareReplacement(dir.path(), saves[0], copy.model.bytes()));
+    auto imported = copy;
+    imported.title_id = saves[0].title_id;
+    imported.dir_name = saves[0].dir_name;
+    saves[0] = imported;
+    CHECK(get("CUSA10209", 0, 4) == original);
+    CHECK(snapshot().characters.size() == 2);
 
-    // Two independent characters may share the game's identity bytes and even the name. Their saves do not hold the same
-    // characters, so they stay two: both are sent, and one's integrity never becomes the other's.
-    std::vector<dcp::DiscoveredSave> collisions;
-    collisions.push_back(SaveBuilder().Character(0, 0, "Lia", 2, 40, 4, 10).Character(0, 1, "Grum", 3, 10, 99, 40)
-                             .Save("CUSA10454", "SAVEDATA00"));
-    collisions.push_back(SaveBuilder().Character(0, 0, "Lia", 2, 55, 4, 10).Character(0, 1, "Wiz", 5, 5, 7, 70)
-                             .Save("CUSA10209", "SAVEDATA00"));
-    const cs::Snapshot split = cs::SnapshotOf(collisions, [](std::string_view title, std::string_view, std::string_view) {
-        return title == "CUSA10454" ? 2 : 0;
-    });
-    int lia_count = 0;
-    std::set<std::string> lia_ids;
-    std::multiset<int> lia_integrity;
-    for (const cs::Character& c : split.characters) {
-        if (c.name != "Lia") continue;
-        ++lia_count;
-        lia_ids.insert(c.id);
-        lia_integrity.insert(c.integrity);
-    }
-    CHECK(lia_count == 2 && lia_ids.size() == 2);
-    CHECK((lia_integrity == std::multiset<int>{0, 2}));
-    CHECK(split.characters.size() == 4);
+    auto same_container = SaveBuilder().Character(0, 0, "George", 3, 101, 4, 90)
+        .Character(1, 0, "George", 3, 71, 4, 90).Save("CUSA10454", "OTHER");
+    saves.push_back(same_container);
+    const cs::CharacterIds doubled(dir.path(), saves);
+    const auto george_a = doubled.Published(same_container, *same_container.model.Character(0, 0));
+    const auto george_b = doubled.Published(same_container, *same_container.model.Character(1, 0));
+    const auto george_raw = dcp::CharacterScope(same_container.model, *same_container.model.Character(0, 0));
+    CHECK(cs::PublishedId(george_a) && cs::PublishedId(george_b) && george_a != george_b);
+    bool ambiguous = false;
+    CHECK(george_raw && doubled.Resolve(same_container.title_id, same_container.dir_name, *george_raw, &ambiguous).empty() && ambiguous);
+    CHECK(doubled.Resolve(same_container.title_id, same_container.dir_name, "unknown", &ambiguous).empty() && !ambiguous);
 
-    // A save that cannot be read (the game may be writing it) makes the snapshot incomplete: never sent.
+    dcp::combat::Record record{george_b, 3, {}};
+    dcp::combat::At(record.totals, dcp::combat::Metric::kDamageTaken) = 15;
+    const dcp::combat::Record candidates[]{{}, {george_a, 3, {}}, record, {george_a, 3, {}}};
+    const auto records = dcp::combat::DistinctResolvedRecords(candidates);
+    CHECK(records.size() == 1 && records.front().id == george_b);
+    const std::string batch_id(32, 'a');
+    CHECK(dcp::combat::SaveOpenAdventure(dir.path(), batch_id, records, std::span(&record.id, 1)));
+    dcp::combat::Recovered recovered;
+    CHECK(dcp::combat::RecoverOpenAdventure(dir.path(), &recovered) == dcp::combat::Saved::kSaved);
+    CHECK(recovered.eligible.size() == 1 && recovered.eligible.front().id == george_b);
+    const auto batch = dcp::combat::BatchOf(recovered.eligible, batch_id);
+    const auto& batch_characters = batch["characters"].items();
+    CHECK(batch_characters.size() == 1 && batch_characters.front()["id"].as_string() == george_b);
+    CHECK(dcp::combat::RecoverOpenAdventure(dir.path(), &recovered) == dcp::combat::Saved::kNothing);
+
     dcp::DiscoveredSave broken;
     broken.title_id = "CUSA10454";
+    broken.dir_name = "SAVE_ERROR";
     broken.error = "bad crc";
     saves.push_back(std::move(broken));
-    CHECK(!cs::SnapshotOf(saves, integrity).complete);
+    CHECK(!snapshot().complete);
 
-    TempDir dir;
     CHECK(cs::ReadSent(dir.path(), "42").empty() && cs::WriteSent(dir.path(), "42", "abc") && cs::ReadSent(dir.path(), "42") == "abc");
     const std::string empty = cs::SavesStamp(dir.path());
     const fs::path file = dir.path() / "savedata" / "1" / "CUSA10454" / "SAVEDATA00" / "SAVE0.DAT";
@@ -1036,6 +1069,7 @@ int main() {
     TestCache();
     TestTrophyCollection();
     TestCharacterSnapshot();
+    TestCharacterLineageOnDisk();
     TestIntegrity();
     TestRarity();
     TestShowMe();

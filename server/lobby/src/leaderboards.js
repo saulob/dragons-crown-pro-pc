@@ -4,12 +4,12 @@
 import { BOSS_IDS, CLASS_IDS, EVENT_RETENTION_MS, GAME_KINDS, MODES, REASONS, STAGE_OUTCOMES, TIMING_VERSION, TROPHY_GRADES }
   from './boss_telemetry.js';
 import { DIFFICULTIES } from './difficulty.js';
-import { readSnapshot } from './character_snapshot.js';
+import { LINEAGE_ID, readSnapshot, SNAPSHOT_FORMAT } from './character_snapshot.js';
 import { idsMask, maskIds, readCollection, unionMask } from './trophy_collection.js';
 
 // 2: Players (stages and level) and Trophies boards, trophy statistics and player search. 3: Leaderboard Participation and
 // the shared trophy collection. 4: characters, Gold Held, Favorite Class and the class breakdowns of Community.
-export const LEADERBOARDS_FORMAT = 5;
+export const LEADERBOARDS_FORMAT = 6;
 export const NOT_PARTICIPATING = 'not_participating';
 export const SEARCH_CHARS = 16;
 export const TROPHY_SET = /^NPWR\d{5}_\d{2}$/;
@@ -109,7 +109,9 @@ export const LEADERBOARDS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS lb_participation (account TEXT PRIMARY KEY, visible INTEGER NOT NULL, changed INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS lb_characters (account TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, class INTEGER NOT NULL,
      level INTEGER NOT NULL, difficulty INTEGER NOT NULL, integrity INTEGER, clean_level INTEGER NOT NULL,
-     clean_at INTEGER NOT NULL, synced INTEGER NOT NULL, PRIMARY KEY (account, id))`,
+     clean_at INTEGER NOT NULL, clean_difficulty INTEGER NOT NULL DEFAULT -1, synced INTEGER NOT NULL,
+     active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (account, id))`,
+  `CREATE TABLE IF NOT EXISTS lb_character_formats (account TEXT PRIMARY KEY)`,
   `CREATE INDEX IF NOT EXISTS lb_characters_clean ON lb_characters (clean_level)`,
   `CREATE TABLE IF NOT EXISTS lb_gold (account TEXT PRIMARY KEY, amount INTEGER NOT NULL, integrity INTEGER,
      reached INTEGER NOT NULL, synced INTEGER NOT NULL)`,
@@ -129,7 +131,7 @@ export const LEADERBOARDS_SCHEMA = [
   `CREATE INDEX IF NOT EXISTS lb_combat_stats_class ON lb_combat_stats (period, class)`,
 ];
 
-export const LEADERBOARDS_TABLES = ['lb_boss', 'lb_characters', 'lb_encounter_members', 'lb_encounters', 'lb_events', 'lb_gold',
+export const LEADERBOARDS_TABLES = ['lb_boss', 'lb_characters', 'lb_character_formats', 'lb_encounter_members', 'lb_encounters', 'lb_events', 'lb_gold',
   'lb_notes', 'lb_participation', 'lb_pending', 'lb_player', 'lb_run', 'lb_trophies', 'lb_trophy_grades', 'lb_trophy_hunters',
   'lb_trophy_sync', 'lb_combat', 'lb_combat_receipts', 'lb_combat_stats'];
 const HIDDEN = 'SELECT account FROM lb_participation WHERE visible = 0';
@@ -140,11 +142,11 @@ const RANKED_ACCOUNTS = [
   `SELECT DISTINCT account FROM lb_trophy_hunters WHERE period = 'all'`,
   'SELECT DISTINCT account FROM lb_trophy_sync',
   'SELECT account FROM lb_gold WHERE integrity = 0 AND amount > 0',
-  'SELECT DISTINCT account FROM lb_characters WHERE clean_level > 0',
+  'SELECT DISTINCT account FROM lb_characters WHERE active = 1 AND clean_level > 0',
   `SELECT DISTINCT s.account FROM lb_combat s JOIN lb_characters c
-     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.clean_level > 0`,
+     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.active = 1 AND c.clean_level > 0`,
   `SELECT DISTINCT s.account FROM lb_combat_stats s JOIN lb_characters c
-     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.clean_level > 0`,
+     ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.active = 1 AND c.clean_level > 0`,
 ];
 const PERIOD_TABLES = ['lb_boss', 'lb_run', 'lb_player', 'lb_trophy_hunters', 'lb_combat', 'lb_combat_stats'];
 
@@ -271,7 +273,7 @@ function readCombatBatch(event) {
   return event.characters.map((entry) => {
     const id = entry?.id;
     const klass = CLASS_IDS.indexOf(entry?.class);
-    if (typeof id !== 'string' || !COMBAT_ID.test(id) || ids.has(id) || klass < 0) throw new Refused('character');
+    if (typeof id !== 'string' || !(COMBAT_ID.test(id) || LINEAGE_ID.test(id)) || ids.has(id) || klass < 0) throw new Refused('character');
     ids.add(id);
     const taken = combatAmount(entry.damage_taken);
     if (event.format === 1) {
@@ -314,6 +316,14 @@ export class Leaderboards {
     this.cache = new Map();
     this.memo = new Map();
     for (const statement of LEADERBOARDS_SCHEMA) sql.run(statement);
+    const columns = new Set(sql.all('PRAGMA table_info(lb_characters)').map((column) => column.name));
+    if (!columns.has('active')) sql.run('ALTER TABLE lb_characters ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+    if (!columns.has('clean_difficulty')) {
+      sql.transaction(() => {
+        sql.run('ALTER TABLE lb_characters ADD COLUMN clean_difficulty INTEGER NOT NULL DEFAULT -1');
+        sql.run('UPDATE lb_characters SET clean_difficulty = difficulty WHERE integrity = 0 AND level = clean_level');
+      });
+    }
   }
 
   reportCombat(account, events, now, transaction) {
@@ -327,7 +337,7 @@ export class Leaderboards {
           if (this.sql.get('SELECT 1 AS seen FROM lb_combat_receipts WHERE account = ? AND id = ?', account, id))
             return 'duplicate';
           for (const entry of entries) {
-            const known = this.sql.get('SELECT class, integrity FROM lb_characters WHERE account = ? AND id = ?', account, entry.id);
+            const known = this.sql.get('SELECT class, integrity FROM lb_characters WHERE account = ? AND id = ? AND active = 1', account, entry.id);
             if (!known) return 'retry';
             if (known.class !== entry.klass) throw new Refused('class');
             // The character's integrity now, as its last sync reported it: a level reached while clean does not vouch for it.
@@ -566,11 +576,11 @@ export class Leaderboards {
     if (table === 'lb_trophy_sync') return { sql: 'np = ?', args: [q.np] };
     if (table === 'lb_gold') return { sql: 'integrity = 0 AND amount > 0', args: [] };
     if (table === 'lb_characters') {
-      clauses[0] = 'clean_level > 0';
+      clauses[0] = 'active = 1 AND clean_level > 0';
       args.length = 0;
     }
     const filters = table === 'lb_trophy_hunters' ? [['np', q.np]] : table === 'lb_player' ? [['class', q.klass]]
-      : table === 'lb_characters' ? [['class', q.klass], ['difficulty', q.difficulty]]
+      : table === 'lb_characters' ? [['class', q.klass], ['clean_difficulty', q.difficulty]]
       : [['class', q.klass], ['difficulty', q.difficulty], ['mode', q.mode]];
     for (const [column, value] of filters) {
       if (typeof value === 'string' || value >= 0) {
@@ -656,16 +666,16 @@ export class Leaderboards {
       for (const r of this.sql.all(`SELECT s.account, s.id, c.name, s.class,
         CAST(s.${q.board} AS TEXT) AS value, s.reached FROM ${table} s JOIN lb_characters c
         ON c.account = s.account AND c.id = s.id AND c.class = s.class
-        WHERE s.period = ? AND c.clean_level > 0 AND s.${q.board} > 0 AND (? < 0 OR s.class = ?)`, period, q.klass, q.klass)) {
+        WHERE s.period = ? AND c.active = 1 AND c.clean_level > 0 AND s.${q.board} > 0 AND (? < 0 OR s.class = ?)`, period, q.klass, q.klass)) {
         best.set(`${r.account}|${r.id}`, { account: r.account, id: r.id, class: r.class, character: r.name, value: r.value,
           reached: r.reached });
       }
     } else if (q.board === 'character_level') {
       // Every character of an account ranks on its own, keyed by the account and the game's character identity.
-      for (const r of this.sql.all(`SELECT account, id, name, class, difficulty, clean_level, clean_at FROM lb_characters
+      for (const r of this.sql.all(`SELECT account, id, name, class, clean_difficulty, clean_level, clean_at FROM lb_characters
         WHERE ${sql}`, ...args)) {
         best.set(`${r.account}|${r.id}`, { account: r.account, id: r.id, character: r.name, class: r.class,
-          difficulty: r.difficulty, level: r.clean_level, reached: r.clean_at });
+          difficulty: r.clean_difficulty, level: r.clean_level, reached: r.clean_at });
       }
     } else {
       for (const r of this.sql.all(`SELECT account, platinum, gold, silver, bronze, total, last_at FROM lb_trophy_hunters
@@ -755,7 +765,7 @@ export class Leaderboards {
       return {
         bosses_defeated: wins, ranked_boss_wins: wins,
         ranked_players: this.rankedPlayers(),
-        ranked_characters: this.sql.get(`SELECT COUNT(*) AS n FROM lb_characters WHERE clean_level > 0
+        ranked_characters: this.sql.get(`SELECT COUNT(*) AS n FROM lb_characters WHERE active = 1 AND clean_level > 0
           AND account NOT IN (${HIDDEN})`).n,
         stages_cleared: this.sql.get(`SELECT COALESCE(SUM(cleared), 0) AS n FROM lb_player WHERE period = 'all'`).n,
         trophies_earned: this.sql.get(`SELECT COALESCE(SUM(count), 0) AS n FROM lb_trophy_sync WHERE account NOT IN (${HIDDEN})`).n,
@@ -776,12 +786,12 @@ export class Leaderboards {
     };
     for (const r of this.sql.all(`SELECT s.id, c.name, c.class, CAST(s.damage_taken AS TEXT) AS damage_taken
       FROM lb_combat s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
-      WHERE s.period = 'all' AND s.account = ? AND c.clean_level > 0`, viewer)) of(r).damage_taken = r.damage_taken;
+      WHERE s.period = 'all' AND s.account = ? AND c.active = 1 AND c.clean_level > 0`, viewer)) of(r).damage_taken = r.damage_taken;
     for (const r of this.sql.all(`SELECT s.id, c.name, c.class, CAST(s.total_damage AS TEXT) AS total_damage,
       CAST(s.highest_hit AS TEXT) AS highest_hit, CAST(s.enemies_defeated AS TEXT) AS enemies_defeated,
       CAST(s.critical_hits AS TEXT) AS critical_hits
       FROM lb_combat_stats s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
-      WHERE s.period = 'all' AND s.account = ? AND c.clean_level > 0`, viewer)) {
+      WHERE s.period = 'all' AND s.account = ? AND c.active = 1 AND c.clean_level > 0`, viewer)) {
       Object.assign(of(r), Object.fromEntries(COMBAT_STATS.map((m) => [m, r[m]])));
     }
     const key = (row) => BigInt(row.total_damage ?? row.damage_taken ?? '0');
@@ -836,7 +846,7 @@ export class Leaderboards {
         CAST(COALESCE(SUM(s.enemies_defeated), 0) AS TEXT) AS enemies_defeated,
         CAST(COALESCE(SUM(s.critical_hits), 0) AS TEXT) AS critical_hits, COUNT(*) AS characters
         FROM lb_combat_stats s JOIN lb_characters c ON c.account = s.account AND c.id = s.id AND c.class = s.class
-        WHERE s.period = 'all' AND c.clean_level > 0 AND s.account NOT IN (${HIDDEN})`);
+        WHERE s.period = 'all' AND c.active = 1 AND c.clean_level > 0 AND s.account NOT IN (${HIDDEN})`);
       return { total_damage: r.total_damage, enemies_defeated: r.enemies_defeated, critical_hits: r.critical_hits,
         characters: r.characters };
     });
@@ -945,26 +955,36 @@ export class Leaderboards {
   // current value ranks. An identical snapshot writes nothing.
   syncCharacters(account, msg, now) {
     const snap = readSnapshot(msg);
-    const old = new Map(this.sql.all(`SELECT id, name, class, level, difficulty, integrity, clean_level, clean_at
+    const modern = snap.format === SNAPSHOT_FORMAT;
+    if (!modern && this.sql.get('SELECT 1 FROM lb_character_formats WHERE account = ?', account)) throw new Refused('format');
+    const old = new Map(this.sql.all(`SELECT id, name, class, level, difficulty, integrity, clean_level, clean_at, clean_difficulty, active
       FROM lb_characters WHERE account = ?`, account).map((r) => [r.id, r]));
+    if (modern) this.sql.run('INSERT OR IGNORE INTO lb_character_formats (account) VALUES (?)', account);
     let changed = false;
     for (const c of snap.characters) {
       const before = old.get(c.id);
+      if (modern && before && before.class !== c.class) throw new Refused('class');
       old.delete(c.id);
       const clean = c.integrity === 0;
       const cleanLevel = clean ? Math.max(c.level, before?.clean_level ?? 0) : before?.clean_level ?? 0;
       const cleanAt = !before || cleanLevel !== before.clean_level ? (cleanLevel > 0 ? now : 0) : before.clean_at;
+      const cleanDifficulty = clean && c.level === cleanLevel && (c.difficulty >= 0 || cleanLevel !== before?.clean_level)
+        ? c.difficulty : before?.clean_difficulty ?? -1;
       if (before && before.name === c.name && before.class === c.class && before.level === c.level
-        && before.difficulty === c.difficulty && before.integrity === c.integrity && before.clean_level === cleanLevel) continue;
+        && before.difficulty === c.difficulty && before.integrity === c.integrity && before.clean_level === cleanLevel
+        && before.clean_difficulty === cleanDifficulty && before.active === 1) continue;
       this.sql.run(`INSERT INTO lb_characters (account, id, name, class, level, difficulty, integrity, clean_level, clean_at,
-        synced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account, id) DO UPDATE SET name = excluded.name,
+        clean_difficulty, synced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account, id) DO UPDATE SET name = excluded.name,
         class = excluded.class, level = excluded.level, difficulty = excluded.difficulty, integrity = excluded.integrity,
-        clean_level = excluded.clean_level, clean_at = excluded.clean_at, synced = excluded.synced`,
-      account, c.id, c.name, c.class, c.level, c.difficulty, c.integrity, cleanLevel, cleanAt, now);
+        clean_level = excluded.clean_level, clean_at = excluded.clean_at, clean_difficulty = excluded.clean_difficulty,
+        synced = excluded.synced, active = 1`, account, c.id, c.name, c.class, c.level, c.difficulty, c.integrity, cleanLevel, cleanAt,
+      cleanDifficulty, now);
       changed = true;
     }
-    for (const id of old.keys()) {
-      this.sql.run('DELETE FROM lb_characters WHERE account = ? AND id = ?', account, id);
+    for (const [id, row] of old) {
+      if (!row.active) continue;
+      if (modern) this.sql.run('UPDATE lb_characters SET active = 0 WHERE account = ? AND id = ?', account, id);
+      else this.sql.run('DELETE FROM lb_characters WHERE account = ? AND id = ?', account, id);
       changed = true;
     }
     const gold = this.sql.get('SELECT amount, integrity, reached FROM lb_gold WHERE account = ?', account);
@@ -1007,7 +1027,7 @@ export class Leaderboards {
   classBreakdown() {
     return this.remember('class_breakdown', SUMMARY_TTL_MS, () => {
       const per = (rows) => rows.map((r) => ({ class: CLASS_IDS[r.class], n: r.n })).filter((r) => r.class);
-      const characters = per(this.sql.all(`SELECT class, COUNT(*) AS n FROM lb_characters WHERE account NOT IN (${HIDDEN})
+      const characters = per(this.sql.all(`SELECT class, COUNT(*) AS n FROM lb_characters WHERE active = 1 AND account NOT IN (${HIDDEN})
         GROUP BY class ORDER BY n DESC, class ASC`));
       const stages = per(this.sql.all(`SELECT class, SUM(played) AS n FROM lb_player WHERE period = 'all' AND class >= 0
         AND played > 0 AND account NOT IN (${HIDDEN}) GROUP BY class ORDER BY n DESC, class ASC`));
@@ -1142,7 +1162,7 @@ export class Leaderboards {
         collection: c ? { ...c, rank: visible ? rankIn('trophy_collection', { np }) : null } : null };
     }
     const characters = this.sql.all(`SELECT id, name, class, level, difficulty, integrity, clean_level FROM lb_characters
-      WHERE account = ? ORDER BY level DESC, id ASC`, viewer).map((r) => ({ name: r.name, class: CLASS_IDS[r.class] ?? null,
+      WHERE account = ? AND active = 1 ORDER BY level DESC, id ASC`, viewer).map((r) => ({ name: r.name, class: CLASS_IDS[r.class] ?? null,
       level: r.level, difficulty: DIFFICULTIES[r.difficulty] ?? null, integrity: r.integrity, ranked_level: r.clean_level || null }));
     const gold = this.sql.get('SELECT amount, integrity FROM lb_gold WHERE account = ?', viewer);
     const combat = visible ? this.myCombat(viewer) : [];

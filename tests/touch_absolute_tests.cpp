@@ -628,7 +628,7 @@ void TestWiring() {
     const std::string loader = ReadSource("src/loader.c");
     CHECK(loader.find("const int touchscreen_direct_touch=dcp_touchscreen_direct_touch(settings_file);") != std::string::npos);
     CHECK(loader.find("known_build && touchscreen_direct_touch ? touch_absolute_stub_bytes() : 0") != std::string::npos);
-    CHECK(loader.find("kraken_fix_stub_area + touch_absolute_stub_area;") != std::string::npos);
+    CHECK(loader.find("kraken_fix_stub_area + touch_absolute_stub_area + native_frames_stub_area;") != std::string::npos);
     const size_t gate = loader.find("if (!touchscreen_direct_touch) puts(\"Touchscreen mode: PS4 Touchpad\");");
     CHECK(gate != std::string::npos && loader.find("else touch_absolute_install(image,size,entry,known_build ? build_key : NULL,", gate) > gate);
     CHECK(loader.find("touch_absolute_install(") == loader.rfind("touch_absolute_install("));

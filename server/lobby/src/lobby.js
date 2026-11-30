@@ -78,6 +78,7 @@ export const STORY_SESSION_ATTR = 0x7f01;
 // whatever their Boss Battle setting; a search or join from the Boss Battle page (boss_battle) finds no other room.
 export const BOSS_BATTLE_ATTR = 0x7f03;
 export const BOSS_BATTLE_OPEN = 1;
+const COMBAT_STATE_ATTR = 0x7f05;
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DAY_MS = 24 * 3600 * 1000;
@@ -183,6 +184,10 @@ function binAttrs(v) {
     if (!Array.isArray(e) || e.length !== 2 || !isInt(e[0], 0, 0xffff)) fail('bad_request', 'attribute expected');
     return [e[0], hexBytes(e[1], LIMITS.binAttrBytes)];
   });
+}
+
+function withoutCombatState(attrs) {
+  return attrs.filter(([id]) => id !== COMBAT_STATE_ATTR);
 }
 
 function intAttrs(v) {
@@ -923,12 +928,13 @@ export class Lobby {
     return { id: m.member, account: m.account, name: m.name, joined: m.joined, bin: JSON.parse(m.bin), ...clientOf(m) };
   }
 
-  fullRoom(room) {
+  fullRoom(room, att) {
     const members = this.memberRows(room.id);
+    const binInt = JSON.parse(room.bin_int);
     return {
       id: String(room.id), world: room.world, slots: room.slots, flags: this.roomFlags(room, members.length),
       owner: room.owner, code: room.code, key: room.key, members: members.map((m) => this.memberView(m)),
-      ints: JSON.parse(room.ints), bin_int: JSON.parse(room.bin_int), bin_ext: JSON.parse(room.bin_ext),
+      ints: JSON.parse(room.ints), bin_int: att.combat_room ? binInt : withoutCombatState(binInt), bin_ext: JSON.parse(room.bin_ext),
       online_protocol: room.online_protocol,
     };
   }
@@ -945,19 +951,20 @@ export class Lobby {
 
   // Sends to every member of a room; members in their grace period get it later (at most heldEvents, else their seat
   // ends now).
-  toRoom(roomId, event, exceptMember = 0, hold = true) {
+  toRoom(roomId, event, exceptMember = 0, hold = true, legacyEvent = event) {
     for (const m of this.memberRows(roomId)) {
       if (m.member === exceptMember) continue;
       if (m.conn) {
         const s = this.socketByCid(m.conn);
-        if (s) this.send(s.conn, event);
-      } else if (hold && m.grace_until !== null) {
+        const outgoing = s?.att.combat_room ? event : legacyEvent;
+        if (s && outgoing) this.send(s.conn, outgoing);
+      } else if (hold && legacyEvent && m.grace_until !== null) {
         const held = JSON.parse(m.held);
         if (held.length >= LIMITS.heldEvents) {
           this.later(() => this.removeMember(roomId, m.member, 'disconnect'));
           continue;
         }
-        held.push(event);
+        held.push(legacyEvent);
         this.host.sql.run('UPDATE members SET held = ? WHERE room = ? AND member = ?', JSON.stringify(held), roomId, m.member);
       }
     }
@@ -1013,7 +1020,7 @@ export class Lobby {
       const next = (rest.find((m) => m.conn) ?? rest[0]).member;
       // A Boss Battle session belongs to its host: the room the next owner gets is a normal room.
       const ints = JSON.parse(room.ints).filter(([id]) => id !== BOSS_BATTLE_ATTR);
-      const binInt = JSON.parse(room.bin_int).filter(([id]) => id !== BOSS_STATE_ATTR);
+      const binInt = withoutCombatState(JSON.parse(room.bin_int)).filter(([id]) => id !== BOSS_STATE_ATTR);
       this.host.sql.run('UPDATE rooms SET owner = ?, ints = ?, bin_int = ? WHERE id = ?', next, JSON.stringify(ints),
         JSON.stringify(binInt), roomId);
       this.toRoom(roomId, { ev: 'room.owner', room: id, from: memberId, to: next });
@@ -1572,7 +1579,8 @@ const HANDLERS = {
     const platform = cleanText(msg.platform ?? '', LIMITS.platformChars);
     Object.assign(att, { hello: true, account, name, presence, game: msg.game, room: 0, member: 0, online_protocol: online,
       version, platform, relay: msg.relay === true, story_session: msg.story_session === true,
-      boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true, integrity_flags: integrity });
+      boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true,
+      combat_room: msg.combat_room === true, integrity_flags: integrity });
     if (att.relay) this.relays.negotiated();
     if (msg.lobby === true && presence && LOBBY_NAME.test(name)) this.showInLobby(att, now);
     if (typeof msg.leaderboard_participation === 'boolean') {
@@ -1586,6 +1594,7 @@ const HANDLERS = {
     return { account, name, friend_code: formatFriendCode(row.code), ip: att.ip, time: now,
       capabilities: { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
         save_integrity: true, integrity_update: true, clean_online_required: this.cleanOnlineRequired,
+        ...(att.combat_room ? { combat_room: true } : {}),
         boss_telemetry: TELEMETRY_FORMAT,
         leaderboards: LEADERBOARDS_FORMAT } };
   },
@@ -1641,7 +1650,7 @@ const HANDLERS = {
     if (bossBattleOf(ints) > 0 && !att.boss_battle_session) fail('bad_request', 'boss_battle_session');
     const difficulty = difficultyCategory(msg.difficulty);
     if (difficulty === null) fail('bad_request', 'difficulty');
-    const binInt = merge([], binAttrs(msg.bin_int), LIMITS.binAttrsPerArray);
+    const binInt = merge([], withoutCombatState(binAttrs(msg.bin_int)), LIMITS.binAttrsPerArray);
     const binExt = merge([], binAttrs(msg.bin_ext), LIMITS.binAttrsPerArray);
     const memberBin = binAttrs(msg.member_bin);
     this.limitRoomCreate(att);
@@ -1662,7 +1671,7 @@ const HANDLERS = {
       this.noteStoryParticipation(id, att, STORY_ROLES.host);
     }
     this.diagnose('room_create_accepted');
-    return { room: this.fullRoom(this.roomRow(id)), me: MEMBER_IDS[0], ...this.appearanceSnapshot(att, id) };
+    return { room: this.fullRoom(this.roomRow(id), att), me: MEMBER_IDS[0], ...this.appearanceSnapshot(att, id) };
   },
 
   'room.search'(att, msg) {
@@ -1762,7 +1771,7 @@ const HANDLERS = {
       this.noteStoryParticipation(room.id, att, STORY_ROLES.guest);
     }
     if (boss > 0) this.noteBossParty(room.id);
-    return { room: this.fullRoom(this.roomRow(room.id)), me: memberId, ...this.appearanceSnapshot(att, room.id) };
+    return { room: this.fullRoom(this.roomRow(room.id), att), me: memberId, ...this.appearanceSnapshot(att, room.id) };
   },
 
   'room.leave'(att, msg) {
@@ -1806,10 +1815,15 @@ const HANDLERS = {
     if (roomBossBattle(this.roomRow(roomId)) > 0) this.noteBossParty(roomId);
     const held = JSON.parse(member.held);
     this.later(() => {
-      for (const event of held) this.send(conn, event);
+      for (const event of held) {
+        if (!att.combat_room && event.ev === 'room.internal') {
+          event.bin_int = withoutCombatState(event.bin_int);
+        }
+        this.send(conn, event);
+      }
       this.exchangeEndpoints(roomId, msg.member);
     });
-    return { room: this.fullRoom(this.roomRow(roomId)), me: msg.member, ...this.appearanceSnapshot(att, roomId) };
+    return { room: this.fullRoom(this.roomRow(roomId), att), me: msg.member, ...this.appearanceSnapshot(att, roomId) };
   },
 
   // A member's custom look for the other members' renderers: stored with the seat, so a member who joins later gets it in
@@ -1835,6 +1849,14 @@ const HANDLERS = {
     const mask = uint32(msg.flag_mask ?? 0);
     const value = uint32(msg.flag_value ?? 0);
     const changed = binAttrs(msg.bin_int);
+    const legacyAttrs = withoutCombatState(changed);
+    for (const [id, data] of changed) {
+      if (id !== COMBAT_STATE_ATTR) continue;
+      const count = Number.parseInt(data.slice(20, 22), 16);
+      if (!att.combat_room || !data.startsWith('01') || !isInt(count, 0, 4) || data.length !== 2 * (11 + count * 36)) {
+        fail('bad_request', 'combat room state');
+      }
+    }
     const binInt = merge(JSON.parse(room.bin_int), changed, LIMITS.binAttrsPerArray);
     let flags = (((room.flags & ~mask) | (value & mask)) & ~FLAG_FULL) >>> 0;
     // The game reopens its room with HIDDEN under the mask; a story room stays out of random search.
@@ -1848,8 +1870,10 @@ const HANDLERS = {
       this.track(() => this.boss.notePublished(stateOf(JSON.parse(room.bin_int)), stateOf(changed)));
     }
     const count = this.memberRows(room.id).length;
-    this.toRoom(room.id, { ev: 'room.internal', room: String(room.id), flags: this.roomFlags({ ...room, flags }, count),
-      bin_int: changed }, att.member);
+    const event = { ev: 'room.internal', room: String(room.id), flags: this.roomFlags({ ...room, flags }, count), bin_int: changed };
+    const legacyEvent = legacyAttrs.length === changed.length ? event
+      : legacyAttrs.length || flags !== room.flags ? { ...event, bin_int: legacyAttrs } : null;
+    this.toRoom(room.id, event, att.member, true, legacyEvent);
     return {};
   },
 

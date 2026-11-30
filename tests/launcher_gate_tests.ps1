@@ -90,7 +90,10 @@ foreach ($file in Get-GitLines @('ls-files', '--cached', '--others', '--exclude-
 }
 $expectedAssets = @('assets/launcher/README.md', 'assets/launcher/header-art.png', 'assets/launcher/header-art-source.png',
     'assets/launcher/home_background.png', 'assets/launcher/sponsor-heart.png', 'assets/launcher/sponsor-heart.svg', 'assets/launcher/icons/SOURCES.md') +
-    @('home', 'play', 'display', 'graphics', 'gameplay', 'online', 'cheats', 'controls', 'trophies', 'save', 'editor', 'bug-report', 'about', 'appearance', 'inventory', 'back', 'download', 'wifi', 'avatar' | ForEach-Object { "assets/launcher/icons/$_.svg" })
+    @('home', 'play', 'display', 'graphics', 'gameplay', 'online', 'leaderboards', 'cheats', 'controls', 'trophies', 'save', 'editor',
+      'bug-report', 'about', 'appearance', 'inventory', 'back', 'download', 'wifi', 'avatar', 'ineligible', 'medal', 'medal-1st',
+      'medal-2nd', 'medal-3rd' | ForEach-Object { "assets/launcher/icons/$_.svg" }) +
+    @('back', 'crouch-entry', 'crouch', 'slide', 'staff-down', 'staff-up', 'turning-back' | ForEach-Object { "assets/launcher/wizard-hood/$_.png" })
 $assets = @(Get-GitLines @('ls-files', '--cached', '--others', '--exclude-standard', '--', 'assets/launcher') | Sort-Object -Unique |
     Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })
 foreach ($file in $assets | Where-Object { $expectedAssets -notcontains $_ }) { Fail $hygiene "unexpected launcher asset: $file" }

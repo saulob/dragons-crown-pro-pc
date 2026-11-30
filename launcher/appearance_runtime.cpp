@@ -213,6 +213,9 @@ std::vector<std::string> LegacyLookNotes(const CustomStore& store) {
 std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const std::vector<DiscoveredSave>& saves,
                                                 std::string_view title_id, std::vector<std::string>& notes) {
     std::vector<CustomInstance> planned;
+    const auto user = saves.empty() ? std::filesystem::path{} : character_sync::UserRootOfSave(saves.front().save0_path);
+    const character_sync::CharacterIds ids(user, saves);
+    if (!ids.ready()) return planned;
     for (std::string& note : LegacyLookNotes(store)) notes.push_back(std::move(note));
     for (const DiscoveredSave& save : saves) {
         if (save.title_id != title_id || !save.model.valid()) continue;
@@ -223,7 +226,10 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
                 const CustomKey key{save.title_id, save.dir_name, data_slot, character.slot, character.klass};
                 const std::array<uint8_t, kCharIdentityBytes> identity = IdentityOf(save.model, character);
                 if (!Identifiable(identity)) continue;
-                const std::optional<CustomLook> look = store.Find(key, identity);
+                const auto native = character_sync::IdentityOf(identity, int(character.klass));
+                const std::string owner = ids.Published(save, character);
+                if (!native || owner.empty() || ids.Resolve(save.title_id, save.dir_name, *native) != owner) continue;
+                const auto look = store.Find(key, identity, owner, ids.PermitsLegacy(save, character));
                 if (!look || !look->active()) continue;
                 CustomInstance instance;
                 instance.key = key;
@@ -242,12 +248,11 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
     }
     // A character saved twice (two save folders) is one character to the game: one look, or none. The published id is
     // shared only by copies, so two independent characters with the same identity and name stay apart.
-    const character_sync::CharacterIds ids(saves);
     std::map<std::string, std::vector<size_t>> by_identity;
     for (size_t i = 0; i < planned.size(); ++i) {
         const CustomInstance& instance = planned[i];
         const auto native = character_sync::IdentityOf(instance.identity, int(instance.instance.klass));
-        const std::string id = native ? ids.Published(instance.key.title_id, instance.key.save_dir, *native, instance.name)
+        const std::string id = native ? ids.Resolve(instance.key.title_id, instance.key.save_dir, *native)
                                       : "raw:" + std::string(reinterpret_cast<const char*>(instance.identity.data()),
                                                               instance.identity.size());
         by_identity[id].push_back(i);

@@ -218,14 +218,14 @@ void SavePage::ReadIntegrity(const DiscoveredSave* save) {
     shared_integrity_.reset();
     if (!save || !save->model.valid()) return;
     CharacterIntegrityReader reader(user_dir_, saves_);
-    std::vector<std::pair<std::string, std::string>> seen;
+    std::vector<std::string> seen;
     for (const DataSlotView& slot : save->model.slots()) {
         for (const CharacterView& character : slot.characters) {
-            const std::optional<std::string> id = character.present ? CharacterScope(save->model, character) : std::nullopt;
-            if (!id || std::ranges::find(seen, std::pair{*id, character.name}) != seen.end()) continue;
-            seen.emplace_back(*id, character.name);
+            const std::string id = character.present ? reader.Ids().Published(*save, character) : std::string{};
+            if (id.empty() || std::ranges::find(seen, id) != seen.end()) continue;
+            seen.push_back(id);
             character_integrity_.push_back(
-                reader.Character({save->title_id, save->dir_name}, *id, character.name));
+                reader.Character({save->title_id, save->dir_name}, id));
         }
     }
     shared_integrity_ = reader.Scope({save->title_id, save->dir_name}, kSharedScope);

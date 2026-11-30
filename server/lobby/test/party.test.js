@@ -311,7 +311,7 @@ test('the hello answer is unchanged: no capability announces party reports', () 
   const env = makeLobby();
   const reply = env.connect().hello(GAME);
   assert.deepEqual(reply.capabilities, { relay_supported: true, relay_max_payload: 1200, story_session: true, boss_battle_session: true, appearance: true,
-    udp_endpoint: true, save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 5 });
+    udp_endpoint: true, save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 6 });
   assert.deepEqual(Object.keys(reply).sort(), ['account', 'capabilities', 'code', 'friend_code', 'ip', 'name', 're', 'time']);
 });
 

@@ -47,7 +47,7 @@ public:
     static constexpr double kRefreshSeconds = 30.0;
     static constexpr double kLobbyWatchSeconds = 1.0;
     // The Leaderboards format this launcher reads in full (docs/ONLINE.md, Lobby protocol).
-    static constexpr int kLeaderboardsFormat = 5;
+    static constexpr int kLeaderboardsFormat = 6;
     // A lobby older than a page needs is asked again on a new sign-in, first after this, then less and less often: it may
     // have been updated since this link greeted it.
     static constexpr double kRenegotiateSeconds = 120.0;

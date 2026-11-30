@@ -712,7 +712,9 @@ void TestBackupMetadataSafety(const fs::path& base) {
     CHECK(plan.refused.empty() && plan.mode == ImportMode::kBackup && plan.backup && plan.backup->meta_state == BackupMeta::kInvalid);
     const SaveOpResult restored = CommitImportPlan(plan, save, folder);
     CHECK(restored.ok && ReadBytes(file) == backup_bytes && ReadBytes(crafted.file) == backup_bytes);
-    CHECK(CountTree(base) == before + 2); // one .DAT and one .meta
+    CHECK(CountTree(base) == before + 4);
+    CHECK(fs::is_regular_file(user / "character_lineage.json"));
+    CHECK(fs::is_regular_file(user / "character_lineage.json.lock"));
     for (const fs::directory_entry& entry : fs::directory_iterator(folder)) {
         const std::string name = entry.path().filename().string();
         CHECK(name.find("..") == std::string::npos && name.rfind("SAVE0_", 0) == 0);

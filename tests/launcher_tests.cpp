@@ -31,6 +31,8 @@
 #include <sstream>
 #include <string>
 #include <thread>
+
+#include <SDL3/SDL_filesystem.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -590,16 +592,22 @@ void TestPaths() {
     p = ResolvePaths(user_only, packaged);
     CHECK(p.user_dir == fs::path("D:/user") && p.logs_dir == packaged / "logs");
 
-    // The C entry point finds this test executable in the build tree: the repository's folders.
+    const char* base_path = SDL_GetBasePath();
+    CHECK(base_path != nullptr);
+    if (!base_path) return;
+    const fs::path exe_dir = fs::canonical(PathFromUtf8(base_path));
+    const fs::path build = exe_dir.parent_path().parent_path().parent_path();
+    const bool development = exe_dir.filename() == "bin" && exe_dir.parent_path().parent_path().filename() == "cmake" &&
+                             build.filename() == "build";
+    const fs::path root = development ? build.parent_path() : exe_dir;
+    const GamePaths active = ActiveBuildPaths({root / "game" / "prepared", (development ? build : root / "game") / "image"});
     DcpPaths found;
     const DcpPathRequest nothing{};
     CHECK(dcp_resolve_paths(&nothing, &found) == 1);
-    const fs::path repository = DCP_SOURCE_DIR;
-    CHECK(fs::weakly_canonical(PathFromUtf8(found.user_dir)) == fs::weakly_canonical(repository / "user"));
-    const GamePaths active = ActiveBuildPaths({repository / "game" / "prepared", repository / "build" / "image"});
+    CHECK(fs::weakly_canonical(PathFromUtf8(found.user_dir)) == fs::weakly_canonical(root / "user"));
     CHECK(fs::weakly_canonical(PathFromUtf8(found.app0)) == fs::weakly_canonical(active.app0));
     CHECK(fs::weakly_canonical(PathFromUtf8(found.boot)) == fs::weakly_canonical(active.image_dir / "boot.bin"));
-    CHECK(fs::weakly_canonical(PathFromUtf8(found.logs_dir)) == fs::weakly_canonical(repository / "build" / "logs"));
+    CHECK(fs::weakly_canonical(PathFromUtf8(found.logs_dir)) == fs::weakly_canonical((development ? build : root) / "logs"));
     const DcpPathRequest explicit_user{nullptr, nullptr, nullptr, "D:/elsewhere", nullptr};
     CHECK(dcp_resolve_paths(&explicit_user, &found) == 1 && std::string(found.user_dir) == "D:/elsewhere");
 
@@ -12761,6 +12769,11 @@ void TestTextWithValues() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "paths") {
+        TestPaths();
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
     // dcp-launcher-tests --check-game <app0> <image dir>: the readiness check on real folders, read-only.
     if (argc == 4 && std::string(argv[1]) == "--check-game") {
         const GameCheck check = CheckGameFiles({PathFromUtf8(argv[2]), PathFromUtf8(argv[3])});

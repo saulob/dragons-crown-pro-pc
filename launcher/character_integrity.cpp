@@ -180,6 +180,11 @@ private:
 
 } // namespace
 
+bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work) {
+    const WriteLock lock(file);
+    return lock.held() && work();
+}
+
 bool ValidSaveKey(const SaveKey& key) {
     return ValidName(key.title_id, kTitleChars) && ValidName(key.save_dir, kDirChars);
 }
@@ -189,7 +194,7 @@ std::filesystem::path CharacterIntegrityStorePath(const std::filesystem::path& u
 }
 
 bool ValidScope(std::string_view scope) {
-    return scope == kSharedScope ||
+    return scope == kSharedScope || character_sync::PublishedId(scope) ||
            (scope.size() == kScopeChars && scope.find_first_not_of("0123456789abcdef") == std::string_view::npos);
 }
 
@@ -473,14 +478,15 @@ struct CharacterBytes {
     std::string scope;
 };
 
-std::vector<CharacterBytes> PresentCharacters(const SaveModel& model) {
+std::vector<CharacterBytes> PresentCharacters(const SaveModel& model, const EditIdentity& identity) {
     std::vector<CharacterBytes> ranges;
     for (const DataSlotView& slot : model.slots()) {
         for (const CharacterView& character : slot.characters) {
-            const std::optional<std::string> scope = CharacterScope(model, character);
-            if (!scope) continue;
+            if (!character.present) continue;
+            const std::string scope = identity ? identity(character) : CharacterScope(model, character).value_or("");
+            if (scope.empty() && !identity) continue;
             const size_t begin = character.record_offset + kGameRecordStart;
-            ranges.push_back({begin, begin + kCharacterStride, *scope});
+            ranges.push_back({begin, begin + kCharacterStride, scope.empty() ? std::string(kSharedScope) : scope});
         }
     }
     return ranges;
@@ -488,13 +494,13 @@ std::vector<CharacterBytes> PresentCharacters(const SaveModel& model) {
 
 } // namespace
 
-std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after) {
+std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after, const EditIdentity& identity) {
     const std::span<const uint8_t> old_bytes = before.bytes();
     std::vector<uint8_t> masked(after.bytes().begin(), after.bytes().end());
     std::set<std::string> scopes;
     if (!before.valid() || masked.size() != old_bytes.size()) {
         for (const SaveModel* model : {&before, &after}) {
-            for (CharacterBytes& character : PresentCharacters(*model)) scopes.insert(std::move(character.scope));
+            for (CharacterBytes& character : PresentCharacters(*model, identity)) scopes.insert(std::move(character.scope));
         }
         scopes.insert(std::string(kSharedScope));
         return {scopes.begin(), scopes.end()};
@@ -511,8 +517,8 @@ std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveM
             restore(character.record_offset + kCharColor, 1);
         }
     }
-    std::vector<CharacterBytes> characters = PresentCharacters(before);
-    for (CharacterBytes& added : PresentCharacters(after)) {
+    std::vector<CharacterBytes> characters = PresentCharacters(before, identity);
+    for (CharacterBytes& added : PresentCharacters(after, identity)) {
         if (std::ranges::none_of(characters, [&](const CharacterBytes& c) { return c.begin == added.begin; }))
             characters.push_back(std::move(added));
     }
@@ -529,9 +535,24 @@ std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveM
     return {scopes.begin(), scopes.end()};
 }
 
-std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save) {
+std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save,
+                                               const character_sync::CharacterIds* ids) {
     std::vector<std::string> scopes;
     if (!save.model.valid()) return scopes;
+    if (ids) {
+        for (size_t slot = 0; slot < save.model.slots().size(); ++slot) {
+            for (const CharacterView& character : save.model.slots()[slot].characters) {
+                if (!character.present) continue;
+                const auto id = ids->Published(save, character);
+                if (id.empty()) continue;
+                const CustomKey key{save.title_id, save.dir_name, int(slot), character.slot, character.klass};
+                const auto value = overrides.Find(key, id, ids->PermitsLegacy(save, character));
+                const auto identity = save.model.bytes().subspan(character.record_offset + kCharIdentity, kCharIdentityBytes);
+                if (value && value->Any() && value->BelongsTo(identity)) scopes.push_back(id);
+            }
+        }
+        return scopes;
+    }
     for (const auto& [key, entry] : overrides.entries()) {
         if (!entry.Any() || key.title_id != save.title_id || key.save_dir != save.dir_name) continue;
         const CharacterView* character = save.model.Character(key.data_slot, key.character_slot);
@@ -550,6 +571,8 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
     if (title_id.empty()) return std::nullopt;
     CharacterOverrideStore overrides(CharacterOverrideStorePath(user_dir));
     if (!overrides.Load()) return std::nullopt;
+    const std::optional<character_sync::CharacterIds> ids = overrides.entries().empty() ? std::nullopt
+        : std::optional<character_sync::CharacterIds>(std::in_place, user_dir, saves);
     CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
     const WriteLock lock(store.path());
     for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
@@ -558,7 +581,7 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
         for (const DiscoveredSave& save : saves) {
             if (save.title_id != title_id || !save.model.valid()) continue;
             const SaveKey key{save.title_id, save.dir_name};
-            const std::vector<std::string> edited = OverrideEvidenceScopes(overrides, save);
+            const std::vector<std::string> edited = OverrideEvidenceScopes(overrides, save, ids ? &*ids : nullptr);
             for (const std::string& scope : edited) {
                 if (store.ScopeFlags(key, scope) & kIntegrityInventoryEditorUsed) continue;
                 store.MarkScope(key, scope, kIntegrityInventoryEditorUsed);
@@ -606,46 +629,25 @@ int CharacterIntegrityReader::Scope(const SaveKey& key, std::string_view scope) 
     return it->second ? it->second->ScopeIntegrity(key, scope) : -1;
 }
 
-int CharacterIntegrityReader::Character(const SaveKey& reference, std::string_view id, std::string_view name) {
-    const DiscoveredSave* first = nullptr;
-    for (const DiscoveredSave& save : saves_) {
-        if (save.title_id == reference.title_id && save.dir_name == reference.save_dir && save.model.valid()) {
-            first = &save;
-            break;
-        }
-    }
-    if (!first) return Scope(reference, id);
+int CharacterIntegrityReader::Character(const SaveKey& reference, std::string_view id) {
+    const std::string published = ids_.Resolve(reference.title_id, reference.save_dir, id);
+    if (published.empty()) return -1;
     int merged = 0;
     for (const DiscoveredSave& save : saves_) {
         if (!save.model.valid()) continue;
         const SaveKey key{save.title_id, save.dir_name};
-        if (!(key == reference) && !character_sync::SameCharacters(*first, save)) continue;
-        bool holds = false;
         for (const DataSlotView& slot : save.model.slots()) {
             for (const CharacterView& character : slot.characters) {
-                holds |= character.present && character.name == name && CharacterScope(save.model, character) == id;
+                if (!character.present || ids_.Published(save, character) != published) continue;
+                int flags = Scope(key, published);
+                const auto native = CharacterScope(save.model, character);
+                if (native && ids_.PermitsLegacy(save, character)) flags = MergeCharacterIntegrity(flags, Scope(key, *native));
+                else if (flags == 0 && native && Scope(key, *native) > 0) flags = -1;
+                merged = MergeCharacterIntegrity(merged, flags);
             }
         }
-        if (holds) merged = MergeCharacterIntegrity(merged, Scope(key, id));
     }
     return merged;
-}
-
-std::optional<std::pair<std::string, std::string>> NativeCharacterIn(std::span<const DiscoveredSave> saves, const SaveKey& key,
-                                                                     std::string_view id) {
-    const character_sync::CharacterIds ids(saves);
-    for (const DiscoveredSave& save : saves) {
-        if (save.title_id != key.title_id || save.dir_name != key.save_dir || !save.model.valid()) continue;
-        for (const DataSlotView& slot : save.model.slots()) {
-            for (const CharacterView& character : slot.characters) {
-                const std::optional<std::string> native = CharacterScope(save.model, character);
-                if (native && (*native == id ||
-                               ids.Published(save.title_id, save.dir_name, *native, character.name) == id))
-                    return std::pair{*native, character.name};
-            }
-        }
-    }
-    return std::nullopt;
 }
 
 } // namespace dcp
@@ -658,11 +660,21 @@ extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* tit
 extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
                                               const char* const* names, int count, unsigned bits) {
     if (!user_dir || !title_id || !save_dir || count <= 0 || !names) return 0;
+    const auto saves = dcp::DiscoverSaves(user_dir, "");
+    const dcp::character_sync::CharacterIds ids(user_dir, saves);
+    if (!ids.ready()) return 0;
     std::vector<std::string> scopes;
+    bool ambiguous = false;
     for (int i = 0; i < count; ++i) {
         if (!names[i] || !dcp::ValidScope(names[i])) return 0;
-        scopes.emplace_back(names[i]);
+        if (names[i] == dcp::kSharedScope) scopes.emplace_back(names[i]);
+        else if (auto id = ids.Resolve(title_id, save_dir, names[i]); !id.empty()) scopes.push_back(std::move(id));
+        else ambiguous = true;
     }
+    const std::array shared{std::string(dcp::kSharedScope)};
+    if (ambiguous && dcp::MarkIntegrityScopes(user_dir, {title_id, save_dir}, shared,
+            bits | dcp::kIntegrityUnresolved) == dcp::MarkResult::kFailed) return 0;
+    if (scopes.empty()) return 1;
     return dcp::MarkIntegrityScopes(user_dir, {title_id, save_dir}, scopes, bits) != dcp::MarkResult::kFailed ? 1 : 0;
 }
 
@@ -672,7 +684,5 @@ extern "C" int dcp_character_integrity(const char* user_dir, const char* title_i
     const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
     dcp::CharacterIntegrityReader reader(user_dir, saves);
     const dcp::SaveKey key{title_id, save_dir};
-    const auto found = dcp::NativeCharacterIn(saves, key, character);
-    if (!found) return reader.Scope(key, character);
-    return reader.Character(key, found->first, found->second);
+    return reader.Character(key, character);
 }

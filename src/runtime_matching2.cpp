@@ -160,6 +160,7 @@ struct State {
     bool relay_capable = false;
     bool story_capable = false, story_room_hosted = false;
     bool integrity_capable = false;
+    bool combat_capable = false;
     int integrity_sent = 0;
     uint64_t integrity_next = 0;
     // the live story step the room has from us (EARLY_STORY_NO_STEP: none, or the last one was refused)
@@ -652,6 +653,7 @@ Json HelloBody() {
     if (early_story_active()) hello.set("story_session", true);
     if (boss_battle_online_available()) hello.set("boss_battle_session", true);
     if (appearance_session_enabled()) hello.set("appearance", true);
+    hello.set("combat_room", true);
     if (g_integrity_source.load(std::memory_order_acquire)) {
         const int integrity = g_integrity_snapshot.load(std::memory_order_acquire);
         g_hello_integrity.store(integrity);
@@ -1120,6 +1122,7 @@ void PublishIntegrity(uint64_t now, bool before_room) {
 
 void NoteRelayCapability(const Json& hello_reply) {
     g.integrity_capable = hello_reply["capabilities"]["integrity_update"].as_bool();
+    g.combat_capable = hello_reply["capabilities"]["combat_room"].as_bool();
     g.integrity_sent = g_hello_integrity.load();
     const net::RelayCapability capability = net::relay_capability(hello_reply);
     g.relay_capable = capability.usable();
@@ -1175,6 +1178,7 @@ void OnLink(const net::LobbyMessage& m) {
         g.relay_capable = false;
         g.story_capable = false;
         g.boss_capable = false;
+        g.combat_capable = false;
         boss_battle_online_set_capable(0);
         appearance_session::Shared().SetCapable(false);
         ConfigureRelay();
@@ -1900,9 +1904,10 @@ extern "C" void runtime_online_set_integrity_source(int (*flags)(void), int onli
 }
 
 extern "C" int combat_remote_publish(const uint8_t* data, size_t size) {
-    if (!data || !size) return 0;
+    if (!data || size < COMBAT_REMOTE_HEADER || size > COMBAT_REMOTE_SIZE) return 0;
     std::lock_guard<std::mutex> lock(dcp::online::g_mutex);
-    if (!dcp::online::g.room || dcp::online::g.me != dcp::online::g.owner || !dcp::online::LinkUsable()) return 0;
+    if (!dcp::online::g.combat_capable || !dcp::online::g.room || dcp::online::g.me != dcp::online::g.owner ||
+        !dcp::online::LinkUsable()) return 0;
     dcp::online::Json attr = dcp::online::Json::Array();
     attr.push(int64_t(COMBAT_REMOTE_ATTR));
     attr.push(dcp::net::hex_encode(data, size));

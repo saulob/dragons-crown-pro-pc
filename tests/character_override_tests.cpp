@@ -775,7 +775,8 @@ void TestSameIdentityDifferentContainers(const fs::path& root) {
     const fs::path user = root / "identity_containers";
     for (const char* dir : {"SAVEDATA00", "SAVEDATA01"}) {
         std::vector<uint8_t> raw = MakeSave();
-        WriteCharacter(raw, 0, 0, "HERO", CharacterClass::kFighter, 9, 300, 300, 0x31, kNative);
+        const int level = std::string_view(dir) == "SAVEDATA00" ? 9 : 10;
+        WriteCharacter(raw, 0, 0, "HERO", CharacterClass::kFighter, level, 300, 300, 0x31, kNative);
         FinalizeAndWrite(user / "savedata" / "1" / "CUSA10209" / dir / "SAVE0.DAT", raw);
     }
     CharacterOverrideStore store(CharacterOverrideStorePath(user));
@@ -846,12 +847,19 @@ void TestOverrideStaysWithItsCharacter(const fs::path& root) {
     write("OTHER", 0x71);
     CHECK(planned().empty());
 
-    // Editing the replacement drops what belonged to the old character.
-    SaveEdit edit(DiscoverSaves(user, "CUSA10209")[0], BackupFolder(user));
+    const auto saves = DiscoverSaves(user, "CUSA10209");
+    CHECK(saves.size() == 1);
+    if (saves.size() != 1) return;
+    const character_sync::CharacterIds ids(user, saves);
+    SaveEdit edit(saves.front(), BackupFolder(user));
     CharacterStats stats = kNative;
     stats.luck = 400;
     CHECK(edit.working().SetStats(0, 0, stats));
-    CHECK(ApplyEditor(edit, custom, saved, "CUSA10209", "SAVEDATA00").ok());
+    CharacterOverrideStore next = saved;
+    SyncCharacterOverrides(next, edit.working(), edit.persisted(), "CUSA10209", "SAVEDATA00",
+                           [&](const CharacterView& c) { return ids.Published(edit.save(), c); },
+                           [&](const CharacterView& c) { return ids.PermitsLegacy(edit.save(), c); });
+    CHECK(ApplyAll(&edit, custom, custom, &next, &saved).ok());
     const std::vector<CharacterOverrideEntry> entries = planned();
     CHECK(entries.size() == 1 && entries[0].present == CHARACTER_OVERRIDE_LUCK && entries[0].luck == 400);
 
@@ -867,7 +875,12 @@ void TestOverrideStaysWithItsCharacter(const fs::path& root) {
 
     // Version 2 has no identity: it still loads, but it names only a slot, so it is kept and not applied. An edit of the
     // character there binds it.
-    std::vector<uint8_t> v2 = saved.Serialize();
+    CharacterOverride legacy_luck;
+    legacy_luck.Set(CHARACTER_OVERRIDE_LUCK, 400);
+    legacy_luck.identity = SeedIdentity(0x71);
+    CharacterOverrideStore v3(root / "unused-v3.dat");
+    v3.Set(key, legacy_luck);
+    std::vector<uint8_t> v2 = v3.Serialize();
     v2[4] = 2;
     v2.resize(v2.size() - kCharIdentityBytes);
     WriteAll(CharacterOverrideStorePath(user), v2);
@@ -879,7 +892,7 @@ void TestOverrideStaysWithItsCharacter(const fs::path& root) {
     stats.luck = 450;
     CHECK(binding.working().SetStats(0, 0, stats));
     SyncCharacterOverrides(legacy, binding.working(), binding.persisted(), "CUSA10209", "SAVEDATA00");
-    CHECK(legacy.Get(key)->Bound() && legacy.Get(key)->luck == 450);
+    CHECK(legacy.Get(key) && legacy.Get(key)->Bound() && legacy.Get(key)->luck == 450);
 
     // A version 2 entry whose values are not those of the character now in the slot (created after the edited one was
     // deleted) is never applied to it, and an Apply on that save keeps it without giving it to the newcomer.

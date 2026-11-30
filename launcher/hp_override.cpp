@@ -1,4 +1,5 @@
 #include "hp_override.h"
+#include "character_sync.h"
 
 #include <algorithm>
 #include <fstream>
@@ -186,7 +187,9 @@ std::filesystem::path CharacterOverrideStorePath(const std::filesystem::path& us
 }
 
 void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& working, const SaveModel& persisted,
-                            std::string_view title_id, std::string_view save_dir) {
+                            std::string_view title_id, std::string_view save_dir,
+                            const std::function<std::string(const CharacterView&)>& owner_of,
+                            const std::function<bool(const CharacterView&)>& legacy) {
     int changed = 0;
     const auto sync = [&](CharacterOverride& next, uint16_t field, uint16_t value, uint16_t before, bool zero_clears) {
         if (value == before) return;
@@ -202,7 +205,9 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
             const CharacterView& character = after->characters[index];
             if (!character.present) continue;
             const CustomKey key{std::string(title_id), std::string(save_dir), slot, index, character.klass};
-            const CharacterOverride stored = store.Get(key).value_or(CharacterOverride{});
+            const std::string owner = owner_of ? owner_of(character) : std::string{};
+            if (owner_of && owner.empty()) continue;
+            const CharacterOverride stored = store.Find(key, owner, !legacy || legacy(character)).value_or(CharacterOverride{});
             const std::span<const uint8_t> identity =
                 working.bytes().subspan(character.record_offset + kCharIdentity, kCharIdentityBytes);
             const CharacterView& old = before->characters[index];
@@ -213,6 +218,7 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
                                 old.stats.intelligence != character.stats.intelligence ||
                                 old.stats.magic_resistance != character.stats.magic_resistance ||
                                 old.stats.luck != character.stats.luck;
+            if (owner_of && !edited) continue;
             if (stored.Any() && !stored.Bound() && !edited) continue; // an earlier character's; kept, not applied
             CharacterOverride next = stored;
             if (next.Any() && next.Bound() && !next.BelongsTo(identity)) next = CharacterOverride{};
@@ -227,7 +233,8 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
                  old.stats.magic_resistance, false);
             sync(next, CHARACTER_OVERRIDE_LUCK, character.stats.luck, old.stats.luck, false);
             if (next.Any()) std::ranges::copy(identity, next.identity.begin());
-            if (next.Any()) store.Set(key, next);
+            next.owner = owner;
+            if (next.Any() || !owner.empty()) store.Set(key, next);
             else if (stored.Any() || changed != 0) store.Clear(key);
         }
     }
@@ -236,13 +243,15 @@ void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& work
 std::vector<uint8_t> CharacterOverrideStore::Serialize() const {
     std::vector<uint8_t> out;
     Put32(out, kMagic);
-    Put32(out, kVersion);
+    const bool lineage = std::ranges::any_of(entries_, [](const auto& item) { return !item.second.owner.empty(); });
+    Put32(out, lineage ? kVersion + 1 : kVersion);
     Put32(out, uint32_t(entries_.size()));
     for (const auto& [key, entry] : entries_) {
         PutText(out, key.Text());
         Put16(out, entry.present);
         for (size_t i = 0; i < kStoredValues; ++i) Put16(out, FieldValue(entry, i));
         out.insert(out.end(), entry.identity.begin(), entry.identity.end());
+        if (lineage) PutText(out, entry.owner);
     }
     return out;
 }
@@ -254,7 +263,7 @@ bool CharacterOverrideStore::Parse(std::span<const uint8_t> bytes) {
         error_ = "unrecognized character override data";
         return false;
     }
-    if (version != kVersion && version != kVersionNoIdentity && version != kVersionHpOnly) {
+    if (version != kVersion && version != kVersion + 1 && version != kVersionNoIdentity && version != kVersionHpOnly) {
         error_ = "character override file version " + std::to_string(version) + " is not supported";
         return false;
     }
@@ -291,16 +300,22 @@ bool CharacterOverrideStore::Parse(std::span<const uint8_t> bytes) {
                 }
                 if (entry.present & (1u << field)) SetFieldValue(entry, field, value);
             }
-            if (!entry.Any() || (entry.Has(CHARACTER_OVERRIDE_MAX_HP) && entry.max_hp == 0)) {
+            if (entry.Has(CHARACTER_OVERRIDE_MAX_HP) && entry.max_hp == 0) {
                 error_ = "character override file has a malformed entry";
                 return false;
             }
             for (uint8_t& byte : entry.identity) {
-                if (version == kVersion && !in.U8(byte)) {
+                if (version >= kVersion && !in.U8(byte)) {
                     error_ = "character override file is truncated";
                     return false;
                 }
             }
+        }
+        if ((version == kVersion + 1 && (!in.Text(entry.owner) ||
+                (!entry.owner.empty() && !character_sync::PublishedId(entry.owner)))) ||
+            (!entry.Any() && entry.owner.empty())) {
+            error_ = "character override file has a malformed entry";
+            return false;
         }
         entries.emplace_back(*key, entry);
     }
@@ -340,10 +355,25 @@ std::optional<CharacterOverride> CharacterOverrideStore::Get(const CustomKey& ke
     return std::nullopt;
 }
 
+std::optional<CharacterOverride> CharacterOverrideStore::Find(const CustomKey& key, std::string_view owner, bool legacy) const {
+    if (!owner.empty()) {
+        for (const auto& [stored, entry] : entries_) {
+            if (entry.owner == owner && stored.klass == key.klass) return entry;
+        }
+    }
+    if (legacy) {
+        for (const auto& [stored, entry] : entries_) {
+            if (entry.owner.empty() && stored == key) return entry;
+        }
+    }
+    return std::nullopt;
+}
+
 void CharacterOverrideStore::Set(const CustomKey& key, std::optional<CharacterOverride> override) {
-    const bool remove = !override || !override->Any();
+    const std::string owner = override ? override->owner : std::string{};
+    const bool remove = owner.empty() && (!override || !override->Any());
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-        if (it->first == key) {
+        if (owner.empty() ? it->first == key && it->second.owner.empty() : it->second.owner == owner) {
             if (remove) entries_.erase(it);
             else it->second = *override;
             return;

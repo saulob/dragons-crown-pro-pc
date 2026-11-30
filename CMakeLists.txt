@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dragons_crown_pro_pc VERSION 1.5.1 LANGUAGES C CXX)
+project(dragons_crown_pro_pc VERSION 1.6.0 LANGUAGES C CXX)
 set(DCP_PORT_VERSION "${PROJECT_VERSION}")
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -21,6 +21,7 @@ if (NOT CMAKE_BUILD_TYPE)
 endif()
 # Repository paths in __FILE__ and std::source_location stay out of the binary; debug info keeps them.
 add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=>")
+add_compile_options("$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-g>")
 if (NOT WIN32)
     # Non-PIE: the heap handed to the guest (thread handles, TLS) must stay below 1 TiB (loader.c).
     set(CMAKE_POSITION_INDEPENDENT_CODE OFF)

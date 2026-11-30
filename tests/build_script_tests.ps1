@@ -202,7 +202,7 @@ if (-not $testText.Contains("'build\test-history\timings.json'")) {
 $buildSh = Get-Content -Raw -LiteralPath (Join-Path $repo 'tools\build.sh')
 $gate = $buildSh.Substring($buildSh.IndexOf("((test)) && targets+=("))
 $gateTargets = @([regex]::Matches($gate.Substring(0, $gate.IndexOf(')', $gate.IndexOf('targets+=('))), 'dcp-[a-z0-9-]+-tests') | ForEach-Object { $_.Value })
-$gateRuns = @([regex]::Matches($gate, '(?m)^    run_test .*"\$build_dir/bin/(dcp-[a-z0-9-]+-tests)"') | ForEach-Object { $_.Groups[1].Value })
+$gateRuns = @([regex]::Matches($gate, '(?m)^ +run_test .*"\$build_dir/bin/(dcp-[a-z0-9-]+-tests)"') | ForEach-Object { $_.Groups[1].Value })
 foreach ($target in $gateTargets) {
     $count = @($gateRuns | Where-Object { $_ -eq $target }).Count
     $expected = if ($target -in 'dcp-save-editor-tests', 'dcp-incident-upload-tests') { 0 } else { 1 } # start_editor; needs a lobby

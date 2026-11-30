@@ -31,6 +31,38 @@ function board(client, fields = {}) {
   return answer;
 }
 
+test('lineage snapshots archive legacy records and retain levels, difficulty and batch receipts by stable ID', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  const old = character(1, 'Same name');
+  sync(a, [{ ...old, level: 99, difficulty: 'ultimate' }]);
+  const legacyBatch = combat(100, [entry(old, '55')]);
+  assert.equal(report(a, legacyBatch)[0].status, 'accepted');
+
+  const stable = { ...old, id: `l${hex(1)}`, level: 30, difficulty: 'hard' };
+  const other = { ...stable, id: `l${hex(2)}`, level: 11, difficulty: 'normal' };
+  const snapshot = (characters) => a.call('leaderboards.characters', { format: 2, characters });
+  assert.equal(snapshot([stable, other]).code, 'ok');
+  assert.equal(snapshot([stable, other]).changed, false);
+  assert.equal(a.call('leaderboards.characters', { format: 1, characters: [old] }).code, 'bad_request');
+  assert.equal(report(a, legacyBatch)[0].status, 'duplicate');
+  assert.equal(report(a, combat(101, [entry(old)]))[0].status, 'retry');
+  assert.equal(report(a, combat(102, [entry(stable, '7')]))[0].status, 'accepted');
+  assert.equal(report(a, combat(102, [entry(stable, '7')]))[0].status, 'duplicate');
+  assert.equal(snapshot([{ ...stable, name: 'Renamed', level: 80, difficulty: 'ultimate', integrity: 2 }, other]).code, 'ok');
+  env.advance(6000);
+  const mine = a.call('leaderboards.me');
+  assert.deepEqual(mine.characters.map((c) => [c.name, c.ranked_level]), [['Renamed', 30], ['Same name', 11]]);
+  assert.deepEqual(a.call('leaderboards.rankings', { board: 'character_level', difficulty: 'hard' }).rows.map((r) => r.level), [30]);
+  assert.equal(mine.combat[0].id, stable.id);
+  assert.equal(mine.combat[0].damage_taken, '7');
+  assert.deepEqual(env.host.sql.get('SELECT active, clean_level, clean_difficulty FROM lb_characters WHERE account = ? AND id = ?',
+    a.account, old.id), { active: 0, clean_level: 99, clean_difficulty: 3 });
+  assert.equal(snapshot([other]).code, 'ok');
+  assert.equal(snapshot([{ ...stable, level: 29 }, other]).code, 'ok');
+  assert.equal(a.call('leaderboards.me').characters[0].ranked_level, 30);
+});
+
 test('combat batches wait for character sync and count once across periods, reconnects and Worker restarts', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');
@@ -56,7 +88,7 @@ test('combat batches wait for character sync and count once across periods, reco
   const restarted = new (env.lobby.constructor)(env.host, {});
   const again = new Client(restarted, env.host, '192.0.2.55');
   Object.assign(again, { account: a.account, secret: a.secret });
-  assert.equal(again.hello().capabilities.leaderboards, 5);
+  assert.equal(again.hello().capabilities.leaderboards, 6);
   assert.equal(report(again, batch)[0].status, 'duplicate');
   assert.equal(board(again, { period: 'week' }).total, 0);
   assert.equal(board(again).rows[0].damage_taken, '55');

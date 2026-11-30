@@ -14,7 +14,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 
@@ -120,10 +119,10 @@ void SyncCharactersForever(std::filesystem::path dir, std::string url, net::Json
             continue;
         }
         const int64_t format = reply["capabilities"]["leaderboards"].as_int();
-        const std::optional<net::Json> answer = format >= 4 ? session.call("leaderboards.characters", body, &code) : std::nullopt;
+        const std::optional<net::Json> answer = format >= 6 ? session.call("leaderboards.characters", body, &code) : std::nullopt;
         session.close();
-        if (format < 4) {
-            std::printf("Leaderboards: characters not synced (lobby %s has leaderboards capability %lld, needs 4)\n", url.c_str(),
+        if (format < 6) {
+            std::printf("Leaderboards: characters not synced (lobby %s has leaderboards capability %lld, needs 6)\n", url.c_str(),
                         (long long)format);
             done = stamp;
             continue;
@@ -176,6 +175,8 @@ struct FighterRecord {
     std::array<uint8_t, APPEARANCE_IDENTITY_BYTES> identity{};
     int klass = -1, seat = -1;
     combat::Totals totals{};
+    std::string published;
+    bool conflicting_identity = false;
 };
 
 constexpr size_t kDiscards = size_t(combat::Discard::kCount);
@@ -250,14 +251,16 @@ int Integrity(const std::string& id) {
     if (cache.save == save && cache.marks == marks) cache.flags[id] = flags;
     return flags;
 }
-// The id a character's combat records are kept and published by: its container's published id, never another character's
-// id that happens to have the same native bytes. Empty when the mounted save cannot resolve it without ambiguity, which
-// leaves the adventure out rather than mixing two characters' totals. Cached like integrity: it scans the saves.
-std::string PublishedId(const std::string& native) {
+struct CombatIdentity {
+    std::string id;
+    bool ambiguous = false;
+};
+
+CombatIdentity ResolveCombatIdentity(const std::string& native) {
     static std::mutex mutex;
     static unsigned save = 0;
     static int64_t expires = 0;
-    static std::map<std::string, std::string> known;
+    static std::map<std::string, CombatIdentity> known;
     const unsigned mounted = runtime_savedata_campaign_marker();
     const int64_t now = party::NowMs();
     {
@@ -266,33 +269,16 @@ std::string PublishedId(const std::string& native) {
         if (const auto found = known.find(native); found != known.end()) return found->second;
     }
     char title[16], dir[33];
-    std::string published;
+    CombatIdentity published;
     const char* user = runtime_file_user_dir();
     if (user && runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir))) {
         const std::vector<DiscoveredSave> saves = DiscoverSaves(PathFromUtf8(user), "");
-        const character_sync::CharacterIds ids(saves);
-        if (const auto found = NativeCharacterIn(saves, {title, dir}, native)) {
-            published = ids.Published(title, dir, found->first, found->second);
-        } else {
-            std::set<std::string> candidates;
-            for (const DiscoveredSave& save : saves) {
-                if (!ProTitleInfo(save.title_id) || !save.model.valid()) continue;
-                for (const DataSlotView& slot : save.model.slots()) {
-                    for (const CharacterView& character : slot.characters) {
-                        if (!character.present) continue;
-                        const auto bytes = save.model.bytes().subspan(character.record_offset + kCharIdentity, kCharIdentityBytes);
-                        const auto id = character_sync::IdentityOf(std::span<const uint8_t, kCharIdentityBytes>(bytes),
-                                                                   int(character.klass));
-                        if (id == native)
-                            candidates.insert(ids.Published(save.title_id, save.dir_name, *id, character.name));
-                    }
-                }
-            }
-            if (candidates.size() == 1) published = *candidates.begin();
-        }
+        const character_sync::CharacterIds ids(PathFromUtf8(user), saves);
+        published.id = ids.Resolve(title, dir, native, &published.ambiguous);
     }
     std::lock_guard<std::mutex> hold(mutex);
-    if (save == mounted) known[native] = published;
+    if (save != mounted || runtime_savedata_campaign_marker() != mounted) return {};
+    known[native] = published;
     return published;
 }
 
@@ -417,7 +403,7 @@ void LogTotals(const Adventure& run) {
     for (const auto& character : run.characters) {
         if (character.klass < 0) continue;
         const auto native = character_sync::IdentityOf(character.identity, character.klass);
-        const std::string published = native ? PublishedId(*native) : std::string();
+        const std::string published = native ? ResolveCombatIdentity(*native).id : std::string();
         const auto id = published.empty() ? std::nullopt : std::optional<std::string>(published);
         const auto& t = character.totals;
         std::printf("Combat Statistics:   %s %.8s (seat %d, integrity %s): total_damage=%s highest_hit=%s enemies_defeated=%s "
@@ -445,24 +431,21 @@ void LogTotals(const Adventure& run) {
 }
 
 std::vector<combat::Record> RecordsOf(Adventure& run) {
-    std::vector<combat::Record> records;
-    std::set<std::string> seen;
-    for (const auto& character : run.characters) {
-        if (character.klass < 0) continue;
+    std::vector<combat::Record> candidates;
+    for (auto& character : run.characters) {
+        if (character.klass < 0 || character.conflicting_identity) continue;
         const auto native = character_sync::IdentityOf(character.identity, character.klass);
-        if (!native) {
-            run.incomplete = true;
+        if (!native) continue;
+        const auto identity = ResolveCombatIdentity(*native);
+        if (identity.ambiguous || (!identity.id.empty() && !character.published.empty() && character.published != identity.id)) {
+            character.conflicting_identity = true;
             continue;
         }
-        const std::string id = PublishedId(*native);
-        // Two seats with one id cannot be told apart: their totals are never mixed.
-        if (id.empty() || !seen.insert(id).second) {
-            run.incomplete = true;
-            continue;
-        }
-        records.push_back({id, character.klass, character.totals});
+        if (identity.id.empty()) continue;
+        character.published = identity.id;
+        candidates.push_back({identity.id, character.klass, character.totals});
     }
-    return records;
+    return combat::DistinctResolvedRecords(candidates);
 }
 
 // The characters of `records` that may rank now: the interval is clean and each one's own integrity is.
@@ -526,11 +509,10 @@ void Checkpoint(Adventure& run) {
     run.next_checkpoint = now + kCheckpointMs;
     run.checkpoint_marks = marks;
     const auto records = RecordsOf(run);
-    if (run.incomplete) {
+    if (records.empty()) {
         if (run.checkpointed) ClearCheckpoint(run);
         return;
     }
-    if (records.empty()) return;
     std::vector<std::string> eligible;
     for (const combat::Record& record : RankedOf(run, records)) eligible.push_back(record.id);
     std::lock_guard<std::mutex> hold(g_checkpoint.mutex);
@@ -553,6 +535,9 @@ void FinishCombat(Adventure& run, const char* how) {
         std::puts("Combat Statistics: remote results unavailable; the host did not send them");
     if (!run.recorded && !run.overflow) return;
     const std::vector<combat::Record> records = RecordsOf(run);
+    const auto unresolved = std::ranges::count_if(run.characters, [](const FighterRecord& fighter) { return fighter.klass >= 0; })
+                            - std::ptrdiff_t(records.size());
+    if (unresolved) std::printf("Combat Statistics: %td character(s) without a unique identity; their totals were skipped\n", unresolved);
     std::vector<std::string> reasons;
     const std::vector<combat::Record> ranked = RankedOf(run, records, &reasons);
     std::string verdicts;
@@ -863,7 +848,7 @@ Delivery SendCombat(const std::filesystem::path& path, const std::string& url, c
     net::LobbySession session;
     net::Json reply;
     if (!session.open(url, hello, &reply, &out.error)) return out;
-    if (reply["capabilities"]["leaderboards"].as_int() < 5) {
+    if (reply["capabilities"]["leaderboards"].as_int() < 6) {
         out.kind = Delivery::Kind::kUnsupported;
         out.error = "the lobby does not support Combat Statistics yet";
         return out;

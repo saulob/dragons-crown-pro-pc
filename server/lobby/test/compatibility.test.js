@@ -58,6 +58,34 @@ test('same protocol, different port versions: found and joined', () => {
   assert.equal(host.events('room.member_joined').length, 1);
 });
 
+test('combat room state stays private to capable clients in a mixed-version room', () => {
+  const env = makeLobby();
+  const host = env.connect();
+  assert.equal(host.hello({ ...CURRENT, combat_room: true }).capabilities.combat_room, true);
+  const modern = greeted(env, { ...CURRENT, combat_room: true });
+  const old = greeted(env, { ...CURRENT, version: '1.5.1' });
+  const returning = greeted(env, { ...CURRENT, combat_room: true });
+  const room = host.call('room.create', ROOM).room.id;
+  const valid = [0x7f05, '0101020304050607080500'];
+  assert.equal(modern.call('room.join', { room }).code, 'ok');
+  assert.equal(host.call('room.set_internal', { room, bin_int: [valid] }).code, 'ok');
+  assert.deepEqual(modern.events('room.internal').map((e) => e.bin_int), [[valid]]);
+  assert.deepEqual(old.call('room.join', { room }).room.bin_int, ROOM.bin_int);
+  assert.ok(returning.call('room.join', { room }).room.bin_int.some(([id]) => id === valid[0]));
+  const next = [0x7f05, '0101020304050607080600'];
+  assert.equal(host.call('room.set_internal', { room, bin_int: [next] }).code, 'ok');
+  assert.deepEqual(old.events('room.internal'), []);
+  assert.deepEqual(modern.events('room.internal').map((e) => e.bin_int), [[next]]);
+  const regular = [0x57, 'ab'];
+  assert.equal(host.call('room.set_internal', { room, bin_int: [valid, regular] }).code, 'ok');
+  assert.deepEqual(old.events('room.internal').map((e) => e.bin_int), [[regular]]);
+  assert.equal(host.call('room.set_internal', { room, bin_int: [[0x7f05, '01']] }).code, 'bad_request');
+  assert.equal(modern.call('room.set_internal', { room, bin_int: [valid] }).code, 'not_owner');
+  assert.equal(host.call('room.leave', { room }).code, 'ok');
+  assert.equal(env.lobby.roomRow(Number(room)).owner, 0x20);
+  assert.ok(JSON.parse(env.lobby.roomRow(Number(room)).bin_int).every(([id]) => id !== valid[0]));
+});
+
 test('another protocol: hidden from search, join refused with the host version, no member event, no endpoints', () => {
   const env = makeLobby();
   const host = greeted(env, { ...CURRENT, online_protocol: 2, version: '0.9.0' });

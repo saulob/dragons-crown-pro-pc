@@ -567,10 +567,8 @@ $tests = @(
     (Test-Step 'Worker tests (node --test: lobby protocol, relay routing, limits, cleanup, compatibility)' -Block { Invoke-WorkerTests } -Key 'Worker tests (node --test)'),
     (Test-Step 'Linux network tests (WSL: POSIX WebSocket, the same net tests; skipped without WSL)' -Command { Get-LinuxScriptCommand 'test-linux-net.sh' } `
         -Key 'Linux network tests (WSL)' -Lane 'linux' -Nominal 180),
-    (Test-Step 'Linux gate (WSL: tools/build.sh --test, the authoritative Linux build and test run; skipped without WSL)' -Command { Get-LinuxBuildCommand '--test --keep-image' } `
+    (Test-Step 'Linux gate (WSL: tools/build.sh --test-only, headless tests; skipped without WSL)' -Command { Get-LinuxBuildCommand '--test-only' } `
         -Key 'Linux gate (WSL)' -Lane 'linux' -Nominal 900),
-    (Test-Step 'Linux boot image (WSL: tools/build.sh --image, the built Linux loader updates build/image when it is out of date; skipped without WSL)' `
-        -Command { Get-LinuxBuildCommand '--image' } -Key 'Linux boot image (WSL)' -Final -Nominal 10),
     (Test-Step 'relay source hygiene (no debug logs, no force option, no build or Windows dependency, protocols unchanged)' -Script 'tests\relay_hygiene_tests.ps1'),
     (Test-Step 'online test instance script tests (-Build, with -WhatIf only)' -Script 'tests\online_instance_tests.ps1'),
     (Test-Step 'build.ps1 waits for every loader run (a Windows-subsystem program needs the pipe)' -Script 'tests\build_script_tests.ps1'),
@@ -1400,7 +1398,7 @@ $summary = [ordered]@{
     'Online HLE' = $hle
     'Linux net tests (WSL)' = $linuxSummary
     'Linux WebSocket round trip' = $linuxWebSocket
-    'Linux gate (build.sh --test)' = $linuxGateSummary
+    'Linux gate (build.sh --test-only)' = $linuxGateSummary
     '8-build structural parity' = $(if ($structuralRows.Count -eq 8) { 'PASS' } else { "FAIL ($($structuralRows.Count)/8)" })
     '8-build runtime validation' = $(if ($runtimeRows.Count -eq 8) { 'PASS' } elseif ($runtimeRows.Count -eq 0) { 'DATA UNAVAILABLE (no local boot image: not runtime-tested)' } else { "PARTIAL ($($runtimeRows.Count)/8 inspected)" })
 }

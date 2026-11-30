@@ -130,8 +130,10 @@ appdir=$work/AppDir
 symbols=$dist/$name-symbols
 
 step "Dragon's Crown Pro PC $version - Linux AppImage (local only)"
-((skip_build)) || "$root/tools/build.sh"
+((skip_build)) || "$root/tools/build.sh" --release --keep-image
 [[ -x $loader ]] || die "Missing $loader (run without --skip-build)"
+grep -qsx 'CMAKE_BUILD_TYPE:STRING=Release' "$root/build/cmake/linux/CMakeCache.txt" ||
+    die 'The loader must be built in Release configuration (run without --skip-build).'
 
 rm -rf "$appdir"
 mkdir -p "$dist" "$symbols" "$appdir/usr/bin" "$appdir/usr/lib/compat" "$appdir/usr/share/licenses/DragonsCrownProPC" \

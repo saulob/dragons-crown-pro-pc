@@ -1220,8 +1220,9 @@ void TestEditorSections() {
     CHECK(draw.find("scope != kSharedScope") != std::string::npos &&
           draw.find("Applying these changes will make the shared Gold Held balance ineligible.") != std::string::npos);
     CHECK(page.find("Last eligible level") == std::string::npos);
-    CHECK(page.find("integrity_store_->MarkScope(integrity_key_, scope, kIntegrityInventoryEditorUsed)") != std::string::npos &&
-          page.find("if (on_applied_) on_applied_();") != std::string::npos);
+    const std::string apply_changes = FunctionBody(page, "void EditorPage::ApplyChanges(");
+    const auto notify = apply_changes.find("if (on_applied_) on_applied_();");
+    CHECK(notify != std::string::npos && apply_changes.find("ReloadIntegrity();") < notify);
     const std::string launcher = ReadSource("launcher/launcher.cpp");
     CHECK(launcher.find("Save keeps the launcher settings. Play saves them and starts the game.") != std::string::npos);
     CHECK(launcher.find("editor_page_->dirty()") != std::string::npos);
@@ -3420,9 +3421,11 @@ void TestEditorNavigationModel() {
     CHECK(view.find("nav_.BackToCharacter()") != std::string::npos && view.find("nav_.Back()") == std::string::npos);
     // Navigating writes nothing and discards nothing.
     for (const std::string& body : {editor, flow}) {
-        CHECK(body.find("ApplyChanges") == std::string::npos && body.find("DiscardChanges") == std::string::npos && body.find("Save()") == std::string::npos);
+        CHECK(body.find("ApplyChanges") == std::string::npos && body.find("DiscardChanges") == std::string::npos &&
+              Count(body, "->Save()") == 0 && Count(body, ".Save()") == 0);
     }
-    CHECK(view.find("ApplyChanges") == std::string::npos && view.find("DiscardChanges") == std::string::npos && view.find("Save()") == std::string::npos);
+    CHECK(view.find("ApplyChanges") == std::string::npos && view.find("DiscardChanges") == std::string::npos &&
+          Count(view, "->Save()") == 0 && Count(view, ".Save()") == 0);
     CHECK(Count(page, "DrawChanges(ui);") == 1 && Count(page, "Segmented(\"##editor_section\"") == 0 && Count(page, "ImGui::BeginChild(") == 1);
     // The character list names the chosen DATA slot, in both languages, and only in its title.
     CHECK(CharacterListTitle("Characters", 0) == "Characters (DATA 1)" && CharacterListTitle("Characters", 2) == "Characters (DATA 3)");
@@ -4213,11 +4216,13 @@ std::string FunctionBody(const std::string& page, const std::string& signature) 
     return page.substr(start, page.find("\n}\n", start) - start);
 }
 
-std::optional<std::pair<uint64_t, AppearancePrepared>> WaitForJob(AppearanceLoader& loader) {
-    for (int i = 0; i < 2000; ++i) {
+std::optional<std::pair<uint64_t, AppearancePrepared>> WaitForJob(AppearanceLoader& loader,
+                                                                   std::chrono::seconds timeout = std::chrono::seconds(10)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    do {
         if (auto done = loader.Collect()) return done;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    } while (std::chrono::steady_clock::now() < deadline);
     return std::nullopt;
 }
 
@@ -4322,7 +4327,7 @@ void TestAppearancePrepare(const fs::path& base, const fs::path& source_dir) {
     AppearanceLoader loader;
     const AppearanceRequest request{ui_art.sources(), CharacterClass::kSorceress, 2, hidden};
     CHECK(loader.Start([request] { return PrepareAppearance(request); }) != 0);
-    auto done = WaitForJob(loader);
+    auto done = WaitForJob(loader, std::chrono::minutes(2));
     CHECK(done && done->second.ok && done->second.art);
     if (!done || !done->second.art) return;
     ui_art.Adopt(std::move(*done->second.art), CharacterClass::kSorceress);

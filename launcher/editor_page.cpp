@@ -140,17 +140,24 @@ const CharacterView* EditorPage::PersistedCharacter() const {
 
 void EditorPage::ReloadIntegrity() {
     integrity_store_.reset();
+    identities_.reset();
     const DiscoveredSave* save = SelectedSave();
     if (!save) return;
+    identities_.emplace(user_dir_, saves_);
     integrity_key_ = SaveKey{save->title_id, save->dir_name};
     integrity_store_ = LoadCharacterIntegrity(user_dir_, saves_, save->title_id);
 }
 
 std::optional<int> EditorPage::CharacterIntegrityOf(const CharacterView& persisted) const {
-    if (!integrity_store_ || !edit_ || !SelectedSave()) return std::nullopt;
-    const std::optional<std::string> scope = CharacterScope(edit_->persisted(), persisted);
-    if (!scope) return std::nullopt;
-    return integrity_store_->ScopeIntegrity(integrity_key_, *scope);
+    const auto* save = SelectedSave();
+    if (!integrity_store_ || !edit_ || !save || !identities_) return std::nullopt;
+    const auto id = identities_->Published(*save, persisted);
+    if (id.empty()) return std::nullopt;
+    const int flags = integrity_store_->ScopeIntegrity(integrity_key_, id);
+    const auto native = CharacterScope(edit_->persisted(), persisted);
+    if (native && identities_->PermitsLegacy(*save, persisted))
+        return MergeCharacterIntegrity(flags, integrity_store_->ScopeIntegrity(integrity_key_, *native));
+    return flags;
 }
 
 std::optional<int> EditorPage::SelectedIntegrity() const {
@@ -214,15 +221,15 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         return;
     }
     const bool looks_changed = !(custom_working_ == custom_saved_);
-    const std::vector<std::string> gameplay_scopes =
-        edit_ && edit_->dirty() ? GameplayEditScopes(edit_->persisted(), edit_->working()) : std::vector<std::string>{};
     const ApplyOutcome outcome =
         [&] {
             CharacterOverrideStore override_next = override_working_;
             const DiscoveredSave* save = SelectedSave();
             if (edit_ && override_saved_.error().empty() && save) {
                 SyncCharacterOverrides(override_next, edit_->working(), edit_->persisted(), save->title_id,
-                                       save->dir_name);
+                    save->dir_name,
+                    [&](const CharacterView& c) { return identities_ ? identities_->Published(*save, c) : std::string{}; },
+                    [&](const CharacterView& c) { return identities_ && identities_->PermitsLegacy(*save, c); });
             }
             const std::optional<IntegrityTarget> integrity =
                 save ? std::optional<IntegrityTarget>(IntegrityTarget{user_dir_, {save->title_id, save->dir_name}})
@@ -234,7 +241,7 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         typed_.Clear();
         typing_.End();
         KeepSearchMatchingSavedItem();
-        if (edit_ && selected_save_ >= 0) saves_[selected_save_].model = edit_->persisted();
+        if (edit_ && selected_save_ >= 0) saves_[selected_save_] = edit_->save();
         if (looks_changed) {
             std::printf("Editor appearance: saved %zu look(s), store %s\n", custom_saved_.entries().size(),
                         CustomStoreStateName(custom_saved_.report().state));
@@ -245,12 +252,7 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         custom_working_ = custom_saved_;
         override_working_ = override_saved_;
         confirm_reset_custom_ = false;
-        // The marks were written by ApplyAll; the in-memory store learns them here, so the badge turns red at once.
-        if (integrity_store_ && !gameplay_scopes.empty()) {
-            for (const std::string& scope : gameplay_scopes) {
-                integrity_store_->MarkScope(integrity_key_, scope, kIntegrityInventoryEditorUsed);
-            }
-        }
+        ReloadIntegrity();
         SyncNameBuffer();
         ui.SetStatus(Tr("Changes applied."), 4.0);
         if (on_applied_) on_applied_();
@@ -875,22 +877,32 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
     ui.Heading(Tr("Stats"));
 
     const std::optional<CustomKey> key = CurrentKey();
-    const std::optional<CharacterOverride> saved_override = key ? override_saved_.Get(*key) : std::nullopt;
+    const auto owner = SelectedOwner();
+    const auto* save = SelectedSave();
+    const bool legacy = save && saved && identities_ && identities_->PermitsLegacy(*save, *saved);
+    const auto native_identity = SelectedIdentity();
+    const auto find_override = [&](const CharacterOverrideStore& store) -> std::optional<CharacterOverride> {
+        if (!key) return std::nullopt;
+        const auto found = store.Find(*key, owner, legacy);
+        return found && found->BelongsTo(native_identity) ? found : std::nullopt;
+    };
+    const auto saved_override = find_override(override_saved_);
     const auto override_field_changed = [&](uint16_t field) {
         if (!key) return false;
-        const std::optional<CharacterOverride> current = override_working_.Get(*key);
+        const std::optional<CharacterOverride> current = find_override(override_working_);
         const bool before = saved_override && saved_override->Has(field);
         const bool now = current && current->Has(field);
         if (before != now) return true;
         return before && current->Value(field) != saved_override->Value(field);
     };
     const auto set_override_field = [&](uint16_t field, uint16_t value, bool clear_when_native) {
-        if (!key) return;
-        CharacterOverride next = override_working_.Get(*key).value_or(CharacterOverride{});
+        if (!key || owner.empty()) return;
+        CharacterOverride next = find_override(override_working_).value_or(CharacterOverride{});
         if (clear_when_native) next.Clear(field);
         else next.Set(field, value);
-        if (next.Any()) override_working_.Set(*key, next);
-        else override_working_.Clear(*key);
+        next.owner = owner;
+        next.identity = native_identity;
+        override_working_.Set(*key, next);
     };
 
     const HpValues hp{character.hp_current, character.hp_max};
@@ -1093,22 +1105,32 @@ std::array<uint8_t, kCharIdentityBytes> EditorPage::SelectedIdentity() const {
     return edit_ && character ? IdentityOf(edit_->working(), *character) : std::array<uint8_t, kCharIdentityBytes>{};
 }
 
+std::string EditorPage::SelectedOwner() const {
+    const auto* save = SelectedSave();
+    const auto* character = PersistedCharacter();
+    return save && character && identities_ ? identities_->Published(*save, *character) : std::string{};
+}
+
 // The look stored for the selected character at its own slot; CurrentLook also finds one it has elsewhere.
 std::optional<CustomLook> EditorPage::OwnLook() const {
     const std::optional<CustomKey> key = CurrentKey();
-    return key ? custom_working_.Get(*key, SelectedIdentity()) : std::nullopt;
+    const auto* save = SelectedSave();
+    const auto* character = PersistedCharacter();
+    const bool legacy = save && character && identities_ && identities_->PermitsLegacy(*save, *character);
+    return key ? custom_working_.Find(*key, SelectedIdentity(), SelectedOwner(), legacy) : std::nullopt;
 }
 
 CustomLook EditorPage::CurrentLook(const CharacterView& character) const {
-    const std::optional<CustomKey> key = CurrentKey();
     const uint8_t base = character.color_valid() ? character.color : 0;
-    return EditableLook(key ? custom_working_.Find(*key, SelectedIdentity()) : std::nullopt, base);
+    return EditableLook(OwnLook(), base);
 }
 
 void EditorPage::SetLook(const CustomLook& look) {
     if (const std::optional<CustomKey> key = CurrentKey()) {
         CustomLook stored = StorableLook(look);
         stored.identity = SelectedIdentity();
+        stored.owner = SelectedOwner();
+        if (stored.owner.empty()) return;
         custom_working_.Set(*key, stored);
     }
 }
@@ -1117,6 +1139,8 @@ void EditorPage::RestoreLook(const std::optional<CustomLook>& stored) {
     if (const std::optional<CustomKey> key = CurrentKey()) {
         CustomLook look = stored.value_or(CustomLook{});
         look.identity = SelectedIdentity();
+        look.owner = SelectedOwner();
+        if (look.owner.empty()) return;
         custom_working_.Set(*key, look);
     }
 }

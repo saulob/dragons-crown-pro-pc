@@ -17,46 +17,45 @@
 namespace dcp {
 
 struct DiscoveredSave;
+struct CharacterView;
 
 namespace character_sync {
 
-inline constexpr int kFormat = 1;
+inline constexpr int kFormat = 2;
 inline constexpr size_t kMaxCharacters = 64;
 inline constexpr char kSentFile[] = "leaderboards_character_sync.txt";
 // The native id: the game's identity block and the class, hashed. It is a character's storage key inside its own save
 // container (integrity marks); the block is a fixed console address and a per-save count, so characters of different
 // containers can share it.
 std::optional<std::string> IdentityOf(std::span<const uint8_t, 18> bytes, int klass);
+bool PublishedId(std::string_view id);
 const char* ClassWire(int klass);
 
-// True when two containers hold the same set of characters (the game's identity and class, the name): a save copy or an
-// import. Identities alone repeat across containers, so only this roster makes two records one character.
-bool SameCharacters(const DiscoveredSave& a, const DiscoveredSave& b);
-
-// The id the account publishes a character by. A native id is unique only inside one container: a character in another
-// container is the same one only across containers that hold the same characters. Other characters sharing the native
-// id get ids of their own, and the native id stays with the name that sorts first, so its earlier records keep their
-// owner.
 class CharacterIds {
 public:
-    explicit CharacterIds(std::span<const DiscoveredSave> saves);
-    // The id of the character at that container; the container is part of the key, so two independent characters that
-    // share a native id and a name still get one id each.
-    std::string Published(std::string_view title_id, std::string_view save_dir, const std::string& native,
-                         const std::string& name) const;
-    // For a caller that names no container: the one id this native id and name have, else the id that keeps the native
-    // id, else the first.
-    std::string Published(const std::string& native, const std::string& name) const;
-
+    CharacterIds(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves);
+    std::string Published(const DiscoveredSave& save, const CharacterView& character) const;
+    bool PermitsLegacy(const DiscoveredSave& save, const CharacterView& character) const;
+    std::string Resolve(std::string_view title, std::string_view directory, std::string_view native,
+                        bool* ambiguous = nullptr) const;
+    bool ready() const { return ready_; }
 private:
     struct Entry {
-        std::string title_id, save_dir, native, name, id;
+        std::string origin, title_id, save_dir, native, id;
+        size_t offset;
+        bool legacy;
     };
     std::vector<Entry> entries_;
+    bool ready_ = false;
 };
 
+// Records a replacement before the selected save is written. If the write fails, the old bytes still select their IDs.
+bool PrepareReplacement(const std::filesystem::path& user_dir, const DiscoveredSave& before,
+                        std::span<const uint8_t> after, bool continuation = false);
+std::filesystem::path UserRootOfSave(const std::filesystem::path& save0);
+
 struct Character {
-    std::string id; // 32 hex: the published id (CharacterIds)
+    std::string id;
     std::string name;
     int klass = 0;      // the game's class id
     int level = 0;      // as displayed
@@ -77,7 +76,7 @@ using IntegrityOf = std::function<int(std::string_view title_id, std::string_vie
 
 // Every identifiable character once, its furthest copy with the integrity of all copies; Gold Held is the largest balance
 // among the DATA slots with clean gold that hold a character, else the largest of any save with its flags.
-Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& integrity_of);
+Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& integrity_of, const CharacterIds& ids);
 // SnapshotOf over the saves under user_dir and the integrity store there.
 Snapshot ReadSnapshot(const std::filesystem::path& user_dir);
 

@@ -266,8 +266,8 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
     }
     const OnlineClient::State& state = client_.state();
     if (state.link != OnlineClient::Link::kUp || !state.participation_synced || !LeaderboardsPublishing(settings)) return;
-    if (state.leaderboards < 4) {
-        client_.NeedLeaderboards(4, now);
+    if (state.leaderboards < 6) {
+        client_.NeedLeaderboards(6, now);
         return;
     }
     if (!characters_body_ || characters_pending_ || now < characters_retry_at_) return;

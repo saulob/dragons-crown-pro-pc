@@ -4,8 +4,7 @@
 .DESCRIPTION
   Reuses what is current and updates only what is stale: the video core dependencies (gpu\deps.txt), the pinned ANGLE
   runtime (gpu\angle-runtime.txt, cached in cache\deps), the CMake configuration and, once the game is installed, its boot
-  image (build\image\v1.03). Every DLL the game loads ends up beside it. The one build configuration,
-  RelWithDebInfo (-O2 -g -DNDEBUG), is what is tested and what a package must contain; nothing else is built.
+  image (build\image\v1.03). Every DLL the game loads ends up beside it.
   The game is installed from the launcher (Play page, Install game...), as in a release.
   Each run writes one consolidated log, build\logs\build\build_NNN.log (next number, never reused): the
   configuration, incremental or complete mode, start and end, every tool's output and the result.
@@ -14,6 +13,10 @@
   when its rules say so (docs\LAUNCHER.md). Logs to build\logs\dragons_crown_pro_NNN.log.
 .PARAMETER Clean
   Deletes build\cmake first (the installed game, the boot image and the logs are kept).
+.PARAMETER Configuration
+  RelWithDebInfo for development or Release for packaging.
+.PARAMETER KeepImage
+  Leaves the prepared boot image alone.
 .PARAMETER CheckImports
   Diagnostic: with -Run, lists the PS4 imports the runtime lacks instead of running the game.
 .PARAMETER TimeoutSeconds
@@ -28,6 +31,8 @@
 param(
     [switch]$Run,
     [switch]$Clean,
+    [ValidateSet('RelWithDebInfo', 'Release')][string]$Configuration = 'RelWithDebInfo',
+    [switch]$KeepImage,
     [switch]$CheckImports,
     [int]$TimeoutSeconds = 0,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$LoaderArgs = @()
@@ -35,7 +40,7 @@ param(
 
 . (Join-Path $PSScriptRoot '_common.ps1')
 $version = '1.03'
-$config = 'RelWithDebInfo'
+$config = $Configuration
 $root = $script:RepoRoot
 $buildDir = Join-Path $root 'build\cmake\clang64'
 $loader = Join-Path $buildDir 'bin\dragons_crown_pro.exe'
@@ -93,10 +98,10 @@ $buildIdFile = Join-Path $buildDir 'generated\dcp_build_id.txt'
 if (Test-Path -LiteralPath $buildIdFile) { Get-Content -LiteralPath $buildIdFile | ForEach-Object { Write-Host $_ } }
 Install-GameRuntime $loader $angleRuntime $tc.Bin
 
-if (-not (Test-Path -LiteralPath $marker)) {
+if (-not $KeepImage -and -not (Test-Path -LiteralPath $marker)) {
     Write-Warn 'The game is not installed yet: start the game and use Install game... on the launcher''s Play page.'
 }
-elseif (-not (Test-ImageCurrent)) {
+elseif (-not $KeepImage -and -not (Test-ImageCurrent)) {
     Write-Step 'Updating the boot image'
     # The call operator waits for a Windows-subsystem program only when its output is piped.
     & $loader --prepare-image $view $image | ForEach-Object { Write-Host "$_" }

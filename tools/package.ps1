@@ -3,7 +3,7 @@
   Packages the tested build as dist\DragonsCrownProPC-v<version>-windows-x64 (folder, ZIP and .zip.sha256). Local only:
   nothing is published, tagged or uploaded.
 .DESCRIPTION
-  Builds with tools\build.ps1 (the one RelWithDebInfo configuration) unless -SkipBuild, then stages dragons_crown_pro.exe
+  Builds Release with tools\build.ps1 unless -SkipBuild, then stages dragons_crown_pro.exe
   and trg-updater.exe without their debug information, the MSYS2 DLLs it loads (found by walking its imports), README.txt, LICENSE.txt and
   the licence texts. The debug information goes to dist\<name>-symbols\, which is not packaged.
   The staging folder is checked for game data, user files, local paths and anything unexpected before the ZIP is
@@ -229,11 +229,16 @@ Write-Step "Dragon's Crown Pro PC $version - Windows release package (local only
 if (-not $SkipBuild) {
     $build = @{}
     if ($Clean) { $build.Clean = $true }
-    & (Join-Path $PSScriptRoot 'build.ps1') @build
+    & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release -KeepImage @build
     if ($LASTEXITCODE -ne 0) { Stop-Tool 'Build failed' }
 }
 if (-not (Test-Path -LiteralPath $loader)) { Stop-Tool "Missing $loader (run without -SkipBuild)" }
 if (-not (Test-Path -LiteralPath $updater)) { Stop-Tool "Missing $updater (run without -SkipBuild)" }
+$buildCache = Join-Path $root 'build\cmake\clang64\CMakeCache.txt'
+if (-not (Test-Path -LiteralPath $buildCache) -or
+    -not (Select-String -LiteralPath $buildCache -Pattern '^CMAKE_BUILD_TYPE:STRING=Release$' -Quiet)) {
+    Stop-Tool 'The loader must be built in Release configuration (run without -SkipBuild)'
+}
 $built = (Get-Item -LiteralPath $loader).VersionInfo.ProductVersion
 if ($built -ne $version) { Stop-Tool "dragons_crown_pro.exe is version $built, CMakeLists.txt says $version (run without -SkipBuild)" }
 

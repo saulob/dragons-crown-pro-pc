@@ -1346,7 +1346,6 @@ int main(int argc, char **argv) {
     const int boss_scene_installed = boss_battle_install(image,size,entry,known_build ? build_key : NULL,online_play,early_story_located ? &early_story_sites : NULL,
                         image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area,
                         boss_battle_stub_area);
-    /* An adventure opens and closes on the Boss Battle scene hook: without it nothing would ever be recorded. */
     if (!boss_scene_installed)
         printf("Combat Statistics: unavailable: the scene hook it follows adventures with is not installed\n");
     else if (combat_hook_install(image,size,entry,known_build ? build_key : NULL,image+round_page(size)+combat_stub_offset,

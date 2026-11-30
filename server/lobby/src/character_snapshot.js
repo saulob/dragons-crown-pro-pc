@@ -4,12 +4,13 @@
 import { CLASS_IDS } from './boss_telemetry.js';
 import { DIFFICULTIES } from './difficulty.js';
 
-export const SNAPSHOT_FORMAT = 1;
+export const SNAPSHOT_FORMAT = 2;
 export const MAX_CHARACTERS = 64;
 export const MAX_GOLD = 99_999_999;
 export const MAX_LEVEL = 255;
 export const NAME_CHARS = 16;
 const ID = /^[0-9a-f]{32}$/;
+export const LINEAGE_ID = /^l[0-9a-f]{32}$/;
 
 class Refused extends Error {
   constructor(detail) {
@@ -25,9 +26,9 @@ function readIntegrity(value) {
   return value;
 }
 
-function readCharacter(raw) {
+function readCharacter(raw, format) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Refused('character');
-  if (typeof raw.id !== 'string' || !ID.test(raw.id)) throw new Refused('id');
+  if (typeof raw.id !== 'string' || !(format === SNAPSHOT_FORMAT ? LINEAGE_ID : ID).test(raw.id)) throw new Refused('id');
   const klass = CLASS_IDS.indexOf(raw.class);
   if (klass < 0) throw new Refused('class');
   if (!Number.isInteger(raw.level) || raw.level < 1 || raw.level > MAX_LEVEL) throw new Refused('level');
@@ -39,16 +40,20 @@ function readCharacter(raw) {
   return { id: raw.id, name, class: klass, level: raw.level, difficulty, integrity: readIntegrity(raw.integrity) };
 }
 
-// One `leaderboards.characters` body, checked field by field. A character listed twice keeps its best clean copy.
 export function readSnapshot(msg) {
-  if (msg.format !== SNAPSHOT_FORMAT) throw new Refused('format');
+  if (msg.format !== 1 && msg.format !== SNAPSHOT_FORMAT) throw new Refused('format');
   if (!Array.isArray(msg.characters) || msg.characters.length > MAX_CHARACTERS) throw new Refused('characters');
   const byId = new Map();
-  for (const c of msg.characters.map(readCharacter)) {
+  for (const c of msg.characters.map((raw) => readCharacter(raw, msg.format))) {
     const old = byId.get(c.id);
-    const better = !old || (c.integrity === 0) > (old.integrity === 0)
-      || ((c.integrity === 0) === (old.integrity === 0) && c.level > old.level);
-    if (better) byId.set(c.id, c);
+    if (!old) {
+      byId.set(c.id, c);
+      continue;
+    }
+    if (old.class !== c.class) throw new Refused('character');
+    const flags = (old.integrity ?? 0) | (c.integrity ?? 0);
+    const integrity = flags || (old.integrity === null || c.integrity === null ? null : 0);
+    byId.set(c.id, { ...(c.level > old.level ? c : old), integrity });
   }
   let gold = null;
   if (msg.gold !== undefined && msg.gold !== null) {
@@ -56,5 +61,5 @@ export function readSnapshot(msg) {
     if (!Number.isInteger(msg.gold.amount) || msg.gold.amount < 0 || msg.gold.amount > MAX_GOLD) throw new Refused('gold');
     gold = { amount: msg.gold.amount, integrity: readIntegrity(msg.gold.integrity) };
   }
-  return { characters: [...byId.values()], gold };
+  return { format: msg.format, characters: [...byId.values()], gold };
 }

@@ -11,6 +11,15 @@
 #include "character_sync.h"
 
 namespace dcp::combat {
+
+std::vector<Record> DistinctResolvedRecords(std::span<const Record> candidates) {
+    std::vector<Record> records;
+    for (const auto& candidate : candidates) {
+        if (!candidate.id.empty() && std::ranges::count(candidates, candidate.id, &Record::id) == 1)
+            records.push_back(candidate);
+    }
+    return records;
+}
 namespace {
 
 constexpr char kFile[] = "combat_statistics.txt";
@@ -144,7 +153,7 @@ struct Parsed {
 
 bool ReadRecordLine(const std::string& line, bool first, Record& record) {
     std::istringstream fields(line);
-    if (!(fields >> record.id >> record.klass) || !IsId(record.id) || !character_sync::ClassWire(record.klass)) return false;
+    if (!(fields >> record.id >> record.klass) || !(IsId(record.id) || character_sync::PublishedId(record.id)) || !character_sync::ClassWire(record.klass)) return false;
     bool valid = true;
     if (first) {
         std::string value;
@@ -175,7 +184,7 @@ std::optional<Parsed> ReadFile(const std::filesystem::path& file, std::initializ
         }
         if (line.starts_with(std::string(kPublish) + ' ')) {
             const std::string id = line.substr(sizeof(kPublish));
-            if (IsId(id)) parsed.publish.push_back(id);
+            if (IsId(id) || character_sync::PublishedId(id)) parsed.publish.push_back(id);
             continue;
         }
         Record record;
@@ -210,7 +219,7 @@ bool Replace(const std::filesystem::path& file, Write write) {
 
 bool ValidResults(std::span<const Record> results) {
     for (const Record& result : results) {
-        if (!IsId(result.id) || !character_sync::ClassWire(result.klass) || !HasData(result.totals)) return false;
+        if (!(IsId(result.id) || character_sync::PublishedId(result.id)) || !character_sync::ClassWire(result.klass) || !HasData(result.totals)) return false;
         for (const auto& value : result.totals)
             if (value && (*value < 0 || *value > kBatchLimit)) return false;
     }
@@ -255,7 +264,7 @@ bool SaveOpenAdventure(const std::filesystem::path& user_dir, const std::string&
     return Replace(user_dir / kOpenFile, [&](std::ostream& out) {
         out << kOpenHeader << '\n' << kAdventure << ' ' << adventure << '\n';
         for (const std::string& id : eligible) {
-            if (IsId(id)) out << kPublish << ' ' << id << '\n';
+            if (IsId(id) || character_sync::PublishedId(id)) out << kPublish << ' ' << id << '\n';
         }
         WriteRecords(out, records);
     });

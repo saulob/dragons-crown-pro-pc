@@ -35,6 +35,8 @@ struct Record {
     Totals totals{};
 };
 
+std::vector<Record> DistinctResolvedRecords(std::span<const Record> candidates);
+
 constexpr std::optional<int64_t>& At(Totals& totals, Metric metric) { return totals[size_t(metric)]; }
 constexpr const std::optional<int64_t>& At(const Totals& totals, Metric metric) { return totals[size_t(metric)]; }
 
@@ -50,8 +52,7 @@ const char* StageEndText(StageEnd end);
 // The game's stage-end kinds: the ones it records as a clear, and its game over.
 StageEnd StageEndOf(int end_kind);
 
-// The played interval ranks when publishing was on, every fighter was identified and no cheat was on or used in it, however
-// the stage ended: combat is what happened, not a win.
+// An incomplete interval or a cheat invalidates the interval. Each record has its own identity and integrity checks.
 struct Adventure {
     bool publishing = false, incomplete = false, cheats_now = false;
     bool remote_incomplete = false;

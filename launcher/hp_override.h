@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,8 @@ struct CharacterOverride {
     uint16_t luck = 0;
     std::array<uint8_t, kCharIdentityBytes> identity{}; // whose overrides these are; zero in files before version 3
 
+    std::string owner{};
+
     bool Bound() const { return identity != std::array<uint8_t, kCharIdentityBytes>{}; }
     bool BelongsTo(std::span<const uint8_t> character_identity) const;
     // Whether these are `character`'s. An entry from before identities names only a slot, and a character created later
@@ -51,6 +54,7 @@ public:
     const std::string& error() const { return error_; }
 
     std::optional<CharacterOverride> Get(const CustomKey& key) const;
+    std::optional<CharacterOverride> Find(const CustomKey& key, std::string_view owner, bool legacy) const;
     void Set(const CustomKey& key, std::optional<CharacterOverride> override);
     void Clear(const CustomKey& key) { Set(key, std::nullopt); }
     const std::vector<std::pair<CustomKey, CharacterOverride>>& entries() const { return entries_; }
@@ -70,6 +74,8 @@ std::filesystem::path CharacterOverrideStorePath(const std::filesystem::path& us
 // Mirrors the Editor's stat fields for every character it may override: a changed field is stored and an existing entry
 // is refreshed, while an untouched character without an entry stays native.
 void SyncCharacterOverrides(CharacterOverrideStore& store, const SaveModel& working, const SaveModel& persisted,
-                            std::string_view title_id, std::string_view save_dir);
+                            std::string_view title_id, std::string_view save_dir,
+                            const std::function<std::string(const CharacterView&)>& owner_of = {},
+                            const std::function<bool(const CharacterView&)>& legacy = {});
 
 } // namespace dcp

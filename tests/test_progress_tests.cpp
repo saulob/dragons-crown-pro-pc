@@ -348,7 +348,7 @@ std::vector<std::pair<std::string, bool>> EditorGroupTable() {
 void TestModeGroupCounts() {
     const auto table = EditorGroupTable();
 #ifdef DCP_SOURCE_DIR
-    CHECK(table.size() == 15); // release and all
+    CHECK(table.size() == 17);
     size_t quick = 0;
     for (const auto& [name, needs_game] : table) quick += needs_game ? 0 : 1;
     CHECK(quick > 0 && quick < table.size());

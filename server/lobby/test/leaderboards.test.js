@@ -58,7 +58,7 @@ test('hello advertises leaderboards; every read needs a sign-in', () => {
   assert.equal(bare.call('leaderboards.summary').code, 'no_session');
   assert.equal(bare.call('leaderboards.rankings', { board: 'most_wins' }).code, 'no_session');
   const client = env.connect();
-  assert.equal(client.hello(GAME).capabilities.leaderboards, 5);
+  assert.equal(client.hello(GAME).capabilities.leaderboards, 6);
 });
 
 test('empty boards answer with no rows, not an error, and the summary counts zero', () => {

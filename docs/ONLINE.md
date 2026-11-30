@@ -569,28 +569,24 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
   discovery, parses it with the Editor's `SaveModel` (no other parser) and asks the character integrity store
   (`CharacterIntegrityReader`) for each copy's marks. Per character: name, class, level (as shown, from its furthest copy),
   difficulty and its integrity over every copy. Never the save, inventory, equipment, stats or a path.
-- *Identity.* The game tells saved characters apart by an 18-byte block of the record (`kCharIdentity`, compared as
-  `appearance_same_identity` does: bytes 0-5 and 8-17). The port builds that block from the console's network address,
-  which it reports as one fixed value, and a counter kept per save, so two independent characters in different
-  containers can have identical bytes. The 32-hex id is derived from the block and the class; a character is one
-  published character across containers only when the containers hold the same set of characters (a save copy or an
-  import). Otherwise each container's character gets an id of its own, even with the same name, class or colour; the
-  native id stays with the first name so earlier records keep their owner. A record whose block is empty (all 0 or
-  0xCC) is not sent. A name, colour or slot alone is never the key. The same id in several saves is sent once: its clean
-  copy with the highest level, otherwise its highest level.
+- *Identity.* The port assigns each character a persistent ID in `user/character_lineage.json`. The file records save
+  origins, observed characters and the exact copies captured by backup and import. The game's native identity block can
+  repeat even across DATA slots. Names, levels and roster order have no part in assigning IDs. A confirmed copy shares its
+  ID and integrity. A replacement with uncertain origin starts a separate history. Keep this file with your save backups.
 - *Gold.* Gold belongs to a DATA slot of a save (`kDataSlotGoldOffset`, one balance shared by its 16 characters), never to
   a character, and is never multiplied by them. **Gold Held** is the largest balance among the DATA slots, holding at least
   one character, of the saves whose flags are 0 (clean). Without a clean save the largest balance is sent with its flags,
   so it never ranks and a previously ranked balance leaves the board. It is the account's current balance as last synced:
   spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented.
-- *Body.* `leaderboards.characters`: `format` 1, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
+- *Body.* `leaderboards.characters`: `format` 2, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
   the game names it, `integrity` 0-3 or absent when unknown), `gold` `{amount 0-99,999,999, integrity}`. A snapshot with a
   save that cannot be read (the game may be writing it) is never sent; a PC with no character sends nothing, so it never
   erases what another install shared.
-- *Lobby.* The snapshot replaces the account's previous one: a deleted or replaced character leaves, an identical snapshot
-  writes nothing. A character ranks with the highest level it had while its save was clean (`clean_level`): a later
-  Editor change or cheat on that save freezes the record instead of erasing it, and a level reached afterwards never
-  ranks. Unknown integrity never counts as clean. With several installs the last synced snapshot is the account's.
+- *Lobby.* The snapshot sets which characters are active. Inactive and legacy records remain stored under their own IDs.
+  An identical snapshot changes nothing. A character ranks with the highest level it had while its save was clean (`clean_level`): a later
+  Editor change or cheat on that save freezes the ranked level and its difficulty. Older records with no confirmed
+  clean difficulty keep their level in the unfiltered board. Unknown integrity never counts as clean. With several
+  installs the last synced snapshot is the account's.
 - *When.* The launcher (Online page, also when the Leaderboards page is never opened) checks the save files every minute
   while Online Play is on and reads them only after they changed; the game process does the same every minute, once the
   files stayed unchanged for a minute, so it also works with Show this launcher Off. Either sends only when the body
@@ -644,10 +640,10 @@ mounts reach the same damage function, so their effective hits follow the same r
 really removed, and a cumulative snapshot replaces rather than adds, so a repeated, late or replayed update counts once.
 An old host that does not send `0x7f05` leaves its guests' dealt totals at
 zero; the guest's local record is kept, but its competitive result is not published (the log says the host's combat
-results are unavailable). An old guest ignores the attribute. The host starts a record for every remote seat, so a guest
+results are unavailable). The lobby sends the attribute only to clients that declare `combat_room` support. The host starts a record for every remote seat, so a guest
 that deals no damage still gets an authoritative zero; a guest whose own seat never appears in the snapshot is left
-unpublished the same way. Every
-closed adventure is kept on this PC whatever the integrity. Each character ranks on its own:
+unpublished the same way. A character whose identity cannot be resolved uniquely is skipped. The other characters in the
+adventure keep their local records and are ranked according to their own eligibility:
 its totals are sent when publishing is on, no cheat was on or used during the adventure, and that character's own
 integrity is clean. The batch id is the adventure's, so a retry, a reconnection or a recovered checkpoint is accepted
 once. The game log always carries `Combat Statistics:` lines: the start with the mode and whether this PC is host or
@@ -670,7 +666,7 @@ compared as a 64-bit integer.
 **Version.** The hello's `capabilities.leaderboards` is 5 for Combat. Format 4 added characters, Gold Held, Favorite Class
 and Community classes. Format 3 added Participation and the collection. A tab or board needing more says "Unsupported server version" with both numbers,
 and the launcher log has one line per sign-in (`Online: lobby <url> greeted (...): lobby protocol 1, online protocol 1,
-leaderboards capability N, this launcher uses 5`) and one per mismatch (`Leaderboards: <tab> needs leaderboards capability
+leaderboards capability N, this launcher uses 6`) and one per mismatch (`Leaderboards: <tab> needs leaderboards capability
 N; the lobby answered M`). A capability is read only from a greeting: a link greeted by an older lobby keeps its number,
 so while a page or a sync needs more, the launcher signs in again after 0, 4, 8 ... up to 30 minutes, which picks up a
 lobby updated in the meantime. A failed leaderboards request writes `Leaderboards: <op> answered <code>`.
@@ -771,8 +767,8 @@ character cannot be resolved the shared scope is marked unresolved, and every ch
 own reads Unknown Character Integrity. Unknown is kept for that, for an integrity file that cannot be read or is newer,
 and for a version 1 mark not migrated yet; never for a character only because it is older than this system.
 
-A character's integrity is the union of its marks in its copies (the same identity and name in containers that hold the
-same characters, as an import leaves them), so an edit proven in one copy is never hidden by another copy; it is Unknown
+A character's integrity is the union of its marks across saves with the same persistent ID, so an edit proven in one copy
+is never hidden by another copy; it is Unknown
 only when a copy cannot be read and no copy has marks. Two independent characters that happen to share the game's
 identity bytes are never merged: one's marks never classify the other. The shared scope's integrity is Gold Held's, shown
 as its own resource state.
@@ -800,14 +796,7 @@ reason. The Leaderboards' Characters, Combat, stage and Boss Battle results use 
 the shared scope's, and a player's boards add up the eligible results of their characters. A clean character in a room
 with an edited one keeps its own records; the Boss Battle encounter rules for online fights are unchanged.
 
-Looks and stat overrides belong to a character's identity, the game's own identity block of the save record, never to a
-name, class, colour or slot alone. `character_appearance.dat` version 4 stores that identity with each look; a character
-created later in the same slot starts native, and a look follows its character to another record of the same DATA slot.
-Identities repeat across save containers (the game builds them from the console's network address, which this port
-reports as one fixed value, and a per-save count), so a look never crosses containers, and the runtime matches a saved
-look and a stat override only within the save container the game has mounted. A look from a store before version 4 names
-only a slot, so its owner cannot be proven: it stays in the file, undrawn, even when the character now there has the
-same class, colour or name, and the log says why. A stat override from before identities likewise names only a slot: it
-is kept, never applied to a character whose ownership it cannot prove, and an edit made in the Editor binds the current
-character from then on. Integrity marks are per character id, so a character created in a deleted one's slot starts
-clean.
+New looks and stat overrides store the persistent ID of their owner. The runtime checks the mounted save and uses a look
+or override when it can identify the owner. If the running game presents the same native ID for several characters in
+one save, it uses the native appearance and stats until the owner can be told apart. Legacy entries remain stored and
+are only used while their original binding still matches.

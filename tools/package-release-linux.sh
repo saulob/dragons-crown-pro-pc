@@ -8,7 +8,7 @@
 # ${DCP_WSL_BUILD_DIR:-~/.cache/dragons-crown-pro-pc-build}, where tools/package-linux.sh builds and packages them.
 # Needs the build environment of packaging/linux/ci-deps.sh and rsync; nothing is installed here.
 set -euo pipefail
-source=$(cd -- "$(dirname -- "$0")/.." && pwd)
+source=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 clean=0 skip_build=0
 while (($#)); do
     case $1 in
@@ -26,16 +26,19 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This needs Linux x86_64 (WSL2 on a 64-bit PC).'
 command -v rsync >/dev/null || die 'rsync is missing. Install it (sudo apt-get install rsync) or run packaging/linux/ci-deps.sh.'
 
-mirror=${DCP_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dragons-crown-pro-pc-build}
+cache_root=$(realpath -m -- "${XDG_CACHE_HOME:-$HOME/.cache}")
+mirror=$(realpath -m -- "${DCP_WSL_BUILD_DIR:-$cache_root/dragons-crown-pro-pc-build}")
+home_dir=$(realpath -m -- "$HOME")
+[[ $mirror != / && $mirror != "$home_dir" && $mirror != "$cache_root" && $mirror != "$source" &&
+   $mirror != "$source"/* && $source != "$mirror"/* ]] || die "Unsafe mirror directory: $mirror"
+case "$mirror/" in */.git/*|*/.claude/*) die "Unsafe mirror directory: $mirror" ;; esac
 mkdir -p "$mirror"
-mirror=$(cd -- "$mirror" && pwd)
-[[ $mirror != "$source" && $mirror != "$source"/* ]] || die "The build folder $mirror is inside the checkout."
 
 step "Mirroring the sources into $mirror"
 # Content, not timestamps, decides what is copied: a restored older file must still rebuild.
 rsync -rl --checksum --no-times --delete --chmod=D755,F644 \
     --exclude '/.git' --exclude '/game' --exclude '/user' --exclude '/cache' --exclude '/logs' --exclude '/build' \
-    --exclude '/dist' --exclude '/out' --exclude '/.venv' "$source/" "$mirror/"
+    --exclude '/dist' --exclude '/out' --exclude '/.venv' --exclude '/sprite_workspace' "$source/" "$mirror/"
 chmod +x "$mirror"/tools/*.sh "$mirror"/packaging/linux/*.sh "$mirror"/packaging/linux/AppRun
 
 cd "$mirror"

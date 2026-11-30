@@ -623,7 +623,7 @@ test('the Durable Object serves metrics only to the Worker, never to a WebSocket
   assert.ok(!/console\.log\([^)]*(token|Authorization)/i.test(worker));
 });
 
-test('game clients send the same sign-in fields and no analytics beyond the optional party.report, P2P untouched', () => {
+test('game clients keep the sign-in fields and keep lobby analytics off the multiplayer transport', () => {
   const lobbyLink = readFileSync(join(REPO, 'src/net/lobby_link.cpp'), 'utf8');
   const hello = lobbyLink.slice(lobbyLink.indexOf('Json hello_body('), lobbyLink.indexOf('LobbyLink::LobbyLink('));
   assert.deepEqual([...hello.matchAll(/h\.set\("([a-z_]+)"/g)].map((m) => m[1]),
@@ -642,7 +642,9 @@ test('game clients send the same sign-in fields and no analytics beyond the opti
       assert.ok(!/request\(|lobby_link|LobbyLink/.test(text), file);
       continue;
     }
-    assert.ok(!/telemetry|analytics|\/admin|metrics/i.test(text), file);
+    const transport = /runtime_matching2\.cpp$/.test(file)
+      ? text.replace(/^#include "boss_battle_telemetry\.h"\r?$/m, '') : text;
+    assert.ok(!/telemetry|analytics|\/admin|metrics/i.test(transport), file);
   }
   const env = makeLobby();
   const c = online(env);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { LEADERBOARDS_FORMAT } from '../src/leaderboards.js';
+import { Leaderboards, LEADERBOARDS_FORMAT } from '../src/leaderboards.js';
 import { makeLobby } from './harness.js';
 
 const GAME = { version: '1.6.0', platform: 'Windows', online_protocol: 1, integrity_flags: 0 };
@@ -43,7 +43,7 @@ const report = (client, events) => {
 test('the lobby advertises the current Leaderboards format on every greeting, a reconnect included', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');
-  assert.equal(LEADERBOARDS_FORMAT, 5);
+  assert.equal(LEADERBOARDS_FORMAT, 6);
   a.drop();
   const again = env.connect('198.51.100.77');
   Object.assign(again, { account: a.account, secret: a.secret });
@@ -83,6 +83,15 @@ test('the same character from a backup, a reinstall or a repeated sync never cou
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM lb_characters').n, 1);
 });
 
+test('duplicate copies cannot hide integrity flags', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  sync(a, [character(1, { level: 30 }), character(1, { level: 40, integrity: 2 })]);
+  assert.equal(board(a, { board: 'character_level' }).total, 0);
+  const [record] = a.call('leaderboards.me').characters;
+  assert.deepEqual([record.level, record.integrity, record.ranked_level], [40, 2, null]);
+});
+
 test('a reused slot is a new character: the snapshot replaces the old one', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');
@@ -96,12 +105,28 @@ test('a copy edited later keeps its earlier clean record; an Editor or unknown s
   const a = player(env, 'Alice');
   sync(a, [character(1, { level: 30 }), character(2, { level: 12, integrity: 2 }), character(3, { level: 70, integrity: null })]);
   assert.deepEqual(board(a, { board: 'character_level' }).rows.map((r) => r.level), [30]);
-  sync(a, [character(1, { level: 99, integrity: 2 }), character(2, { level: 12, integrity: 2 }), character(3, { level: 70 })]);
+  sync(a, [character(1, { level: 99, integrity: 2, difficulty: 'ultimate' }), character(2, { level: 12, integrity: 2 }), character(3, { level: 70 })]);
   env.advance(6_000);
   assert.deepEqual(board(a, { board: 'character_level' }).rows.map((r) => [r.character, r.level]), [['Hero3', 70], ['Hero1', 30]]);
+  assert.deepEqual(board(a, { board: 'character_level', difficulty: 'ultimate' }).rows, []);
+  assert.deepEqual(board(a, { board: 'character_level', difficulty: 'normal' }).rows.map((r) => r.level), [70, 30]);
   const mine = a.call('leaderboards.me').characters;
   assert.deepEqual(mine.map((c) => [c.name, c.level, c.integrity, c.ranked_level]),
     [['Hero1', 99, 2, 30], ['Hero3', 70, 0, 70], ['Hero2', 12, 2, null]]);
+  assert.equal(mine[0].difficulty, 'ultimate');
+});
+
+test('migration keeps old ranked levels and only backfills difficulty from a matching clean snapshot', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  sync(a, [character(1, { level: 30 }), character(2, { level: 40 })]);
+  sync(a, [character(1, { level: 30 }), character(2, { level: 80, integrity: 2, difficulty: 'ultimate' })]);
+  const sql = env.host.sql;
+  sql.run('ALTER TABLE lb_characters DROP COLUMN clean_difficulty');
+  new Leaderboards(sql, () => env.clock.now, {});
+  new Leaderboards(sql, () => env.clock.now, {});
+  const rows = sql.all('SELECT level, clean_level, clean_difficulty FROM lb_characters ORDER BY level');
+  assert.deepEqual(rows.map((r) => [r.level, r.clean_level, r.clean_difficulty]), [[30, 30, 0], [80, 40, -1]]);
 });
 
 test('a lower later snapshot keeps the highest clean level, so a migration never takes a ranking back', () => {
@@ -141,7 +166,7 @@ test('a malformed snapshot is refused whole and counted; nothing of it is stored
   const env = makeLobby();
   const a = player(env, 'Alice');
   const bad = [
-    { format: 2, characters: [] },
+    { format: 3, characters: [] },
     { format: 1, characters: [character(1, { id: 'xyz' })] },
     { format: 1, characters: [character(1, { level: 0 })] },
     { format: 1, characters: [character(1, { class: 'ninja' })] },

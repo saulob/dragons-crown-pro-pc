@@ -25,7 +25,7 @@ jobs:
       - name: Dependencies
         run: bash packaging/linux/ci-deps.sh
       - name: Build and test
-        run: bash tools/build.sh --test
+        run: bash tools/build.sh --release --test
       - name: AppImage
         run: bash tools/package-linux.sh --skip-build
       - uses: actions/upload-artifact@v4

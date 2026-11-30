@@ -84,6 +84,11 @@ SaveEdit::Result SaveEdit::Apply() {
     if (!CreateBackup(backup_folder_, save_.save0_path, save_.title_id, save_.dir_name)) {
         return Result::kBackupFailed;
     }
+    const auto user = character_sync::UserRootOfSave(save_.save0_path);
+    if (!user.empty() && !character_sync::PrepareReplacement(user, save_, serialized, true)) {
+        detail_ = "could not record the character identities before replacing the save";
+        return Result::kWriteFailed;
+    }
     if (const std::optional<std::string> error = WriteSaveAtomically(save_.save0_path, serialized, ValidateSave)) {
         detail_ = *error;
         return Result::kWriteFailed;
@@ -94,6 +99,8 @@ SaveEdit::Result SaveEdit::Apply() {
         return Result::kWriteFailed;
     }
     save_.model = std::move(reread);
+    std::error_code time_error;
+    save_.modified = std::filesystem::last_write_time(save_.save0_path, time_error);
     working_ = save_.model;
     return Result::kApplied;
 }
@@ -139,8 +146,21 @@ ApplyOutcome ApplyAll(SaveEdit* edit, const CustomStore& working, CustomStore& s
     ApplyOutcome outcome;
     const bool custom_dirty = !(working == saved);
     const bool override_dirty = override_working && override_saved && !(*override_working == *override_saved);
-    const std::vector<std::string> scopes =
-        integrity && edit && edit->dirty() ? GameplayEditScopes(edit->persisted(), edit->working()) : std::vector<std::string>{};
+    std::vector<std::string> scopes;
+    if (integrity && edit && edit->dirty()) {
+        if (character_sync::UserRootOfSave(edit->save().save0_path).empty()) {
+            scopes = GameplayEditScopes(edit->persisted(), edit->working());
+        } else {
+            const auto saves = DiscoverSaves(integrity->user_dir, "");
+            const character_sync::CharacterIds ids(integrity->user_dir, saves);
+            if (!ids.ready()) {
+                outcome.integrity_failed = true;
+                return outcome;
+            }
+            scopes = GameplayEditScopes(edit->persisted(), edit->working(),
+                [&](const CharacterView& character) { return ids.Published(edit->save(), character); });
+        }
+    }
     const bool gameplay = !scopes.empty();
     const std::optional<std::vector<uint8_t>> prev_custom = custom_dirty ? Snapshot(saved.path()) : std::nullopt;
     const std::optional<std::vector<uint8_t>> prev_override =

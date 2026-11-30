@@ -121,6 +121,7 @@ struct CustomLook {
     std::vector<CostumeColors> wardrobe = {}; // that launcher's per-costume colours, kept as read
     // Whose look this is (the save record's identity block); zero in stores before version 4, which name only a slot.
     std::array<uint8_t, kCharIdentityBytes> identity = {};
+    std::string owner{};
     bool operator==(const CustomLook&) const = default;
     bool Bound() const { return identity != std::array<uint8_t, kCharIdentityBytes>{}; }
     bool BelongsTo(std::span<const uint8_t> character_identity) const;
@@ -213,7 +214,8 @@ public:
     std::optional<CustomLook> Get(const CustomKey& key, std::span<const uint8_t> identity = {}) const;
     // That look, or else the one the same character has at another record of the same DATA slot. Looks from before
     // identities are never returned: they belong to whoever held the slot then.
-    std::optional<CustomLook> Find(const CustomKey& key, std::span<const uint8_t> identity) const;
+    std::optional<CustomLook> Find(const CustomKey& key, std::span<const uint8_t> identity,
+                                   std::string_view owner = {}, bool allow_legacy = true) const;
     // Replaces the entry of the same key and identity; an empty, disabled look removes it.
     void Set(const CustomKey& key, const CustomLook& look);
     const std::vector<std::pair<CustomKey, CustomLook>>& entries() const { return entries_; }

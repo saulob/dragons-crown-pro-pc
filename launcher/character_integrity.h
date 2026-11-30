@@ -2,6 +2,10 @@
 // resources, had gameplay cheats or gameplay Editor changes. Kept in user/online_integrity.dat; a mark is never cleared.
 #pragma once
 
+#include <functional>
+
+#include "character_sync.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -16,6 +20,8 @@
 #include "save_discovery.h"
 
 namespace dcp {
+
+bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work);
 
 inline constexpr uint32_t kIntegrityCheatUsed = 1u << 0;
 inline constexpr uint32_t kIntegrityInventoryEditorUsed = 1u << 1;
@@ -111,11 +117,14 @@ std::optional<std::string> CharacterScope(const SaveModel& model, const Characte
 
 // The scopes a persisted Editor change touches: each present character whose record changed anywhere except its names
 // and native colour, and `kSharedScope` for any other change outside the CRC. Empty for a cosmetic change.
-std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after);
+using EditIdentity = std::function<std::string(const CharacterView&)>;
+std::vector<std::string> GameplayEditScopes(const SaveModel& before, const SaveModel& after,
+                                           const EditIdentity& identity = {});
 
 // The characters of this valid save that character_overrides.dat holds a stat override for (same slot, class and
 // identity), as scopes.
-std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save);
+std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& overrides, const DiscoveredSave& save,
+                                               const character_sync::CharacterIds* ids = nullptr);
 
 // The store with character_overrides.dat's evidence recorded per character and every save-wide mark of these saves
 // migrated (MigrateSaveWide). nullopt when the state cannot be read.
@@ -135,23 +144,19 @@ int SessionIntegrityFlags(const std::filesystem::path& user_dir, std::string_vie
 // marks.
 int MergeCharacterIntegrity(int a, int b);
 
-// The native id and name of the character of that container known by `id`, its native or its published id.
-std::optional<std::pair<std::string, std::string>> NativeCharacterIn(std::span<const DiscoveredSave> saves, const SaveKey& key,
-                                                                     std::string_view id);
-
 // Reads each title's store once, migrated as LoadCharacterIntegrity does.
 class CharacterIntegrityReader {
 public:
     CharacterIntegrityReader(std::filesystem::path user_dir, std::span<const DiscoveredSave> saves)
-        : user_dir_(std::move(user_dir)), saves_(saves) {}
+        : user_dir_(std::move(user_dir)), saves_(saves), ids_(user_dir_, saves_) {}
     int Scope(const SaveKey& key, std::string_view scope);
-    // MergeCharacterIntegrity over the character in `reference` and in the containers that hold the same characters
-    // (character_sync::SameCharacters); 0 when none holds it. Another container with the same native id is not a copy.
-    int Character(const SaveKey& reference, std::string_view id, std::string_view name);
+    int Character(const SaveKey& reference, std::string_view id);
+    const character_sync::CharacterIds& Ids() const { return ids_; }
 
 private:
     std::filesystem::path user_dir_;
     std::span<const DiscoveredSave> saves_;
+    character_sync::CharacterIds ids_;
     std::vector<std::pair<std::string, std::optional<CharacterIntegrityStore>>> stores_;
 };
 

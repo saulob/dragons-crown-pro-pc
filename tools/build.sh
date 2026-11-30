@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Builds dragons_crown_pro on Linux x86_64 incrementally (Clang, CMake + Ninja): the Linux counterpart of tools/build.ps1.
-# The one build configuration, RelWithDebInfo, is what is tested and what an AppImage contains.
+# Defaults to RelWithDebInfo. The AppImage uses Release.
 #
 #   tools/build.sh            build build/cmake/linux/bin/dragons_crown_pro
 #   tools/build.sh --clean    delete build/cmake/linux first
+#   tools/build.sh --release  build with the Release configuration
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
+#   tools/build.sh --test-only build and run the headless release tests without building the game or updating the image
 #   tools/build.sh --image    only update the boot image with the loader that was just built
 #   tools/build.sh --editor   build and run only the Character Editor release tests (no game build)
 #   tools/build.sh --save-page build and run the Save page (PS3 layouts 36 and 38, RPCS3, backups of every region, Import
@@ -27,12 +29,14 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
 loader_args=()
 while (($#)); do
     case $1 in
         --clean) clean=1 ;;
+        --release) config=Release ;;
         --test) test=1 ;;
+        --test-only) test=1; test_only=1 ;;
         --image) image=1 ;;
         --keep-image) keep_image=1 ;;
         --editor) editor=1 ;;
@@ -53,6 +57,10 @@ done
 
 step() { printf '\n==> %s\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
+
+if ((test_only && (clean || image || run))); then
+    die '--test-only cannot be combined with --clean, --image or --run.'
+fi
 
 update_image() {
     local view=$root/game/prepared/v1.03 image=$root/build/image/v1.03 rebuild=0 atlas
@@ -184,6 +192,7 @@ while read -r path url commit; do
     expected=$commit
     [[ -n $fingerprint ]] && expected=$commit$'\n'$fingerprint
     [[ -f $dir/.dcp_commit && $(<"$dir/.dcp_commit") == "$expected" ]] && continue
+    ((test_only == 0)) || die "Dependency $path is missing or its stamp differs. Prepare it with the regular build workflow before testing."
     echo "Fetching $path (${commit:0:7})"
     rm -rf "$dir"
     mkdir -p "$dir"
@@ -330,12 +339,15 @@ if ((korean)); then
     exit 0
 fi
 step 'Building'
-targets=(dragons_crown_pro)
+targets=()
+((test_only)) || targets+=(dragons_crown_pro)
 ((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
-[[ -x $loader ]] || die "Missing $loader"
-if [[ -f $build_dir/generated/dcp_build_id.txt ]]; then cat "$build_dir/generated/dcp_build_id.txt"; fi
+if ((!test_only)); then
+    [[ -x $loader ]] || die "Missing $loader"
+    if [[ -f $build_dir/generated/dcp_build_id.txt ]]; then cat "$build_dir/generated/dcp_build_id.txt"; fi
+fi
 
 if ((test)); then
     start_editor
@@ -381,7 +393,11 @@ if ((test)); then
     run_test 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' "$build_dir/bin/dcp-pipeline-cache-tests"
     run_test 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' "$build_dir/bin/dcp-gpu-compat-tests"
     run_test 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' "$build_dir/bin/dcp-vulkan-compat-tests"
-    run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier and descriptor set fallbacks on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+    if ((test_only)); then
+        printf 'Vulkan compatibility GPU tests: SKIPPED (--test-only)\n'
+    else
+        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier and descriptor set fallbacks on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+    fi
     run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
@@ -431,6 +447,7 @@ if ((test)); then
     check_editor
 fi
 
+((test_only)) && exit 0
 ((keep_image)) || update_image
 printf '\nBuilt %s\n' "$loader"
 ((run)) || exit 0
