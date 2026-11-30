@@ -14,6 +14,8 @@
   Passes -Clean to tools\build.ps1.
 .PARAMETER VerifyOnly
   Only checks an existing staged folder, then exits.
+.PARAMETER RecompLauncherManifest
+  Include or require the root manifest. Enable after the Windows bridge release.
 .EXAMPLE
   .\tools\package.ps1
   .\tools\package.ps1 -VerifyOnly dist\DragonsCrownProPC-v0.7.0-windows-x64
@@ -22,7 +24,8 @@
 param(
     [switch]$SkipBuild,
     [switch]$Clean,
-    [string]$VerifyOnly
+    [string]$VerifyOnly,
+    [switch]$RecompLauncherManifest
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -73,6 +76,9 @@ $AngleLicenceSha256 = ($AnglePin.Files | Where-Object { $_.Name -eq 'LICENSE' })
 $AngleLinkedLicences = @('spirv-tools', 'vulkan-loader', 'VulkanMemoryAllocator', 'xxhash')
 
 $RootFiles = @('dragons_crown_pro.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt')
+$RecompManifest = 'recomplauncher.json'
+$RecompSource = Join-Path $root $RecompManifest
+if ($RecompLauncherManifest) { $RootFiles += $RecompManifest }
 $AssetFiles = @('assets\launcher\header-art.png', 'assets\launcher\home_background.png', 'assets\launcher\sponsor-heart.png')
 $ForbiddenNames = @('game', 'user', 'logs', 'cache', 'build', 'prepared', 'extracted', 'image', 'sce_sys', 'sce_module',
     'eboot.bin', 'param.sfo', 'dcp.ini', 'boot.bin', 'content.bin', 'image.json', 'imports.json', 'symbols')
@@ -156,6 +162,14 @@ function Test-ReleaseFolder([string]$Dir) {
     foreach ($item in Get-ChildItem -LiteralPath $base -Recurse -Force) {
         $relative = $item.FullName.Substring($base.Length + 1)
         $parts = $relative -split '\\'
+        if ($RecompLauncherManifest -and $relative -ceq $RecompManifest) {
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                -not (Test-Sha256 $item.FullName (Get-FileSha256 $RecompSource))) {
+                $problems.Add("invalid manifest: $relative")
+            }
+            continue
+        }
+        if ($item.Name -like '*.json') { $problems.Add("forbidden JSON: $relative") }
         if ($ForbiddenNames -contains $item.Name) { $problems.Add("forbidden name: $relative") }
         # Licence texts have names such as COPYING.LIB; the folder is still checked for programs and content below.
         foreach ($pattern in $ForbiddenPatterns) {
@@ -330,6 +344,7 @@ foreach ($image in @('header-art.png', 'home_background.png', 'sponsor-heart.png
 }
 
 Write-Step 'Checking the release folder'
+if ($RecompLauncherManifest) { Copy-Item -LiteralPath $RecompSource -Destination (Join-Path $stage $RecompManifest) }
 $problems = @(Test-ReleaseFolder $stage)
 if ($problems.Count) { Write-Problems $problems; Stop-Tool 'The staging folder holds files that must not be released' }
 
@@ -349,7 +364,19 @@ try {
     } finally { $archive.Dispose() }
 } finally { $stream.Dispose() }
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-try { $entries = @($archive.Entries | ForEach-Object { $_.FullName }) } finally { $archive.Dispose() }
+try {
+    $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+    if ($RecompLauncherManifest) {
+        $entry = $archive.GetEntry("$name/$RecompManifest")
+        if (-not $entry) { Stop-Tool 'The ZIP is missing recomplauncher.json' }
+        $content = $entry.Open()
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $manifestHash = [BitConverter]::ToString($sha256.ComputeHash($content)).Replace('-', '')
+            if ($manifestHash -ine (Get-FileSha256 $RecompSource)) { Stop-Tool 'The ZIP manifest differs from the repository manifest' }
+        } finally { $content.Dispose(); $sha256.Dispose() }
+    }
+} finally { $archive.Dispose() }
 $expected = @($files | ForEach-Object { "$name/" + $_.FullName.Substring($stage.Length + 1).Replace('\', '/') })
 if (Compare-Object $expected $entries) { Stop-Tool 'The ZIP does not hold exactly the staged files' }
 if ($entries | Where-Object { $_ -match '^[\\/]|\.\.|:|\\' }) { Stop-Tool 'The ZIP holds an unsafe entry name' }

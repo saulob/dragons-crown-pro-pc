@@ -9,6 +9,7 @@
 
 #include "updater/third_party/miniz/miniz.h"
 #include "updater/update_paths.h"
+#include "updater/version.h"
 
 namespace trg::update {
 namespace {
@@ -41,6 +42,25 @@ std::string DuplicateKey(std::string path) {
   std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return char(std::tolower(c)); });
 #endif
   return path;
+}
+
+bool IsReleaseManifest(std::string_view path) {
+  if (path == kRecompLauncherManifest) {
+    return true;
+  }
+  const size_t slash = path.find('/');
+  if (slash == std::string_view::npos || path.substr(slash + 1) != kRecompLauncherManifest) {
+    return false;
+  }
+  constexpr std::string_view prefix = "DragonsCrownProPC-v";
+  constexpr std::string_view suffix = "-windows-x64";
+  const std::string_view folder = path.substr(0, slash);
+  if (!folder.starts_with(prefix) || !folder.ends_with(suffix) || folder.size() <= prefix.size() + suffix.size()) {
+    return false;
+  }
+  const std::string_view text = folder.substr(prefix.size(), folder.size() - prefix.size() - suffix.size());
+  const auto version = ParseVersion(text);
+  return version && version->CoreString() == text;
 }
 
 bool ReadArchive(const std::filesystem::path& archive, const ZipLimits& limits, std::vector<std::uint8_t>& data,
@@ -126,7 +146,8 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
       error = "The update archive contains an unsafe path (" + reason + ").";
       return false;
     }
-    if (IsProtectedRelativePath(normalized)) {
+    if ((IsProtectedRelativePath(normalized) || normalized == kRecompLauncherManifest) &&
+        (directory || !IsReleaseManifest(normalized))) {
       error = "The update archive contains a protected path: " + normalized + ".";
       return false;
     }
@@ -249,22 +270,24 @@ bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std
       error = "The update staging folder contains a symbolic link.";
       return false;
     }
-    if (std::filesystem::is_directory(status)) {
-      continue;
-    }
-    if (!std::filesystem::is_regular_file(status)) {
-      error = "The update staging folder contains an unsupported file.";
-      return false;
-    }
     const std::filesystem::path relative = it->path().lexically_relative(staging);
-    const std::string path = Utf8Path(relative);
+    const auto generic = relative.generic_u8string();
+    const std::string path(generic.begin(), generic.end());
     std::string reason;
     if (!IsSafeRelativePath(path, &reason)) {
       error = "The update staging folder contains an unsafe path (" + reason + ").";
       return false;
     }
-    if (IsProtectedRelativePath(path)) {
+    if (IsProtectedRelativePath(path) ||
+        (path == kRecompLauncherManifest && !IsRegularFile(it->path()))) {
       error = "The update staging folder contains a protected path: " + path + ".";
+      return false;
+    }
+    if (std::filesystem::is_directory(status)) {
+      continue;
+    }
+    if (!std::filesystem::is_regular_file(status)) {
+      error = "The update staging folder contains an unsupported file.";
       return false;
     }
     const std::uintmax_t size = it->file_size(ec);

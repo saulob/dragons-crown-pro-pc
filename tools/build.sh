@@ -17,6 +17,7 @@
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
 #                              and parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
+#   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
@@ -29,7 +30,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -43,6 +44,7 @@ while (($#)); do
         --save-page) save_page=1 ;;
         --appearance-store) appearance_store=1 ;;
         --launcher) launcher=1 ;;
+        --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
         --localization) localization=1 ;;
@@ -142,6 +144,16 @@ check_editor() {
 }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This script builds for Linux x86_64 only (Windows: tools\build.ps1).'
+
+if ((recomp)); then
+    build_dir=${DCP_RECOMPLAUNCHER_BUILD_DIR:-$build_dir}
+    [[ -f $build_dir/build.ninja ]] || die 'Configure a Ninja build before running the RecompLauncher tests.'
+    ninja -C "$build_dir" dcp-update-tests dcp-launcher-tests
+    "$build_dir/bin/dcp-launcher-tests" headless
+    "$build_dir/bin/dcp-update-tests"
+    "${DCP_RECOMPLAUNCHER_PYTHON:-python3}" -B "$root/tests/recomplauncher_manifest_tests.py"
+    exit 0
+fi
 
 if ((image)); then
     update_image

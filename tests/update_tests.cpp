@@ -1,11 +1,14 @@
 // Updater tests: semantic versions, release parsing, SHA-256, ZIP path safety, staging validation and rollback.
 // Run: dcp-update-tests
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -17,6 +20,7 @@
 #include "updater/third_party/miniz/miniz.h"
 #include "updater/update_job.h"
 #include "updater/update_paths.h"
+#include "updater/update_platform.h"
 #include "updater/update_zip.h"
 #include "updater/url_policy.h"
 #include "updater/version.h"
@@ -41,15 +45,35 @@ class TempDir {
  public:
   TempDir() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("dcp-update-tests-" + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
+    parent_ = std::filesystem::canonical(std::filesystem::temp_directory_path());
+    if (PathIsWithin(parent_, DCP_SOURCE_DIR) ||
+        std::any_of(parent_.begin(), parent_.end(), [](const auto& part) {
+          return part == ".git" || part == ".claude";
+        })) {
+      throw std::runtime_error("Updater tests need a temporary directory outside the repository.");
+    }
+    path = parent_ / ("dcp-update-tests-" + std::to_string(now));
+    if (!std::filesystem::create_directory(path)) {
+      throw std::runtime_error("Cannot create a unique updater test directory.");
+    }
   }
   ~TempDir() {
     std::error_code ec;
+    if (path.parent_path() != parent_ || !Utf8Path(path.filename()).starts_with("dcp-update-tests-") ||
+        std::filesystem::canonical(path, ec) != path || ec) {
+      std::fputs("Unexpected updater test directory. Cleanup stopped.\n", stderr);
+      std::abort();
+    }
     std::filesystem::remove_all(path, ec);
+    if (ec) {
+      std::fprintf(stderr, "Cannot clean updater test directory: %s\n", Utf8Path(path).c_str());
+      std::abort();
+    }
   }
   std::filesystem::path path;
+
+ private:
+  std::filesystem::path parent_;
 };
 
 void WriteFile(const std::filesystem::path& path, const std::string& content) {
@@ -220,6 +244,7 @@ void TestZipAndStaging() {
   const std::filesystem::path wrapped_archive = temp.path / "wrapped.zip";
   const std::string wrapped = MakeZip({
       {"DragonsCrownProPC-v0.7.0-windows-x64/dragons_crown_pro.exe", "launcher"},
+      {"DragonsCrownProPC-v0.7.0-windows-x64/recomplauncher.json", "{}"},
       {"DragonsCrownProPC-v0.7.0-windows-x64/assets/launcher/header-art.png", "art"},
       {"DragonsCrownProPC-v0.7.0-windows-x64/licenses/THIRD-PARTY-LICENSES.txt", "license"},
   });
@@ -232,10 +257,12 @@ void TestZipAndStaging() {
   CHECK(wrapped_root == wrapped_staging / "DragonsCrownProPC-v0.7.0-windows-x64");
   CHECK(ReadFile(wrapped_root / "dragons_crown_pro.exe") == "launcher");
   CHECK(ValidateStaging(wrapped_root, {"dragons_crown_pro.exe", "assets/launcher/header-art.png"}, error));
-  CHECK(ListStagingFiles(wrapped_root, error).size() == 3);
+  CHECK(ListStagingFiles(wrapped_root, error).size() == 4);
+  CHECK(ReadFile(wrapped_root / "recomplauncher.json") == "{}");
 
   const std::filesystem::path flat_archive = temp.path / "flat.zip";
   WriteFile(flat_archive, MakeZip({{"dragons_crown_pro.exe", "launcher"},
+                                   {"recomplauncher.json", "{}"},
                                    {"assets/launcher/header-art.png", "art"},
                                    {"licenses/THIRD-PARTY-LICENSES.txt", "license"}}));
   const std::filesystem::path flat_staging = temp.path / "flat-staging";
@@ -243,6 +270,7 @@ void TestZipAndStaging() {
   std::filesystem::path flat_root;
   CHECK(ResolveStagingRoot(flat_staging, {"dragons_crown_pro.exe"}, flat_root, error));
   CHECK(flat_root == flat_staging);
+  CHECK(ValidateStaging(flat_root, {"dragons_crown_pro.exe"}, error));
 
   WriteFile(flat_root / "game" / "eboot.bin", "game");
   CHECK(!ValidateStaging(flat_root, {"dragons_crown_pro.exe"}, error));
@@ -263,12 +291,15 @@ void TestZipAndStaging() {
       "a\\..\\b",       "a//b",            "game/eboot.bin", "user/dcp.ini",      "user_data/settings",
       "logs/a.log",     "cache/a.spv",     "savedata/SAVE0.DAT", "CUSA10454/eboot.bin", "sce_sys/param.sfo",
       "dcp.ini",        "eboot.bin",       "param.sfo",      "game.zip",          "a/b.",
-      "con",            "C:evil",
+      "con",            "C:evil",           "notes.json", "RECOMPLAUNCHER.JSON",
+      "recomplauncher.json/", "recomplauncher.json/file.txt", "licenses/recomplauncher.json",
+      "DragonsCrownProPC-v1.6.1-windows-x64/assets/recomplauncher.json",
+      "DragonsCrownProPC-v1.6.1-windows-x64/notes.json", "recompdata/notes.txt",
   };
   int rejected = 0;
   for (const std::string& name : unsafe_names) {
     const std::filesystem::path unsafe_archive = temp.path / "unsafe.zip";
-    const std::string bytes = MakeZip({{name, "payload"}});
+    const std::string bytes = MakeZip({{name, name.ends_with('/') ? "" : "payload"}});
     CHECK(!bytes.empty());
     WriteFile(unsafe_archive, bytes);
     const std::filesystem::path unsafe_staging = temp.path / "unsafe-staging";
@@ -382,12 +413,14 @@ void TestManifest() {
   outcome = InstallFiles(job, {}, false);
   CHECK(outcome.status == InstallStatus::kInvalidJob);
 
-  WriteFile(job.manifest_file, "dragons_crown_pro.exe\nrexruntime.dll\ndragons_crown_pro.exe\n");
+  WriteFile(job.manifest_file, "dragons_crown_pro.exe\nrexruntime.dll\ndragons_crown_pro.exe\nrecomplauncher.json\n");
   WriteFile(job.staging_dir / "rexruntime.dll", "new runtime");
+  WriteFile(job.staging_dir / "recomplauncher.json", "first manifest");
   outcome = InstallFiles(job, {}, false);
   CHECK(outcome.status == InstallStatus::kSuccess);
   CHECK(ReadFile(install / "dragons_crown_pro.exe") == "new launcher");
   CHECK(ReadFile(install / "rexruntime.dll") == "new runtime");
+  CHECK(ReadFile(install / "recomplauncher.json") == "first manifest");
 }
 
 void TestSameVersionReplacement() {
@@ -411,7 +444,7 @@ void TestSameVersionReplacement() {
   CHECK(ReadFile(install / "notes.txt") == "keep me");
 }
 
-void TestRollback() {
+void TestRollback(bool had_manifest) {
   std::printf("install and rollback\n");
   TempDir temp;
   UpdateJob job;
@@ -426,13 +459,17 @@ void TestRollback() {
   WriteFile(install / "logs" / "session.log", "log");
   WriteFile(install / "cache" / "CUSA10454" / "pipeline.bin", "shader cache");
   WriteFile(install / "custom-notes.txt", "keep me");
+  if (had_manifest) {
+    WriteFile(install / "recomplauncher.json", "old manifest");
+  }
 
   auto stage = [&] {
     WriteFile(staging / "dragons_crown_pro.exe", "new launcher");
     WriteFile(staging / "trg-updater.exe", "new helper");
+    WriteFile(staging / "recomplauncher.json", "new manifest");
     WriteFile(staging / "rexruntime.dll", "new runtime");
     WriteFile(staging / "assets" / "new" / "data.png", "new nested file");
-    WriteFile(manifest, "dragons_crown_pro.exe\ntrg-updater.exe\nrexruntime.dll\nassets/new/data.png\n");
+    WriteFile(manifest, "dragons_crown_pro.exe\nrecomplauncher.json\ntrg-updater.exe\nrexruntime.dll\nassets/new/data.png\n");
   };
   stage();
 
@@ -440,7 +477,7 @@ void TestRollback() {
   InstallOptions fail;
   fail.replace = [&replacements](const std::filesystem::path& from, const std::filesystem::path& to) {
     ++replacements;
-    if (replacements == 3) {
+    if (replacements == 4) {
       return false;
     }
     std::error_code ec;
@@ -451,6 +488,8 @@ void TestRollback() {
   CHECK(failed.status == InstallStatus::kInstallFailedRolledBack);
   CHECK(ReadFile(install / "dragons_crown_pro.exe") == "old launcher");
   CHECK(!std::filesystem::exists(install / "trg-updater.exe"));
+  CHECK(had_manifest ? ReadFile(install / "recomplauncher.json") == "old manifest"
+                     : !std::filesystem::exists(install / "recomplauncher.json"));
   CHECK(ReadFile(install / "rexruntime.dll") == "old runtime");
   CHECK(ReadFile(install / "user" / "dcp.ini") == "player settings");
   CHECK(ReadFile(install / "user" / "savedata" / "1" / "CUSA10454" / "SAVE0.DAT") == "save data");
@@ -458,6 +497,7 @@ void TestRollback() {
   CHECK(ReadFile(install / "logs" / "session.log") == "log");
   CHECK(ReadFile(install / "cache" / "CUSA10454" / "pipeline.bin") == "shader cache");
   CHECK(ReadFile(install / "custom-notes.txt") == "keep me");
+  CHECK(!std::filesystem::exists(staging) && !std::filesystem::exists(job.backup_dir));
 
   stage();
   replacements = 0;
@@ -465,6 +505,7 @@ void TestRollback() {
   CHECK(success.status == InstallStatus::kSuccess);
   CHECK(ReadFile(install / "dragons_crown_pro.exe") == "new launcher");
   CHECK(ReadFile(install / "trg-updater.exe") == "new helper");
+  CHECK(ReadFile(install / "recomplauncher.json") == "new manifest");
   CHECK(ReadFile(install / "rexruntime.dll") == "new runtime");
   CHECK(ReadFile(install / "assets" / "new" / "data.png") == "new nested file");
   CHECK(ReadFile(install / "user" / "dcp.ini") == "player settings");
@@ -473,7 +514,25 @@ void TestRollback() {
   CHECK(ReadFile(install / "logs" / "session.log") == "log");
   CHECK(ReadFile(install / "cache" / "CUSA10454" / "pipeline.bin") == "shader cache");
   CHECK(ReadFile(install / "custom-notes.txt") == "keep me");
+  CHECK(!std::filesystem::exists(staging) && !std::filesystem::exists(job.backup_dir));
 }
+
+#ifndef _WIN32
+void TestAppImageSource() {
+  TempDir temp;
+  const auto image = temp.path / PathFromUtf8("Original image 日本.AppImage");
+  WriteFile(image, "fixture");
+  const char* value = std::getenv("APPIMAGE");
+  const std::string previous = value ? value : "";
+  const bool was_set = value != nullptr;
+  std::filesystem::path resolved;
+  CHECK(unsetenv("APPIMAGE") == 0);
+  CHECK(!HasOriginalAppImage(resolved));
+  CHECK(setenv("APPIMAGE", image.c_str(), 1) == 0);
+  CHECK(HasOriginalAppImage(resolved) && resolved == image);
+  CHECK((was_set ? setenv("APPIMAGE", previous.c_str(), 1) : unsetenv("APPIMAGE")) == 0);
+}
+#endif
 
 void TestPackagingNames() {
   std::printf("packaging names\n");
@@ -556,6 +615,8 @@ void TestPaths() {
   CHECK(IsProtectedRelativePath("DLC/a.bin"));
   CHECK(IsProtectedRelativePath("game.pkg"));
   CHECK(!IsProtectedRelativePath("dragons_crown_pro.exe"));
+  CHECK(!IsProtectedRelativePath("recomplauncher.json"));
+  CHECK(IsProtectedRelativePath("assets/recomplauncher.json"));
   CHECK(!IsProtectedRelativePath("trg-updater.exe"));
   CHECK(!IsProtectedRelativePath("rexruntime.dll"));
   CHECK(!IsProtectedRelativePath("assets/launcher/header-art.png"));
@@ -573,7 +634,11 @@ int main() {
   TestJobs();
   TestManifest();
   TestSameVersionReplacement();
-  TestRollback();
+  TestRollback(true);
+  TestRollback(false);
+#ifndef _WIN32
+  TestAppImageSource();
+#endif
   TestPackagingNames();
   TestUrlPolicy();
   TestPaths();

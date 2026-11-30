@@ -29,11 +29,12 @@ inline constexpr int kHeadlessOk = 0;
 inline constexpr int kHeadlessFailed = 1;
 inline constexpr int kHeadlessUsage = 2;
 
-enum class HeadlessKind { kNone, kInstall, kCheckGame, kInvalid };
+enum class HeadlessKind { kNone, kInstall, kCheckGame, kRecompPrepare, kInvalid };
 
 struct HeadlessCommand {
     HeadlessKind kind = HeadlessKind::kNone;
     std::string source;
+    std::string update;
     std::string error;
 };
 
@@ -48,8 +49,6 @@ struct HeadlessOutput {
 // Where the active build's folders are; false with the reason when they cannot be located.
 using HeadlessPaths = std::function<bool(GamePaths& paths, std::string& error)>;
 
-int InstallHeadless(const std::filesystem::path& source, const GameRoots& roots, const HeadlessOutput& output,
-                    std::span<const GameBuild> builds = SupportedBuilds());
 // Read-only: nothing is written, repaired or built.
 int CheckGameHeadless(const GamePaths& paths, const HeadlessOutput& output,
                       std::span<const GameBuild> builds = SupportedBuilds());

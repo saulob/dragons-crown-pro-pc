@@ -11737,7 +11737,8 @@ void TestHeadlessContract() {
         }
         return names;
     };
-    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "utf8.h"};
+    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "paths.h",
+                                        "pkg_extract.h", "utf8.h"};
     for (const std::string& name : includes(cpp)) CHECK(allowed.count(name) == 1);
     for (const std::string& name : includes(header)) CHECK(allowed.count(name) == 1);
     for (const char* forbidden : {"SDL", "imgui", "ImGui", "LauncherHost", "dcp_launcher_run", "PlayOrExplain", "ExplainInWindow",
@@ -11779,6 +11780,79 @@ void TestHeadlessContract() {
     CHECK(loader.find("--install <PKG or extracted game folder>") != std::string::npos);
 }
 
+void TestRecompLauncher(const fs::path& base) {
+    const fs::path exe = base / "release files" / "usr" / "bin";
+    const fs::path data = base / fs::path(u8"player data 日本");
+    fs::create_directories(exe);
+    fs::create_directories(data);
+    std::string error;
+    CHECK(RecompLauncherDataRoot(exe, data, error) == fs::canonical(data) && error.empty());
+    for (const fs::path& bad : {fs::path{}, fs::path("."), base, exe, base / "missing", data.root_path()}) {
+        CHECK(RecompLauncherDataRoot(exe, bad, error).empty() && !error.empty());
+    }
+    const Paths standalone = ResolvePaths({}, exe);
+    CHECK(standalone.user_dir == exe / "user" && standalone.logs_dir == exe / "logs");
+    const Paths managed = ResolvePaths({}, exe, data);
+    CHECK(managed.user_dir == data / "user" && managed.logs_dir == data / "logs");
+    CHECK(managed.app0.parent_path() == data / "game" / "prepared");
+    CHECK(managed.image_dir.parent_path() == data / "game" / "image");
+
+    Fixture installed(base, "recomplauncher-installed");
+    const GameRoots roots = RootsOf({managed.app0, managed.image_dir});
+    const GamePaths target = BuildPaths(roots, installed.build);
+    fs::create_directories(target.app0.parent_path());
+    fs::create_directories(target.image_dir.parent_path());
+    fs::copy(installed.paths.app0, target.app0, fs::copy_options::recursive);
+    fs::copy(installed.paths.image_dir, target.image_dir, fs::copy_options::recursive);
+    const fs::path unicode_source = base / fs::path(u8"game copy 日本");
+    fs::rename(installed.paths.app0, unicode_source);
+    WriteAll(managed.user_dir / "dcp.ini", "vsync=1\n");
+    WriteAll(managed.user_dir / "savedata/1/CUSA10454/save/SAVE0.DAT", "saved game");
+    const auto before = TreeContents(data);
+
+    const std::string game_arg = "--game=" + Utf8(unicode_source);
+    const std::vector<std::string> prepare{"--dcp-prepare", game_arg};
+    CHECK(ParseHeadlessArguments(prepare).kind == HeadlessKind::kRecompPrepare);
+    for (const std::vector<std::string>& bad : std::vector<std::vector<std::string>>{
+             {"--dcp-prepare"}, {"--dcp-prepare", "--game=relative"},
+             {"--dcp-prepare", game_arg, game_arg}, {"--dcp-prepare", game_arg, "--unknown"},
+             {"--launcher", "--dcp-prepare", game_arg}}) {
+        CHECK(ParseHeadlessArguments(bad).kind == HeadlessKind::kInvalid);
+    }
+    SetHeadlessEnvironment("RECOMPLAUNCHER", nullptr);
+    CHECK(RunHeadlessCommand(prepare, target, installed.builds).code == kHeadlessFailed);
+
+    SetHeadlessEnvironment("RECOMPLAUNCHER", "1");
+    CHECK(RecompLauncherManagesUpdates());
+    DcpPaths resolved{};
+    const DcpPathRequest request{};
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
+#else
+    unsetenv("RECOMPLAUNCHER_DATA");
+#endif
+    CHECK(!dcp_resolve_paths(&request, &resolved) && std::string_view(resolved.error).starts_with("RECOMPLAUNCHER_DATA"));
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", data.c_str());
+#else
+    setenv("RECOMPLAUNCHER_DATA", data.c_str(), 1);
+#endif
+    CHECK(dcp_resolve_paths(&request, &resolved));
+    CHECK(PathFromUtf8(resolved.user_dir) == fs::canonical(data) / "user");
+    const HeadlessRun reuse = RunHeadlessCommand(prepare, target, installed.builds);
+    CHECK(reuse.code == kHeadlessOk && reuse.err.empty() && reuse.Printed("progress 1.00 Already built"));
+    CHECK(RunHeadlessCommand({"--dcp-prepare", game_arg, "--update="}, target, installed.builds).code == kHeadlessOk);
+    CHECK(RunHeadlessCommand({"--dcp-prepare", game_arg, "--update=" + Utf8(unicode_source)},
+                             target, installed.builds).code == kHeadlessFailed);
+    CHECK(TreeContents(data) == before && !fs::exists(exe / "user"));
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
+#else
+    unsetenv("RECOMPLAUNCHER_DATA");
+#endif
+    SetHeadlessEnvironment("RECOMPLAUNCHER", nullptr);
+}
+
 void TestHeadlessCli() {
     const fs::path base = fs::temp_directory_path() / ("dcp_headless_tests_" + std::to_string(getpid()));
     fs::remove_all(base);
@@ -11786,6 +11860,7 @@ void TestHeadlessCli() {
     TestHeadlessParsing();
     TestHeadlessCheckGame(base);
     TestHeadlessInstall(base);
+    TestRecompLauncher(base);
     TestHeadlessContract();
     std::error_code ec;
     fs::remove_all(base, ec);

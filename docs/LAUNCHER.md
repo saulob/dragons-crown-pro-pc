@@ -314,6 +314,37 @@ piped (`dragons_crown_pro.exe --check-game | Out-Host`) or, otherwise, the paren
 Windows GUI executable, a shell does not wait for it: to read the exit code use `Start-Process -Wait -PassThru` (PowerShell) or
 `start /wait` (cmd).
 
+## RecompLauncher
+
+RecompLauncher runs `--dcp-prepare --game=PATH [--update=PATH]` with absolute paths. Setup uses the same installer as
+`--install` and reports progress without opening a window. It accepts a supported PS4 PKG or extracted game folder
+and an optional matching PS4 update PKG. `--check-game` checks the active build. Play starts directly when the game
+is ready. Choose **Native launcher** under **Start with** to open the TRG launcher and its tools.
+
+RecompLauncher creates an absolute `RECOMPLAUNCHER_DATA` directory and starts setup and Play with
+`RECOMPLAUNCHER=1`. Prepared files and boot images live under `game/`, settings in `user/dcp.ini`, and campaign saves
+in `user/savedata/`, relative to that directory. Logs are in `logs/`. RecompLauncher owns updates for this install.
+For standalone installs, use the existing paths in [Folders and defaults](#folders-and-defaults).
+
+### Release rollout
+
+- **Windows v1.6.1 bridge.** Package with `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone).
+  Use the usual ZIP name and checksum. The v1.6.0 and v0.7.0–v1.5.1 updaters reject every JSON file during extraction.
+  The bridge ZIP omits the manifest and upgrades the launcher and helper to accept the exact root manifest.
+- **Later Windows release.** Pass `-RecompLauncherManifest` to the same packaging command to include the file next to
+  `dragons_crown_pro.exe` in the ZIP's release folder. The checker requires a byte-for-byte match. The built-in updater
+  uses GitHub's latest release, so users who skipped the bridge must manually extract the latest ZIP over their
+  standalone installation with the launcher closed. Include this instruction in the later release notes.
+- **Linux v1.6.1 onward.** The AppImage contains the manifest at its root. Standalone updates replace the AppImage
+  as one file. RecompLauncher reads the embedded manifest, unpacks the AppImage and starts `AppRun`.
+
+Before packaging, download the [official schema](https://recomplauncher.com/schema/recomplauncher.json) and set
+`DCP_RECOMPLAUNCHER_SCHEMA` to its absolute path. With Python and `jsonschema` available, run
+`tools\test.ps1 -RecompLauncher` on Windows and `bash tools/build.sh --recomplauncher` on Linux from configured
+Ninja builds. Point at an isolated build with `-RecompLauncherBuildDir` on Windows or
+`DCP_RECOMPLAUNCHER_BUILD_DIR` on Linux. After a manifest-enabled release, check which release RecompLauncher finds
+on [its submission page](https://recomplauncher.com/submit).
+
 ## Home
 
 Home is the first sidebar page and the page the launcher opens on: the project in numbers, and a quick start.

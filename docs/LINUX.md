@@ -21,6 +21,8 @@ PipeWire headers SDL needs to build those backends (SDL loads both at run time; 
 | `tools/package-linux.sh` | `dist/DragonsCrownProPC-v<version>-x86_64.AppImage` and `.sha256`; debug symbols in `dist/<name>-symbols/` (`--out-dir DIR` writes all three to DIR instead) |
 | `tools\package-release.ps1` (Windows) | the Windows ZIP and this AppImage, in one run: the AppImage is built in the WSL2 distribution `DcpFocalBuild` (`tools/package-release-linux.sh` mirrors the sources into `~/.cache/dragons-crown-pro-pc-build`, runs `package-linux.sh` there and copies the result back) |
 
+The AppImage embeds `recomplauncher.json` at the AppDir root. The packager compares its bytes with the repository copy before and after making the AppImage. RecompLauncher unpacks the image and starts `AppRun` with its own data directory. Standalone AppImage data goes beside the original image or to the existing XDG fallback. [RecompLauncher setup and rollout](LAUNCHER.md#recomplauncher)
+
 The AppImage needs glibc 2.31 (Ubuntu 20.04) or newer: its newest glibc import is 2.30 (the loader's `gettid` and
 `pthread_cond_clockwait`). `package-linux.sh` refuses to package on a system with a newer glibc, and before and after
 writing the AppImage it reads the version needs of every ELF file in it (found by content, not by name) and stops if

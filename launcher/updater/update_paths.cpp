@@ -182,8 +182,11 @@ bool IsSafeRelativePath(std::string_view path, std::string* reason) {
 }
 
 bool IsProtectedRelativePath(std::string_view normalized_path) {
+  if (normalized_path == kRecompLauncherManifest) {
+    return false;
+  }
   static constexpr const char* kProtectedNames[] = {
-      "game", "user", "user_data", "user_data.migrating", "logs", "cache", "content", "savedata", "trophy",
+      "game", "user", "user_data", "user_data.migrating", "recompdata", "logs", "cache", "content", "savedata", "trophy",
       "trophies", "screenshot", "screenshots", "sce_sys", "sce_module", "prepared", "extracted", "image", "dlc",
       "cusa10454", "cusa07001", "cusa10209"};
   static constexpr const char* kProtectedFiles[] = {
@@ -200,6 +203,9 @@ bool IsProtectedRelativePath(std::string_view normalized_path) {
     const size_t slash = path.find('/', start);
     const std::string segment =
         slash == std::string::npos ? path.substr(start) : path.substr(start, slash - start);
+    if (segment == kRecompLauncherManifest) {
+      return true;
+    }
     for (const char* name : kProtectedNames) {
       if (segment == name) {
         return true;

@@ -30,6 +30,10 @@
   Builds and runs only the DCP-RFWKVY launcher renderer regression (the renderer group of dcp-launcher-tests: Direct3D 11
   with the issue #45 module pins, software fallback, present stall telemetry, frame cap) and reports its result alone. The
   normal run includes the same group.
+.PARAMETER RecompLauncher
+  Builds and runs the headless launcher, updater and manifest tests. Requires Python, jsonschema and the official schema.
+.PARAMETER RecompLauncherBuildDir
+  Use an existing Ninja build directory for the RecompLauncher tests.
 .PARAMETER HeadlessCli
   Builds and runs only the headless command interface (the headless-cli group of dcp-launcher-tests: --install and --check-game
   parsing, reports and read-only guarantees on synthetic folders, the no-window contract, and the saved Controller prompts and
@@ -169,7 +173,8 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir)
+param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+      [switch]$RecompLauncher, [string]$RecompLauncherBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 $script:StartClock = [datetime]::Now
@@ -182,7 +187,20 @@ $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
 $buildDir = Join-Path $script:RepoRoot 'build\cmake\clang64'
 if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -LiteralPath $WizardHoodBuildDir).ProviderPath }
+if ($RecompLauncher -and $RecompLauncherBuildDir) { $buildDir = (Resolve-Path -LiteralPath $RecompLauncherBuildDir).ProviderPath }
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
+
+if ($RecompLauncher) {
+    & (Join-Path $tc.Bin 'ninja.exe') -C $buildDir dcp-update-tests dcp-launcher-tests
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'RecompLauncher test build failed' }
+    & (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') headless
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Headless launcher tests failed' }
+    & (Join-Path $buildDir 'bin\dcp-update-tests.exe')
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Updater tests failed' }
+    $python = if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }
+    & $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')
+    exit $LASTEXITCODE
+}
 
 if ($WizardHoodStyle) {
     $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-character-integrity-tests', 'dcp-runtime-overlay-tests')

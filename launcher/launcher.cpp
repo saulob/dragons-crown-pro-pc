@@ -67,6 +67,7 @@
 #include "character_integrity.h"
 #include "voice_language_resources.h"
 #include "online_view.h"
+#include "paths.h"
 #include "problem_dialog.h"
 #include "prompts_patch.h"
 #include "character_highlight_core.h"
@@ -507,8 +508,10 @@ public:
         trg::SetTranslator(&TranslateLauncherText);
         localization::SetActiveLanguage(LauncherLanguage());
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
-        updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
-        updater_->StartCheck();
+        if (!RecompLauncherManagesUpdates()) {
+            updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
+            updater_->StartCheck();
+        }
         ApplySavedPatches();
 
         outcome = Outcome::kRunning;
@@ -606,7 +609,7 @@ private:
         ImGui::BeginDisabled(play_.starting());
         const trg::Result result = launcher_->Frame();
         ImGui::EndDisabled();
-        if (result == trg::Result::kNone && !play_.starting()) {
+        if (updater_ && result == trg::Result::kNone && !play_.starting()) {
             if (HandleUpdateAction(
                     trg::update::DrawUpdateBanner(updater_->snapshot(), launcher_->config().theme, fonts_))) {
                 return Outcome::kQuit;
@@ -2181,7 +2184,7 @@ extern "C" DcpLauncherResult dcp_launcher_run(const DcpLauncherConfig* config) {
     const bool ready = check.state == GameFileState::kValid;
     const bool show_setting = settings.GetBool(kShowLauncherKey, true);
     const bool shift = ShiftHeldAtStart() || config->force_show != 0;
-    if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0)) {
+    if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0 && config->force_show == 0)) {
         Log("skipped (show_launcher %s%s)", show_setting ? "on" : "off", config->skip_once ? ", skip requested" : "");
         return PlayWithSavedPatches(*config, settings, paths, check);
     }

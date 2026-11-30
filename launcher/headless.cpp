@@ -10,6 +10,7 @@
 #include <windows.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -18,6 +19,8 @@
 #include <vector>
 
 #include "dcp_launcher.h"
+#include "paths.h"
+#include "pkg_extract.h"
 #include "utf8.h"
 
 namespace fs = std::filesystem;
@@ -25,9 +28,12 @@ namespace fs = std::filesystem;
 namespace dcp {
 namespace {
 
-constexpr char kUsage[] = "Usage: dragons_crown_pro --install <PKG or extracted game folder> | dragons_crown_pro --check-game";
+constexpr char kUsage[] = "Usage: dragons_crown_pro --install <PKG or extracted game folder> | --check-game | "
+                          "--dcp-prepare --game=PATH [--update=PATH]";
 
-bool IsHeadlessOption(const std::string& argument) { return argument == "--install" || argument == "--check-game"; }
+bool IsHeadlessOption(const std::string& argument) {
+    return argument == "--install" || argument == "--check-game" || argument == "--dcp-prepare";
+}
 
 HeadlessCommand Invalid(std::string error) {
     HeadlessCommand command;
@@ -49,6 +55,17 @@ std::string Megabytes(uint64_t bytes) { return std::to_string(bytes >> 20); }
 struct ProgressLines {
     const HeadlessOutput* output;
     int last_step = -1;
+    int setup_step = 0;
+    int setup_steps = 0;
+    int setup_tenth = 0;
+
+    void SetupProgress(int tenth, std::string_view text) {
+        char fraction[24];
+        setup_tenth = std::max(tenth, setup_tenth);
+        const int percent = (setup_step * 100 + setup_tenth * 10) / setup_steps;
+        std::snprintf(fraction, sizeof(fraction), "%d.%02d", percent / 100, percent % 100);
+        output->out(std::string("progress ") + fraction + " " + std::string(text));
+    }
 };
 
 std::string BuildName(const InstallResult& result) {
@@ -90,6 +107,22 @@ HeadlessCommand ParseHeadlessArguments(std::span<const std::string> args) {
     if (named != 0) {
         return Invalid(args[named] + " cannot be combined with other arguments");
     }
+    if (args[0] == "--dcp-prepare") {
+        command.kind = HeadlessKind::kRecompPrepare;
+        bool saw_update = false;
+        for (const std::string& arg : args.subspan(1)) {
+            if (arg.starts_with("--game=") && command.source.empty()) {
+                command.source = arg.substr(7);
+                if (PathFromUtf8(command.source).is_absolute()) continue;
+            } else if (arg.starts_with("--update=") && !saw_update) {
+                saw_update = true;
+                command.update = arg.substr(9);
+                if (command.update.empty() || PathFromUtf8(command.update).is_absolute()) continue;
+            }
+            return Invalid("Invalid or duplicate RecompLauncher setup argument: " + arg);
+        }
+        return command.source.empty() ? Invalid("--dcp-prepare needs --game=PATH") : command;
+    }
     if (args[0] == "--check-game") {
         if (args.size() > 1) {
             return Invalid("--check-game takes no other arguments, got " + args[1]);
@@ -111,18 +144,24 @@ HeadlessCommand ParseHeadlessArguments(std::span<const std::string> args) {
     return command;
 }
 
-int InstallHeadless(const fs::path& source, const GameRoots& roots, const HeadlessOutput& output,
-                    std::span<const GameBuild> builds) {
+static int InstallHeadless(const fs::path& source, const GameRoots& roots, const HeadlessOutput& output,
+                           std::span<const GameBuild> builds, int setup_step, int setup_steps) {
     std::error_code ec;
     if (!fs::exists(source, ec)) {
         output.err("Install: failed: " + Utf8(source) + " does not exist");
         return kHeadlessFailed;
     }
-    const auto progress = std::make_shared<ProgressLines>(ProgressLines{&output});
+    const auto progress = std::make_shared<ProgressLines>(ProgressLines{
+        .output = &output, .setup_step = setup_step, .setup_steps = setup_steps});
     InstallHooks hooks;
     hooks.phase = [progress](const char* phase) {
         progress->last_step = -1;
-        progress->output->out("Install: " + WithoutEllipsis(phase));
+        const std::string text = WithoutEllipsis(phase);
+        if (progress->setup_steps) {
+            progress->SetupProgress(0, text);
+        } else {
+            progress->output->out("Install: " + text);
+        }
     };
     hooks.progress = [progress](uint64_t done, uint64_t total) {
         if (total == 0) {
@@ -132,8 +171,12 @@ int InstallHeadless(const fs::path& source, const GameRoots& roots, const Headle
         if (step > progress->last_step) {
             progress->last_step = step;
             if (step > 0) {
-                progress->output->out("Install: " + std::to_string(step * 10) + "% " + Megabytes(done) + " / " +
-                                      Megabytes(total) + " MB");
+                const std::string amount = Megabytes(done) + " / " + Megabytes(total) + " MB";
+                if (progress->setup_steps) {
+                    progress->SetupProgress(std::min(step, 9), "Installing game files (" + amount + ")");
+                } else {
+                    progress->output->out("Install: " + std::to_string(step * 10) + "% " + amount);
+                }
             }
         }
         return true;
@@ -150,6 +193,9 @@ int InstallHeadless(const fs::path& source, const GameRoots& roots, const Headle
                        : result.status == InstallStatus::kActivated ? " (activated the installed build)"
                                                                     : "";
     output.out("Install: ready " + BuildName(result) + note);
+    if (setup_steps) {
+        progress->SetupProgress(10, result.status == InstallStatus::kInstalled ? "Installed" : "Already built");
+    }
     return kHeadlessOk;
 }
 
@@ -184,7 +230,13 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
         output.err(kUsage);
         return kHeadlessUsage;
     }
-    if (command.kind == HeadlessKind::kInstall) {
+    const bool prepare = command.kind == HeadlessKind::kRecompPrepare;
+    const bool install = prepare || command.kind == HeadlessKind::kInstall;
+    if (prepare && !RecompLauncherManagesUpdates()) {
+        output.err("--dcp-prepare requires RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA.");
+        return kHeadlessFailed;
+    }
+    if (install) {
         if (const char* pinned = std::getenv(kPinnedBuildVariable); pinned && *pinned) {
             output.err(std::string("Install: failed: ") + kPinnedBuildVariable + " pins the game build, so installing is off");
             return kHeadlessFailed;
@@ -193,7 +245,6 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
     GamePaths paths;
     std::string error;
     if (!locate(paths, error)) {
-        const bool install = command.kind == HeadlessKind::kInstall;
         (install ? output.err : output.out)(std::string(install ? "Install: failed" : "Game files: not ready") +
                                             ": cannot locate the game folders" + (error.empty() ? "" : ": " + error));
         return kHeadlessFailed;
@@ -201,7 +252,34 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
     if (command.kind == HeadlessKind::kCheckGame) {
         return CheckGameHeadless(paths, output, builds);
     }
-    return InstallHeadless(PathFromUtf8(command.source), RootsOf(paths), output, builds);
+    const GameRoots roots = RootsOf(paths);
+    const int steps = !prepare ? 0 : command.update.empty() ? 1 : 2;
+    const fs::path update = PathFromUtf8(command.update);
+    const GameBuild* update_build = nullptr;
+    if (steps == 2) {
+        Package package;
+        const PackageResult opened = package.Open(update);
+        const GameCheck identity = opened.ok() ? CheckPackageIdentity(package.sfo(), builds) : GameCheck{};
+        if (identity.state != GameFileState::kValid || identity.layer == 0) {
+            output.err("Install: select a supported PS4 update PKG for --update.");
+            return kHeadlessFailed;
+        }
+        update_build = identity.build;
+    }
+    const int result = InstallHeadless(PathFromUtf8(command.source), roots, output, builds, 0, steps);
+    if (result == kHeadlessOk && update_build) {
+        const GameBuild* active = LastPreparedBuild(roots, builds);
+        if (!active || std::string_view(active->title_id) != update_build->title_id) {
+            output.err("Install: the selected update PKG is for a different region.");
+            return kHeadlessFailed;
+        }
+        if (std::string_view(active->version) >= update_build->version) {
+            output.out("progress 1.00 Already built");
+            return kHeadlessOk;
+        }
+        return InstallHeadless(update, roots, output, builds, 1, steps);
+    }
+    return result;
 }
 
 } // namespace dcp
