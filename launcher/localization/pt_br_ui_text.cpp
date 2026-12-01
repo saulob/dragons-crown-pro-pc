@@ -119,6 +119,39 @@ Graphics card detection was skipped (it did not finish last time)	A detecção d
 Select your Dragon's Crown Pro package	Selecione o pacote de Dragon's Crown Pro
 Select your Dragon's Crown Pro extracted game folder	Selecione a pasta extraída de Dragon's Crown Pro
 From PKG...	De um PKG...
+From PKG file...	De um arquivo PKG...
+Select your Dragon's Crown Pro extracted update folder	Selecione a pasta extraída da atualização de Dragon's Crown Pro
+Select your Dragon's Crown Pro update package	Selecione o pacote de atualização de Dragon's Crown Pro
+Open the update folder with eboot.bin and sce_sys, then select it.	Abra a pasta da atualização com eboot.bin e sce_sys e selecione-a.
+Install update	Instalar atualização
+Install update...	Instalar atualização...
+Installed versions	Versões instaladas
+Active version	Versão ativa
+Switch to this version	Ativar esta versão
+Remove this version	Remover esta versão
+Remove this version?	Remover esta versão?
+Cannot remove this version	Não é possível remover esta versão
+{version} is required by the following installed updates:	As seguintes atualizações instaladas dependem de {version}:
+Remove these updates first.	Remova primeiro essas atualizações.
+Are you sure you want to remove {version}?	Tem certeza de que deseja remover {version}?
+Only this installed version will be removed.	Apenas esta versão instalada será removida.
+Your saves and settings will be kept.	Seus saves e configurações serão mantidos.
+{version} will become the active version.	{version} será a versão ativa.
+The launcher will return to Install game.	O launcher voltará à opção Instalar jogo.
+The remaining versions need to be reinstalled before you can play.	Reinstale uma das versões restantes para jogar.
+Wait for the current game files operation to finish.	Aguarde o fim da operação atual nos arquivos do jogo.
+Finish the current operation before choosing an installation source.	Conclua a operação atual antes de escolher uma origem de instalação.
+Unset DCP_GAME_BUILD before removing a version.	Remova a variável DCP_GAME_BUILD antes de remover uma versão.
+Close the game before removing a version	Feche o jogo antes de remover uma versão
+Removing installed version...	Removendo a versão instalada...
+Could not remove the installed version	Não foi possível remover a versão instalada
+Close programs using the game files and try again.	Feche os programas que estão usando os arquivos do jogo e tente novamente.
+Version removed:\s	Versão removida:\s
+Base game.	Jogo base.
+Update laid over the base game. It can be removed.	Atualização aplicada sobre o jogo base. Ela pode ser removida.
+Complete package: the base game and the update in one. There is no separate update to remove.	Pacote completo com o jogo base e a atualização. A atualização faz parte do pacote.
+Not ready: install it again.	Versão indisponível. Instale-a novamente.
+Required by an installed update.	Uma atualização instalada depende desta versão.
 From extracted folder...	De uma pasta extraída...
 PS4 packages (*.pkg)	Pacotes de PS4 (*.pkg)
 Display mode	Modo de tela

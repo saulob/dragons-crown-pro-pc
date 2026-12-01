@@ -73,6 +73,8 @@ GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> buil
 // The game itself, without a preparation marker or boot image: param.sfo, the required files and eboot.bin. The
 // installer checks what it unpacked or the folder the player chose with it.
 GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameBuild> builds = SupportedBuilds());
+GameCheck CheckInstallFolder(const std::filesystem::path& app0, std::span<const GameBuild> builds,
+                             bool allow_partial, std::string& category);
 
 // TITLE_ID, CONTENT_ID, APP_VER and VERSION of a finished game's param.sfo name a supported build.
 GameCheck CheckSfoIdentity(const std::string& sfo, std::span<const GameBuild> builds = SupportedBuilds());

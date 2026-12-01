@@ -29,13 +29,24 @@ inline constexpr int kHeadlessOk = 0;
 inline constexpr int kHeadlessFailed = 1;
 inline constexpr int kHeadlessUsage = 2;
 
-enum class HeadlessKind { kNone, kInstall, kCheckGame, kRecompPrepare, kInvalid };
+enum class HeadlessKind {
+    kNone,
+    kInstall,
+    kInstallUpdate,
+    kSwitchVersion,
+    kRemoveUpdates,
+    kCheckGame,
+    kRecompPrepare,
+    kInvalid
+};
 
 struct HeadlessCommand {
     HeadlessKind kind = HeadlessKind::kNone;
     std::string source;
     std::string update;
     std::string error;
+    bool replace_complete_package = false;
+    bool confirm = false;
 };
 
 // The arguments after the program name. kNone when neither command is named.

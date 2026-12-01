@@ -181,7 +181,7 @@ add_custom_command(OUTPUT ${DCP_SPIDER_PATCH_SOURCE}
     COMMENT "Embedding prompts/arachnophobia-spider.dcpx")
 
 add_library(dcp_launcher STATIC home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
-    editor_page.cpp editor_inventory.cpp save_page.cpp
+    editor_page.cpp editor_inventory.cpp game_install_ui.cpp save_page.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_job.cpp updater/update_paths.cpp updater/update_platform.cpp
     updater/update_ui.cpp updater/update_zip.cpp updater/version.cpp
@@ -390,3 +390,11 @@ target_link_libraries(dcp-character-override-tests PRIVATE dcp_launcher_core)
 target_compile_definitions(dcp-character-override-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 set_target_properties(dcp-character-override-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-character-override-tests PRIVATE -Wall -Wextra)
+
+# Game installation tests: update layers, complete packages, interrupted recovery, version switching, update removal.
+add_executable(dcp-game-install-tests EXCLUDE_FROM_ALL ../tests/game_install_tests.cpp
+    game_install_ui.cpp updater/update_paths.cpp)
+target_link_libraries(dcp-game-install-tests PRIVATE dcp_launcher_core trg_launcher_headless)
+target_compile_definitions(dcp-game-install-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+set_target_properties(dcp-game-install-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-game-install-tests PRIVATE -Wall -Wextra)

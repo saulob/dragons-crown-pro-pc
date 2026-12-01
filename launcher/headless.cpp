@@ -28,11 +28,14 @@ namespace fs = std::filesystem;
 namespace dcp {
 namespace {
 
-constexpr char kUsage[] = "Usage: dragons_crown_pro --install <PKG or extracted game folder> | --check-game | "
-                          "--dcp-prepare --game=PATH [--update=PATH]";
+constexpr char kUsage[] = "Usage: dragons_crown_pro --install <PKG or extracted game folder> | "
+                          "--install-update <update PKG> [--replace-complete-package] | "
+                          "--switch-version <version folder> | --remove-updates --confirm | "
+                          "--check-game | --dcp-prepare --game=PATH [--update=PATH]";
 
 bool IsHeadlessOption(const std::string& argument) {
-    return argument == "--install" || argument == "--check-game" || argument == "--dcp-prepare";
+    return argument == "--install" || argument == "--install-update" || argument == "--switch-version" ||
+           argument == "--remove-updates" || argument == "--check-game" || argument == "--dcp-prepare";
 }
 
 HeadlessCommand Invalid(std::string error) {
@@ -130,22 +133,78 @@ HeadlessCommand ParseHeadlessArguments(std::span<const std::string> args) {
         command.kind = HeadlessKind::kCheckGame;
         return command;
     }
-    if (args.size() < 2) {
-        return Invalid("--install needs the PKG or the extracted game folder");
+    if (args[0] == "--remove-updates") {
+        if (args.size() == 1) {
+            return Invalid("--remove-updates is destructive and requires --confirm");
+        }
+        if (args.size() > 2) {
+            return Invalid("--remove-updates takes only --confirm, got " + args[2]);
+        }
+        if (args[1] != "--confirm") {
+            return Invalid("--remove-updates is destructive and requires --confirm, got " + args[1]);
+        }
+        command.kind = HeadlessKind::kRemoveUpdates;
+        command.confirm = true;
+        return command;
     }
-    if (args.size() > 2) {
-        return Invalid("--install takes one source, got an extra argument " + args[2]);
+    if (args[0] == "--switch-version") {
+        if (args.size() < 2) {
+            return Invalid("--switch-version needs the version folder name");
+        }
+        if (args.size() > 2) {
+            return Invalid("--switch-version takes one version folder, got an extra argument " + args[2]);
+        }
+        if (args[1].empty() || args[1].starts_with("--")) {
+            return Invalid("--switch-version needs the version folder name, got " +
+                           (args[1].empty() ? "nothing" : args[1]));
+        }
+        command.kind = HeadlessKind::kSwitchVersion;
+        command.source = args[1];
+        return command;
     }
-    if (args[1].empty() || args[1].starts_with("--")) {
-        return Invalid("--install needs the PKG or the extracted game folder, got " + (args[1].empty() ? "nothing" : args[1]));
+    if (args[0] == "--install") {
+        if (args.size() < 2) {
+            return Invalid("--install needs the PKG or the extracted game folder");
+        }
+        if (args.size() > 2) {
+            return Invalid("--install takes one source, got an extra argument " + args[2]);
+        }
+        if (args[1].empty() || args[1].starts_with("--")) {
+            return Invalid("--install needs the PKG or the extracted game folder, got " +
+                           (args[1].empty() ? "nothing" : args[1]));
+        }
+        command.kind = HeadlessKind::kInstall;
+        command.source = args[1];
+        return command;
     }
-    command.kind = HeadlessKind::kInstall;
-    command.source = args[1];
-    return command;
+    if (args[0] == "--install-update") {
+        if (args.size() < 2) {
+            return Invalid("--install-update needs the update PKG");
+        }
+        bool replace_complete_package = false;
+        if (args.size() > 2) {
+            if (args.size() == 3 && args[2] == "--replace-complete-package") {
+                replace_complete_package = true;
+            } else {
+                return Invalid("--install-update takes one update PKG and optional --replace-complete-package, got " +
+                               args[2]);
+            }
+        }
+        if (args[1].empty() || args[1].starts_with("--")) {
+            return Invalid("--install-update needs the update PKG, got " +
+                           (args[1].empty() ? "nothing" : args[1]));
+        }
+        command.kind = HeadlessKind::kInstallUpdate;
+        command.source = args[1];
+        command.replace_complete_package = replace_complete_package;
+        return command;
+    }
+    return Invalid("Unknown headless command: " + args[0]);
 }
 
 static int InstallHeadless(const fs::path& source, const GameRoots& roots, const HeadlessOutput& output,
-                           std::span<const GameBuild> builds, int setup_step, int setup_steps) {
+                           std::span<const GameBuild> builds, int setup_step, int setup_steps,
+                           PackageKind kind = PackageKind::kAny, bool replace_complete_package = false) {
     std::error_code ec;
     if (!fs::exists(source, ec)) {
         output.err("Install: failed: " + Utf8(source) + " does not exist");
@@ -181,6 +240,8 @@ static int InstallHeadless(const fs::path& source, const GameRoots& roots, const
         }
         return true;
     };
+    hooks.expected = kind;
+    hooks.replace_complete_package = replace_complete_package;
     const InstallResult result = InstallGame(source, roots, hooks, builds);
     if (!result.ok()) {
         ReportFailure(result, output);
@@ -239,7 +300,8 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
         return kHeadlessUsage;
     }
     const bool prepare = command.kind == HeadlessKind::kRecompPrepare;
-    const bool install = prepare || command.kind == HeadlessKind::kInstall;
+    const bool install = prepare || command.kind == HeadlessKind::kInstall || command.kind == HeadlessKind::kInstallUpdate ||
+                         command.kind == HeadlessKind::kSwitchVersion || command.kind == HeadlessKind::kRemoveUpdates;
     if (prepare && !RecompLauncherManagesUpdates()) {
         output.err("--dcp-prepare requires RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA.");
         return kHeadlessFailed;
@@ -261,33 +323,79 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
         return CheckGameHeadless(paths, output, builds);
     }
     const GameRoots roots = RootsOf(paths);
-    const int steps = !prepare ? 0 : command.update.empty() ? 1 : 2;
-    const fs::path update = PathFromUtf8(command.update);
-    const GameBuild* update_build = nullptr;
-    if (steps == 2) {
-        Package package;
-        const PackageResult opened = package.Open(update);
-        const GameCheck identity = opened.ok() ? CheckPackageIdentity(package.sfo(), builds) : GameCheck{};
-        if (identity.state != GameFileState::kValid || identity.layer == 0) {
-            output.err("Install: select a supported PS4 update PKG for --update.");
-            return kHeadlessFailed;
+    if (command.kind == HeadlessKind::kRemoveUpdates) {
+        if (!command.confirm) {
+            output.err("Remove updates: failed: --confirm is required");
+            return kHeadlessUsage;
         }
-        update_build = identity.build;
-    }
-    const int result = InstallHeadless(PathFromUtf8(command.source), roots, output, builds, 0, steps);
-    if (result == kHeadlessOk && update_build) {
         const GameBuild* active = LastPreparedBuild(roots, builds);
-        if (!active || std::string_view(active->title_id) != update_build->title_id) {
-            output.err("Install: the selected update PKG is for a different region.");
+        if (!active) {
+            output.err("Remove updates: failed: no game installed");
             return kHeadlessFailed;
         }
-        if (std::string_view(active->version) >= update_build->version) {
-            output.out("progress 1.00 Already built");
-            return kHeadlessOk;
+        const RemoveAllResult removed = RemoveInstalledUpdatesOf(roots, active->title_id, builds);
+        if (!removed.ok()) {
+            output.err("Remove updates: failed" + (removed.detail.empty() ? std::string() : ": " + removed.detail));
+            return kHeadlessFailed;
         }
-        return InstallHeadless(update, roots, output, builds, 1, steps);
+        output.out("Remove updates: ready");
+        return kHeadlessOk;
     }
-    return result;
+    if (command.kind == HeadlessKind::kSwitchVersion) {
+        const GameBuild* target = nullptr;
+        for (const GameBuild& build : builds) {
+            if (build.folder == command.source) {
+                target = &build;
+                break;
+            }
+        }
+        if (!target) {
+            output.err("Switch version: failed: unknown version folder " + command.source);
+            return kHeadlessFailed;
+        }
+        const InstallResult result = ActivateInstalledBuild(roots, *target, builds);
+        if (!result.ok()) {
+            ReportFailure(result, output);
+            return kHeadlessFailed;
+        }
+        output.out("Switch version: ready " + std::string(target->label));
+        return kHeadlessOk;
+    }
+    if (command.kind == HeadlessKind::kInstallUpdate) {
+        return InstallHeadless(PathFromUtf8(command.source), roots, output, builds, 0, 0, PackageKind::kUpdate,
+                               command.replace_complete_package);
+    }
+    if (command.kind == HeadlessKind::kInstall || prepare) {
+        const int steps = !prepare ? 0 : command.update.empty() ? 1 : 2;
+        const fs::path update = PathFromUtf8(command.update);
+        const GameBuild* update_build = nullptr;
+        if (steps == 2) {
+            Package package;
+            const PackageResult opened = package.Open(update);
+            const GameCheck identity = opened.ok() ? CheckPackageIdentity(package.sfo(), builds) : GameCheck{};
+            if (identity.state != GameFileState::kValid || identity.layer == 0) {
+                output.err("Install: select a supported PS4 update PKG for --update.");
+                return kHeadlessFailed;
+            }
+            update_build = identity.build;
+        }
+        const int result = InstallHeadless(PathFromUtf8(command.source), roots, output, builds, 0, steps,
+                                           PackageKind::kAny, false);
+        if (result == kHeadlessOk && update_build) {
+            const GameBuild* active = LastPreparedBuild(roots, builds);
+            if (!active || std::string_view(active->title_id) != update_build->title_id) {
+                output.err("Install: the selected update PKG is for a different region.");
+                return kHeadlessFailed;
+            }
+            if (std::string_view(active->version) >= update_build->version) {
+                output.out("progress 1.00 Already built");
+                return kHeadlessOk;
+            }
+            return InstallHeadless(update, roots, output, builds, 1, steps, PackageKind::kUpdate, false);
+        }
+        return result;
+    }
+    return kHeadlessUsage;
 }
 
 } // namespace dcp

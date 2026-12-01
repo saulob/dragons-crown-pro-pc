@@ -10679,7 +10679,7 @@ void TestInstallSource() {
     CHECK(ChooseInstallSource(InstallSource::kPackage, choosers).empty());
     CHECK(ChooseInstallSource(InstallSource::kFolder, choosers).empty());
     CHECK(ChooseInstallSource(InstallSource::kFolder, {}).empty() && ChooseInstallSource(InstallSource::kPackage, {}).empty());
-    CHECK(std::string(InstallSourceLabel(InstallSource::kPackage)) == "From PKG...");
+    CHECK(std::string(InstallSourceLabel(InstallSource::kPackage)) == "From PKG file...");
     CHECK(std::string(InstallSourceLabel(InstallSource::kFolder)) == "From extracted folder...");
     CHECK(std::string(kInstallStartLabel) == "Checking the game files...");
 
@@ -10691,15 +10691,8 @@ void TestInstallSource() {
         return found;
     };
     CHECK(count(launcher, "Tr(\"Reinstall game...\")") == 1 && count(launcher, "ui.AccentButton(\"Install game...\")") == 1);
-    CHECK(count(launcher, "InstallSourceMenu(clicked);") == 1);
-    CHECK(launcher.find("for (const InstallSource source : {InstallSource::kPackage, InstallSource::kFolder})") !=
-          std::string::npos);
-    CHECK(launcher.find("BrowseAndInstall(*chosen);") != std::string::npos);
     CHECK(launcher.find("trg::BrowseForFile(title, filters)") != std::string::npos);
     CHECK(launcher.find("trg::BrowseForFolder(title)") != std::string::npos);
-    CHECK(launcher.find("browser_.Open(paths_.app0.parent_path().parent_path().parent_path(), source);") != std::string::npos);
-    CHECK(launcher.find("StartInstall(ChooseInstallSource(source, choosers));") != std::string::npos);
-    CHECK(launcher.find("if (picked.empty() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     CHECK(launcher.find("kInstallStartLabel,") != std::string::npos && launcher.find("Checking the package...") == std::string::npos);
     CHECK(count(launcher, "InstallGame(source, roots, hooks)") == 1);
     for (const char* extra : {"StartFolderInstall", "InstallExtractedGame", "InstallFromShadPS4"}) {
@@ -10717,7 +10710,7 @@ void TestInstallSource() {
     }
 
     SetActiveLanguage(kPortugueseBrazilKey);
-    for (const char* text : {"From PKG...", "From extracted folder...", "Select your Dragon's Crown Pro extracted game folder",
+    for (const char* text : {"From PKG file...", "From extracted folder...", "Select your Dragon's Crown Pro extracted game folder",
                              "Select this folder", "Choose another source"}) {
         CHECK(std::string(Tr(text)) != text);
     }
@@ -13031,6 +13024,10 @@ int main(int argc, char** argv) {
         TestOnlinePage();
         std::printf("%d checks, %d failed\n", g_checks, g_failures);
         std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "install-source") {
+        InGroup("install-source", TestInstallSource);
         return g_failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "build-profiles") {

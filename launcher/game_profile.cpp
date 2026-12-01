@@ -373,6 +373,15 @@ std::string BuildMetadataText(const GameBuild& build) {
     return "APP_VER " + DisplayVersion(finished.app_ver) + " \xC2\xB7 VERSION " + DisplayVersion(finished.sfo_version);
 }
 
+std::string BuildDisplayName(const GameBuild& build) {
+    const std::string_view label = build.label ? build.label : "";
+    const std::string_view region = build.region ? build.region : "";
+    if (region.empty() || label.find(region) != std::string_view::npos) {
+        return std::string(label);
+    }
+    return std::string(label) + " \xC2\xB7 " + std::string(region);
+}
+
 const GameBuild* BaseBuildOf(const GameBuild& build, std::span<const GameBuild> builds) {
     if (build.layers.size() < 2) {
         return nullptr;

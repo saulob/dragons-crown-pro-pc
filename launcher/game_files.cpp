@@ -416,7 +416,8 @@ GameCheck CheckPackageIdentity(const std::string& sfo, std::span<const GameBuild
                   {}, &*same_title);
 }
 
-GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameBuild> builds) {
+static GameCheck CheckFolder(const std::filesystem::path& app0, std::span<const GameBuild> builds,
+                             bool allow_partial, std::string* category) {
     std::error_code ec;
     if (!std::filesystem::is_directory(app0, ec)) {
         return Result(GameFileState::kMissing, "game folder not found");
@@ -433,17 +434,24 @@ GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameB
     }
     const GameBuild& build = *identity.build;
 
-    for (const char* name : kSharedGameFiles) {
-        if (!IsRegularNonEmpty(app0 / name)) {
-            return Result(GameFileState::kMissing, std::string("missing ") + name, {}, &build);
+    if (category) *category = SfoString(sfo, "CATEGORY");
+    if (allow_partial && category && *category == "gp") {
+        if (build.layers.size() < 2) {
+            return Result(GameFileState::kDifferentVersion, "param.sfo does not identify an update", {}, &build);
         }
-    }
-    if (build.regional_archive && !IsRegularNonEmpty(app0 / build.regional_archive)) {
-        return Result(GameFileState::kMissing, std::string("missing ") + build.regional_archive, {}, &build);
-    }
-    for (const char* name : build.extra_files) {
-        if (!IsRegularNonEmpty(app0 / name)) {
-            return Result(GameFileState::kMissing, std::string("missing ") + name, {}, &build);
+    } else {
+        for (const char* name : kSharedGameFiles) {
+            if (!IsRegularNonEmpty(app0 / name)) {
+                return Result(GameFileState::kMissing, std::string("missing ") + name, {}, &build);
+            }
+        }
+        if (build.regional_archive && !IsRegularNonEmpty(app0 / build.regional_archive)) {
+            return Result(GameFileState::kMissing, std::string("missing ") + build.regional_archive, {}, &build);
+        }
+        for (const char* name : build.extra_files) {
+            if (!IsRegularNonEmpty(app0 / name)) {
+                return Result(GameFileState::kMissing, std::string("missing ") + name, {}, &build);
+            }
         }
     }
 
@@ -483,6 +491,15 @@ GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameB
         return mismatch;
     }
     return Result(GameFileState::kDifferentVersion, "eboot.bin is not the supported build", sha, &build);
+}
+
+GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameBuild> builds) {
+    return CheckFolder(app0, builds, false, nullptr);
+}
+
+GameCheck CheckInstallFolder(const std::filesystem::path& app0, std::span<const GameBuild> builds,
+                             bool allow_partial, std::string& category) {
+    return CheckFolder(app0, builds, allow_partial, &category);
 }
 
 GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> builds, bool read_only) {

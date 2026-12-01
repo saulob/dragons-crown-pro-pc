@@ -1,5 +1,6 @@
 // Focused tests for DCP-H8N3V6 canonical executable identity, ELF/SELF parsing,
 // installer integration, cache invalidation, rollback, headless CLI, and real local binaries.
+#include <chrono>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -321,14 +322,12 @@ fs::path IsolatedTempDir() {
 #else
     const int pid = static_cast<int>(getpid());
 #endif
-    const fs::path root = tmp / ("dcp_exec_identity_tests_" + std::to_string(pid));
-    std::error_code ec;
-    fs::remove_all(root, ec);
-    fs::create_directories(root, ec);
-    const fs::path canonical_root = fs::canonical(root);
-    const fs::path rel = canonical_root.lexically_relative(tmp);
-    CHECK(!rel.empty() && *rel.begin() != "..");
-    return canonical_root;
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path root = tmp / ("dcp_exec_identity_tests_" + std::to_string(pid) + "_" + std::to_string(nonce));
+    if (!fs::create_directory(root) || fs::canonical(root) != root) {
+        throw std::runtime_error("Cannot create an isolated executable identity test directory");
+    }
+    return root;
 }
 
 void TestEquivalenceAndMutations() {
@@ -657,6 +656,95 @@ void TestInstallerCacheRollbackAndHeadless(const fs::path& root) {
     }
 }
 
+void TestExtractedPartialUpdate(const fs::path& root) {
+    std::array<GameBuild, 2> builds{SupportedBuilds()[2], SupportedBuilds()[3]};
+    const GameRoots roots{root / "prepared", root / "image"};
+    const fs::path base_source = root / "base";
+    const fs::path update = root / "extracted-update";
+    const fs::path sfo = update / "sce_sys" / "param.sfo";
+    SyntheticExeSpec update_spec;
+    update_spec.code.front() = 0xc3;
+    const Bytes base_elf = BuildSyntheticElf({}).elf;
+    const BuiltElf update_executable = BuildSyntheticElf(update_spec);
+    const Bytes& update_elf = update_executable.elf;
+    PopulateGameFolder(base_source, builds.front(), base_elf);
+    WriteBytes(update / "eboot.bin", update_elf);
+    WriteText(update / builds.back().regional_archive, "update archive");
+    for (const char* name : builds.back().extra_files) {
+        WriteText(update / name, "update file");
+    }
+    const auto update_metadata = [&](const char* category, const char* title_id, const char* version) {
+        return MakeSfo({{"TITLE_ID", title_id}, {"CONTENT_ID", builds.back().content_id},
+                        {"APP_VER", version}, {"VERSION", FinishedLayer(builds.back()).sfo_version},
+                        {"CATEGORY", category}});
+    };
+    const std::string valid_sfo = update_metadata("gp", builds.back().title_id, FinishedLayer(builds.back()).app_ver);
+    WriteText(sfo, valid_sfo);
+    const fs::path update_self = root / "update.self";
+    WriteBytes(update_self, WrapAsSelf(update_executable, update_spec));
+    const std::string base_sha = Sha256Hex(base_source / "eboot.bin");
+    const std::string update_sha = Sha256Hex(update_self);
+    const std::string update_canonical = ComputeCanonicalIdentity(update_elf).canonical_sha256;
+    builds.front().eboot_sha256 = base_sha.c_str();
+    builds.front().eboot_canonical_sha256 = nullptr;
+    builds.back().eboot_sha256 = update_sha.c_str();
+    builds.back().eboot_canonical_sha256 = update_canonical.c_str();
+
+    InstallHooks hooks;
+    hooks.expected = PackageKind::kUpdate;
+    CHECK(!fs::exists(update / "sce_module"));
+    CHECK(!fs::exists(update / "DRACRO.CPK"));
+    CHECK(InstallGame(update, roots, hooks, builds).status == InstallStatus::kUpdateNeedsBase);
+
+    InstallHooks base_hooks;
+    base_hooks.expected = PackageKind::kBase;
+    CHECK(InstallGame(update, roots, base_hooks, builds).status == InstallStatus::kExpectedBasePackage);
+    CHECK(InstallGame(base_source, roots, base_hooks, builds).ok());
+    const GamePaths installed_base = BuildPaths(roots, builds.front());
+    const std::string base_marker = ReadText(installed_base.app0 / kPreparedMarker);
+    const std::string base_sfo = ReadText(installed_base.app0 / "sce_sys" / "param.sfo");
+
+    WriteText(sfo, update_metadata("gp", "CUSA10454", FinishedLayer(builds.back()).app_ver));
+    CHECK(!InstallGame(update, roots, hooks, builds).ok());
+    WriteText(sfo, update_metadata("gp", builds.back().title_id, "01.99"));
+    CHECK(!InstallGame(update, roots, hooks, builds).ok());
+    WriteText(sfo, update_metadata("gd", builds.back().title_id, FinishedLayer(builds.back()).app_ver));
+    CHECK(!InstallGame(update, roots, hooks, builds).ok());
+    WriteText(sfo, valid_sfo);
+    WriteBytes(update / "eboot.bin", base_elf);
+    CHECK(!InstallGame(update, roots, hooks, builds).ok());
+    WriteBytes(update / "eboot.bin", update_elf);
+
+    const InstallResult result = InstallGame(update, roots, hooks, builds);
+    if (!result.ok()) std::fprintf(stderr, "Partial update failed: %s\n", result.detail.c_str());
+    CHECK(result.status == InstallStatus::kInstalled && result.build == &builds.back());
+    CHECK(result.executable_match == ExecutableMatchKind::kCanonicalFingerprint);
+    const GamePaths installed_update = BuildPaths(roots, builds.back());
+    CHECK(CheckGameFiles(installed_update, builds, true).state == GameFileState::kValid);
+    CHECK(LastPreparedBuild(roots, builds) == &builds.back());
+    CHECK(ReadText(installed_update.app0 / "DRACRO.CPK") == "cpk");
+    CHECK(ReadText(installed_update.app0 / builds.back().regional_archive) == "update archive");
+    CHECK(ReadText(installed_base.app0 / kPreparedMarker) == base_marker);
+    CHECK(ReadText(installed_base.app0 / "sce_sys" / "param.sfo") == base_sfo);
+    CHECK(ReadBytes(installed_base.app0 / "eboot.bin") == base_elf);
+    CHECK(ReadBytes(update / "eboot.bin") == update_elf && ReadText(sfo) == valid_sfo);
+    CHECK(ReadText(update / builds.back().regional_archive) == "update archive");
+    CHECK(InstalledUpdatesOf(roots, builds.front().title_id, builds).size() == 1);
+
+    const fs::path complete = root / "complete";
+    PopulateGameFolder(complete, builds.back(), update_elf);
+    for (const char* name : builds.back().extra_files) {
+        WriteText(complete / name, "complete game file");
+    }
+    WriteText(complete / "sce_sys" / "param.sfo",
+              update_metadata("gd", builds.back().title_id, FinishedLayer(builds.back()).app_ver));
+    const GameRoots complete_roots{root / "complete-prepared", root / "complete-image"};
+    CHECK(InstallGame(complete, complete_roots, hooks, builds).status == InstallStatus::kExpectedUpdatePackage);
+    CHECK(InstallGame(complete, complete_roots, base_hooks, builds).ok());
+    const auto complete_builds = InstalledBuilds(complete_roots, builds);
+    CHECK(complete_builds.size() == 1 && complete_builds.front().provenance == InstallProvenance::kCompletePackage);
+}
+
 void TestRealLocalBinaries() {
     const fs::path repo(DCP_SOURCE_DIR);
     size_t verified = 0;
@@ -694,14 +782,22 @@ void TestRealLocalBinaries() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     const fs::path root = IsolatedTempDir();
-    TestEquivalenceAndMutations();
-    TestSecurityAndMalformedInputs();
-    TestInstallerCacheRollbackAndHeadless(root);
-    TestRealLocalBinaries();
+    TestExtractedPartialUpdate(root / "partial");
+    if (argc != 2 || std::string_view(argv[1]) != "game-install") {
+        TestEquivalenceAndMutations();
+        TestSecurityAndMalformedInputs();
+        TestInstallerCacheRollbackAndHeadless(root);
+        TestRealLocalBinaries();
+    }
     std::error_code ec;
+    if (fs::canonical(root) != root || !root.filename().string().starts_with("dcp_exec_identity_tests_")) {
+        std::fputs("Unexpected executable identity test directory. Cleanup stopped.\n", stderr);
+        return 1;
+    }
     fs::remove_all(root, ec);
+    CHECK(!ec);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -41,6 +41,7 @@
 #include "dcp_voice.h"
 #include "game_files.h"
 #include "game_install.h"
+#include "game_install_ui.h"
 #include "install_source.h"
 #include "game_process.h"
 #include "graphics_cards.h"
@@ -518,6 +519,14 @@ public:
         }
         ApplySavedPatches();
 
+        if (!FinishInterruptedRemovals(RootsOf(paths_))) {
+            Log("an interrupted update removal could not be finished yet");
+        }
+        if (!FinishInterruptedInstalls(RootsOf(paths_))) {
+            Log("an interrupted game installation could not be put back yet");
+        }
+        installed_builds_ = InstalledBuilds(RootsOf(paths_));
+
         outcome = Outcome::kRunning;
         host_.BeginFrame();
         outcome = Frame();
@@ -623,7 +632,7 @@ private:
             if (browser_save_pick_) {
                 save_page_->Picked(*browser_save_pick_, *picked);
             } else {
-                StartInstall(Utf8(*picked));
+                StartInstall(Utf8(*picked), browser_install_kind_, false);
             }
         }
         if (!browser_.active()) browser_save_pick_.reset();
@@ -708,6 +717,10 @@ private:
     // PLAY saves the settings once here, then starts the transition. A failed save keeps the launcher open.
     void RequestPlay() {
         if (play_.starting()) {
+            return;
+        }
+        if (removing_build_ || install_.running()) {
+            launcher_->SetStatus(Tr("Wait for the current game files operation to finish."), 6.0);
             return;
         }
         Recheck();
@@ -1021,13 +1034,47 @@ private:
             ui.Spacer(4);
         }
         ui.Row("Game files");
-        if (!ui.TaskProgress(install_)) {
+        if (removing_build_) {
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0),
+                               Tr("Removing installed version..."));
+        } else if (!ui.TaskProgress(install_)) {
             const bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
                                        : ui.AccentButton("Install game...");
-            InstallSourceMenu(clicked);
+            if (const auto source = InstallSourceMenu(clicked, PackageKind::kBase)) {
+                BrowseAndInstall(*source);
+            }
         }
         ui.EndRows();
         ui.Help(GameFilesHelp().c_str());
+
+        ui.Row("Install update");
+        if (removing_build_ || !ui.TaskProgress(install_)) {
+            ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned());
+            const bool clicked = ImGui::Button(Tr("Install update..."), ImVec2(-FLT_MIN, 0));
+            ImGui::EndDisabled();
+            if (const auto source = InstallSourceMenu(clicked, PackageKind::kUpdate)) {
+                BrowseAndInstall(*source);
+            }
+        }
+        ui.EndRows();
+
+        if (!replace_source_.empty() && !install_.running()) {
+            const std::string question =
+                std::string(Tr("Replace the complete package with this update?")) + "\n\n" +
+                Tr("The complete package folder is replaced by the base game with this update laid over it, so "
+                   "the update can be removed later. The complete package stays in place until the new "
+                   "installation is ready and checked.") +
+                "\n" + Tr("Saves, settings and DLC are kept.");
+            if (ui.ConfirmRow("Complete package",
+                              "This version is installed from a complete package. It can be replaced by the base "
+                              "game with this update laid over it.",
+                              "Replace with update...", question.c_str(), "Replace")) {
+                StartInstall(replace_source_, PackageKind::kUpdate, true);
+            }
+        }
+
+        InstalledVersionRows(ui);
+
         ui.Toggle("Show this launcher", kShowLauncherHelp, kShowLauncherKey, true, "Off", "On");
         ui.EndRows();
     }
@@ -1045,40 +1092,24 @@ private:
 #endif
     }
 
-    // Drawn right after the Install/Reinstall button: a click on it offers the two sources.
-    void InstallSourceMenu(bool open) {
-        constexpr char kPopup[] = "install_source";
-        const ImVec2 button_min = ImGui::GetItemRectMin(), button_max = ImGui::GetItemRectMax();
-        if (open) {
-            ImGui::OpenPopup(kPopup);
-        }
-        ImGui::SetNextWindowPos(ImVec2(button_min.x, button_max.y + 4.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(button_max.x - button_min.x, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
-        if (!ImGui::BeginPopup(kPopup)) {
-            return;
-        }
-        std::optional<InstallSource> chosen;
-        for (const InstallSource source : {InstallSource::kPackage, InstallSource::kFolder}) {
-            if (ImGui::Selectable(InstallSourceLabel(source))) {
-                chosen = source;
-            }
-            if (source == InstallSource::kPackage) {
-                ImGui::SetItemDefaultFocus();
-            }
-        }
-        ImGui::EndPopup();
-        if (chosen) {
-            BrowseAndInstall(*chosen);
-        }
-    }
-
-    void BrowseAndInstall(InstallSource source) {
+    void BrowseAndInstall(InstallSelection selection) {
+        const auto [source, kind] = selection;
         if (install_.running() || browser_.active() || prompts_.running() || BuildPinned()) {
+            launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
             return;
+        }
+        const bool update = kind == PackageKind::kUpdate;
+        if (update) {
+            Log("update source selected: %s", source == InstallSource::kPackage ? "PKG file" : "extracted folder");
         }
         if (UseBuiltInChooser()) {
             browser_save_pick_.reset();
-            browser_.Open(paths_.app0.parent_path().parent_path().parent_path(), source);
+            browser_install_kind_ = kind;
+            const char* hint = update && source == InstallSource::kFolder
+                                   ? "Open the update folder with eboot.bin and sce_sys, then select it."
+                                   : "";
+            browser_.Open(paths_.app0.parent_path().parent_path().parent_path(), source,
+                          update ? InstallSourceTitle(source, kind) : "", hint);
             return;
         }
         SourceChoosers choosers;
@@ -1086,7 +1117,7 @@ private:
             return trg::BrowseForFile(title, filters);
         };
         choosers.folder = [](const std::string& title) { return trg::BrowseForFolder(title); };
-        StartInstall(ChooseInstallSource(source, choosers));
+        StartInstall(ChooseInstallSource(source, choosers, kind), kind);
     }
 
     // Every import accepts a .DAT of any name (SAVE0.DAT, a renamed save, a launcher backup), a folder or an archive; the
@@ -1165,19 +1196,25 @@ private:
         return true;
     }
 
-    void StartInstall(const std::string& picked) {
-        if (picked.empty() || prompts_.running() || BuildPinned()) {
+    void StartInstall(const std::string& picked, PackageKind kind = PackageKind::kBase,
+                      bool replace_complete_package = false) {
+        if (picked.empty() || install_.running() || prompts_.running() || BuildPinned()) {
             return;
         }
         install_failure_.clear();
         install_failure_text_.clear();
+        replace_source_.clear();
+        install_source_ = picked;
+        install_kind_ = kind;
         outcome_ = std::make_shared<InstallResult>();
         const bool started = install_.Start(
             kInstallStartLabel,
             [outcome = outcome_, source = PathFromUtf8(picked), roots = RootsOf(paths_),
-             replace = files_ == GameFileState::kValid](trg::Task& task) {
+             replace = files_ == GameFileState::kValid, kind, replace_complete_package](trg::Task& task) {
                 InstallHooks hooks;
                 hooks.replace_active = replace;
+                hooks.replace_complete_package = replace_complete_package;
+                hooks.expected = kind;
                 hooks.phase = [&task](const char* text) {
                     task.SetLabel(text);
                     task.Progress(0, 0);
@@ -1190,13 +1227,34 @@ private:
                 return outcome->ok() ? std::string() : std::string(DescribeInstall(outcome->status).title);
             });
         if (started) {
-            Log("installing the game from %s", picked.c_str());
+            Log("%s from %s%s", kind == PackageKind::kUpdate ? "installing an update" : "installing the game",
+                picked.c_str(), replace_complete_package ? ", replacing the installed complete package" : "");
         }
+    }
+
+    void RefreshInstalledVersions() {
+        paths_ = ActiveBuildPaths(RootsOf(paths_));
+        Recheck();
+        installed_builds_ = InstalledBuilds(RootsOf(paths_));
+        if (trophy_page_) {
+            trophy_page_->Invalidate();
+        }
+        prompts_installed_ = InstalledPrompts();
+        xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());
+        voice_languages_ = VoiceLanguagesOffered(paths_.app0, build_);
+        safe_mode_installed_ = InstalledSafeMode(paths_.app0);
+        ApplySavedPatches();
     }
 
     // Runs every frame so a finished install is picked up whichever page is open.
     void PollInstall() {
-        if (install_.Finish() == trg::Task::State::kIdle) {
+        std::string task_error;
+        const trg::Task::State state = install_.Finish(&task_error);
+        if (state == trg::Task::State::kIdle) {
+            return;
+        }
+        if (removing_build_) {
+            FinishRemoval(state, task_error);
             return;
         }
         const std::shared_ptr<InstallResult> outcome = std::move(outcome_);
@@ -1204,6 +1262,9 @@ private:
             return;
         }
         const InstallMessage message = DescribeInstall(outcome->status);
+        if (install_kind_ == PackageKind::kUpdate && !install_source_.empty()) {
+            Log("update installation result: %s (%s)", message.title.c_str(), outcome->detail.c_str());
+        }
         if (outcome->ok()) {
             if (outcome->status == InstallStatus::kUpToDate) {
                 Log("game already up to date: %s", outcome->detail.c_str());
@@ -1219,17 +1280,14 @@ private:
             for (const std::string& line : outcome->site_report) {
                 std::printf("%s\n", line.c_str());
             }
-            paths_ = ActiveBuildPaths(RootsOf(paths_));
-            Recheck();
-            if (trophy_page_) {
-                trophy_page_->Invalidate();
+            RefreshInstalledVersions();
+            if (install_kind_ == PackageKind::kUpdate && !install_source_.empty() && outcome->installed_complete_package &&
+                outcome->status == InstallStatus::kActivated && BaseInstalledFor(outcome->build)) {
+                replace_source_ = install_source_;
+                Log("installed complete package of %s kept; it can be replaced by the update laid over the base",
+                    outcome->build->label);
             }
             launcher_->SetStatus(std::string(message.title) + ". " + message.text, 6.0);
-            prompts_installed_ = InstalledPrompts();
-            xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());
-            voice_languages_ = VoiceLanguagesOffered(paths_.app0, build_);
-            safe_mode_installed_ = InstalledSafeMode(paths_.app0);
-            ApplySavedPatches();
             return;
         }
         if (outcome->status == InstallStatus::kCancelled) {
@@ -1237,13 +1295,206 @@ private:
             launcher_->SetStatus(std::string(message.title) + ". " + message.text, 6.0);
             return;
         }
+        if (install_kind_ == PackageKind::kUpdate && !install_source_.empty() && outcome->installed_complete_package &&
+            (outcome->status == InstallStatus::kAlreadyContainsUpdate ||
+             outcome->status == InstallStatus::kCompletePackageNeedsReplace) &&
+            BaseInstalledFor(outcome->build)) {
+            replace_source_ = install_source_;
+            Log("installed complete package of %s kept; it can be replaced by the update laid over the base",
+                outcome->build->label);
+        }
+        if (outcome->status == InstallStatus::kAlreadyContainsUpdate && outcome->build) {
+            launcher_->SetStatus(Tr("The active game is a complete package that already includes version ") +
+                                     std::string(outcome->build->version) + Tr("."),
+                                 6.0);
+            return;
+        }
         for (const std::string& line : outcome->diagnostics) {
             std::printf("%s\n", line.c_str());
         }
+        installed_builds_ = InstalledBuilds(RootsOf(paths_));
         Log("game install failed: %s (%s)", message.title.c_str(), outcome->detail.c_str());
         install_failure_ = message.title;
         install_failure_text_ = message.text;
         launcher_->SetStatus(Tr("Install failed: ") + install_failure_, 8.0);
+    }
+
+    static const char* ProvenanceText(InstallProvenance provenance) {
+        switch (provenance) {
+        case InstallProvenance::kBasePackage: return "Base game.";
+        case InstallProvenance::kUpdateLayers: return "Update laid over the base game. It can be removed.";
+        case InstallProvenance::kCompletePackage:
+            return "Complete package: the base game and the update in one. There is no separate update to remove.";
+        case InstallProvenance::kNone: break;
+        }
+        return "";
+    }
+
+    bool HasDependentUpdates(const GameBuild& build) const {
+        return build.layers.size() == 1 && !InstalledUpdatesOf(RootsOf(paths_), build.title_id).empty();
+    }
+
+    void InstalledVersionRows(trg::Ui& ui) {
+        if (installed_builds_.empty()) {
+            return;
+        }
+        ui.Spacer(4);
+        ui.Heading("Installed versions");
+        const InstalledBuild* active = nullptr;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        for (const InstalledBuild& entry : installed_builds_) {
+            std::string help = Tr(ProvenanceText(entry.provenance));
+            if (!entry.has_image) {
+                help += std::string(" ") + Tr("Not ready: install it again.");
+            }
+            const bool required_by_update = HasDependentUpdates(*entry.build);
+            if (required_by_update) {
+                help += std::string(" ") + Tr("Required by an installed update.");
+            }
+            const std::string name = BuildDisplayName(*entry.build);
+            ui.Row(name.c_str(), help.c_str());
+            ImGui::PushID(entry.build->folder);
+            const float half = std::max(80.0f, (ImGui::GetContentRegionAvail().x - spacing) * 0.5f);
+            if (entry.active) {
+                active = &entry;
+                ImGui::BeginDisabled(true);
+                ImGui::Button(Tr("Active version"), ImVec2(half, 0));
+                ImGui::EndDisabled();
+            } else {
+                ImGui::BeginDisabled(install_.running() || !entry.has_image || BuildPinned());
+                if (ImGui::Button(Tr("Switch to this version"), ImVec2(half, 0))) {
+                    SwitchToBuild(*entry.build);
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::SameLine();
+            const bool busy = install_.running() || prompts_.running();
+            ImGui::BeginDisabled(busy);
+            if (RemoveVersionButton()) {
+                Log("remove version requested: %s", entry.build->label);
+                remove_dialog_.Request(RootsOf(paths_), *entry.build, entry.active, RemovalBlockedReason());
+                if (remove_dialog_.blocked()) {
+                    std::string reason = remove_dialog_.message();
+                    std::replace(reason.begin(), reason.end(), '\n', ' ');
+                    Log("removal blocked: %s", reason.c_str());
+                }
+            }
+            if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", Tr("Wait for the current game files operation to finish."));
+            }
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        if (active && active->provenance == InstallProvenance::kCompletePackage && !BaseInstalledFor(active->build) &&
+            BaseBuildOf(*active->build)) {
+            ui.Row("Base game");
+            ImGui::TextWrapped("%s", Tr("To play the base game again, install its base package with Reinstall game. "
+                                        "The complete package stays installed."));
+        }
+        ui.EndRows();
+        if (const GameBuild* target = remove_dialog_.target()) {
+            const RemoveVersionChoice choice = remove_dialog_.Draw(ui.scale());
+            if (choice == RemoveVersionChoice::kConfirmed) {
+                Log("removal confirmed: %s", target->label);
+                RemoveVersion(*target);
+            } else if (choice == RemoveVersionChoice::kCancelled) {
+                Log("removal cancelled: %s", target->label);
+            }
+        }
+    }
+
+    void SwitchToBuild(const GameBuild& build) {
+        if (install_.running() || BuildPinned()) {
+            return;
+        }
+        if (OtherProcessRunning(trg::update::CurrentExecutablePath())) {
+            launcher_->SetStatus(Tr("Close the game before switching the game version"), 6.0);
+            return;
+        }
+        install_failure_.clear();
+        install_failure_text_.clear();
+        replace_source_.clear();
+        install_source_.clear();
+        install_kind_ = PackageKind::kBase;
+        outcome_ = std::make_shared<InstallResult>();
+        const bool started = install_.Start(
+            "Checking the installed version...", [outcome = outcome_, roots = RootsOf(paths_), target = &build](trg::Task&) {
+                *outcome = ActivateInstalledBuild(roots, *target);
+                return outcome->ok() ? std::string() : std::string(DescribeInstall(outcome->status).title);
+            });
+        if (started) {
+            Log("switching the active game to %s", build.label);
+        }
+    }
+
+    // Whether the base an update is laid over is installed, so replacing a complete package can succeed.
+    bool BaseInstalledFor(const GameBuild* build) const {
+        const GameBuild* base = build ? BaseBuildOf(*build) : nullptr;
+        return base && std::any_of(installed_builds_.begin(), installed_builds_.end(),
+                                   [&](const InstalledBuild& entry) { return entry.build == base && entry.has_image; });
+    }
+
+    const char* RemovalBlockedReason() const {
+        if (install_.running() || prompts_.running()) {
+            return "Wait for the current game files operation to finish.";
+        }
+        if (BuildPinned()) {
+            return "Unset DCP_GAME_BUILD before removing a version.";
+        }
+        if (OtherProcessRunning(trg::update::CurrentExecutablePath())) {
+            return "Close the game before removing a version";
+        }
+        return nullptr;
+    }
+
+    void RemoveVersion(const GameBuild& target) {
+        if (const char* reason = RemovalBlockedReason()) {
+            Log("removal blocked for %s: %s", target.label, reason);
+            launcher_->SetStatus(Tr(reason), 8.0);
+            return;
+        }
+        install_failure_.clear();
+        install_failure_text_.clear();
+        replace_source_.clear();
+        auto result = std::make_shared<RemoveBuildResult>();
+        const bool started = install_.Start(
+            "Removing installed version...",
+            [result, roots = RootsOf(paths_), target = &target](trg::Task&) {
+                *result = RemoveInstalledBuild(roots, *target);
+                return result->ok() ? std::string() : result->detail;
+            });
+        if (started) {
+            removal_result_ = std::move(result);
+            removing_build_ = &target;
+            Log("removal started: %s", target.label);
+        } else {
+            Log("removal blocked for %s: another operation is running", target.label);
+            launcher_->SetStatus(Tr("Wait for the current game files operation to finish."), 8.0);
+        }
+    }
+
+    void FinishRemoval(trg::Task::State state, const std::string& task_error) {
+        const GameBuild* target = std::exchange(removing_build_, nullptr);
+        const auto result = std::move(removal_result_);
+        if (state == trg::Task::State::kFailed || !result->ok()) {
+            const std::string& detail = task_error.empty() ? result->detail : task_error;
+            Log("removal failed for %s: %s", target->label, detail.c_str());
+            install_failure_ = Tr("Could not remove the installed version");
+            install_failure_text_ = detail;
+            if (result->status == RemoveStatus::kInUse) {
+                install_failure_text_ += std::string(" ") + Tr("Close programs using the game files and try again.");
+            }
+            installed_builds_ = InstalledBuilds(RootsOf(paths_));
+            launcher_->SetStatus(install_failure_, 8.0);
+            return;
+        }
+        Log("removal completed: %s%s%s", target->label, result->detail.empty() ? "" : " (cleanup pending) ",
+            result->detail.c_str());
+        if (result->fallback_build) {
+            Log("fallback version activated: %s", result->fallback_build->label);
+        }
+        RefreshInstalledVersions();
+        launcher_->SetStatus(std::string(Tr("Version removed: ")) + BuildDisplayName(*target), 8.0);
     }
 
     void PageDisplay(trg::Ui& ui) {
@@ -2092,6 +2343,14 @@ private:
     trg::Task prompts_;
     bool skip_finish_save_ = false;
     bool game_process_started_ = false;
+    std::vector<InstalledBuild> installed_builds_;
+    std::string install_source_;
+    PackageKind install_kind_ = PackageKind::kBase;
+    PackageKind browser_install_kind_ = PackageKind::kBase;
+    RemoveVersionDialog remove_dialog_;
+    std::shared_ptr<RemoveBuildResult> removal_result_;
+    const GameBuild* removing_build_ = nullptr;
+    std::string replace_source_;
 };
 
 std::string FailureReport(const char* topic, const char* cause, const char* advice) {
