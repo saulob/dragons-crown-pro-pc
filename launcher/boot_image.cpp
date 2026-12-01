@@ -16,6 +16,7 @@
 
 #include "crypto.h"
 #include "dcp_launcher.h"
+#include "executable_identity.h"
 #include "game_files.h"
 #include "game_profile.h"
 #include "utf8.h"
@@ -30,7 +31,6 @@ constexpr uint32_t PT_SCE_DYNLIBDATA = 0x61000000, PT_SCE_PROCPARAM = 0x61000001
 constexpr uint64_t DT_NEEDED = 1, DT_INIT = 12;
 constexpr uint64_t kMaxImage = 512ull << 20;
 constexpr uint64_t kKindCode = 1, kKindData = 2;
-constexpr uint8_t kSelfMagic[] = {'O', 0x15, '=', 0x1d};
 // mov rax, fs:[0]: initial-exec TLS loads are rewritten to GS because the host owns FS.
 constexpr uint8_t kFsLoad[] = {0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00};
 constexpr uint8_t kNidSalt[] = {0x51, 0x8d, 0x64, 0xa6, 0x35, 0xde, 0xd8, 0xc1,
@@ -162,6 +162,7 @@ struct Module {
     std::vector<Relocation> relocs;
     std::vector<std::string> needed;
     std::string sha256;
+    std::string canonical_sha256;
 };
 
 const ProgramHeader* FindHeader(const Module& module, uint32_t type) {
@@ -183,73 +184,17 @@ const ProgramHeader& RequireHeader(const Module& module, uint32_t type) {
 
 bool IsLoadable(const ProgramHeader& p) { return p.type == PT_LOAD || p.type == PT_SCE_RELRO; }
 
-// A plaintext PS4 SELF (fake-signed or decrypted dump) back to its ELF image.
-void ParseSelf(const Bytes& data, Module& module) {
-    if (data.size() < 4 || std::memcmp(data.data(), kSelfMagic, 4) != 0) {
-        Fail("expected PS4 SELF");
+// A plaintext PS4 SELF or decrypted x86-64 ELF back to its ELF image.
+void ParseExecutableFile(const Bytes& data, Module& module) {
+    ParsedExecutable parsed = ParsePlaintextExecutable(data);
+    if (parsed.status != ExecutableStatus::kOk) {
+        Fail(parsed.error);
     }
-    const uint16_t count = Read<uint16_t>(data, 24);
-    const uint64_t base = 32 + uint64_t(count) * 32;
-    CheckSpan(data.size(), base, 64);
-    static const uint8_t elf_ident[] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
-    if (std::memcmp(data.data() + base, elf_ident, sizeof(elf_ident)) != 0 || Read<uint16_t>(data, base + 18) != 62) {
-        Fail("expected little-endian x86-64 ELF");
-    }
-    module.entry = Read<uint64_t>(data, base + 24);
-    const uint64_t phoff = Read<uint64_t>(data, base + 32);
-    const uint16_t phentsize = Read<uint16_t>(data, base + 54), phnum = Read<uint16_t>(data, base + 56);
-    if (phentsize != 56 || phnum == 0 || phnum >= 256) {
-        Fail("unsupported program headers");
-    }
-    for (uint16_t i = 0; i < phnum; ++i) {
-        const uint64_t at = base + phoff + uint64_t(i) * 56;
-        module.ph.push_back({Read<uint32_t>(data, at), Read<uint32_t>(data, at + 4), Read<uint64_t>(data, at + 8),
-                             Read<uint64_t>(data, at + 16), Read<uint64_t>(data, at + 24), Read<uint64_t>(data, at + 32),
-                             Read<uint64_t>(data, at + 40), Read<uint64_t>(data, at + 48)});
-    }
-    uint64_t end = 0;
-    for (const ProgramHeader& p : module.ph) {
-        end = std::max(end, p.offset + p.filesz);
-    }
-    if (end > kMaxImage) {
-        Fail("image exceeds 512 MiB limit");
-    }
-    const uint64_t header_end = phoff + uint64_t(phnum) * 56;
-    CheckSpan(data.size(), base, header_end);
-    module.elf.assign(std::max(end, header_end), 0);
-    std::memcpy(module.elf.data(), data.data() + base, header_end);
-    std::vector<std::pair<uint64_t, uint64_t>> covered{{0, header_end}};
-    for (uint16_t i = 0; i < count; ++i) {
-        const uint64_t at = 32 + uint64_t(i) * 32;
-        const uint64_t flags = Read<uint64_t>(data, at), offset = Read<uint64_t>(data, at + 8);
-        const uint64_t size = Read<uint64_t>(data, at + 16), memory = Read<uint64_t>(data, at + 24);
-        if (!(flags & 0x800)) {
-            continue;
-        }
-        if (flags & 10) {
-            Fail("encrypted/compressed SELF segment is unsupported");
-        }
-        const uint64_t index = (flags >> 20) & 4095;
-        if (index >= module.ph.size()) {
-            Fail("invalid segment index");
-        }
-        const ProgramHeader& p = module.ph[index];
-        if (size != p.filesz || size != memory) {
-            Fail("unsupported blocked segment layout");
-        }
-        CheckSpan(data.size(), offset, size);
-        std::memcpy(module.elf.data() + p.offset, data.data() + offset, size);
-        covered.emplace_back(p.offset, p.offset + size);
-    }
-    for (size_t i = 0; i < module.ph.size(); ++i) {
-        const ProgramHeader& p = module.ph[i];
-        const bool present = std::any_of(covered.begin(), covered.end(), [&](const auto& range) {
-            return range.first <= p.offset && p.offset + p.filesz <= range.second;
-        });
-        if (p.filesz && !present &&
-            (p.type == PT_LOAD || p.type == PT_DYNAMIC || p.type == PT_SCE_PROCPARAM || p.type == PT_SCE_RELRO)) {
-            Fail("required segment " + std::to_string(i) + " is unavailable");
-        }
+    module.elf = std::move(parsed.elf);
+    module.entry = parsed.entry;
+    module.ph.reserve(parsed.ph.size());
+    for (const ElfProgramHeader& h : parsed.ph) {
+        module.ph.push_back({h.type, h.flags, h.offset, h.vaddr, h.paddr, h.filesz, h.memsz, h.align});
     }
 }
 
@@ -262,10 +207,10 @@ uint64_t Tag(const Module& module, uint64_t tag) {
 }
 
 // The module's dynamic data: imports, exports, relocations and library identities.
-Module ReadModule(const std::filesystem::path& path) {
+Module ReadModule(const std::filesystem::path& path, bool compute_canonical = false) {
     const Bytes source = ReadFile(path);
     Module m;
-    ParseSelf(source, m);
+    ParseExecutableFile(source, m);
     const ProgramHeader& dp = RequireHeader(m, PT_DYNAMIC);
     std::vector<std::pair<uint64_t, uint64_t>> dynamic;
     for (uint64_t at = dp.offset; at < dp.offset + dp.filesz; at += 16) {
@@ -353,6 +298,12 @@ Module ReadModule(const std::filesystem::path& path) {
     m.sha256 = Sha256Hex(path);
     if (m.sha256.empty()) {
         Fail("cannot read " + path.filename().string());
+    }
+    if (compute_canonical) {
+        const CanonicalIdentity id = ComputeCanonicalIdentity(source);
+        if (id.status == ExecutableStatus::kOk) {
+            m.canonical_sha256 = id.canonical_sha256;
+        }
     }
     return m;
 }
@@ -696,7 +647,7 @@ void WriteFile(const std::filesystem::path& path, const void* data, size_t size)
 }
 
 void Build(const std::filesystem::path& game, const std::filesystem::path& out) {
-    const Module main = ReadModule(game / "eboot.bin");
+    const Module main = ReadModule(game / "eboot.bin", true);
     const bool init_env_ret = LibcInitEnvIsRet(ReadModule(game / "sce_module" / "libc.prx"));
     ImageBuilder builder;
     builder.MapEboot(main);
@@ -805,8 +756,11 @@ void Build(const std::filesystem::path& game, const std::filesystem::path& out) 
     Json report = Json::Object();
     report.Add("title_id", title_id.empty() ? Json::Null() : Json::Str(title_id))
         .Add("app_ver", app_ver.empty() ? Json::Null() : Json::Str(app_ver))
-        .Add("eboot_sha256", Json::Str(main.sha256))
-        .Add("entry", Json::Str(Hex(main.entry)))
+        .Add("eboot_sha256", Json::Str(main.sha256));
+    if (!main.canonical_sha256.empty()) {
+        report.Add("eboot_canonical_sha256", Json::Str(main.canonical_sha256));
+    }
+    report.Add("entry", Json::Str(Hex(main.entry)))
         .Add("image_bytes", Json::Int(builder.image.size()))
         .Add("eboot_image_bytes", Json::Int(eboot_size))
         .Add("sdk_version", Json::Str(Hex(sdk ? Read<uint64_t>(main.elf, sdk->offset + 16) : 0)))

@@ -117,24 +117,37 @@ const GameBuild* BuildOfSfo(const std::string& sfo, std::span<const GameBuild> b
 const GameBuild* BuildOfImageReport(const std::string& report, std::span<const GameBuild> builds) {
     const std::string title = JsonString(report, "title_id");
     const std::string sha = JsonString(report, "eboot_sha256");
+    const std::string canonical = JsonString(report, "eboot_canonical_sha256");
     const std::string app_ver = JsonString(report, "app_ver");
-    const GameBuild* found = nullptr;
-    for (const GameBuild& build : builds) {
-        if (title != build.title_id || sha != build.eboot_sha256) {
-            continue;
-        }
-        if (!app_ver.empty()) {
-            if (app_ver == FinishedLayer(build).app_ver) {
-                return &build;
+    const auto find_matching = [&](bool use_canonical) -> const GameBuild* {
+        const GameBuild* found = nullptr;
+        for (const GameBuild& build : builds) {
+            if (title != build.title_id) {
+                continue;
             }
-            continue;
+            const bool hash_ok =
+                use_canonical ? (!canonical.empty() && build.eboot_canonical_sha256 && canonical == build.eboot_canonical_sha256)
+                              : (sha == build.eboot_sha256);
+            if (!hash_ok) {
+                continue;
+            }
+            if (!app_ver.empty()) {
+                if (app_ver == FinishedLayer(build).app_ver) {
+                    return &build;
+                }
+                continue;
+            }
+            if (found) {
+                return nullptr;
+            }
+            found = &build;
         }
-        if (found) {
-            return nullptr;
-        }
-        found = &build;
+        return found;
+    };
+    if (const GameBuild* exact = find_matching(false)) {
+        return exact;
     }
-    return found;
+    return find_matching(true);
 }
 
 // v0.5.0 markers say version 1.03: only a tree already verified as the US build is renamed, keeping the marker's time.
@@ -438,10 +451,38 @@ GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameB
     if (sha.empty()) {
         return Result(GameFileState::kReadError, "cannot read eboot.bin", {}, &build);
     }
-    if (sha != build.eboot_sha256) {
-        return Result(GameFileState::kDifferentVersion, "eboot.bin is not the supported build", sha, &build);
+    if (sha == build.eboot_sha256) {
+        GameCheck ok = Result(GameFileState::kValid, {}, sha, &build);
+        ok.executable_match = ExecutableMatchKind::kExactFileSha256;
+        return ok;
     }
-    return Result(GameFileState::kValid, {}, sha, &build);
+    if (build.eboot_canonical_sha256) {
+        const CanonicalIdentity id = ComputeCanonicalIdentity(app0 / "eboot.bin");
+        if (id.status == ExecutableStatus::kOk && id.canonical_sha256 == build.eboot_canonical_sha256) {
+            GameCheck ok = Result(GameFileState::kValid, {}, sha, &build);
+            ok.eboot_canonical_sha256 = id.canonical_sha256;
+            ok.executable_match = ExecutableMatchKind::kCanonicalFingerprint;
+            ok.executable_format = id.format;
+            ok.executable_status = id.status;
+            return ok;
+        }
+        std::string reason = "eboot.bin is not the supported build";
+        if (id.status == ExecutableStatus::kEncrypted) {
+            reason = "eboot.bin contains encrypted segments and cannot be used";
+        } else if (id.status == ExecutableStatus::kUnsupportedFormat) {
+            reason = "eboot.bin is not a supported executable format (" + id.error + ")";
+        } else if (id.status == ExecutableStatus::kMalformed) {
+            reason = "eboot.bin is malformed (" + id.error + ")";
+        } else if (id.status == ExecutableStatus::kReadError) {
+            return Result(GameFileState::kReadError, "cannot read eboot.bin", sha, &build);
+        }
+        GameCheck mismatch = Result(GameFileState::kDifferentVersion, std::move(reason), sha, &build);
+        mismatch.eboot_canonical_sha256 = id.canonical_sha256;
+        mismatch.executable_format = id.format;
+        mismatch.executable_status = id.status;
+        return mismatch;
+    }
+    return Result(GameFileState::kDifferentVersion, "eboot.bin is not the supported build", sha, &build);
 }
 
 GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> builds, bool read_only) {
@@ -485,10 +526,10 @@ GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> buil
     if (!ReadSmallFile(paths.image_dir / "image.json", report)) {
         return Result(GameFileState::kReadError, "cannot read the boot image report", sha, &build);
     }
-    if (BuildOfImageReport(report, builds) != &build) {
+    if (JsonString(report, "eboot_sha256") != sha || BuildOfImageReport(report, builds) != &build) {
         return Result(GameFileState::kDifferentVersion, "the boot image was built from another eboot.bin", sha, &build);
     }
-    return Result(GameFileState::kValid, {}, sha, &build);
+    return tree;
 }
 
 const GameBuild* BuildOfImageDir(const char* image_dir) {

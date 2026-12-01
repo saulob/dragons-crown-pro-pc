@@ -147,8 +147,13 @@ def main():
     eboot = view / profile['entry']
     if not eboot.is_file():
         problems.append(f'{profile["entry"]} missing')
-    elif sha256(eboot) != build['eboot_sha256']:
-        problems.append(f'{profile["entry"]} sha256 does not match the known {version} build')
+    else:
+        matched, match_kind, canonical_sha, match_error = game_profiles.match_eboot(build, eboot, sha256(eboot))
+        if not matched:
+            detail = f' ({match_error})' if match_error else ''
+            problems.append(f'{profile["entry"]} does not match the known {version} build{detail}')
+        elif match_kind == 'canonical':
+            print(f'  eboot  : matched {title} {version} by canonical fingerprint {canonical_sha}')
     for name in profile['modules']:
         if not (view / 'sce_module' / name).is_file():
             problems.append(f'sce_module/{name} missing')

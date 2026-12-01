@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "executable_identity.h"
 #include "game_profile.h"
 
 namespace dcp {
@@ -32,6 +33,10 @@ struct GameCheck {
     GameFileState state = GameFileState::kMissing;
     std::string detail;       // for the log, not the UI
     std::string eboot_sha256; // lower-case hex, set once eboot.bin was read
+    std::string eboot_canonical_sha256; // lower-case hex when computed via canonical validation
+    ExecutableMatchKind executable_match = ExecutableMatchKind::kNone;
+    ExecutableFormat executable_format = ExecutableFormat::kUnknown;
+    ExecutableStatus executable_status = ExecutableStatus::kOk;
     const GameBuild* build = nullptr; // the supported build the files were identified as
     size_t layer = 0;                 // for a package: its index in build->layers
 };

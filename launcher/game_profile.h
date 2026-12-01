@@ -96,6 +96,7 @@ struct GameBuild {
     bool unlock_gallery = true;       // the Gallery list builder is found by signature (src/gallery_unlock.h)
     bool check_prompt_fit = false;    // no copy of this base's atlases was read: Xbox is offered only while they fit the patch
     bool boss_battle = true;          // src/boss_battle_hook.c lists this build's sites or finds them by signature
+    const char* eboot_canonical_sha256 = nullptr; // canonical executable SHA-256 fallback; nullptr if unavailable
 };
 
 // The supported builds, US first.

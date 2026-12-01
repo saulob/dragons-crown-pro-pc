@@ -667,6 +667,10 @@ InstallResult InstallBasePackage(const fs::path& source, Package& package, const
     result.bytes = total;
     result.files = package.file_count();
     result.build = &build;
+    result.eboot_sha256 = unpacked.eboot_sha256;
+    result.eboot_canonical_sha256 = unpacked.eboot_canonical_sha256;
+    result.executable_match = unpacked.executable_match;
+    result.executable_format = unpacked.executable_format;
     return result;
 }
 
@@ -740,6 +744,10 @@ InstallResult InstallUpdatePackage(const fs::path& source, Package& package, con
     result.bytes = total;
     result.files = package.file_count();
     result.build = &build;
+    result.eboot_sha256 = merged.eboot_sha256;
+    result.eboot_canonical_sha256 = merged.eboot_canonical_sha256;
+    result.executable_match = merged.executable_match;
+    result.executable_format = merged.executable_format;
     result.language_report = std::move(language_report);
     return result;
 }
@@ -912,6 +920,10 @@ InstallResult InstallFromFolder(const fs::path& source_dir, const GameRoots& roo
     result.files = files.size();
     result.linked = linked;
     result.build = &build;
+    result.eboot_sha256 = check.eboot_sha256;
+    result.eboot_canonical_sha256 = check.eboot_canonical_sha256;
+    result.executable_match = check.executable_match;
+    result.executable_format = check.executable_format;
     return result;
 }
 

@@ -193,6 +193,10 @@ static int InstallHeadless(const fs::path& source, const GameRoots& roots, const
                        : result.status == InstallStatus::kActivated ? " (activated the installed build)"
                                                                     : "";
     output.out("Install: ready " + BuildName(result) + note);
+    if (result.executable_match == ExecutableMatchKind::kCanonicalFingerprint) {
+        output.out("Install: matched by canonical executable fingerprint " + result.eboot_canonical_sha256 + " (" +
+                   ExecutableFormatName(result.executable_format) + ", file SHA-256 " + result.eboot_sha256 + ")");
+    }
     if (setup_steps) {
         progress->SetupProgress(10, result.status == InstallStatus::kInstalled ? "Installed" : "Already built");
     }
@@ -216,6 +220,10 @@ int CheckGameHeadless(const GamePaths& paths, const HeadlessOutput& output, std:
     output.out(std::string("Build: ") + check.build->label);
     output.out(std::string("Title ID: ") + check.build->title_id);
     output.out(std::string("Version: ") + check.build->version);
+    if (check.executable_match == ExecutableMatchKind::kCanonicalFingerprint) {
+        output.out("Executable: canonical match (" + std::string(ExecutableFormatName(check.executable_format)) +
+                   ", canonical SHA-256 " + check.eboot_canonical_sha256 + ", file SHA-256 " + check.eboot_sha256 + ")");
+    }
     return kHeadlessOk;
 }
 

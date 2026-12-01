@@ -350,31 +350,36 @@ ResolutionSiteResult ScanResolution(const MappedImage& image) {
 ExecutableInfo ParseExecutable(std::span<const uint8_t> file) {
     ExecutableInfo info;
     info.file_size = file.size();
-    if (file.size() < 32 || std::memcmp(file.data(), kSelfMagic, 4) != 0) {
-        info.error = "not a PS4 SELF";
+    uint64_t base = 0;
+    if (file.size() >= 64 && std::memcmp(file.data(), kElfIdent, 4) == 0) {
+        info.is_elf = true;
+        std::memcpy(info.ident, file.data(), 4);
+    } else if (file.size() >= 32 && std::memcmp(file.data(), kSelfMagic, 4) == 0) {
+        std::memcpy(info.ident, file.data(), 4);
+        uint16_t count = 0;
+        ReadAt(file, 0x10, info.header_size);
+        ReadAt(file, 0x12, info.meta_size);
+        if (!ReadAt(file, 24, count) || count > kMaxSelfSegments) {
+            info.error = "invalid SELF segment count";
+            return info;
+        }
+        base = 32 + uint64_t{count} * 32;
+        if (!InFile(file.size(), base, 64)) {
+            info.error = "truncated SELF header";
+            return info;
+        }
+        for (uint16_t i = 0; i < count; ++i) {
+            SelfSegment segment;
+            const uint64_t at = 32 + uint64_t{i} * 32;
+            ReadAt(file, at, segment.flags);
+            ReadAt(file, at + 8, segment.offset);
+            ReadAt(file, at + 16, segment.size);
+            ReadAt(file, at + 24, segment.memory);
+            info.segments.push_back(segment);
+        }
+    } else {
+        info.error = "not a PS4 SELF or decrypted ELF";
         return info;
-    }
-    std::memcpy(info.ident, file.data(), 4);
-    uint16_t count = 0;
-    ReadAt(file, 0x10, info.header_size);
-    ReadAt(file, 0x12, info.meta_size);
-    if (!ReadAt(file, 24, count) || count > kMaxSelfSegments) {
-        info.error = "invalid SELF segment count";
-        return info;
-    }
-    const uint64_t base = 32 + uint64_t{count} * 32;
-    if (!InFile(file.size(), base, 64)) {
-        info.error = "truncated SELF header";
-        return info;
-    }
-    for (uint16_t i = 0; i < count; ++i) {
-        SelfSegment segment;
-        const uint64_t at = 32 + uint64_t{i} * 32;
-        ReadAt(file, at, segment.flags);
-        ReadAt(file, at + 8, segment.offset);
-        ReadAt(file, at + 16, segment.size);
-        ReadAt(file, at + 24, segment.memory);
-        info.segments.push_back(segment);
     }
     if (std::memcmp(file.data() + base, kElfIdent, sizeof(kElfIdent)) != 0) {
         info.error = "not a little-endian 64-bit ELF";
@@ -416,26 +421,43 @@ ExecutableInfo ParseExecutable(std::span<const uint8_t> file) {
     }
     info.valid = true;
 
-    const std::vector<int> owner = SegmentOwners(info);
     info.mappable = MappedExtent(info, info.mapped_size);
-    for (size_t i = 0; i < info.headers.size() && info.mappable; ++i) {
-        const ProgramHeader& header = info.headers[i];
-        if (!IsLoadable(header) || header.filesz == 0) {
-            continue;
+    bool encrypted = false;
+    if (info.is_elf) {
+        for (size_t i = 0; i < info.headers.size() && info.mappable; ++i) {
+            const ProgramHeader& header = info.headers[i];
+            if (!IsLoadable(header) || header.filesz == 0) {
+                continue;
+            }
+            if (header.filesz > header.memsz || !InFile(file.size(), header.offset, header.filesz)) {
+                info.mappable = false;
+            }
         }
-        if (header.filesz > header.memsz || owner[i] < 0) {
-            info.mappable = false;
-            break;
-        }
-        const SelfSegment& segment = info.segments[static_cast<size_t>(owner[i])];
-        if ((segment.flags & kEncryptedOrCompressed) || segment.size != header.filesz || segment.memory != segment.size ||
-            !InFile(file.size(), segment.offset, segment.size)) {
-            info.mappable = false;
+    } else {
+        const std::vector<int> owner = SegmentOwners(info);
+        for (size_t i = 0; i < info.headers.size() && info.mappable; ++i) {
+            const ProgramHeader& header = info.headers[i];
+            if (!IsLoadable(header) || header.filesz == 0) {
+                continue;
+            }
+            if (header.filesz > header.memsz || owner[i] < 0) {
+                info.mappable = false;
+                break;
+            }
+            const SelfSegment& segment = info.segments[static_cast<size_t>(owner[i])];
+            if (segment.flags & 2) {
+                encrypted = true;
+            }
+            if ((segment.flags & kEncryptedOrCompressed) || segment.size != header.filesz ||
+                segment.memory != segment.size || !InFile(file.size(), segment.offset, segment.size)) {
+                info.mappable = false;
+            }
         }
     }
     if (!info.mappable) {
         info.mapped_size = 0;
-        info.error = "loadable segments are not all present in plain form";
+        info.error = encrypted ? "encrypted SELF segment is unsupported"
+                               : "loadable segments are not all present in plain form";
     }
     return info;
 }
@@ -459,7 +481,7 @@ bool MapExecutable(std::span<const uint8_t> file, const ExecutableInfo& info, ui
         error = "overlapping module layout";
         return false;
     }
-    const std::vector<int> owner = SegmentOwners(info);
+    const std::vector<int> owner = info.is_elf ? std::vector<int>{} : SegmentOwners(info);
     image.bytes.resize(static_cast<size_t>(end), 0);
     for (size_t i = 0; i < info.headers.size(); ++i) {
         const ProgramHeader& header = info.headers[i];
@@ -467,9 +489,10 @@ bool MapExecutable(std::span<const uint8_t> file, const ExecutableInfo& info, ui
             continue;
         }
         if (header.filesz > 0) {
-            const SelfSegment& segment = info.segments[static_cast<size_t>(owner[i])];
-            std::memcpy(image.bytes.data() + base + header.vaddr, file.data() + segment.offset,
-                        static_cast<size_t>(segment.size));
+            const uint64_t src_offset =
+                info.is_elf ? header.offset : info.segments[static_cast<size_t>(owner[i])].offset;
+            std::memcpy(image.bytes.data() + base + header.vaddr, file.data() + src_offset,
+                        static_cast<size_t>(header.filesz));
         }
         if (header.type == kLoad && (header.flags & kFlagExecute)) {
             image.executable.push_back({base + header.vaddr, base + header.vaddr + header.memsz});
@@ -479,11 +502,18 @@ bool MapExecutable(std::span<const uint8_t> file, const ExecutableInfo& info, ui
 }
 
 bool FileOffsetOf(const ExecutableInfo& info, uint64_t rva, uint64_t& file_offset) {
-    const std::vector<int> owner = SegmentOwners(info);
+    const std::vector<int> owner = info.is_elf ? std::vector<int>{} : SegmentOwners(info);
     for (size_t i = 0; i < info.headers.size(); ++i) {
         const ProgramHeader& header = info.headers[i];
-        if (!IsLoadable(header) || header.filesz == 0 || owner[i] < 0 || rva < header.vaddr ||
+        if (!IsLoadable(header) || header.filesz == 0 || rva < header.vaddr ||
             rva - header.vaddr >= header.filesz) {
+            continue;
+        }
+        if (info.is_elf) {
+            file_offset = header.offset + (rva - header.vaddr);
+            return true;
+        }
+        if (owner[i] < 0) {
             continue;
         }
         file_offset = info.segments[static_cast<size_t>(owner[i])].offset + (rva - header.vaddr);

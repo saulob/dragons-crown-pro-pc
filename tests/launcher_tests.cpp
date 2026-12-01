@@ -370,6 +370,12 @@ void TestFingerprintMatchesProfile() {
         CHECK(profile.find("'app_ver': '" + std::string(FinishedLayer(build).app_ver) + "'") != std::string::npos);
         CHECK(profile.find("'sfo_version': '" + std::string(FinishedLayer(build).sfo_version) + "'") != std::string::npos);
         CHECK(profile.find("'eboot_sha256': '" + std::string(build.eboot_sha256) + "'") != std::string::npos);
+        const std::string canonical =
+            build.eboot_canonical_sha256 ? "'" + std::string(build.eboot_canonical_sha256) + "'" : "None";
+        CHECK(profile.find("'eboot_canonical_sha256': " + canonical) != std::string::npos);
+        if (build.eboot_canonical_sha256) {
+            CHECK(std::string(build.eboot_canonical_sha256).size() == 64);
+        }
         CHECK(profile.find("'folder': '" + std::string(build.folder) + "'") != std::string::npos);
         const std::string archive = build.regional_archive ? "'" + std::string(build.regional_archive) + "'" : "None";
         CHECK(profile.find("'regional_archive': " + archive) != std::string::npos);

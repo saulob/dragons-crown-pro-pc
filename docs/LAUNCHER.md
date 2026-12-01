@@ -150,8 +150,8 @@ renderer failure apart.
    Japanese 1.00) and its update files (`sce_discmap_patch.plt` for Japanese 1.02 and 1.03) are present and not empty.
    The archives are not hashed: the marker records that their extraction finished (and the Controller prompts setting
    appends to them, see Controls).
-4. `eboot.bin` SHA-256 equals the build's hash (about 21 MB).
-5. `game\image\<build>`: `boot.bin`, `content.bin`, `image.json`, and `image.json` names the same title and eboot hash.
+4. `eboot.bin` SHA-256 equals the build's hash (about 21 MB), or—when the whole-file hash differs and the build has a verified canonical fingerprint—the validated plaintext SELF or decrypted x86-64 ELF matches the build's canonical executable SHA-256 (all execution-relevant segments, permissions, layout, entry point, dynamic linking, relocation, TLS and process-parameter metadata). Encrypted SELF executables are rejected.
+5. `game\image\<build>`: `boot.bin`, `content.bin`, `image.json`, and `image.json` matches the installed `eboot.bin` SHA-256 and identifies the same supported build (by exact file SHA-256 or canonical executable SHA-256).
 
 Steps 2 to 4 are `CheckGameTree`, which the installer also runs on the folder the player selects.
 

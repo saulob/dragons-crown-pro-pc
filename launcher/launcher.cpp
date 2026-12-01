@@ -366,6 +366,10 @@ GameCheck CheckAndLog(const GamePaths& paths) {
     if (!check.eboot_sha256.empty()) {
         Log("eboot.bin SHA-256 %s", check.eboot_sha256.c_str());
     }
+    if (check.executable_match == ExecutableMatchKind::kCanonicalFingerprint && check.build) {
+        Log("eboot.bin matched %s by canonical executable fingerprint %s (%s wrapper)", check.build->label,
+            check.eboot_canonical_sha256.c_str(), ExecutableFormatName(check.executable_format));
+    }
     return check;
 }
 
