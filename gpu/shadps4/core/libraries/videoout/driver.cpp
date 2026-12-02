@@ -64,6 +64,7 @@ extern "C" void dcpgpu_present_counts(DcpPresentCounts* out) {
     out->flips = Libraries::VideoOut::g_flips_taken.load(std::memory_order_relaxed);
     out->shown = Libraries::VideoOut::g_flips_shown.load(std::memory_order_relaxed);
     out->repeats = Libraries::VideoOut::g_repeats.load(std::memory_order_relaxed);
+    out->frame_wait_ns = DcpPresent::g_progress.frame_wait_ns.load(std::memory_order_relaxed);
 }
 
 namespace Libraries::VideoOut {

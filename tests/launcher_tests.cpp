@@ -3006,7 +3006,7 @@ void TestPinnedBuild(const fs::path& base) {
     // The pinned launcher refuses package selection, which would activate a build for every instance; the game
     // refuses an image of another build.
     const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
-    CHECK(launcher.find("if (picked.empty() || prompts_.running() || BuildPinned()) {") != std::string::npos);
+    CHECK(launcher.find("if (picked.empty() || install_.running() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     CHECK(launcher.find("browser_.active() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     const std::string loader = ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "loader.c");
     CHECK(loader.find("\"DCP_GAME_BUILD is %s but the game image is %s\"") != std::string::npos);
@@ -3305,7 +3305,7 @@ void TestLauncherStartup() {
     const std::string report = Between(app, "DcpLauncherResult ReportLauncherFailure(", "DcpLauncherResult ExplainInWindow(");
     CHECK(report.find("ShowNativeError(") != std::string::npos && report.find("return DCP_LAUNCHER_BLOCKED;") != std::string::npos);
     CHECK(report.find("DCP_LAUNCHER_PLAY") == std::string::npos && report.find("--launcher --launcher-renderer software") != std::string::npos);
-    const size_t bypass = entry.find("if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0)) {");
+    const size_t bypass = entry.find("if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0 && config->force_show == 0)) {");
     CHECK(bypass != std::string::npos &&
           entry.find("return PlayWithSavedPatches(*config, settings, paths, check);", bypass) < entry.find("LauncherApp app("));
     CHECK(loader.find("if (launched==DCP_LAUNCHER_BLOCKED) exit(1);") != std::string::npos);

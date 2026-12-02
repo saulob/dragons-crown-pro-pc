@@ -87,12 +87,15 @@ void dcpgpu_debug_title_tick(int cursor);
 int dcpgpu_native_frames_target(void);
 int dcpgpu_native_frames_allowed(void);
 void dcpgpu_native_frames_activate(int frames_per_tick);
+/* The live VSync setting; a change resets the native frame budget learned for the other present mode. */
+int dcpgpu_vsync_enabled(void);
 
 /* What the host presenter did with the game's flips so far. */
 typedef struct {
     uint64_t flips;    /* guest flips taken */
     uint64_t shown;    /* of which presented (30 FPS retires every second one) */
     uint64_t repeats;  /* presentations of the last frame again */
+    uint64_t frame_wait_ns; /* time the GPU thread waited for a free presentation frame */
 } DcpPresentCounts;
 void dcpgpu_present_counts(DcpPresentCounts *out);
 #ifdef __cplusplus

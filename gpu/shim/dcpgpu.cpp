@@ -368,6 +368,10 @@ extern "C" int dcpgpu_native_frames_allowed(void) {
     return DcpFramePacing::PresentsNativeFrames() ? dcpgpu_native_frames_target() : 1;
 }
 
+extern "C" int dcpgpu_vsync_enabled(void) {
+    return DcpSettings::Get().vsync.load() ? 1 : 0;
+}
+
 extern "C" void dcpgpu_native_frames_activate(int frames_per_tick) {
     DcpFramePacing::g_native_frames = std::clamp(frames_per_tick, 1, DcpFramePacing::kMaxNativeFramesPerTick);
 }

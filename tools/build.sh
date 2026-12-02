@@ -20,6 +20,8 @@
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
+#   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
+#                              supported-build parity tests (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
 #   tools/build.sh --korean-localization build and run only the Korean Menu & Subtitles tests (no game build)
 #   tools/build.sh --manual-visual    build and run only the PT-BR manual visual tests (no game build)
@@ -30,7 +32,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -47,11 +49,12 @@ while (($#)); do
         --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
+        --native-frames) native_frames=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -324,6 +327,16 @@ if ((vulkan_pipeline)); then
     step 'Running the frame pacing tests'
     "$build_dir/bin/dcp-frame-pacing-tests"
     exit 0
+fi
+if ((native_frames)); then
+    step 'Building the native high refresh rate tests'
+    ninja -C "$build_dir" dcp-native-frames-tests dcp-frame-pacing-tests dcp-present-tests dcp-build-parity-tests
+    failed=0
+    run_test 'native high refresh rate tests (adaptive frame budget, VSync changes, interpolation, sites)' "$build_dir/bin/dcp-native-frames-tests" || failed=1
+    run_test 'frame pacing tests (Frame rate setting, repeat cadence, limiter, native presentation wiring)' "$build_dir/bin/dcp-frame-pacing-tests" || failed=1
+    run_test 'present tests (swapchain images, present mode, flip pacing)' "$build_dir/bin/dcp-present-tests" || failed=1
+    run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
 fi
 if ((manual_visual)); then
     step 'Building the launcher manual visual tests'

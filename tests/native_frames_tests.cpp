@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -33,19 +35,22 @@ int g_checks = 0, g_failures = 0;
     } while (0)
 
 int g_allowed = NATIVE_FRAMES_MAX;
+int g_vsync = 0;
 uint64_t g_now = 1'000'000'000ull;
 uint64_t g_slept = 0;
+uint64_t g_overshoot = 0;
 
 uint64_t FakeNow() { return g_now; }
-// A yield (a sleep of 0) lets a little time pass.
+// A yield (a sleep of 0) lets a little time pass; a coarse timer wakes `g_overshoot` late.
 void FakeSleep(uint64_t ns) {
-    g_now += ns ? ns : 20000;
+    g_now += ns ? ns + g_overshoot : 20000;
     g_slept += ns;
 }
 
 } // namespace
 
 extern "C" int dcpgpu_native_frames_allowed(void) { return g_allowed; }
+extern "C" int dcpgpu_vsync_enabled(void) { return g_vsync; }
 extern "C" void dcpgpu_present_counts(DcpPresentCounts* out) { *out = DcpPresentCounts{}; }
 
 namespace {
@@ -182,6 +187,8 @@ struct Game {
     std::vector<Drawn> frames;
     uint64_t next_kick = 0;
     bool late = false;
+    double tick_ns = kTick;      // the game's own tick, which may drift from 59.94 Hz
+    uint64_t handoff_delay = 0;  // from the kick to the render thread taking the tick
 
     uint64_t Pass(int p) { return reinterpret_cast<uint64_t>(passes.data()) + p * kPassSize; }
     uint8_t& Index(int p) { return passes[p * kPassSize + 0xb20]; }
@@ -271,9 +278,13 @@ struct Game {
         }
     }
 
-    // The render thread from the wake for a tick to its next real wait; the workers draw, sort and mark the commands
-    // and write the set header as the game's executor does.
     void Render(double render_ns) {
+        Render([render_ns](uint64_t) { return render_ns; });
+    }
+
+    // The render thread from the wake for a tick to its next real wait; the workers draw, sort and mark the commands
+    // and write the set header as the game's executor does. `cost` is a frame's draw time from its start.
+    void Render(const std::function<double(uint64_t)>& cost) {
         for (;;) {
             GuestRegs begin{};
             begin.rbx = Job();
@@ -311,7 +322,7 @@ struct Game {
                     ++resets;
                 }
             }
-            g_now += static_cast<uint64_t>(render_ns);
+            g_now += static_cast<uint64_t>(cost(drawn.started));
             GuestRegs np{};
             native_frames_np_hook(&np);
             np_count_frame(np.skip);
@@ -335,11 +346,39 @@ struct Game {
 
     // One whole tick: the kick at its 59.94 Hz slot, the render thread, then the wait for the next one.
     void Run(const std::vector<Draw>& draws, double render_ns = 2e6) {
+        Run(draws, [render_ns](uint64_t) { return render_ns; });
+    }
+
+    void Run(const std::vector<Draw>& draws, const std::function<double(uint64_t)>& cost) {
         if (!next_kick) next_kick = g_now;
         if (g_now < next_kick) g_now = next_kick;
         Tick(draws);
-        next_kick += static_cast<uint64_t>(kTick);
-        Render(render_ns);
+        next_kick += static_cast<uint64_t>(tick_ns);
+        g_now += handoff_delay;
+        Render(cost);
+    }
+};
+
+// Synthetic presentation backpressure: frames are shown one per `present_ns` and at most `depth` wait to be shown; a
+// frame drawn while that queue is full blocks inside its draw until the oldest is shown. Not a GPU measurement.
+struct Presenter {
+    double cpu_ns, present_ns;
+    size_t depth;
+    std::deque<uint64_t> shown_at;
+    uint64_t last_shown = 0;
+
+    Presenter(double cpu, double present, size_t queue) : cpu_ns(cpu), present_ns(present), depth(queue) {}
+
+    double operator()(uint64_t start) {
+        uint64_t submit = start + static_cast<uint64_t>(cpu_ns);
+        while (!shown_at.empty() && shown_at.front() <= submit) shown_at.pop_front();
+        if (shown_at.size() >= depth) {
+            submit = shown_at.front();
+            while (!shown_at.empty() && shown_at.front() <= submit) shown_at.pop_front();
+        }
+        last_shown = std::max(submit, last_shown) + static_cast<uint64_t>(present_ns);
+        shown_at.push_back(last_shown);
+        return static_cast<double>(submit - start);
     }
 };
 
@@ -348,8 +387,47 @@ std::vector<Draw> Walkers(float x) {
             {2, 0, 0x4000, Model(0, 0)}};
 }
 
+struct Window {
+    uint64_t ticks = 0, renders = 0, interpolated = 0, late = 0, fallbacks = 0, step_downs = 0, step_ups = 0;
+    uint64_t drawn[NATIVE_FRAMES_MAX] = {};
+};
+
+// What `ticks` ticks (300 are five seconds) drew under `cost`.
+Window Measure(Game& game, int ticks, const std::function<double(uint64_t)>& cost) {
+    NativeFramesStats a, b;
+    native_frames_stats(&a);
+    for (int t = 0; t < ticks; ++t) {
+        game.Run(Walkers(float(t % 30)), cost);
+        if (game.frames.size() > 64) game.frames.erase(game.frames.begin(), game.frames.end() - 8);
+    }
+    native_frames_stats(&b);
+    Window w;
+    w.ticks = b.ticks - a.ticks;
+    w.renders = b.renders - a.renders;
+    w.interpolated = b.interpolated - a.interpolated;
+    w.late = b.late - a.late;
+    w.fallbacks = b.fallback_budget - a.fallback_budget;
+    w.step_downs = b.step_downs - a.step_downs;
+    w.step_ups = b.step_ups - a.step_ups;
+    for (int i = 0; i < NATIVE_FRAMES_MAX; ++i) w.drawn[i] = b.drawn[i] - a.drawn[i];
+    return w;
+}
+
+Window Measure(Game& game, int ticks, double render_ns) {
+    return Measure(game, ticks, [render_ns](uint64_t) { return render_ns; });
+}
+
+double Fps(const Window& w) { return w.ticks ? 59.94 * double(w.renders) / double(w.ticks) : 0.0; }
+
+void Print(const char* name, const Window& w) {
+    std::printf("synthetic %s: %.1f FPS, %llu late ticks, %llu budget fallbacks per %llu ticks\n", name, Fps(w),
+                (unsigned long long)w.late, (unsigned long long)w.fallbacks, (unsigned long long)w.ticks);
+}
+
 void Prepare(Game& game, int frames = 2) {
     g_allowed = NATIVE_FRAMES_MAX;
+    g_vsync = 0;
+    g_overshoot = 0;
     native_frames_set_timing(FakeNow, FakeSleep);
     CHECK(native_frames_prepare(frames, reinterpret_cast<uint64_t>(game.ring_desc)));
 }
@@ -546,6 +624,289 @@ void TestSlowMachineFallsBack() {
     const size_t frames = spike.frames.size();
     for (int t = 0; t < 200; ++t) spike.Run(Walkers(float(t)), 1e6);
     CHECK(spike.frames.size() - frames > 300);
+}
+
+// Issue #102 (VSync off, Unlimited): draws are cheap (1.5 ms) but the presentation path sustains fewer than four frames
+// per tick, so four-frame ticks run late after a few ticks of backlog. The count settles on the highest one the path
+// sustains instead of falling to one frame.
+void TestBackpressureSettles() {
+    const struct {
+        double present_ms, low_fps, high_fps;
+        int frames;
+    } cases[] = {{3.5, 239.0, 240.0, 4}, {5.0, 178.0, 182.0, 3}, {7.0, 119.0, 122.0, 2}, {10.0, 59.0, 62.0, 1}};
+    for (const auto& c : cases) {
+        Game game;
+        Prepare(game, 4);
+        Presenter presenter(1.5e6, c.present_ms * 1e6, 2);
+        const auto cost = std::ref(presenter);
+        const Window first = Measure(game, 300, cost);
+        Measure(game, 1800, cost);
+        const Window settled = Measure(game, 3600, cost);
+        char name[64];
+        std::snprintf(name, sizeof(name), "presenter %.1f ms, first 5 s", c.present_ms);
+        Print(name, first);
+        std::snprintf(name, sizeof(name), "presenter %.1f ms, settled minute", c.present_ms);
+        Print(name, settled);
+        CHECK(Fps(settled) >= c.low_fps && Fps(settled) <= c.high_fps);
+        CHECK(settled.late <= 2);
+        CHECK(settled.drawn[c.frames - 1] >= settled.ticks * 97 / 100);
+        CHECK(first.late <= 4);
+        if (c.frames > 1) CHECK(first.drawn[0] < 30 && Fps(first) > 100.0);
+    }
+}
+
+// The settled count holds for ten minutes: a failing raise is retried ever more rarely, never every second.
+void TestNoOscillation() {
+    Game game;
+    Prepare(game, 4);
+    Presenter presenter(1.5e6, 7e6, 2);
+    const Window w = Measure(game, 36000, std::ref(presenter));
+    Print("presenter 7.0 ms, ten minutes", w);
+    CHECK(Fps(w) >= 119.0 && Fps(w) <= 122.0);
+    CHECK(w.late <= 16 && w.step_downs <= 16);
+    CHECK(w.drawn[0] < 100);
+}
+
+// One frame drawn late (9 ms) in the third slot ends a four-frame tick late: one step down, and back after the retry.
+void TestIsolatedSpike() {
+    Game game;
+    Prepare(game, 4);
+    Measure(game, 30, 1e6);
+    int frame = 0;
+    game.Run(Walkers(1), [&frame](uint64_t) { return frame++ == 2 ? 9e6 : 1e6; });
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.late == 1 && stats.step_downs == 1);
+    const Window held = Measure(game, 100, 1e6);
+    CHECK(held.drawn[3] == 0 && held.drawn[2] > 50 && held.drawn[0] < 20);
+    Measure(game, 100, 1e6);
+    const Window back = Measure(game, 300, 1e6);
+    CHECK(back.drawn[3] == 300 && back.late == 0);
+    native_frames_stats(&stats);
+    CHECK(stats.late == 1 && stats.step_downs == 1 && stats.step_ups == 1);
+}
+
+// A stall longer than the tick (a shader compile, a swapchain recreation) is late at any count: it does not lower the
+// sustained count, and the draw time estimate brings the frames back as it decays.
+void TestStallKeepsTheCount() {
+    Game game;
+    Prepare(game, 4);
+    Measure(game, 30, 1e6);
+    int frame = 0;
+    game.Run(Walkers(1), [&frame](uint64_t) { return frame++ == 0 ? 30e6 : 1e6; });
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.late == 1 && stats.step_downs == 0);
+    Measure(game, 120, 1e6);
+    const Window back = Measure(game, 300, 1e6);
+    CHECK(back.drawn[3] == 300 && back.late == 0);
+}
+
+// Hardware that cannot draw a frame within a tick draws every tick once from the start; frames that turn that slow in
+// play stop the extra frames after at most the tick that saw it.
+void TestInsufficientHardware() {
+    Game slow;
+    Prepare(slow, 4);
+    const Window always = Measure(slow, 600, 20e6);
+    CHECK(always.drawn[0] == 600 && always.renders == 600 && always.step_downs == 0);
+    Game turned;
+    Prepare(turned, 4);
+    Measure(turned, 300, 1.5e6);
+    const Window w = Measure(turned, 600, 20e6);
+    CHECK(w.drawn[0] >= 599 && w.renders <= 603);
+}
+
+// A spike in every 30th tick keeps the count where those ticks fit, without falling to one frame; when they stop, the
+// count climbs back one frame at a time.
+void TestRepeatedSpikes() {
+    Game game;
+    Prepare(game, 4);
+    int tick = 0, frame = 0;
+    uint64_t kick = 0;
+    const auto spiky = [&](uint64_t) {
+        if (game.next_kick != kick) {
+            kick = game.next_kick;
+            frame = 0;
+            ++tick;
+        }
+        return tick % 30 == 0 && frame++ == 2 ? 9e6 : 1e6;
+    };
+    Measure(game, 600, spiky);
+    const Window spiking = Measure(game, 1200, spiky);
+    CHECK(spiking.drawn[1] > spiking.ticks * 80 / 100 && spiking.drawn[0] < 60);
+    CHECK(spiking.late <= 6);
+    const Window calm = Measure(game, 7200, 1e6);
+    CHECK(calm.late == 0 && calm.step_ups >= 2);
+    const Window after = Measure(game, 300, 1e6);
+    CHECK(after.drawn[3] == 300);
+}
+
+// Twenty seconds of a presentation path that sustains only one frame per tick, then a fast one: the count climbs back
+// to four within a minute and stays.
+void TestRecoveryAfterOverload() {
+    Game game;
+    Prepare(game, 4);
+    Presenter presenter(1.5e6, 10e6, 2);
+    const Window overload = Measure(game, 1200, std::ref(presenter));
+    CHECK(Fps(overload) < 70.0);
+    presenter.present_ns = 3e6;
+    int windows = 0;
+    for (; windows < 12; ++windows)
+        if (Fps(Measure(game, 300, std::ref(presenter))) > 239.0) break;
+    CHECK(windows < 12);
+    const Window after = Measure(game, 1800, std::ref(presenter));
+    CHECK(after.drawn[3] == after.ticks && after.late == 0);
+}
+
+// VSync on bounds the frames to the display (two per tick at 144 Hz) and its present queue paces them; off allows four.
+// Each change starts from the new target: nothing learned in the other mode is kept, and a swapchain recreation stall
+// at the change does not count against the new mode.
+void TestVsyncTransitions() {
+    Game game;
+    Prepare(game, 4);
+    Presenter presenter(1.5e6, 7e6, 2);
+    const auto cost = std::ref(presenter);
+    Measure(game, 1800, cost);
+    const auto toggle = [&](int vsync, int allowed, double present_ns) {
+        g_vsync = vsync;
+        g_allowed = allowed;
+        presenter.present_ns = present_ns;
+        int frame = 0;
+        game.Run(Walkers(0), [&](uint64_t start) { return frame++ == 0 ? 40e6 : presenter(start); });
+    };
+    for (int cycle = 0; cycle < 6; ++cycle) {
+        NativeFramesStats before;
+        native_frames_stats(&before);
+        toggle(1, 2, 1e9 / 144);
+        const Window on = Measure(game, 300, cost);
+        CHECK(on.drawn[1] >= 295 && on.late == 0 && Fps(on) > 119.0);
+        toggle(0, 4, 7e6);
+        const Window off = Measure(game, 300, cost);
+        CHECK(Fps(off) > 110.0 && off.drawn[0] < 30 && off.late <= 4);
+        NativeFramesStats after;
+        native_frames_stats(&after);
+        CHECK(after.late - before.late <= 6);
+    }
+    // VSync on at 240 Hz keeps four frames allowed; the change of present mode still drops what VSync off learned.
+    Measure(game, 600, cost);
+    toggle(1, 4, 1e9 / 240);
+    Measure(game, 60, cost);
+    const Window fifo = Measure(game, 300, cost);
+    CHECK(fifo.drawn[3] == 300 && fifo.late == 0);
+    // And VSync on at 60 Hz draws each tick once.
+    toggle(1, 1, 1e9 / 60);
+    const Window sixty = Measure(game, 300, cost);
+    CHECK(sixty.drawn[0] == 300 && sixty.interpolated == 0);
+}
+
+// The frame rate settings as the scheduler sees them: 120, 144 and 165 ask for two frames, 240 and Unlimited four, a
+// VSync display may allow fewer. 30, 60 and 90 never install the hooks (TestInstall, TestPrepareRefusals).
+void TestFrameRateModes() {
+    const struct {
+        int setting_frames, allowed, expected;
+    } modes[] = {{2, 4, 2}, {2, 2, 2}, {2, 1, 1}, {4, 4, 4}, {4, 2, 2}, {4, 1, 1}};
+    for (const auto& mode : modes) {
+        Game game;
+        Prepare(game, mode.setting_frames);
+        g_allowed = mode.allowed;
+        Measure(game, 10, 1.5e6);
+        const Window w = Measure(game, 600, 1.5e6);
+        CHECK(w.drawn[mode.expected - 1] == 600 && w.late == 0);
+        CHECK(w.renders == 600ull * uint64_t(mode.expected) && w.interpolated == 600ull * uint64_t(mode.expected - 1));
+        CHECK(game.np == 610 && game.clears == 610);
+    }
+}
+
+// The game's tick drifting from 59.94 Hz, a late handoff to the render thread and a coarse sleep keep four frames;
+// a sleep three milliseconds late does not fit four and settles on three, not one.
+void TestTimingDisturbances() {
+    for (const double hz : {59.5, 60.4}) {
+        Game game;
+        Prepare(game, 4);
+        game.tick_ns = 1e9 / hz;
+        Measure(game, 300, 1.5e6);
+        const Window w = Measure(game, 3600, 1.5e6);
+        CHECK(w.drawn[3] == 3600 && w.late == 0);
+    }
+    Game delayed;
+    Prepare(delayed, 4);
+    delayed.handoff_delay = 4'000'000;
+    const Window handoff = Measure(delayed, 1200, 1.5e6);
+    CHECK(handoff.drawn[3] >= 1198 && handoff.late == 0);
+    Game coarse;
+    Prepare(coarse, 4);
+    g_overshoot = 1'000'000;
+    const Window one_ms = Measure(coarse, 1200, 1.5e6);
+    CHECK(one_ms.drawn[3] >= 1198 && one_ms.late == 0);
+    g_overshoot = 3'000'000;
+    Measure(coarse, 600, 1.5e6);
+    const Window three_ms = Measure(coarse, 3600, 1.5e6);
+    CHECK(three_ms.drawn[2] >= 3500 && three_ms.drawn[0] < 20 && three_ms.late <= 4);
+    g_overshoot = 0;
+}
+
+// Four frames per tick over ten minutes: every frame at its quarter-tick slot, no drift, no fallback.
+void TestFourFramesKeepTheCadence() {
+    Game game;
+    Prepare(game, 4);
+    uint64_t worst = 0;
+    for (int t = 0; t < 36000; ++t) {
+        game.Run(Walkers(static_cast<float>(t % 40)), 1.5e6);
+        const uint64_t kick = game.next_kick - uint64_t(kTick);
+        if (t > 0)
+            for (int j = 0; j < 4; ++j) {
+                const uint64_t slot = kick + uint64_t(kTick * j / 4), started = game.frames[game.frames.size() - 4 + j].started;
+                worst = std::max(worst, started > slot ? started - slot : slot - started);
+            }
+        if (game.frames.size() > 400) game.frames.erase(game.frames.begin(), game.frames.end() - 8);
+    }
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.late == 0 && stats.fallback_budget == 0 && stats.step_downs == 0);
+    CHECK(stats.renders == 4ull * 36000 - 3 && stats.interpolated == 3ull * 35999);
+    CHECK(game.np == 36000 && game.clears == 36000);
+    CHECK(worst < 400000);
+}
+
+// A tick whose ring cannot be copied draws once, as the game does, and costs no step down.
+void TestSnapshotFallback() {
+    Game game;
+    Prepare(game, 4);
+    Measure(game, 5, 1e6);
+    uint32_t size;
+    std::memcpy(&size, game.ring_desc + 0x18, 4);
+    const uint32_t broken = 0;
+    std::memcpy(game.ring_desc + 0x18, &broken, 4);
+    const Window w = Measure(game, 3, 1e6);
+    std::memcpy(game.ring_desc + 0x18, &size, 4);
+    CHECK(w.drawn[0] == 3 && w.step_downs == 0);
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.fallback_snapshot == 3);
+    const Window back = Measure(game, 5, 1e6);
+    CHECK(back.drawn[3] >= 4);
+}
+
+// What the frame count changes never touch: one kick per tick, NP callbacks, draw list resets and the event flag once
+// per tick, and the tick's own frame drawn exactly as the game queued it.
+void TestSimulationInvariants() {
+    Game game;
+    Prepare(game, 4);
+    Presenter presenter(1.5e6, 7e6, 2);
+    const int ticks = 1800;
+    for (int t = 0; t < ticks; ++t) {
+        const float x = float(t % 30);
+        game.Run(Walkers(x), std::ref(presenter));
+        const Drawn& own = game.frames.back();
+        CHECK(Near(ScreenOf(own, 0x1000, 0), Multiply(Model(x, 0), ViewProjection(0))));
+        CHECK(own.first_mutable == 0 && own.first_header == 0x11);
+        if (game.frames.size() > 64) game.frames.erase(game.frames.begin(), game.frames.end() - 8);
+    }
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.kicks == uint64_t(ticks) && stats.ticks == uint64_t(ticks));
+    CHECK(game.np == ticks && game.clears == ticks && game.resets == ticks * kPasses);
+    CHECK(stats.drawn[0] + stats.drawn[1] + stats.drawn[2] + stats.drawn[3] == uint64_t(ticks));
 }
 
 void TestDisplayBoundDrawsOnce() {
@@ -802,9 +1163,15 @@ void TestTelemetryAlwaysOn() {
     CHECK(source.find("getenv") == std::string::npos && source.find("DCP_FRAME_STATS") == std::string::npos);
     for (const char* field : {"simulation_hz=", "scene_render_fps=", "interpolated_fps=", "guest_flip_fps=", "present_fps=",
                               "repeated_fps=", "frames_per_tick=", "render_ms_p95=", "late_ticks=", "budget_fallbacks=",
-                              "snapshot_fallbacks=", "camera_cuts=", "tick_drift_ms="}) {
+                              "snapshot_fallbacks=", "camera_cuts=", "tick_drift_ms=", "Native frames budget: target=",
+                              "sustained=", "ticks_by_frames=", "render_estimate_ms=", "tick_ms_max=", "tick_budget_ms=",
+                              "deadline_limited=", "render_limited=", "step_downs=", "step_ups=", "retry_s=",
+                              "present_wait_ms="}) {
         CHECK(source.find(field) != std::string::npos);
     }
+    // The original summary line is unchanged: the budget line comes after it.
+    CHECK(source.find("\"tick_drift_ms=%+.2f\\n\"") < source.find("\"Native frames budget: target=%d"));
+    CHECK(source.find("cooldown") == std::string::npos);
 }
 
 // The loader installs the hooks only for a supported build and a setting above one frame per tick, and the presenter
@@ -835,6 +1202,19 @@ int main() {
     TestRingWrap();
     TestFourFramesPerTick();
     TestSlowMachineFallsBack();
+    TestBackpressureSettles();
+    TestNoOscillation();
+    TestIsolatedSpike();
+    TestStallKeepsTheCount();
+    TestInsufficientHardware();
+    TestRepeatedSpikes();
+    TestRecoveryAfterOverload();
+    TestVsyncTransitions();
+    TestFrameRateModes();
+    TestTimingDisturbances();
+    TestFourFramesKeepTheCadence();
+    TestSnapshotFallback();
+    TestSimulationInvariants();
     TestDisplayBoundDrawsOnce();
     TestLongRunKeepsTheTickCadence();
     TestLocate();

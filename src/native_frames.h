@@ -67,7 +67,8 @@ int native_frames_camera_cut(const float previous[16], const float current[16]);
 /* The part matrix that draws at `alpha` between the two screen transforms through `inverse_view_projection`. */
 void native_frames_interpolate(const float previous[16], const float current[16], const float inverse_view_projection[16],
                                float alpha, float out[16]);
-/* The frames that fit in one tick of `period_ns` when each takes `render_ns`, up to `target`. */
+/* The frames that fit in one tick of `period_ns` when each takes `render_ns`, up to `target`. The count actually drawn is
+ * also held below the target for a while after a tick runs late, and raised again one frame at a time. */
 int native_frames_fit(int target, double period_ns, double render_ns);
 /* When frame `index` of `frames` starts, from the tick's start. */
 uint64_t native_frames_slot_ns(uint64_t tick_start_ns, double period_ns, int index, int frames);
@@ -81,10 +82,13 @@ typedef struct {
     uint64_t parts_held;     /* parts drawn as the tick has them: new, ambiguous or without a previous tick */
     uint64_t parts_rejected; /* parts whose motion looked like a teleport, flip or cut */
     uint64_t camera_cuts;    /* passes not interpolated because their camera jumped */
-    uint64_t fallback_budget, fallback_previous, fallback_snapshot; /* ticks drawn once, and why */
+    uint64_t fallback_budget, fallback_previous, fallback_snapshot; /* ticks drawn below the target, and why */
     uint64_t late;           /* ticks whose last frame ended past the next tick's start */
     uint64_t render_ns;      /* time spent drawing frames */
     uint64_t reports;        /* 5-second summaries written to the log */
+    uint64_t fallback_cap, fallback_fit; /* of fallback_budget: held below by late ticks, or by the draw time */
+    uint64_t step_downs, step_ups;       /* changes of the frame count the deadlines sustain */
+    uint64_t drawn[NATIVE_FRAMES_MAX];   /* ticks drawn with 1..NATIVE_FRAMES_MAX frames */
 } NativeFramesStats;
 
 void native_frames_stats(NativeFramesStats *out);

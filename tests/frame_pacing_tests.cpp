@@ -353,6 +353,15 @@ void TestNativePresentationWiring() {
     CHECK(Contains(driver, "\"Presentation: native_frames_per_tick=%d guest_flip_fps=%.2f present_fps=%.2f repeated_fps=%.2f \""));
     CHECK(Contains(ReadSource("gpu/shim/dcpgpu.cpp"),
                    "DcpFramePacing::g_native_frames = std::clamp(frames_per_tick, 1, DcpFramePacing::kMaxNativeFramesPerTick);"));
+    // The native frame budget follows the live VSync and sees the GPU thread's wait for a free presentation frame.
+    CHECK(InOrder(ReadSource("gpu/shim/dcpgpu.cpp"), "extern \"C\" int dcpgpu_vsync_enabled(void) {",
+                  "return DcpSettings::Get().vsync.load() ? 1 : 0;"));
+    CHECK(Contains(driver, "out->frame_wait_ns = DcpPresent::g_progress.frame_wait_ns.load(std::memory_order_relaxed);"));
+    const std::string vk_presenter = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
+    CHECK(InOrder(vk_presenter, "Frame* Presenter::GetRenderFrame() {", "const auto wait_start = std::chrono::steady_clock::now();"));
+    CHECK(InOrder(vk_presenter, "free_cv.wait(lock, [this] { return !free_queue.empty(); });",
+                  "DcpPresent::g_progress.frame_wait_ns.fetch_add("));
+    CHECK(InOrder(vk_presenter, "Device lost during waiting for a frame", "DcpPresent::g_progress.frame_wait_ns.fetch_add("));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp"),
                    "if (!is_reusing_frame && is_game_frame) {\n            DcpOverlay::LogPresent();"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_opengl/gl_presenter.cpp"),

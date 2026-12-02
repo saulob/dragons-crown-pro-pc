@@ -100,11 +100,12 @@
 .PARAMETER NativeHighRefreshRate
   Builds and runs only the HFR9K3 native high refresh rate tests (dcp-native-frames-tests: transform interpolation, the
   frames per tick, a simulated main thread, render thread and workers over ten minutes of ticks, restore of what a frame
-  changes, NP callbacks and draw list resets once per tick, identities, cuts, fallbacks, the sites in synthetic and local
+  changes, NP callbacks and draw list resets once per tick, identities, cuts, fallbacks, the adaptive frame budget under
+  synthetic presentation backpressure, spikes, stalls and live VSync changes, the sites in synthetic and local
   boot images, all-or-nothing install, the 5-second telemetry with no variable; dcp-frame-pacing-tests: frames per tick,
   the native presentation and the always-on summaries; present,
-  Options menu, launcher and build parity) and reports their result alone. No game, no window, no GPU. The normal run
-  includes them.
+  Options menu, launcher and build parity) and, through WSL, tools/build.sh --native-frames, and reports their result
+  alone. No game, no window, no GPU. The normal run includes them.
 .PARAMETER TouchscreenMode
   Builds and runs only the DCP-T7M4KC touchscreen mode regression (dcp-touch-absolute-tests: the mode setting, the option-read
   sites in every local boot image, local two-player isolation, the screen-to-surface mapping, wiring and refusals; the
@@ -528,7 +529,7 @@ $tests = @(
     (Test-Step 'SDL compat tests (Proton/Wine HIDAPI default, Steam Wayland window backend)' 'dcp-sdl-compat-tests'),
     (Test-Step 'present tests (swapchain images, present mode, flip pacing)' 'dcp-present-tests' -Timing),
     (Test-Step 'frame pacing tests (Frame rate setting, repeat cadence, limiter)' 'dcp-frame-pacing-tests' -Timing),
-    (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity),
+    (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity -Capture -Quiet),
     (Test-Step 'copy pool tests (epoch accounting, stale epoch report, callback order)' 'dcp-copy-pool-tests' -Timing),
     (Test-Step 'Options menu tests (chord, close gate, live and restart settings, dcp.ini, Online Play lock)' 'dcp-options-menu-tests'),
     (Test-Step 'Comms Wheel UI tests (input glue, layout, key binding)' 'dcp-comms-wheel-ui-tests'),
@@ -794,7 +795,13 @@ if ($VoiceLanguage) {
     $tests = @($tests | Where-Object { $gamescopePacingSuites -contains $_.Exe })
     $requiredSuites = $gamescopePacingSuites
 } elseif ($NativeHighRefreshRate) {
-    $tests = @($tests | Where-Object { $nativeHighRefreshRateSuites -contains $_.Exe -and -not $_.Key })
+    $tests = @(
+        ($tests | Where-Object { $nativeHighRefreshRateSuites -contains $_.Exe -and $_.Exe -ne 'dcp-build-parity-tests' -and -not $_.Key })
+        (Test-Step 'Supported-build parity contract (eight builds, synthetic executables)' 'dcp-build-parity-tests' -Capture -Quiet `
+            -Key 'dcp-build-parity-tests contract' -Arguments @('contract'))
+        (Test-Step 'Linux native high refresh rate tests (WSL: tools/build.sh --native-frames; skipped without WSL)' -Command { Get-LinuxBuildCommand '--native-frames' } `
+            -Key 'Linux native high refresh rate tests (WSL)' -Lane 'linux' -Nominal 240)
+    )
     $requiredSuites = $nativeHighRefreshRateSuites
 } elseif ($VulkanCompatibility) {
     $tests = @($tests | Where-Object { $vulkanCompatibilitySuites -contains $_.Exe -and -not $_.Key })
@@ -1142,6 +1149,8 @@ if ($GamescopePacing) {
 }
 if ($NativeHighRefreshRate) {
     Write-Host ''
+    $linuxNative = 'Linux native high refresh rate tests (WSL)'
+    if ($skipped.ContainsKey($linuxNative)) { Write-Host "${linuxNative}: SKIPPED ($($skipped[$linuxNative]))" -ForegroundColor Yellow }
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
