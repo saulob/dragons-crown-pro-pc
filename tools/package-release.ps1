@@ -16,8 +16,8 @@
   Package the existing builds of both platforms.
 .PARAMETER WslDistro
   The WSL distribution to build in.
-.PARAMETER RecompLauncherManifest
-  Include the Windows manifest after the bridge release. The AppImage always includes it.
+.PARAMETER OmitRecompLauncherManifest
+  Legacy bridge layout: a Windows ZIP without recomplauncher.json. Standard releases and the AppImage always include it.
 .EXAMPLE
   .\tools\package-release.ps1
 #>
@@ -26,7 +26,7 @@ param(
     [switch]$Clean,
     [switch]$SkipBuild,
     [string]$WslDistro = 'DcpFocalBuild',
-    [switch]$RecompLauncherManifest
+    [switch]$OmitRecompLauncherManifest
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -79,7 +79,7 @@ Remove-Item -LiteralPath (Join-Path $dist "$windowsName.sha256") -ErrorAction Si
 $windowsArgs = @()
 if ($Clean) { $windowsArgs += '-Clean' }
 if ($SkipBuild) { $windowsArgs += '-SkipBuild' }
-if ($RecompLauncherManifest) { $windowsArgs += '-RecompLauncherManifest' }
+if ($OmitRecompLauncherManifest) { $windowsArgs += '-OmitRecompLauncherManifest' }
 $powershell = (Get-Process -Id $PID).Path
 & $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'package.ps1') @windowsArgs
 $windowsProblems = @()

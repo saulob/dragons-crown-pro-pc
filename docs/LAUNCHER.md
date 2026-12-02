@@ -330,23 +330,26 @@ For standalone installs, use the existing paths in [Folders and defaults](#folde
 
 ### Release rollout
 
-- **Windows v1.6.1 bridge.** Package with `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone).
-  Use the usual ZIP name and checksum. The v1.6.0 and v0.7.0–v1.5.1 updaters reject every JSON file during extraction.
-  The bridge ZIP omits the manifest and upgrades the launcher and helper to accept the exact root manifest.
-- **Later Windows release.** Pass `-RecompLauncherManifest` to the same packaging command to include the file next to
-  `dragons_crown_pro.exe` in the ZIP's release folder. The checker requires a byte-for-byte match. The built-in updater
-  uses GitHub's latest release, so users who skipped the bridge must manually extract the latest ZIP over their
-  standalone installation with the launcher closed. Include this instruction in the later release notes.
+- **Windows v1.6.1 bridge (completed).** The v0.7.0 through v1.6.0 updaters reject every JSON file during
+  extraction, so the v1.6.1 ZIP omitted the manifest and upgraded the updater to accept the exact root manifest.
+- **Windows v1.6.2 onward.** `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone) always places
+  `recomplauncher.json` next to `dragons_crown_pro.exe` in the ZIP's release folder, and the checker requires a
+  byte-for-byte match with the repository copy. No flag is needed. `-OmitRecompLauncherManifest` rebuilds the legacy
+  bridge layout only. The v1.6.1 updater installs the manifest like any root file and keeps saves, settings, game
+  files, Character Integrity data, trophies and logs.
+- **Skipped v1.6.1.** The v1.6.0 and earlier updaters refuse the v1.6.2 ZIP before changing anything. Close the
+  launcher, then extract the latest ZIP over the standalone installation once; later updates work normally. Nothing
+  needs reinstalling.
 - **Linux v1.6.1 onward.** The AppImage contains the manifest at its root. Standalone updates replace the AppImage
-  as one file. RecompLauncher reads the embedded manifest, unpacks the AppImage and starts `AppRun`.
+  as one file, and RecompLauncher rebinds the `.AppImage` program entry to the versioned file name. RecompLauncher reads the embedded manifest, unpacks the AppImage and starts `AppRun`.
 
 Before packaging, download the [official schema](https://recomplauncher.com/schema/recomplauncher.json) to
 `cache/recomplauncher/recomplauncher.schema.json`, or set `DCP_RECOMPLAUNCHER_SCHEMA` to its absolute path. With Python
 available (no extra packages), run
 `tools\test.ps1 -RecompLauncher` on Windows and `bash tools/build.sh --recomplauncher` on Linux from configured
 Ninja builds. Point at an isolated build with `-RecompLauncherBuildDir` on Windows or
-`DCP_RECOMPLAUNCHER_BUILD_DIR` on Linux. After a manifest-enabled release, check which release RecompLauncher finds
-on [its submission page](https://recomplauncher.com/submit).
+`DCP_RECOMPLAUNCHER_BUILD_DIR` on Linux. RecompLauncher reads the manifest from inside the release files, not from the repository or a separate asset. After
+publishing, check which release it finds on [its submission page](https://recomplauncher.com/submit).
 
 ## Home
 

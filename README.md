@@ -195,7 +195,7 @@ The Linux package is the same game and launcher, so the package requirements are
 
 ## Installing
 
-RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP in a later release). Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
+RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP from v1.6.2). Standalone installations are unchanged. If you skipped v1.6.1, extract the v1.6.2 ZIP over your installation once. Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
 
 1. Download the Windows x64 ZIP (`DragonsCrownProPC-v<version>-windows-x64.zip`) from the [latest release](https://github.com/saulob/dragons-crown-pro-pc/releases/latest) and extract it anywhere you can write to.
 2. Run **dragons_crown_pro.exe**. The launcher opens.

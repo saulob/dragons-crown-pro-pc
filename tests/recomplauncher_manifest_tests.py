@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "recomplauncher.json"
 SCHEMA_URL = "https://recomplauncher.com/schema/recomplauncher.json"
 WRAPPER = "DragonsCrownProPC-v1.6.1-windows-x64"
+NEXT_WRAPPER = "DragonsCrownProPC-v1.6.2-windows-x64"
+UPDATER_SOURCES = ("update_paths.cpp", "update_zip.cpp", "install_transaction.cpp", "update_job.cpp",
+                   "update_platform.cpp", "sha256.cpp")
+UPDATER_SOURCES_161 = UPDATER_SOURCES + ("version.cpp",)
 
 
 def strict_json(raw):
@@ -241,8 +245,7 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertIn('#define CAMPAIGN_SAVES "savedata"', (ROOT / "src/runtime_savedata.c").read_text(encoding="utf-8"))
 
     def test_published_windows_updater(self):
-        sources = ("update_paths.cpp", "update_zip.cpp", "install_transaction.cpp", "update_job.cpp",
-                   "update_platform.cpp", "sha256.cpp")
+        sources = UPDATER_SOURCES
         paths = [f"launcher/updater/{source}" for source in sources]
         tags = [tag for tag in git("tag", "--list").decode().splitlines()
                 if re.fullmatch(r"v\d+\.\d+\.\d+", tag) and (0, 7, 0) <= tuple(map(int, tag[1:].split("."))) <= (1, 6, 0)]
@@ -261,14 +264,16 @@ class RecompLauncherTests(unittest.TestCase):
         with scratch_directory() as scratch:
             for source, contents in zip(sources, published):
                 (scratch / source).write_bytes(contents)
-            self.run_published_updater(scratch, sources)
+            self.run_updater_probe(scratch, accepts_manifest=False)
 
-    def run_published_updater(self, scratch, sources):
+    def run_updater_probe(self, scratch, accepts_manifest):
+        sources = UPDATER_SOURCES_161 if accepts_manifest else UPDATER_SOURCES
+        wrapper = NEXT_WRAPPER if accepts_manifest else WRAPPER
         launcher = ROOT / "launcher"
         miniz = launcher / "updater/third_party/miniz/miniz.c"
         c = run(os.environ.get("CC", "clang"), "-w", "-c", str(miniz), "-o", "miniz.o", cwd=scratch)
         self.assertEqual(c.returncode, 0, c.stderr)
-        (scratch / "probe.cpp").write_text(r'''
+        probe_source = r'''
 #include "updater/install_transaction.h"
 #include "updater/update_zip.h"
 #include <fstream>
@@ -279,12 +284,12 @@ namespace fs = std::filesystem;
 
 int main() {
     std::string error;
-    if (ExtractZip("opted-in.zip", "rejected", {}, error) ||
-        error.find("protected path: DragonsCrownProPC-v1.6.1-windows-x64/recomplauncher.json.") == std::string::npos) {
+    if (@REJECTS@ && (ExtractZip("opted-in.zip", "rejected", {}, error) ||
+        error.find("protected path: @WRAPPER@/recomplauncher.json.") == std::string::npos)) {
         std::cerr << error;
         return 1;
     }
-    if (!ExtractZip("bridge.zip", "extracted", {}, error)) {
+    if (!ExtractZip("@ZIP@.zip", "extracted", {}, error)) {
         std::cerr << error;
         return 2;
     }
@@ -312,7 +317,10 @@ int main() {
     }
     return 0;
 }
-''', encoding="utf-8")
+'''
+        (scratch / "probe.cpp").write_text(
+            probe_source.replace("@REJECTS@", "false" if accepts_manifest else "true").replace("@WRAPPER@", wrapper)
+            .replace("@ZIP@", "opted-in" if accepts_manifest else "bridge"), encoding="utf-8")
         binary = scratch / ("probe.exe" if os.name == "nt" else "probe")
         libraries = ["-lshell32"] if os.name == "nt" else []
         cpp = run(os.environ.get("CXX", "clang++"), "-std=c++20", "-Wall", "-Wextra", "-I", str(launcher),
@@ -321,13 +329,15 @@ int main() {
         self.assertNotIn("warning:", cpp.stderr)
         for name in ("bridge", "opted-in"):
             with zipfile.ZipFile(scratch / f"{name}.zip", "w") as archive:
-                archive.writestr(f"{WRAPPER}/dragons_crown_pro.exe", b"new application")
-                archive.writestr(f"{WRAPPER}/trg-updater.exe", b"new updater")
+                archive.writestr(f"{wrapper}/dragons_crown_pro.exe", b"new application")
+                archive.writestr(f"{wrapper}/trg-updater.exe", b"new updater")
                 if name == "opted-in":
-                    archive.write(MANIFEST, f"{WRAPPER}/{MANIFEST.name}")
+                    archive.write(MANIFEST, f"{wrapper}/{MANIFEST.name}")
         installed = scratch / "installed"
         original = {"dragons_crown_pro.exe": b"old application", "trg-updater.exe": b"old updater",
-                    "user/dcp.ini": b"settings", "user/savedata/save.dat": b"save", "game/eboot.bin": b"game"}
+                    "user/dcp.ini": b"settings", "user/savedata/save.dat": b"save", "game/eboot.bin": b"game",
+                    "user/character_integrity/state.bin": b"integrity", "user/trophy/trophy.dat": b"trophy",
+                    "logs/dcp.log": b"log"}
         for relative, content in original.items():
             file = installed / relative
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -336,19 +346,52 @@ int main() {
         self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
         self.assertEqual((installed / "dragons_crown_pro.exe").read_bytes(), b"new application")
         self.assertEqual((installed / "trg-updater.exe").read_bytes(), b"new updater")
-        for relative in ("user/dcp.ini", "user/savedata/save.dat", "game/eboot.bin"):
+        for relative in ("user/dcp.ini", "user/savedata/save.dat", "game/eboot.bin", "user/character_integrity/state.bin",
+                         "user/trophy/trophy.dat", "logs/dcp.log"):
             self.assertEqual((installed / relative).read_bytes(), original[relative])
-        self.assertFalse((installed / MANIFEST.name).exists())
+        if accepts_manifest:
+            self.assertEqual((installed / MANIFEST.name).read_bytes(), MANIFEST.read_bytes())
+        else:
+            self.assertFalse((installed / MANIFEST.name).exists())
 
     def test_release_layout(self):
         windows = (ROOT / "tools/package.ps1").read_text(encoding="utf-8")
+        release = (ROOT / "tools/package-release.ps1").read_text(encoding="utf-8")
         linux = (ROOT / "tools/package-linux.sh").read_text(encoding="utf-8")
-        self.assertIn('[switch]$RecompLauncherManifest', windows)
+        self.assertNotIn("[switch]$RecompLauncherManifest", windows + release)
+        self.assertIn("[switch]$OmitRecompLauncherManifest", windows)
+        self.assertIn("[switch]$OmitRecompLauncherManifest", release)
+        self.assertIn("$IncludeManifest = -not $OmitRecompLauncherManifest", windows)
+        self.assertIn("-OmitRecompLauncherManifest", release.split("$windowsArgs", 1)[1])
         self.assertIn('GetEntry("$name/$RecompManifest")', windows)
         self.assertIn('cmp -s "$root/recomplauncher.json" "$dir/recomplauncher.json"', linux)
         self.assertIn('install -m644 recomplauncher.json "$appdir/recomplauncher.json"', linux)
         self.assertIn('check_appdir "$work/written/squashfs-root"', linux)
         self.assertIn('max_glibc=2.31', linux)
+
+    def test_release_asset_names(self):
+        windows = (ROOT / "tools/package.ps1").read_text(encoding="utf-8")
+        release = (ROOT / "tools/package-release.ps1").read_text(encoding="utf-8")
+        names = [re.search(r'\$name = "([^"]+)"', windows)[1], re.search(r'\$linuxName = "([^"]+)"', release)[1]]
+        self.assertEqual(names, ["DragonsCrownProPC-v$version-windows-x64", "DragonsCrownProPC-v$version-x86_64"])
+        self.assertRegex(names[0].lower(), r"windows.*x64")
+        self.assertIn("x86_64", names[1])
+        for name in names:
+            self.assertNotRegex(name.lower(), r"debug|symbols|pdb|source")
+        programs = self.manifest["start"]["program"]
+        self.assertEqual(programs[0], "dragons_crown_pro.exe")
+        self.assertTrue(programs[1].endswith(".AppImage"))
+
+    def test_published_v161_updater_accepts_manifest(self):
+        paths = [f"launcher/updater/{source}" for source in UPDATER_SOURCES_161]
+        published = [git("show", f"v1.6.1:{path}") for path in paths]
+        normalize = lambda data: b"\n".join(data.splitlines())
+        self.assertEqual([normalize((ROOT / path).read_bytes()) for path in paths],
+                         [normalize(item) for item in published])
+        with scratch_directory() as scratch:
+            for source, contents in zip(UPDATER_SOURCES_161, published):
+                (scratch / source).write_bytes(contents)
+            self.run_updater_probe(scratch, accepts_manifest=True)
 
     def test_synthetic_package(self):
         with scratch_directory() as scratch:
@@ -368,15 +411,18 @@ int main() {
         check = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                  str(ROOT / "tools/package.ps1"), "-VerifyOnly", str(scratch)]
         path.write_bytes(MANIFEST.read_bytes())
-        bridge = run(*check)
+        default = run(*check)
+        self.assertIn("missing: dragons_crown_pro.exe", default.stdout + default.stderr)
+        self.assertNotIn("recomplauncher.json", default.stdout + default.stderr)
+        bridge = run(*check, "-OmitRecompLauncherManifest")
         self.assertIn("forbidden JSON: recomplauncher.json", bridge.stdout + bridge.stderr)
-        opted_in = run(*check, "-RecompLauncherManifest")
-        self.assertIn("missing: dragons_crown_pro.exe", opted_in.stdout + opted_in.stderr)
-        self.assertNotIn("recomplauncher.json", opted_in.stdout + opted_in.stderr)
+        path.unlink()
+        missing = run(*check)
+        self.assertIn("missing: recomplauncher.json", missing.stdout + missing.stderr)
         path.write_text("{}", encoding="utf-8")
         (scratch / "licenses").mkdir()
         (scratch / "licenses/foreign.JSON").write_text("{}", encoding="utf-8")
-        bad = run(*check, "-RecompLauncherManifest")
+        bad = run(*check)
         self.assertIn("invalid manifest: recomplauncher.json", bad.stdout + bad.stderr)
         self.assertIn("forbidden JSON: licenses\\foreign.JSON", bad.stdout + bad.stderr)
 
