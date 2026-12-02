@@ -3,12 +3,16 @@
 // Run: dcp-game-install-tests
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -26,9 +30,14 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 #include "headless.h"
+#include "install_lock.h"
 #include "install_source.h"
 #include "updater/update_paths.h"
 #include "utf8.h"
@@ -437,6 +446,19 @@ void TestInterruptedRecoveryAndBackupPreservation() {
     CHECK_EQ(ReadAll(paths.app0 / "eboot.bin"), "previous-good");
     CHECK(!fs::exists(app0_backup) && !fs::exists(app0_stage));
 
+    // A first install interrupted after the app0 swap keeps its finished boot image.
+    {
+        SyntheticEnv fresh;
+        const GamePaths first = BuildPaths(fresh.roots, fresh.Build(kUs100));
+        const fs::path first_stage = first.image_dir.parent_path() / (first.image_dir.filename().string() + ".install-temp");
+        WriteAll(first.app0 / "eboot.bin", "new-game");
+        WriteAll(first_stage / "boot.bin", "new-boot");
+        CHECK(FinishInterruptedInstalls(fresh.roots, fresh.builds));
+        CHECK_EQ(ReadAll(first.app0 / "eboot.bin"), "new-game");
+        CHECK_EQ(ReadAll(first.image_dir / "boot.bin"), "new-boot");
+        CHECK(!fs::exists(first_stage));
+    }
+
     // Simulate interrupted removal leftovers (.install-removing).
     const GamePaths upd = BuildPaths(env.roots, env.Build(kUs101));
     const fs::path app0_removing = upd.app0.parent_path() / (upd.app0.filename().string() + ".install-removing");
@@ -472,6 +494,387 @@ void TestUnsafePathsRejected() {
     WriteAll(staged / "source.txt", "keep");
     CHECK_EQ(InstallGame(staged, env.roots, {}, env.builds).status, InstallStatus::kOverlapping);
     CHECK_EQ(ReadAll(staged / "source.txt"), "keep");
+    CHECK(env.UserDataIntact());
+}
+
+void TestLinkedParentFolderIsAllowed() {
+    SyntheticEnv env;
+    env.InstallSynthetic(kUs100, "gd", true, -20);
+    env.InstallSynthetic(kJp100, "gd", true, -10);
+    const fs::path link = env.temp.path.parent_path() / (env.temp.path.filename().string() + "-link");
+    std::error_code ec;
+    fs::create_directory_symlink(env.temp.path, link, ec);
+    if (ec) {
+        std::printf("linked parent folder test skipped: %s\n", ec.message().c_str());
+        return;
+    }
+    GameRoots linked;
+    linked.prepared = link / "prepared";
+    linked.image = link / "image";
+    CHECK_EQ(ActivateInstalledBuild(linked, env.Build(kUs100), env.builds).status, InstallStatus::kActivated);
+    CHECK(LastPreparedBuild(linked, env.builds) == &env.Build(kUs100));
+    fs::remove(link, ec);
+    CHECK(env.UserDataIntact());
+}
+
+class HeldFileLock {
+public:
+    explicit HeldFileLock(const fs::path& path) {
+#ifdef _WIN32
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        held_ = handle_ != INVALID_HANDLE_VALUE;
+#else
+        fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        held_ = fd_ >= 0 && flock(fd_, LOCK_EX | LOCK_NB) == 0;
+#endif
+    }
+    ~HeldFileLock() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
+#else
+        if (fd_ >= 0) close(fd_);
+#endif
+    }
+    HeldFileLock(const HeldFileLock&) = delete;
+    HeldFileLock& operator=(const HeldFileLock&) = delete;
+    bool held() const { return held_; }
+
+private:
+    bool held_ = false;
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
+
+void TestInstallLockContention() {
+    SyntheticEnv env;
+    env.InstallSynthetic(kUs100, "gd", true, -20);
+    env.InstallSynthetic(kUs101, "gp", true, -10);
+    const fs::path pkg = env.temp.path / "us-base.pkg";
+    WriteAll(pkg, MakePackage(PackageSfo(env.Build(kUs100), "01.00", "01.03", "gd")));
+    {
+        HeldFileLock other(env.temp.path / "install.lock");
+        CHECK(other.held());
+        CHECK_EQ(ActivateInstalledBuild(env.roots, env.Build(kUs100), env.builds).status, InstallStatus::kBusy);
+        CHECK_EQ(InstallGame(pkg, env.roots, {}, env.builds).status, InstallStatus::kBusy);
+        CHECK_EQ(RemoveInstalledBuild(env.roots, env.Build(kUs101), env.builds).status, RemoveStatus::kInUse);
+        CHECK(!RemoveInstalledUpdatesOf(env.roots, env.Build(kUs100).title_id, env.builds).ok());
+        CHECK(!FinishInterruptedInstalls(env.roots, env.builds));
+        CHECK(!FinishInterruptedRemovals(env.roots, env.builds));
+        CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kUs101));
+        CHECK(fs::exists(BuildPaths(env.roots, env.Build(kUs101)).app0 / "eboot.bin"));
+    }
+    CHECK(FinishInterruptedInstalls(env.roots, env.builds));
+    CHECK_EQ(ActivateInstalledBuild(env.roots, env.Build(kUs100), env.builds).status, InstallStatus::kActivated);
+    CHECK(RemoveInstalledBuild(env.roots, env.Build(kUs101), env.builds).ok());
+    CHECK(env.UserDataIntact());
+}
+
+class ChildProcess {
+public:
+    explicit ChildProcess(const std::vector<std::string>& arguments) {
+#ifdef _WIN32
+        std::wstring module(32768, L'\0');
+        module.resize(GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size())));
+        std::wstring command = L"\"" + module + L"\"";
+        for (const std::string& argument : arguments) {
+            command += L" \"" + PathFromUtf8(argument).wstring() + L"\"";
+        }
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+            process_ = process.hProcess;
+            CloseHandle(process.hThread);
+        }
+#else
+        pid_ = fork();
+        if (pid_ == 0) {
+            std::vector<char*> argv{const_cast<char*>("dcp-game-install-tests")};
+            for (const std::string& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
+            argv.push_back(nullptr);
+            execv("/proc/self/exe", argv.data());
+            _exit(127);
+        }
+#endif
+    }
+    // The exit code, or -1 when the process is still running after the timeout.
+    int Wait(int milliseconds) {
+#ifdef _WIN32
+        if (!process_ || WaitForSingleObject(process_, milliseconds) != WAIT_OBJECT_0) return -1;
+        DWORD code = 0;
+        GetExitCodeProcess(process_, &code);
+        CloseHandle(process_);
+        process_ = nullptr;
+        return static_cast<int>(code);
+#else
+        for (int waited = 0; pid_ > 0 && waited <= milliseconds; waited += 10) {
+            int status = 0;
+            if (waitpid(pid_, &status, WNOHANG) == pid_) {
+                pid_ = -1;
+                return WIFEXITED(status) ? WEXITSTATUS(status) : -2;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return -1;
+#endif
+    }
+    void Kill() {
+#ifdef _WIN32
+        if (process_) {
+            TerminateProcess(process_, 1);
+            WaitForSingleObject(process_, 10000);
+            CloseHandle(process_);
+            process_ = nullptr;
+        }
+#else
+        if (pid_ > 0) {
+            kill(pid_, SIGKILL);
+            waitpid(pid_, nullptr, 0);
+            pid_ = -1;
+        }
+#endif
+    }
+    ~ChildProcess() { Kill(); }
+    ChildProcess(const ChildProcess&) = delete;
+    ChildProcess& operator=(const ChildProcess&) = delete;
+
+private:
+#ifdef _WIN32
+    HANDLE process_ = nullptr;
+#else
+    pid_t pid_ = -1;
+#endif
+};
+
+bool WaitForFile(const fs::path& path) {
+    for (int i = 0; i < 200 && !fs::exists(path); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return fs::exists(path);
+}
+
+void TestLockIsReleasedWhenTheHoldingProcessDies() {
+    SyntheticEnv env;
+    env.InstallSynthetic(kUs100, "gd", true, -20);
+    env.InstallSynthetic(kUs101, "gp", true, -10);
+    const fs::path ready = env.temp.path / "lock-holder.ready";
+    ChildProcess holder({"--hold-lock", Utf8(env.temp.path / "install.lock"), Utf8(ready)});
+    CHECK(WaitForFile(ready));
+    CHECK_EQ(ActivateInstalledBuild(env.roots, env.Build(kUs100), env.builds).status, InstallStatus::kBusy);
+    const HeadlessOutput quiet{[](std::string_view) {}, [](std::string_view) {}};
+    const std::vector<std::string> switch_args{"--switch-version", env.Build(kUs100).folder};
+    const auto locate = [&](GamePaths& paths, std::string&) {
+        paths = ActiveBuildPaths(env.roots, env.builds);
+        return true;
+    };
+    CHECK_EQ(RunHeadless(switch_args, quiet, locate, env.builds), kHeadlessFailed);
+    CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kUs101));
+    holder.Kill();
+    CHECK_EQ(RunHeadless(switch_args, quiet, locate, env.builds), kHeadlessOk);
+    CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kUs100));
+    CHECK(env.UserDataIntact());
+}
+
+class Gate {
+public:
+    void Open() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            open_ = true;
+        }
+        changed_.notify_all();
+    }
+    bool Wait() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(20), [&] { return open_; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool open_ = false;
+};
+
+// A holds the lock, B opens the lock file, A releases and removes it, C creates it again, then B tries to lock.
+void TestLockFileRemovalNeverSharesAPath() {
+    TempDir dir;
+    const fs::path path = dir.path / "game" / "install.lock";
+    Gate a_held, a_release, a_released, b_opened, b_resume, b_done, c_held, c_release, c_released;
+    bool a_ok = false, b_ok = true, c_ok = false;
+    std::atomic<int> opens{0};
+    std::thread a([&] {
+        {
+            FileLock lock(path);
+            a_ok = lock.held();
+            a_held.Open();
+            a_release.Wait();
+        }
+        a_released.Open();
+    });
+    CHECK(a_held.Wait());
+    std::thread b([&] {
+        FileLock lock(path, [&] {
+            if (opens++ == 0) {
+                b_opened.Open();
+                b_resume.Wait();
+            }
+        });
+        b_ok = lock.held();
+        b_done.Open();
+        c_release.Wait();
+    });
+    CHECK(b_opened.Wait());
+    a_release.Open();
+    CHECK(a_released.Wait());
+    std::thread c([&] {
+        {
+            FileLock lock(path);
+            c_ok = lock.held();
+            c_held.Open();
+            b_resume.Open();
+            b_done.Wait();
+            c_release.Open();
+        }
+        c_released.Open();
+    });
+    CHECK(c_held.Wait());
+    c.join();
+    a.join();
+    b.join();
+    CHECK(a_ok && c_ok);
+    CHECK(!b_ok);
+    {
+        FileLock later(path);
+        CHECK(later.held());
+    }
+    CHECK(!fs::exists(path));
+}
+
+bool CreateExclusive(const fs::path& path) {
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(handle);
+    return true;
+#else
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return false;
+    close(fd);
+    return true;
+#endif
+}
+
+int RunLockStress(const fs::path& lock, const fs::path& dir, int rounds) {
+    for (int round = 0; round < rounds; ++round) {
+        for (int tries = 0;; ++tries) {
+            FileLock held(lock);
+            if (held.held()) {
+                if (!CreateExclusive(dir / "inside")) {
+                    std::ofstream(dir / "violation").put('x');
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                std::error_code ec;
+                fs::remove(dir / "inside", ec);
+                break;
+            }
+            if (tries > 20000) return 4;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    return 0;
+}
+
+void TestLockExcludesConcurrentProcesses() {
+    TempDir dir;
+    const fs::path lock = dir.path / "game" / "install.lock";
+    fs::create_directories(dir.path / "state");
+    std::vector<std::unique_ptr<ChildProcess>> children;
+    for (int i = 0; i < 4; ++i) {
+        children.push_back(std::make_unique<ChildProcess>(
+            std::vector<std::string>{"--lock-stress", Utf8(lock), Utf8(dir.path / "state"), "60"}));
+    }
+    for (const auto& child : children) {
+        CHECK_EQ(child->Wait(120000), 0);
+    }
+    CHECK(!fs::exists(dir.path / "state" / "violation"));
+    CHECK(!fs::exists(dir.path / "state" / "inside"));
+}
+
+void TestHeadlessRefusesWhileGameRuns() {
+    SyntheticEnv env;
+    env.InstallSynthetic(kUs100, "gd", true, -20);
+    env.InstallSynthetic(kUs101, "gp", true, -10);
+    const fs::path pkg = env.temp.path / "us-base.pkg";
+    WriteAll(pkg, MakePackage(PackageSfo(env.Build(kUs100), "01.00", "01.03", "gd")));
+    bool running = true;
+    const auto run = [&](const std::vector<std::string>& args) {
+        struct Result {
+            int code = -1;
+            std::vector<std::string> out, err;
+        } r;
+        const HeadlessOutput output{[&](std::string_view line) { r.out.emplace_back(line); },
+                                    [&](std::string_view line) { r.err.emplace_back(line); }};
+        r.code = RunHeadless(
+            args, output,
+            [&](GamePaths& paths, std::string&) {
+                paths = ActiveBuildPaths(env.roots, env.builds);
+                return true;
+            },
+            env.builds, [&] { return running; });
+        return r;
+    };
+    SetEnvVar("RECOMPLAUNCHER", "1");
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"--switch-version", env.Build(kUs100).folder},
+             {"--remove-updates", "--confirm"},
+             {"--install", Utf8(pkg)},
+             {"--install-update", Utf8(pkg)},
+             {"--dcp-prepare", "--game=" + Utf8(pkg)}}) {
+        const auto blocked = run(args);
+        CHECK_EQ(blocked.code, kHeadlessFailed);
+        CHECK(!blocked.err.empty() && blocked.err[0].find("close the game") != std::string::npos);
+        CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kUs101));
+        CHECK(fs::exists(BuildPaths(env.roots, env.Build(kUs101)).app0 / "eboot.bin"));
+    }
+    SetEnvVar("RECOMPLAUNCHER", nullptr);
+    CHECK_EQ(run({"--check-game"}).code, kHeadlessOk);
+    running = false;
+    CHECK_EQ(run({"--switch-version", env.Build(kUs100).folder}).code, kHeadlessOk);
+    CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kUs100));
+    CHECK(!fs::exists(env.temp.path / "install.lock"));
+    CHECK(env.UserDataIntact());
+}
+
+void TestPrepareRejectsUpdateOfAnotherRegionBeforeInstalling() {
+    SyntheticEnv env;
+    env.InstallSynthetic(kJp100, "gd", true, -20);
+    const fs::path us_base = env.temp.path / "us-base.pkg";
+    WriteAll(us_base, MakePackage(PackageSfo(env.Build(kUs100), "01.00", "01.03", "gd")));
+    const auto run = [&](const std::vector<std::string>& args) {
+        std::vector<std::string> err;
+        const HeadlessOutput output{[](std::string_view) {}, [&](std::string_view line) { err.emplace_back(line); }};
+        const int code = RunHeadless(
+            args, output,
+            [&](GamePaths& paths, std::string&) {
+                paths = ActiveBuildPaths(env.roots, env.builds);
+                return true;
+            },
+            env.builds);
+        return std::make_pair(code, err);
+    };
+    const auto jp_update = env.temp.path / "jp-update.pkg";
+    WriteAll(jp_update, MakePackage(PackageSfo(env.Build(kJp102), "01.02", "01.00", "gp")));
+    SetEnvVar("RECOMPLAUNCHER", "1");
+    const auto [code, err] = run({"--dcp-prepare", "--game=" + Utf8(us_base), "--update=" + Utf8(jp_update)});
+    SetEnvVar("RECOMPLAUNCHER", nullptr);
+    CHECK_EQ(code, kHeadlessFailed);
+    CHECK(!err.empty() && err[0].find("different region") != std::string::npos);
+    CHECK(LastPreparedBuild(env.roots, env.builds) == &env.Build(kJp100));
+    CHECK(!fs::exists(BuildPaths(env.roots, env.Build(kUs100)).app0));
+    CHECK(fs::exists(BuildPaths(env.roots, env.Build(kJp100)).app0 / "eboot.bin"));
     CHECK(env.UserDataIntact());
 }
 
@@ -547,7 +950,7 @@ void TestAllEightSupportedBuilds() {
             CHECK(BaseBuildOf(build, supported) == nullptr);
         }
     }
-    for (int s = 0; s <= static_cast<int>(InstallStatus::kUpdateForOtherTitle); ++s) {
+    for (int s = 0; s <= static_cast<int>(InstallStatus::kBusy); ++s) {
         const InstallMessage msg = DescribeInstall(static_cast<InstallStatus>(s));
         CHECK(!msg.title.empty() && !msg.text.empty());
     }
@@ -841,13 +1244,32 @@ void TestIndividualVersionRemovalAndFallback() {
 } // namespace
 } // namespace dcp
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 5 && std::string_view(argv[1]) == "--lock-stress") {
+        return dcp::RunLockStress(dcp::PathFromUtf8(argv[2]), dcp::PathFromUtf8(argv[3]), std::atoi(argv[4]));
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--hold-lock") {
+        dcp::HeldFileLock lock(argv[2]);
+        if (!lock.held()) {
+            return 3;
+        }
+        std::ofstream(argv[3]).put('x');
+        std::this_thread::sleep_for(std::chrono::seconds(120));
+        return 0;
+    }
     dcp::TestPackageKindGates();
     dcp::TestCompletePackageGatesAndReplacement();
     dcp::TestInstalledBuildsAndActivation();
     dcp::TestRemoveInstalledUpdatesSafety();
     dcp::TestInterruptedRecoveryAndBackupPreservation();
     dcp::TestUnsafePathsRejected();
+    dcp::TestLinkedParentFolderIsAllowed();
+    dcp::TestInstallLockContention();
+    dcp::TestLockIsReleasedWhenTheHoldingProcessDies();
+    dcp::TestLockFileRemovalNeverSharesAPath();
+    dcp::TestLockExcludesConcurrentProcesses();
+    dcp::TestHeadlessRefusesWhileGameRuns();
+    dcp::TestPrepareRejectsUpdateOfAnotherRegionBeforeInstalling();
     dcp::TestHeadlessCommandsAndAuthorization();
     dcp::TestAllEightSupportedBuilds();
     dcp::TestInstallSourceMenus();

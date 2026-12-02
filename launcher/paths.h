@@ -30,6 +30,9 @@ struct Paths {
 Paths ResolvePaths(const PathRequest& request, const std::filesystem::path& exe_dir,
                    const std::filesystem::path& managed_data = {});
 
+// The running executable's own path.
+bool ExecutablePath(std::filesystem::path& exe);
+
 bool RecompLauncherManagesUpdates();
 std::filesystem::path RecompLauncherDataRoot(const std::filesystem::path& exe_dir,
                                             const std::filesystem::path& data, std::string& error);

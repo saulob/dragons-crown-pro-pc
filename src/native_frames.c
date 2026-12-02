@@ -939,6 +939,9 @@ static int compare_doubles(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+_Static_assert(NATIVE_FRAMES_MAX == 4, "report() prints four drawn counters");
+
+/* present_wait_ms comes from the Vulkan presenter only; the OpenGL and Direct3D 11 renderers leave it at 0. */
 static void report(uint64_t now) {
     if (!window_stats.start) {
         window_stats.start = now;

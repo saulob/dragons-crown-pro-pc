@@ -11736,7 +11736,7 @@ void TestHeadlessContract() {
         }
         return names;
     };
-    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "paths.h",
+    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "game_process.h", "paths.h",
                                         "pkg_extract.h", "utf8.h"};
     for (const std::string& name : includes(cpp)) CHECK(allowed.count(name) == 1);
     for (const std::string& name : includes(header)) CHECK(allowed.count(name) == 1);

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "dcp_launcher.h"
+#include "game_process.h"
 #include "paths.h"
 #include "pkg_extract.h"
 #include "utf8.h"
@@ -202,6 +203,20 @@ HeadlessCommand ParseHeadlessArguments(std::span<const std::string> args) {
     return Invalid("Unknown headless command: " + args[0]);
 }
 
+static const GameBuild* SourceBuild(const fs::path& source, std::span<const GameBuild> builds) {
+    std::error_code ec;
+    if (fs::is_directory(source, ec)) {
+        const GameCheck check = CheckGameTree(source, builds);
+        return check.state == GameFileState::kValid ? check.build : nullptr;
+    }
+    Package package;
+    if (!package.Open(source).ok()) {
+        return nullptr;
+    }
+    const GameCheck identity = CheckPackageIdentity(package.sfo(), builds);
+    return identity.state == GameFileState::kValid ? identity.build : nullptr;
+}
+
 static int InstallHeadless(const fs::path& source, const GameRoots& roots, const HeadlessOutput& output,
                            std::span<const GameBuild> builds, int setup_step, int setup_steps,
                            PackageKind kind = PackageKind::kAny, bool replace_complete_package = false) {
@@ -289,7 +304,7 @@ int CheckGameHeadless(const GamePaths& paths, const HeadlessOutput& output, std:
 }
 
 int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output, const HeadlessPaths& locate,
-                std::span<const GameBuild> builds) {
+                std::span<const GameBuild> builds, const std::function<bool()>& game_running) {
     const HeadlessCommand command = ParseHeadlessArguments(args);
     if (command.kind == HeadlessKind::kNone) {
         return -1;
@@ -311,6 +326,10 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
             output.err(std::string("Install: failed: ") + kPinnedBuildVariable + " pins the game build, so installing is off");
             return kHeadlessFailed;
         }
+    }
+    if (install && game_running && game_running()) {
+        output.err("Install: failed: close the game before changing the installed game versions");
+        return kHeadlessFailed;
     }
     GamePaths paths;
     std::string error;
@@ -378,6 +397,11 @@ int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output,
                 return kHeadlessFailed;
             }
             update_build = identity.build;
+            const GameBuild* base_build = SourceBuild(PathFromUtf8(command.source), builds);
+            if (base_build && std::string_view(base_build->title_id) != update_build->title_id) {
+                output.err("Install: the selected update PKG is for a different region.");
+                return kHeadlessFailed;
+            }
         }
         const int result = InstallHeadless(PathFromUtf8(command.source), roots, output, builds, 0, steps,
                                            PackageKind::kAny, false);
@@ -451,5 +475,8 @@ extern "C" int dcp_headless_run(int argc, char** argv) {
             std::fflush(stream);
         };
     };
-    return dcp::RunHeadless(args, {line(stdout), line(stderr)}, LocateActivePaths);
+    return dcp::RunHeadless(args, {line(stdout), line(stderr)}, LocateActivePaths, dcp::SupportedBuilds(), [] {
+        std::filesystem::path exe;
+        return dcp::ExecutablePath(exe) && dcp::OtherProcessRunning(exe);
+    });
 }

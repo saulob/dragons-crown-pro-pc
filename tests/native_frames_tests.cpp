@@ -702,6 +702,43 @@ void TestStallKeepsTheCount() {
     CHECK(back.drawn[3] == 300 && back.late == 0);
 }
 
+// The first draw ever measured is a 500 ms hitch (shader compilation at start-up): the estimate it sets decays and the
+// four frames return within seconds without a late tick.
+void TestStartupHitchRecovers() {
+    Game game;
+    Prepare(game, 4);
+    int frame = 0;
+    game.Run(Walkers(0), [&frame](uint64_t) { return frame++ == 0 ? 500e6 : 1e6; });
+    const Window hitch = Measure(game, 400, 1e6);
+    Print("start-up hitch, next 400 ticks", hitch);
+    const Window back = Measure(game, 300, 1e6);
+    CHECK(back.drawn[3] == 300 && back.late == 0);
+    CHECK(hitch.late <= 1 && hitch.step_downs <= 1);
+}
+
+// The fourth draw of every tick takes a whole tick, a stall only the highest count meets and the budget does not
+// see: the estimate keeps the count at three or four, about a third of the ticks run late, and nothing falls to one
+// frame or keeps changing the budget.
+void TestPeriodicFullTickFrame() {
+    Game game;
+    Prepare(game, 4);
+    int frame = 0;
+    uint64_t kick = 0;
+    const auto periodic = [&](uint64_t) {
+        if (game.next_kick != kick) {
+            kick = game.next_kick;
+            frame = 0;
+        }
+        return frame++ == 3 ? 17e6 : 1e6;
+    };
+    Measure(game, 120, periodic);
+    const Window w = Measure(game, 600, periodic);
+    Print("a tick-long fourth frame in every tick", w);
+    CHECK(w.ticks == 600 && w.drawn[0] == 0 && w.drawn[1] == 0);
+    CHECK(w.late * 100 <= w.ticks * 40);
+    CHECK(w.step_downs == 0 && w.step_ups == 0);
+}
+
 // Hardware that cannot draw a frame within a tick draws every tick once from the start; frames that turn that slow in
 // play stop the extra frames after at most the tick that saw it.
 void TestInsufficientHardware() {
@@ -1206,6 +1243,8 @@ int main() {
     TestNoOscillation();
     TestIsolatedSpike();
     TestStallKeepsTheCount();
+    TestStartupHitchRecovers();
+    TestPeriodicFullTickFrame();
     TestInsufficientHardware();
     TestRepeatedSpikes();
     TestRecoveryAfterOverload();

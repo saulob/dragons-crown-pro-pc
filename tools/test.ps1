@@ -31,7 +31,7 @@
   with the issue #45 module pins, software fallback, present stall telemetry, frame cap) and reports its result alone. The
   normal run includes the same group.
 .PARAMETER RecompLauncher
-  Builds and runs the headless launcher, updater and manifest tests. Requires Python, jsonschema and the official schema.
+  Builds and runs the headless launcher, updater and manifest tests on Windows and, through WSL, tools/build.sh --recomplauncher. Requires Python and the official schema (DCP_RECOMPLAUNCHER_SCHEMA or cache\recomplauncher\recomplauncher.schema.json).
 .PARAMETER RecompLauncherBuildDir
   Use an existing Ninja build directory for the RecompLauncher tests.
 .PARAMETER HeadlessCli
@@ -193,18 +193,6 @@ $buildDir = Join-Path $script:RepoRoot 'build\cmake\clang64'
 if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -LiteralPath $WizardHoodBuildDir).ProviderPath }
 if ($RecompLauncher -and $RecompLauncherBuildDir) { $buildDir = (Resolve-Path -LiteralPath $RecompLauncherBuildDir).ProviderPath }
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
-
-if ($RecompLauncher) {
-    & (Join-Path $tc.Bin 'ninja.exe') -C $buildDir dcp-update-tests dcp-launcher-tests
-    if ($LASTEXITCODE -ne 0) { Stop-Tool 'RecompLauncher test build failed' }
-    & (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') headless
-    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Headless launcher tests failed' }
-    & (Join-Path $buildDir 'bin\dcp-update-tests.exe')
-    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Updater tests failed' }
-    $python = if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }
-    & $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')
-    exit $LASTEXITCODE
-}
 
 if ($WizardHoodStyle) {
     $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-character-integrity-tests', 'dcp-runtime-overlay-tests')
@@ -425,6 +413,27 @@ function Get-LinuxBuildCommand([string]$Option) {
                        Arguments = @('-d', $target.Distro, '--exec', 'bash', '-c', "cd '$($target.Root)' && ${jobs}DCP_TEST_PROGRESS=1 bash tools/build.sh $Option 2>&1") }
 }
 
+if ($RecompLauncher) {
+    & (Join-Path $tc.Bin 'ninja.exe') -C $buildDir dcp-update-tests dcp-launcher-tests
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'RecompLauncher test build failed' }
+    & (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') headless
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Headless launcher tests failed' }
+    & (Join-Path $buildDir 'bin\dcp-update-tests.exe')
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Updater tests failed' }
+    $python = if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }
+    & $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Manifest tests failed' }
+    $linux = Get-LinuxBuildCommand '--recomplauncher'
+    if ($linux.Skip) {
+        Write-Host "Linux RecompLauncher tests skipped ($($linux.Skip))" -ForegroundColor Yellow
+        exit 0
+    }
+    & $linux.File @($linux.Arguments)
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Linux RecompLauncher tests failed (WSL: tools/build.sh --recomplauncher)' }
+    Write-Host 'RecompLauncher tests passed on Windows and Linux.' -ForegroundColor Green
+    exit 0
+}
+
 function Find-ImagingPython {
     $candidates = New-Object System.Collections.Generic.List[string]
     foreach ($cmd in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
@@ -465,6 +474,13 @@ function Invoke-PtBrManualVisualChecks {
     @{ Code = 0; Lines = @($out); Hidden = @(); Skip = '' }
 }
 
+function Invoke-ExecutableIdentityParity {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { return Skipped 'python is not installed' }
+    $r = Invoke-Native $py.Source @((Join-Path $script:RepoRoot 'tests\executable_identity_parity_tests.py')) $true $script:RepoRoot
+    @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+}
+
 function Invoke-PtBrLocalizationChecks {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) { return Skipped 'python is not installed' }
@@ -497,6 +513,7 @@ $tests = @(
     (Test-Step 'PT-BR manual visual checks (visual_assets.py validate --manuals-only, manual_repairs.py check)' -Block { Invoke-PtBrManualVisualChecks } -Capture -Key 'PT-BR manual visual checks'),
     (Test-Step 'unsupported-build diagnostics tests (direct package analysis, one-shot report, loader validators, edge cases)' 'dcp-build-diagnostics-tests' -Parity),
     (Test-Step 'canonical executable identity tests (SELF/ELF equivalence, mutations, security, installer, cache, headless CLI)' 'dcp-executable-identity-tests' -Parity),
+    (Test-Step 'canonical executable identity Python parity (scripts/ps4_module.py fingerprints, profile table)' -Block { Invoke-ExecutableIdentityParity } -Capture -Key 'Executable identity Python parity'),
     (Test-Step 'game installation tests (package gates, complete packages, interrupted recovery, version switching, update removal, headless CLI)' 'dcp-game-install-tests'),
     (Test-Step 'build feature parity tests (contract, update parity, mappings, unknown builds)' 'dcp-build-parity-tests' -Parity -Capture),
     (Test-Step 'feature locator tests (Cheats, Voice Language, True Ultrawide: real and relocated images, synthetic images, known builds only)' 'dcp-feature-sites-tests' -Parity),
@@ -732,6 +749,7 @@ if ($VoiceLanguage) {
     $tests = @(
         (Test-Step 'game installation tests (ImGui source menus and removal dialogs, packages, recovery, switching, rollback, headless CLI)' 'dcp-game-install-tests'),
         (Test-Step 'extracted partial update installation' 'dcp-executable-identity-tests' -Arguments @('game-install')),
+        (Test-Step 'canonical executable identity Python parity' -Block { Invoke-ExecutableIdentityParity } -Capture -Key 'Executable identity Python parity'),
         (Test-Step 'Linux game installation and headless ImGui tests (WSL)' -Command { Get-LinuxScriptCommand 'test-linux-launcher.sh' @('--game-install') })
     )
     $requiredSuites = @('dcp-game-install-tests', 'dcp-executable-identity-tests')

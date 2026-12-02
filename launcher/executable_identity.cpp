@@ -1,7 +1,6 @@
 #include "executable_identity.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -523,15 +522,6 @@ const char* ExecutableFormatName(ExecutableFormat format) {
     case ExecutableFormat::kUnknown: return "unknown";
     }
     return "unknown";
-}
-
-const char* ExecutableMatchKindName(ExecutableMatchKind kind) {
-    switch (kind) {
-    case ExecutableMatchKind::kExactFileSha256: return "exact file SHA-256";
-    case ExecutableMatchKind::kCanonicalFingerprint: return "canonical executable fingerprint";
-    case ExecutableMatchKind::kNone: return "no match";
-    }
-    return "no match";
 }
 
 const char* ExecutableStatusName(ExecutableStatus status) {

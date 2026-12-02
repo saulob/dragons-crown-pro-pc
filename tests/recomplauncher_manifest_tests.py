@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 from contextlib import contextmanager
@@ -9,9 +10,6 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
-
-from jsonschema import Draft7Validator
-
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "recomplauncher.json"
@@ -29,6 +27,128 @@ def strict_json(raw):
         return result
 
     return json.loads(raw, object_pairs_hook=pairs)
+
+
+ANNOTATIONS = {'$schema', '$id', 'title', 'description', 'default', 'examples', 'deprecated', 'deprecationMessage',
+               '$comment', 'definitions'}
+KEYWORDS = {'type', 'properties', 'required', 'additionalProperties', 'enum', 'const', 'pattern', 'items', 'minItems',
+            'maxItems', 'uniqueItems', 'minLength', 'minimum', 'maximum', 'exclusiveMinimum', '$ref', 'allOf', 'anyOf',
+            'if', 'then', 'else', 'not', 'propertyNames'}
+
+
+class UnsupportedSchema(Exception):
+    pass
+
+
+def json_type(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'boolean'
+    if isinstance(value, int):
+        return 'integer'
+    if isinstance(value, float):
+        return 'number'
+    if isinstance(value, str):
+        return 'string'
+    if isinstance(value, list):
+        return 'array'
+    if isinstance(value, dict):
+        return 'object'
+    raise TypeError(value)
+
+
+def json_equal(a, b):
+    if json_type(a) in ('integer', 'number') and json_type(b) in ('integer', 'number'):
+        return a == b
+    if json_type(a) != json_type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+def has_type(value, wanted):
+    actual = json_type(value)
+    return actual == wanted or (wanted == 'number' and actual == 'integer') or (
+        wanted == 'integer' and actual == 'number' and float(value).is_integer())
+
+
+def validate(instance, schema, root, path='$'):
+    errors = []
+    if schema is True:
+        return errors
+    if schema is False:
+        return [f'{path}: not allowed']
+    unknown = set(schema) - KEYWORDS - ANNOTATIONS
+    if unknown:
+        raise UnsupportedSchema(f'{path}: schema keywords this validator does not implement: {sorted(unknown)}')
+    if '$ref' in schema:
+        ref = schema['$ref']
+        if not ref.startswith('#/'):
+            raise UnsupportedSchema(f'{path}: external $ref {ref}')
+        target = root
+        for part in ref[2:].split('/'):
+            target = target[part.replace('~1', '/').replace('~0', '~')]
+        return validate(instance, target, root, path)
+    if 'type' in schema:
+        types = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
+        if not any(has_type(instance, t) for t in types):
+            return [f'{path}: {json_type(instance)} is not {types}']
+    if 'enum' in schema and not any(json_equal(instance, option) for option in schema['enum']):
+        errors.append(f'{path}: {instance!r} not in {schema["enum"]}')
+    if 'const' in schema and not json_equal(instance, schema['const']):
+        errors.append(f'{path}: {instance!r} is not {schema["const"]!r}')
+    if isinstance(instance, str):
+        if 'pattern' in schema and not re.search(schema['pattern'], instance):
+            errors.append(f'{path}: {instance!r} does not match {schema["pattern"]}')
+        if 'minLength' in schema and len(instance) < schema['minLength']:
+            errors.append(f'{path}: shorter than {schema["minLength"]}')
+    if json_type(instance) in ('integer', 'number'):
+        if 'minimum' in schema and instance < schema['minimum']:
+            errors.append(f'{path}: below {schema["minimum"]}')
+        if 'maximum' in schema and instance > schema['maximum']:
+            errors.append(f'{path}: above {schema["maximum"]}')
+        if 'exclusiveMinimum' in schema and instance <= schema['exclusiveMinimum']:
+            errors.append(f'{path}: not above {schema["exclusiveMinimum"]}')
+    if isinstance(instance, list):
+        if 'minItems' in schema and len(instance) < schema['minItems']:
+            errors.append(f'{path}: fewer than {schema["minItems"]} items')
+        if 'maxItems' in schema and len(instance) > schema['maxItems']:
+            errors.append(f'{path}: more than {schema["maxItems"]} items')
+        if schema.get('uniqueItems') and any(json_equal(a, b) for i, a in enumerate(instance) for b in instance[i + 1:]):
+            errors.append(f'{path}: items are not unique')
+        if 'items' in schema:
+            items = schema['items']
+            if isinstance(items, list):
+                raise UnsupportedSchema(f'{path}: tuple items')
+            for i, item in enumerate(instance):
+                errors += validate(item, items, root, f'{path}[{i}]')
+    if isinstance(instance, dict):
+        properties = schema.get('properties', {})
+        for key in schema.get('required', []):
+            if key not in instance:
+                errors.append(f'{path}: {key} is required')
+        for key, value in instance.items():
+            if key in properties:
+                errors += validate(value, properties[key], root, f'{path}.{key}')
+            elif 'additionalProperties' in schema:
+                errors += validate(value, schema['additionalProperties'], root, f'{path}.{key}')
+            if 'propertyNames' in schema:
+                errors += validate(key, schema['propertyNames'], root, f'{path} key {key!r}')
+    for sub in schema.get('allOf', []):
+        errors += validate(instance, sub, root, path)
+    if 'anyOf' in schema and not any(not validate(instance, sub, root, path) for sub in schema['anyOf']):
+        errors.append(f'{path}: matches none of anyOf')
+    if 'not' in schema and not validate(instance, schema['not'], root, path):
+        errors.append(f'{path}: matches the "not" schema')
+    if 'if' in schema:
+        branch = 'then' if not validate(instance, schema['if'], root, path) else 'else'
+        if branch in schema:
+            errors += validate(instance, schema[branch], root, path)
+    return errors
 
 
 def run(*args, cwd=ROOT):
@@ -63,8 +183,17 @@ class RecompLauncherTests(unittest.TestCase):
         raw = path.read_bytes()
         schema = strict_json(raw)
         self.assertEqual(schema["$id"], SCHEMA_URL)
-        Draft7Validator.check_schema(schema)
-        Draft7Validator(schema).validate(self.manifest)
+        self.assertEqual(validate(self.manifest, schema, schema), [])
+        for name, mutate in {
+            "unknown top-level key": lambda m: m.__setitem__("launcher", {}),
+            "format 2": lambda m: m.__setitem__("format", 2),
+            "unknown input role": lambda m: m["inputs"][0].__setitem__("role", "patch"),
+            "start without program": lambda m: m["start"].pop("program"),
+            "saves not a list": lambda m: m.__setitem__("saves", "{data}/user/savedata"),
+        }.items():
+            changed = copy.deepcopy(self.manifest)
+            mutate(changed)
+            self.assertTrue(validate(changed, schema, schema), name)
         print(f"Official schema SHA-256 {hashlib.sha256(raw).hexdigest()}", flush=True)
 
     def test_duplicate_keys(self):

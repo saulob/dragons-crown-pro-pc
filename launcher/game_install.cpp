@@ -26,6 +26,7 @@
 #include "boot_image.h"
 #include "build_diagnostics.h"
 #include "cpk_patch.h"
+#include "install_lock.h"
 #include "localization/ui_text.h"
 #include "pkg_extract.h"
 #include "text_languages.h"
@@ -117,7 +118,7 @@ bool RemoveReparsePoint(const fs::path& path, std::error_code& ec) {
 #endif
 }
 
-// A reparse point is removed itself, never followed: libc++'s remove_all recurses into a Windows junction.
+// A link or junction is removed itself, never followed.
 bool RemoveOwnedTree(const fs::path& path, std::error_code& ec) {
     ec.clear();
     if (IsLinkOrJunction(path)) {
@@ -140,25 +141,6 @@ bool RemoveOwnedTree(const fs::path& path, std::error_code& ec) {
     return !ec;
 }
 
-bool HasLinkedComponent(const fs::path& path) {
-    std::error_code ec;
-    const fs::path absolute = fs::absolute(path, ec);
-    if (ec || !absolute.is_absolute()) {
-        return true;
-    }
-    fs::path prefix = absolute.root_path();
-    for (const auto& part : absolute.relative_path()) {
-        if (part.empty() || part == ".") {
-            continue;
-        }
-        prefix /= part;
-        if (IsLinkOrJunction(prefix)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool HasProtectedSegment(const fs::path& path) {
     for (const fs::path& part : path) {
         std::string name = Utf8(part);
@@ -173,11 +155,11 @@ bool HasProtectedSegment(const fs::path& path) {
 }
 
 bool UnsafeSourcePath(const fs::path& path) {
-    return path.empty() || path == "." || path == ".." || HasProtectedSegment(path) || HasLinkedComponent(path);
+    return path.empty() || path == "." || path == ".." || HasProtectedSegment(path);
 }
 
 bool SafeDestinationRoot(const fs::path& root) {
-    if (root.empty() || !root.is_absolute() || HasProtectedSegment(root) || HasLinkedComponent(root)) {
+    if (root.empty() || !root.is_absolute() || HasProtectedSegment(root)) {
         return false;
     }
     std::error_code ec;
@@ -199,6 +181,28 @@ bool SafeDestinationRoots(const GameRoots& roots) {
     const fs::path prepared = Normal(roots.prepared);
     const fs::path image = Normal(roots.image);
     return prepared != image && !IsWithin(prepared, image) && !IsWithin(image, prepared);
+}
+
+// One installation change at a time across processes and threads; the same thread may take it again.
+class InstallLock {
+public:
+    explicit InstallLock(const GameRoots& roots) {
+        if (!SafeDestinationRoots(roots)) {
+            unsafe_ = true;
+            return;
+        }
+        lock_.emplace(roots.prepared.parent_path() / "install.lock");
+    }
+    bool held() const { return lock_ && lock_->held(); }
+    bool unsafe() const { return unsafe_; }
+
+private:
+    std::optional<FileLock> lock_;
+    bool unsafe_ = false;
+};
+
+InstallResult BusyFailure() {
+    return Failure(InstallStatus::kBusy, "another installation change is running");
 }
 
 bool IsUpdateBuild(const GameBuild& build) {
@@ -423,7 +427,6 @@ bool WriteMarker(const fs::path& app0, const fs::path& source, size_t linked, si
     return bool(marker.flush());
 }
 
-// Forward declaration for Activate (used by BuildAndActivate).
 InstallResult Activate(const Layout& layout, StagingGuard& app0_guard, StagingGuard* image_guard);
 
 // Builds the boot image from the staged game, checks both and swaps them in. Until the swap the current installation
@@ -928,7 +931,7 @@ InstallResult FindUpdateBase(const GameRoots& roots, const GameBuild& build, std
         return Failure(InstallStatus::kWrongVersion, std::string("no base package for ") + build.label);
     }
     base = BuildPaths(roots, *base_build);
-    if (HasLinkedComponent(base.app0)) {
+    if (IsLinkOrJunction(base.app0)) {
         return Failure(InstallStatus::kForeignFolder, Utf8(base.app0));
     }
     if (const GameCheck base_check = CheckGameTree(base.app0, builds);
@@ -1116,6 +1119,7 @@ bool RecoverActivation(const Layout& layout) {
     std::error_code ec;
     const auto exists = [&](const fs::path& path) { return fs::exists(path, ec); };
     bool restored = true;
+    const bool fresh_install = !exists(layout.app0_backup);
     const bool swap_unfinished = exists(layout.image_stage) || (!exists(layout.image) && exists(layout.image_backup)) ||
                                  (!exists(layout.app0) && exists(layout.app0_backup));
     if (swap_unfinished) {
@@ -1125,6 +1129,10 @@ bool RecoverActivation(const Layout& layout) {
                 restored = RenameWithRetry(layout.app0, layout.app0_stage);
             }
             restored = restored && RenameWithRetry(layout.app0_backup, layout.app0);
+        }
+        if (fresh_install && exists(layout.app0) && !exists(layout.image) && !exists(layout.image_backup) &&
+            exists(layout.image_stage)) {
+            restored = RenameWithRetry(layout.image_stage, layout.image);
         }
         if (restored && !exists(layout.image) && exists(layout.image_backup)) {
             restored = RenameWithRetry(layout.image_backup, layout.image);
@@ -1177,6 +1185,10 @@ InstallResult InstallGame(const fs::path& source, const GameRoots& roots, const 
     }
     if (OverlapsAnyBuild(Normal(source), roots, builds)) {
         return Failure(InstallStatus::kOverlapping, Utf8(source));
+    }
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return BusyFailure();
     }
     FinishInterruptedInstalls(roots, builds);
     std::error_code ec;
@@ -1266,7 +1278,8 @@ InstallResult InstallFromFolder(const fs::path& source_dir, const GameRoots& roo
     if (OverlapsAnyBuild(source, roots, builds)) {
         return Failure(InstallStatus::kOverlapping, Utf8(source));
     }
-    if (HasLinkedComponent(source / "eboot.bin") || HasLinkedComponent(source / "sce_sys" / "param.sfo")) {
+    if (IsLinkOrJunction(source / "eboot.bin") || IsLinkOrJunction(source / "sce_sys") ||
+        IsLinkOrJunction(source / "sce_sys" / "param.sfo")) {
         return Failure(InstallStatus::kOverlapping, Utf8(source));
     }
     std::string category;
@@ -1456,6 +1469,9 @@ InstallMessage DescribeInstall(InstallStatus status) {
     case InstallStatus::kUpdateForOtherTitle:
         return {Tr("Update for another game version"),
                 Tr("Install the matching game version before applying this update.")};
+    case InstallStatus::kBusy:
+        return {Tr("Another installation is running"),
+                Tr("Another window or setup is changing the game files. Wait for it to finish, then try again.")};
     }
     return {Tr("Could not install the game"), Tr("An unexpected error occurred.")};
 }
@@ -1475,6 +1491,12 @@ std::vector<InstalledUpdate> InstalledUpdatesOf(const GameRoots& roots, std::str
 RemoveAllResult RemoveInstalledUpdatesOf(const GameRoots& roots, std::string_view title_id,
                                          std::span<const GameBuild> builds) {
     RemoveAllResult result;
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        result.failed = 1;
+        result.detail = lock.unsafe() ? "the managed game folders are not safe to change" : "another installation change is running";
+        return result;
+    }
     if (!InstalledUpdatesOf(roots, title_id, builds).empty()) {
         const auto base = std::find_if(builds.begin(), builds.end(), [&](const GameBuild& build) {
             return !IsUpdateBuild(build) && title_id == build.title_id;
@@ -1515,6 +1537,10 @@ RemoveAllResult RemoveInstalledUpdatesOf(const GameRoots& roots, std::string_vie
 }
 
 bool FinishInterruptedRemovals(const GameRoots& roots, std::span<const GameBuild> builds) {
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return lock.unsafe();
+    }
     bool clean = true;
     std::string detail;
     for (const GameBuild& build : builds) {
@@ -1528,7 +1554,8 @@ bool FinishInterruptedRemovals(const GameRoots& roots, std::span<const GameBuild
     return clean;
 }
 
-const GameBuild* SelectFallbackBuild(const GameRoots& roots, const GameBuild& removed, std::span<const GameBuild> builds) {
+const GameBuild* SelectFallbackBuild(const GameRoots& roots, const GameBuild& removed, std::span<const GameBuild> builds,
+                                    bool verify_files) {
     const auto is_ready = [&](const GameBuild& candidate) {
         if (&candidate == &removed) {
             return false;
@@ -1536,6 +1563,12 @@ const GameBuild* SelectFallbackBuild(const GameRoots& roots, const GameBuild& re
         const Layout layout(BuildPaths(roots, candidate));
         if (!OwnedFolders(roots, candidate, layout)) {
             return false;
+        }
+        if (!verify_files) {
+            std::error_code ec;
+            return PreparationScope(layout.app0) == "full" &&
+                   InstalledProvenance(layout.app0, candidate) != InstallProvenance::kNone &&
+                   fs::is_regular_file(layout.image / "boot.bin", ec);
         }
         const GameCheck check = CheckGameFiles(BuildPaths(roots, candidate), builds, true);
         return check.state == GameFileState::kValid && check.build == &candidate;
@@ -1569,12 +1602,16 @@ RemoveBuildResult RemoveInstalledBuild(const GameRoots& roots, const GameBuild& 
     if (!OwnedFolders(roots, build, layout)) {
         return fail(RemoveStatus::kForeignFolder, Utf8(layout.app0) + " is not the build's own folder");
     }
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return fail(RemoveStatus::kInUse, "another installation change is running");
+    }
     std::error_code ec;
     if (!fs::exists(layout.app0, ec) && !fs::exists(layout.image, ec)) {
         return fail(RemoveStatus::kNotInstalled, std::string(build.label) + " is not installed");
     }
     if (fs::exists(layout.app0, ec)) {
-        if (HasLinkedComponent(layout.app0 / "sce_sys" / "param.sfo") ||
+        if (IsLinkOrJunction(layout.app0 / "sce_sys") || IsLinkOrJunction(layout.app0 / "sce_sys" / "param.sfo") ||
             IsLinkOrJunction(layout.app0 / kPreparedMarker)) {
             return fail(RemoveStatus::kForeignFolder, Utf8(layout.app0) + " contains linked game metadata");
         }
@@ -1633,6 +1670,10 @@ RemoveBuildResult RemoveInstalledBuild(const GameRoots& roots, const GameBuild& 
 }
 
 bool FinishInterruptedInstalls(const GameRoots& roots, std::span<const GameBuild> builds) {
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return lock.unsafe();
+    }
     bool clean = true;
     for (const GameBuild& build : builds) {
         const Layout layout(BuildPaths(roots, build));
@@ -1663,6 +1704,10 @@ InstallResult ActivateInstalledBuild(const GameRoots& roots, const GameBuild& bu
     const Layout layout(BuildPaths(roots, build));
     if (!OwnedFolders(roots, build, layout)) {
         return Failure(InstallStatus::kForeignFolder, Utf8(layout.app0) + " is not the build's own folder");
+    }
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return BusyFailure();
     }
     if (std::optional<InstallResult> reused = ReuseInstalledBuild(roots, builds, build, InstallHooks{})) {
         reused->build = &build;

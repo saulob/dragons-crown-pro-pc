@@ -305,6 +305,8 @@ never open a window, a dialog, a chooser or the game. The command must be the on
 | `1` | the install failed, or the game files are not ready |
 | `2` | invalid arguments: no source, an extra argument, or another option next to the command |
 
+Every command that changes the installation (`--install`, `--install-update`, `--switch-version`, `--remove-updates`, `--dcp-prepare`) fails with exit code `1` while the game is running, and, like the launcher, while another installation change holds `game/install.lock`. Nothing is changed and no process is stopped. `--dcp-prepare` rejects an update PKG of another region before it installs anything.
+
 Progress and results go to the standard output, in a few lines: `Install: <phase>`, `Install: 50% 3227 / 6455 MB` in steps of
 10 %, then `Install: ready <build label>`; failures go to the standard error as `Install: failed: <title>. <text>`. `--check-game`
 prints `Game files: ready` with `Build:`, `Title ID:` and `Version:` lines, or `Game files: not ready` with `State:` and `Reason:` (not
@@ -338,8 +340,9 @@ For standalone installs, use the existing paths in [Folders and defaults](#folde
 - **Linux v1.6.1 onward.** The AppImage contains the manifest at its root. Standalone updates replace the AppImage
   as one file. RecompLauncher reads the embedded manifest, unpacks the AppImage and starts `AppRun`.
 
-Before packaging, download the [official schema](https://recomplauncher.com/schema/recomplauncher.json) and set
-`DCP_RECOMPLAUNCHER_SCHEMA` to its absolute path. With Python and `jsonschema` available, run
+Before packaging, download the [official schema](https://recomplauncher.com/schema/recomplauncher.json) to
+`cache/recomplauncher/recomplauncher.schema.json`, or set `DCP_RECOMPLAUNCHER_SCHEMA` to its absolute path. With Python
+available (no extra packages), run
 `tools\test.ps1 -RecompLauncher` on Windows and `bash tools/build.sh --recomplauncher` on Linux from configured
 Ninja builds. Point at an isolated build with `-RecompLauncherBuildDir` on Windows or
 `DCP_RECOMPLAUNCHER_BUILD_DIR` on Linux. After a manifest-enabled release, check which release RecompLauncher finds

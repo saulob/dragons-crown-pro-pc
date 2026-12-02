@@ -602,7 +602,7 @@ void PresentUltrawideSideMask(vk::CommandBuffer cmdbuf, vk::ImageView attachment
     const vk::ClearAttachment clear_colour{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
         .colorAttachment = 0,
-        .clearValue = black,
+        .clearValue = vk::ClearValue{black},
     };
     const std::array rects{to_rect(sides.left), to_rect(sides.right)};
     const vk::RenderingAttachmentInfo attachment_info{

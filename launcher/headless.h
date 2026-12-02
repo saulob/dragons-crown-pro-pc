@@ -64,9 +64,11 @@ using HeadlessPaths = std::function<bool(GamePaths& paths, std::string& error)>;
 int CheckGameHeadless(const GamePaths& paths, const HeadlessOutput& output,
                       std::span<const GameBuild> builds = SupportedBuilds());
 
-// -1 when `args` holds no headless command.
+// -1 when `args` holds no headless command. Commands that change an installation fail while game_running says the game
+// is running.
 int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output, const HeadlessPaths& locate,
-                std::span<const GameBuild> builds = SupportedBuilds());
+                std::span<const GameBuild> builds = SupportedBuilds(),
+                const std::function<bool()>& game_running = {});
 
 } // namespace dcp
 #endif

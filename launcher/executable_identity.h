@@ -70,7 +70,6 @@ CanonicalIdentity ComputeCanonicalIdentity(std::span<const uint8_t> data);
 CanonicalIdentity ComputeCanonicalIdentity(const std::filesystem::path& path);
 
 const char* ExecutableFormatName(ExecutableFormat format);
-const char* ExecutableMatchKindName(ExecutableMatchKind kind);
 const char* ExecutableStatusName(ExecutableStatus status);
 
 } // namespace dcp

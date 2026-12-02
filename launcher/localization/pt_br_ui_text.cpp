@@ -152,6 +152,31 @@ Update laid over the base game. It can be removed.	Atualização aplicada sobre 
 Complete package: the base game and the update in one. There is no separate update to remove.	Pacote completo com o jogo base e a atualização. A atualização faz parte do pacote.
 Not ready: install it again.	Versão indisponível. Instale-a novamente.
 Required by an installed update.	Uma atualização instalada depende desta versão.
+A newer update is installed	Uma atualização mais recente está instalada
+This update is older than the installed one. Remove the installed update first to go back.	Esta atualização é mais antiga que a instalada. Remova primeiro a atualização instalada para voltar.
+This game already contains this update	Este jogo já contém esta atualização
+It was installed from a complete package that includes the update, so there is nothing to apply. Nothing was changed.	Ele foi instalado a partir de um pacote completo que inclui a atualização, então não há nada a aplicar. Nada foi alterado.
+The installed complete package is not ready	O pacote completo instalado não está pronto
+This version's folder holds a complete package that does not pass the check. Nothing was changed. Use Replace with update on the Play page to lay this update over the base game instead.	A pasta desta versão contém um pacote completo que não passa na verificação. Nada foi alterado. Use Substituir pela atualização na página Jogar para aplicar esta atualização sobre o jogo base.
+This is the base game package	Este é o pacote do jogo base
+Install update needs an update package. Use Install game for the base game.	Instalar atualização precisa de um pacote de atualização. Use Instalar jogo para o jogo base.
+This is an update package	Este é um pacote de atualização
+Install game needs the base game. Use Install update for an update package.	Instalar jogo precisa do jogo base. Use Instalar atualização para um pacote de atualização.
+Update for another game version	Atualização de outra versão do jogo
+Install the matching game version before applying this update.	Instale a versão correspondente do jogo antes de aplicar esta atualização.
+Another installation is running	Outra instalação está em andamento
+Another window or setup is changing the game files. Wait for it to finish, then try again.	Outra janela ou configuração está alterando os arquivos do jogo. Aguarde o término e tente novamente.
+Close the game before changing the installed game versions.	Feche o jogo antes de alterar as versões instaladas do jogo.
+Close the game before switching the game version	Feche o jogo antes de trocar a versão do jogo
+Checking the installed version...	Verificando a versão instalada...
+Base game	Jogo base
+To play the base game again, install its base package with Reinstall game. The complete package stays installed.	Para jogar o jogo base novamente, instale o pacote base com Reinstalar jogo. O pacote completo continua instalado.
+The active game is a complete package that already includes version\s	O jogo ativo é um pacote completo que já inclui a versão\s
+Replace the complete package with this update?	Substituir o pacote completo por esta atualização?
+The complete package folder is replaced by the base game with this update laid over it, so the update can be removed later. The complete package stays in place until the new installation is ready and checked.	A pasta do pacote completo será substituída pelo jogo base com esta atualização aplicada, para que a atualização possa ser removida depois. O pacote completo permanece até que a nova instalação esteja pronta e verificada.
+Saves, settings and DLC are kept.	Seus saves, configurações e DLC serão mantidos.
+This version is installed from a complete package. It can be replaced by the base game with this update laid over it.	Esta versão está instalada a partir de um pacote completo. Ela pode ser substituída pelo jogo base com esta atualização aplicada.
+Replace with update...	Substituir pela atualização...
 From extracted folder...	De uma pasta extraída...
 PS4 packages (*.pkg)	Pacotes de PS4 (*.pkg)
 Display mode	Modo de tela

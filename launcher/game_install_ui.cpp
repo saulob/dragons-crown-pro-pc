@@ -74,7 +74,7 @@ void RemoveVersionDialog::Request(const GameRoots& roots, const GameBuild& targe
                Tr("Only this installed version will be removed.") + "\n" + Tr("Your saves and settings will be kept.");
     if (active) {
         message_ += "\n\n";
-        if (const GameBuild* fallback = SelectFallbackBuild(roots, target, builds)) {
+        if (const GameBuild* fallback = SelectFallbackBuild(roots, target, builds, false)) {
             message_ += WithVersion("{version} will become the active version.", *fallback);
         } else if (InstalledBuilds(roots, builds).size() <= 1) {
             message_ += Tr("The launcher will return to Install game.");

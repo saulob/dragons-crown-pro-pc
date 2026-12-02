@@ -36,7 +36,6 @@ struct GameCheck {
     std::string eboot_canonical_sha256; // lower-case hex when computed via canonical validation
     ExecutableMatchKind executable_match = ExecutableMatchKind::kNone;
     ExecutableFormat executable_format = ExecutableFormat::kUnknown;
-    ExecutableStatus executable_status = ExecutableStatus::kOk;
     const GameBuild* build = nullptr; // the supported build the files were identified as
     size_t layer = 0;                 // for a package: its index in build->layers
 };

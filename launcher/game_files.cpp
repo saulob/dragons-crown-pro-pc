@@ -471,7 +471,6 @@ static GameCheck CheckFolder(const std::filesystem::path& app0, std::span<const 
             ok.eboot_canonical_sha256 = id.canonical_sha256;
             ok.executable_match = ExecutableMatchKind::kCanonicalFingerprint;
             ok.executable_format = id.format;
-            ok.executable_status = id.status;
             return ok;
         }
         std::string reason = "eboot.bin is not the supported build";
@@ -487,7 +486,6 @@ static GameCheck CheckFolder(const std::filesystem::path& app0, std::span<const 
         GameCheck mismatch = Result(GameFileState::kDifferentVersion, std::move(reason), sha, &build);
         mismatch.eboot_canonical_sha256 = id.canonical_sha256;
         mismatch.executable_format = id.format;
-        mismatch.executable_status = id.status;
         return mismatch;
     }
     return Result(GameFileState::kDifferentVersion, "eboot.bin is not the supported build", sha, &build);

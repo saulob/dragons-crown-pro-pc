@@ -1331,7 +1331,11 @@ private:
     }
 
     bool HasDependentUpdates(const GameBuild& build) const {
-        return build.layers.size() == 1 && !InstalledUpdatesOf(RootsOf(paths_), build.title_id).empty();
+        return build.layers.size() == 1 &&
+               std::any_of(installed_builds_.begin(), installed_builds_.end(), [&](const InstalledBuild& entry) {
+                   return entry.provenance == InstallProvenance::kUpdateLayers &&
+                          std::string_view(entry.build->title_id) == build.title_id;
+               });
     }
 
     void InstalledVersionRows(trg::Ui& ui) {

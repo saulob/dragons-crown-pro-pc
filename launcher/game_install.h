@@ -47,6 +47,7 @@ enum class InstallStatus {
     kExpectedUpdatePackage,
     kExpectedBasePackage,
     kUpdateForOtherTitle,
+    kBusy,
 };
 
 // What the player asked to install. An update and a base package are refused for each other's action.
@@ -165,8 +166,9 @@ struct RemoveBuildResult {
     bool ok() const { return status == RemoveStatus::kRemoved; }
 };
 
+// verify_files false only reads the small marker and metadata files, for a preview; removal always verifies.
 const GameBuild* SelectFallbackBuild(const GameRoots& roots, const GameBuild& removed,
-                                     std::span<const GameBuild> builds = SupportedBuilds());
+                                     std::span<const GameBuild> builds = SupportedBuilds(), bool verify_files = true);
 
 // Removes one installed build's verified managed folders. Refuses removing a base while a dependent update of the same
 // title is installed. When removing the active build, activates a validated fallback (same-region base first, then

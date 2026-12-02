@@ -96,23 +96,29 @@ def main():
         assert 'encrypted' in str(err)
         checks += 1
 
-    verified = 0
-    for title_id, profile in game_profiles.PROFILES.items():
-        for version, build in profile['versions'].items():
-            eboot = ROOT / 'game' / 'prepared' / build['folder'] / 'eboot.bin'
-            if not eboot.is_file():
-                continue
+    builds = {build['eboot_sha256']: (title_id, version, build)
+              for title_id, profile in game_profiles.PROFILES.items() for version, build in profile['versions'].items()}
+    verified = {}
+    for parent in ('game/prepared', 'game/extracted', 'game/research', 'build/research/archaeology/data'):
+        for eboot in sorted((ROOT / parent).glob('*/eboot.bin')):
             raw = eboot.read_bytes()
-            assert hashlib.sha256(raw).hexdigest() == build['eboot_sha256']
-            assert build['eboot_canonical_sha256'] is not None
+            match = builds.get(hashlib.sha256(raw).hexdigest())
+            if not match or match[2]['folder'] in verified:
+                continue
+            title_id, version, build = match
+            assert build['eboot_canonical_sha256'] is not None, (title_id, version)
             fp_self = ps4_module.canonical_executable_fingerprint(raw)
             assert fp_self == build['eboot_canonical_sha256'], (title_id, version, fp_self)
             elf_bytes = ps4_module.parse_executable(raw)[0]
             assert ps4_module.canonical_executable_fingerprint(elf_bytes) == build['eboot_canonical_sha256']
             checks += 3
-            verified += 1
+            verified[build['folder']] = f'{title_id} {version}'
 
-    print(f'python executable identity parity: {checks} checks, 0 failed ({verified} local binaries verified)')
+    for title_id, version, build in builds.values():
+        state = 'actual local binary verified' if build['folder'] in verified else 'no local binary (synthetic fixtures only)'
+        canonical = 'recorded' if build['eboot_canonical_sha256'] else 'none (exact SHA-256 only)'
+        print(f'  {title_id} {version}: {state}, canonical fallback {canonical}')
+    print(f'python executable identity parity: {checks} checks, 0 failed ({len(verified)} local binaries verified)')
     return 0
 
 

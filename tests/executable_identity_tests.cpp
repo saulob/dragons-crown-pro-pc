@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -745,39 +746,59 @@ void TestExtractedPartialUpdate(const fs::path& root) {
     CHECK(complete_builds.size() == 1 && complete_builds.front().provenance == InstallProvenance::kCompletePackage);
 }
 
+std::vector<fs::path> LocalEbootCandidates(const fs::path& repo) {
+    std::vector<fs::path> candidates;
+    for (const char* parent : {"game/prepared", "game/extracted", "game/research", "build/research/archaeology/data"}) {
+        std::error_code ec;
+        for (fs::directory_iterator it(repo / parent, ec), end; !ec && it != end; it.increment(ec)) {
+            const fs::path eboot = it->path() / "eboot.bin";
+            if (fs::is_regular_file(eboot, ec)) {
+                candidates.push_back(eboot);
+            }
+        }
+    }
+    return candidates;
+}
+
 void TestRealLocalBinaries() {
     const fs::path repo(DCP_SOURCE_DIR);
-    size_t verified = 0;
-    for (const GameBuild& build : SupportedBuilds()) {
-        const fs::path eboot = repo / "game" / "prepared" / build.folder / "eboot.bin";
-        std::error_code ec;
-        if (!fs::is_regular_file(eboot, ec)) {
+    std::map<std::string, std::string> verified;
+    for (const fs::path& eboot : LocalEbootCandidates(repo)) {
+        const std::string file_sha = Sha256Hex(eboot);
+        const GameBuild* match = nullptr;
+        for (const GameBuild& build : SupportedBuilds()) {
+            if (file_sha == build.eboot_sha256) {
+                match = &build;
+            }
+        }
+        if (!match || verified.count(match->folder)) {
             continue;
         }
-        const std::string file_sha = Sha256Hex(eboot);
-        CHECK(file_sha == build.eboot_sha256);
-        CHECK(build.eboot_canonical_sha256 != nullptr);
-        if (!build.eboot_canonical_sha256) {
+        CHECK(match->eboot_canonical_sha256 != nullptr);
+        if (!match->eboot_canonical_sha256) {
             continue;
         }
         const CanonicalIdentity self_id = ComputeCanonicalIdentity(eboot);
         CHECK(self_id.status == ExecutableStatus::kOk && self_id.format == ExecutableFormat::kSelf);
-        CHECK(self_id.canonical_sha256 == build.eboot_canonical_sha256);
+        CHECK(self_id.canonical_sha256 == match->eboot_canonical_sha256);
 
-        // Reconstruct the raw decrypted ELF in memory and verify identical canonical fingerprint.
         const Bytes raw = ReadBytes(eboot);
         const ParsedExecutable parsed = ParsePlaintextExecutable(raw);
         CHECK(parsed.status == ExecutableStatus::kOk);
         const CanonicalIdentity elf_id = ComputeCanonicalIdentity(parsed.elf);
         CHECK(elf_id.status == ExecutableStatus::kOk && elf_id.format == ExecutableFormat::kElf);
-        CHECK(elf_id.canonical_sha256 == build.eboot_canonical_sha256);
+        CHECK(elf_id.canonical_sha256 == match->eboot_canonical_sha256);
 
-        // Verify scan::ParseExecutable also handles the reconstructed raw ELF cleanly.
         const scan::ExecutableInfo scan_info = scan::ParseExecutable(parsed.elf);
         CHECK(scan_info.valid && scan_info.mappable && scan_info.is_elf);
-        ++verified;
+        verified[match->folder] = match->label;
     }
-    std::printf("real local binaries verified: %zu\n", verified);
+    std::printf("real local binaries verified: %zu\n", verified.size());
+    for (const GameBuild& build : SupportedBuilds()) {
+        std::printf("  %s: %s, canonical fallback %s\n", build.label,
+                    verified.count(build.folder) ? "actual local binary verified" : "no local binary (synthetic fixtures only)",
+                    build.eboot_canonical_sha256 ? "recorded" : "none (exact SHA-256 only)");
+    }
 }
 
 } // namespace

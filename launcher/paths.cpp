@@ -97,26 +97,33 @@ fs::path RecompEnvironment(const char* name, [[maybe_unused]] const wchar_t* wid
 }
 
 #ifdef _WIN32
-bool ExecutableDirectory(fs::path& dir) {
+bool CurrentExecutable(fs::path& exe) {
     std::wstring module(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
     if (length == 0 || length >= module.size()) {
         return false;
     }
-    dir = fs::path(module.substr(0, length)).parent_path();
+    exe = fs::path(module.substr(0, length));
     return true;
 }
 #else
-bool ExecutableDirectory(fs::path& dir) {
+bool CurrentExecutable(fs::path& exe) {
     std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (ec || !exe.has_parent_path()) {
+    exe = fs::read_symlink("/proc/self/exe", ec);
+    return !ec && exe.has_parent_path();
+}
+#endif
+
+bool ExecutableDirectory(fs::path& dir) {
+    fs::path exe;
+    if (!CurrentExecutable(exe)) {
         return false;
     }
     dir = exe.parent_path();
     return true;
 }
 
+#ifndef _WIN32
 bool Writable(const fs::path& dir) { return access(dir.c_str(), W_OK | X_OK) == 0; }
 
 // The portable folder (game, user, logs): DCP_PORTABLE_DIR, else the folder holding the AppImage (the AppImage's own
@@ -142,6 +149,8 @@ fs::path PortableRoot(const fs::path& exe_dir) {
 #endif
 
 } // namespace
+
+bool ExecutablePath(fs::path& exe) { return CurrentExecutable(exe); }
 
 bool RecompLauncherManagesUpdates() {
     return RecompEnvironment("RECOMPLAUNCHER", L"RECOMPLAUNCHER") == "1";

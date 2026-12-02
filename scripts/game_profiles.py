@@ -25,7 +25,7 @@ PROFILES = {
                 'layers': ({'app_ver': '01.00', 'sfo_version': '01.03', 'update': False},
                            {'app_ver': '01.01', 'sfo_version': '01.03', 'update': True}),
                 'eboot_sha256': '434b3bb43f407990f7b861ed57b8007ba459d63af25b1511ce7489be94c908c0',
-                'eboot_canonical_sha256': None,
+                'eboot_canonical_sha256': '63f10bda03c57d31bd40e31ad3d1b04c4877d5cae441b93bd9443100e1d8a005',
                 'folder': 'CUSA10454-1.01', 'regional_archive': 'DRACRO_US.CPK',
                 'extra_files': ('sce_discmap_patch.plt',),
             },
