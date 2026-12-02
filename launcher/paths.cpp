@@ -57,8 +57,11 @@ bool Copy(char (&out)[4096], const fs::path& path) {
 
 } // namespace
 
-Paths ResolvePaths(const PathRequest& request, const fs::path& exe_dir) {
-    const Defaults defaults = DefaultsFor(exe_dir);
+Paths ResolvePaths(const PathRequest& request, const fs::path& exe_dir, const fs::path& managed_data) {
+    const Defaults defaults = managed_data.empty()
+        ? DefaultsFor(exe_dir)
+        : Defaults{{managed_data / "game" / "prepared", managed_data / "game" / "image"},
+                   managed_data / "user", managed_data / "logs"};
     const PinnedBuild pin = PinnedBuildFromEnvironment(defaults.roots);
     const GamePaths active = pin.build ? BuildPaths(defaults.roots, *pin.build) : ActiveBuildPaths(defaults.roots);
     Paths paths;
@@ -83,27 +86,44 @@ Paths ResolvePaths(const PathRequest& request, const fs::path& exe_dir) {
 namespace dcp {
 namespace {
 
+fs::path RecompEnvironment(const char* name, [[maybe_unused]] const wchar_t* wide_name) {
 #ifdef _WIN32
-bool ExecutableDirectory(fs::path& dir) {
+    const wchar_t* value = _wgetenv(wide_name);
+    (void)name;
+#else
+    const char* value = std::getenv(name);
+#endif
+    return value ? fs::path(value) : fs::path{};
+}
+
+#ifdef _WIN32
+bool CurrentExecutable(fs::path& exe) {
     std::wstring module(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
     if (length == 0 || length >= module.size()) {
         return false;
     }
-    dir = fs::path(module.substr(0, length)).parent_path();
+    exe = fs::path(module.substr(0, length));
     return true;
 }
 #else
-bool ExecutableDirectory(fs::path& dir) {
+bool CurrentExecutable(fs::path& exe) {
     std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (ec || !exe.has_parent_path()) {
+    exe = fs::read_symlink("/proc/self/exe", ec);
+    return !ec && exe.has_parent_path();
+}
+#endif
+
+bool ExecutableDirectory(fs::path& dir) {
+    fs::path exe;
+    if (!CurrentExecutable(exe)) {
         return false;
     }
     dir = exe.parent_path();
     return true;
 }
 
+#ifndef _WIN32
 bool Writable(const fs::path& dir) { return access(dir.c_str(), W_OK | X_OK) == 0; }
 
 // The portable folder (game, user, logs): DCP_PORTABLE_DIR, else the folder holding the AppImage (the AppImage's own
@@ -129,6 +149,38 @@ fs::path PortableRoot(const fs::path& exe_dir) {
 #endif
 
 } // namespace
+
+bool ExecutablePath(fs::path& exe) { return CurrentExecutable(exe); }
+
+bool RecompLauncherManagesUpdates() {
+    return RecompEnvironment("RECOMPLAUNCHER", L"RECOMPLAUNCHER") == "1";
+}
+
+fs::path RecompLauncherDataRoot(const fs::path& exe_dir, const fs::path& data, std::string& error) {
+    error.clear();
+    std::error_code ec;
+    if (!data.is_absolute() || !fs::is_directory(data, ec)) {
+        error = "RECOMPLAUNCHER_DATA must name an existing absolute directory.";
+        return {};
+    }
+    const fs::path root = fs::canonical(data, ec);
+    if (ec) {
+        error = "Cannot resolve RECOMPLAUNCHER_DATA.";
+        return {};
+    }
+    for (fs::path dir = fs::canonical(exe_dir, ec); !ec && !dir.empty() && dir != dir.parent_path();
+         dir = dir.parent_path()) {
+        if (fs::equivalent(root, dir, ec)) {
+            error = "RECOMPLAUNCHER_DATA cannot contain the executable.";
+            return {};
+        }
+    }
+    if (ec || root == root.root_path()) {
+        error = "Cannot use RECOMPLAUNCHER_DATA as the writable game directory.";
+        return {};
+    }
+    return root;
+}
 } // namespace dcp
 
 extern "C" int dcp_logs_directory(const char* logs_dir, const char* log_file, char* out, size_t size) {
@@ -154,17 +206,30 @@ extern "C" int dcp_logs_directory(const char* logs_dir, const char* log_file, ch
 }
 
 extern "C" int dcp_resolve_paths(const DcpPathRequest* request, DcpPaths* out) {
+    out->error[0] = '\0';
     fs::path exe_dir;
     if (!dcp::ExecutableDirectory(exe_dir)) {
         return 0;
     }
+    fs::path managed_data;
+    if (dcp::RecompLauncherManagesUpdates()) {
+        std::string error;
+        managed_data = dcp::RecompLauncherDataRoot(
+            exe_dir, dcp::RecompEnvironment("RECOMPLAUNCHER_DATA", L"RECOMPLAUNCHER_DATA"), error);
+        if (managed_data.empty()) {
+            std::snprintf(out->error, sizeof(out->error), "%s", error.c_str());
+            return 0;
+        }
+    }
 #ifndef _WIN32
-    exe_dir = dcp::PortableRoot(exe_dir);
+    else {
+        exe_dir = dcp::PortableRoot(exe_dir);
+    }
 #endif
     const auto text = [](const char* value) { return std::string(value ? value : ""); };
     const dcp::PathRequest asked{text(request->boot), text(request->content_profile), text(request->app0),
                                  text(request->user_dir), text(request->logs_dir)};
-    const dcp::Paths paths = dcp::ResolvePaths(asked, exe_dir);
+    const dcp::Paths paths = dcp::ResolvePaths(asked, exe_dir, managed_data);
     std::snprintf(out->error, sizeof(out->error), "%s", paths.error.c_str());
     if (!paths.error.empty()) {
         return 0;

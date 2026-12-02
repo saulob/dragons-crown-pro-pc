@@ -18,6 +18,10 @@ __attribute__((weak)) void dcpgpu_present_counts(DcpPresentCounts *out) {
     memset(out, 0, sizeof(*out));
 }
 
+__attribute__((weak)) int dcpgpu_vsync_enabled(void) {
+    return 0;
+}
+
 #define ANY (-1)
 
 enum {
@@ -54,6 +58,11 @@ enum {
 #define SPIN_NS 300000ull
 #define TICK_NS (1e9 / 59.94)
 #define STATS_WINDOW_NS 5000000000ull
+#define LATE_NS (MARGIN_NS / 3)
+
+/* A late tick holds the game's next tick back, so it lowers the frame count by one for RETRY_TICKS (2 s); a raise that
+ * runs late within PROBE_TICKS doubles that wait, up to about a minute, so an unsustainable count is retried rarely. */
+enum { RETRY_TICKS = 120, RETRY_TICKS_MAX = RETRY_TICKS << 5, PROBE_TICKS = 300 };
 
 /* ---- the sites */
 
@@ -432,10 +441,16 @@ static atomic_int interpolating;
 static atomic_ullong kicks_total, ticks_total;
 
 static struct {
-    int active, frames, index, cooldown, have_previous;
+    int active, frames, index, have_previous, stalled;
     uint64_t tick_start, frame_start, last_kick, sequence;
-    double period_ns, render_ns;
+    double period_ns, render_ns, longest_ns;
 } render;
+
+/* The frame count the deadlines sustain, below the setting's target; reset when the target or VSync changes. */
+static struct {
+    int target, vsync, cap;
+    uint32_t retry, hold, probe;
+} budget;
 
 static NativeFramesStats counters;
 static struct {
@@ -445,6 +460,7 @@ static struct {
     DcpPresentCounts presents;
     double samples[MAX_RENDER_SAMPLES];
     size_t sample_count;
+    double tick_ns_max;
 } window_stats;
 
 static uint64_t default_now(void) {
@@ -504,6 +520,7 @@ int native_frames_prepare(int frames_per_tick, uint64_t ring) {
     atomic_store(&handed_sequence, 0);
     memset(&render, 0, sizeof(render));
     render.period_ns = TICK_NS;
+    memset(&budget, 0, sizeof(budget));
     memset(&counters, 0, sizeof(counters));
     memset(&window_stats, 0, sizeof(window_stats));
     atomic_store(&interpolating, 0);
@@ -832,24 +849,57 @@ static void apply(float alpha) {
     counters.parts_moved += move_count;
 }
 
-static int frames_wanted(void) {
-    int target = config.frames_per_tick;
+static int frames_target(void) {
     const int allowed = dcpgpu_native_frames_allowed();
-    if (allowed < target) target = allowed < 1 ? 1 : allowed;
+    if (allowed >= config.frames_per_tick) return config.frames_per_tick;
+    return allowed < 1 ? 1 : allowed;
+}
+
+static void budget_reset(int target, int vsync) {
+    budget.target = budget.cap = target;
+    budget.vsync = vsync;
+    budget.retry = RETRY_TICKS;
+    budget.hold = budget.probe = 0;
+}
+
+static void budget_advance(void) {
+    if (budget.probe && --budget.probe == 0) budget.retry = budget.retry / 2 > RETRY_TICKS ? budget.retry / 2 : RETRY_TICKS;
+    if (budget.cap >= budget.target || !budget.hold || --budget.hold) return;
+    ++budget.cap;
+    ++counters.step_ups;
+    budget.probe = PROBE_TICKS;
+    budget.hold = budget.cap < budget.target ? budget.retry : 0;
+}
+
+static void budget_late(int frames) {
+    if (frames < 2) return;
+    if (budget.probe && budget.retry < RETRY_TICKS_MAX) budget.retry *= 2;
+    budget.probe = 0;
+    budget.cap = frames - 1;
+    budget.hold = budget.retry;
+    ++counters.step_downs;
+}
+
+static int frames_wanted(void) {
+    const int target = frames_target(), vsync = dcpgpu_vsync_enabled();
+    if (target != budget.target || vsync != budget.vsync) budget_reset(target, vsync);
     if (target < 2) return 1;
-    if (render.cooldown > 0) {
-        --render.cooldown;
+    budget_advance();
+    const int frames = native_frames_fit(budget.cap, render.period_ns, render.render_ns);
+    if (frames < target) {
         ++counters.fallback_budget;
-        return 1;
+        if (frames < budget.cap)
+            ++counters.fallback_fit;
+        else
+            ++counters.fallback_cap;
     }
-    const int frames = native_frames_fit(target, render.period_ns, render.render_ns);
-    if (frames < target) ++counters.fallback_budget;
     return frames;
 }
 
 static void start_tick(uint64_t job, uint64_t now) {
     render.active = 1;
     render.index = 0;
+    render.longest_ns = 0.0;
     const unsigned long long sequence = atomic_load_explicit(&handed_sequence, memory_order_acquire);
     const FrameInfo info = handed;
     const int fresh = sequence != render.sequence;
@@ -889,6 +939,9 @@ static int compare_doubles(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+_Static_assert(NATIVE_FRAMES_MAX == 4, "report() prints four drawn counters");
+
+/* present_wait_ms comes from the Vulkan presenter only; the OpenGL and Direct3D 11 renderers leave it at 0. */
 static void report(uint64_t now) {
     if (!window_stats.start) {
         window_stats.start = now;
@@ -912,6 +965,7 @@ static void report(uint64_t now) {
     const double worst = samples ? window_stats.samples[samples - 1] : 0.0;
     const double tick_hz = (double)(ticks - window_stats.ticks) / seconds;
     const double moved = (double)(b->parts_moved - a->parts_moved), frames = (double)(b->interpolated - a->interpolated);
+#define DRAWN(n) (unsigned long long)(b->drawn[n] - a->drawn[n])
     printf("Native frames: simulation_hz=%.2f handed_hz=%.2f scene_render_fps=%.2f interpolated_fps=%.2f "
            "guest_flip_fps=%.2f present_fps=%.2f repeated_fps=%.2f frames_per_tick=%d/%d render_ms_avg=%.2f "
            "render_ms_p95=%.2f render_ms_max=%.2f late_ticks=%llu budget_fallbacks=%llu no_previous=%llu "
@@ -928,6 +982,15 @@ static void report(uint64_t now) {
            (unsigned long long)(b->parts_held - a->parts_held), (unsigned long long)(b->parts_rejected - a->parts_rejected),
            (unsigned long long)(b->camera_cuts - a->camera_cuts),
            seconds * 1e3 - (double)(ticks - window_stats.ticks) * (TICK_NS / 1e6));
+    printf("Native frames budget: target=%d vsync=%s sustained=%d ticks_by_frames=%llu/%llu/%llu/%llu "
+           "render_estimate_ms=%.2f tick_ms_max=%.2f tick_budget_ms=%.2f deadline_limited=%llu render_limited=%llu "
+           "step_downs=%llu step_ups=%llu retry_s=%.0f present_wait_ms=%.1f\n",
+           budget.target, budget.vsync ? "on" : "off", budget.cap, DRAWN(0), DRAWN(1), DRAWN(2), DRAWN(3),
+           render.render_ns / 1e6, window_stats.tick_ns_max / 1e6, (render.period_ns - LATE_NS) / 1e6,
+           (unsigned long long)(b->fallback_cap - a->fallback_cap), (unsigned long long)(b->fallback_fit - a->fallback_fit),
+           (unsigned long long)(b->step_downs - a->step_downs), (unsigned long long)(b->step_ups - a->step_ups),
+           budget.retry * TICK_NS / 1e9, (double)(presents.frame_wait_ns - window_stats.presents.frame_wait_ns) / 1e6);
+#undef DRAWN
     fflush(stdout);
     ++counters.reports;
     window_stats.start = now;
@@ -936,6 +999,7 @@ static void report(uint64_t now) {
     window_stats.ticks = ticks;
     window_stats.presents = presents;
     window_stats.sample_count = 0;
+    window_stats.tick_ns_max = 0.0;
 }
 
 void GUEST_HOOK_ABI native_frames_begin_hook(GuestRegs *regs) {
@@ -962,16 +1026,25 @@ void GUEST_HOOK_ABI native_frames_clear_hook(GuestRegs *regs) {
     const uint64_t now = now_ns();
     const double took = (double)(now - render.frame_start);
     counters.render_ns += (uint64_t)took;
-    render.render_ns = took > render.render_ns ? took : render.render_ns * 0.97 + took * 0.03;
+    /* An isolated frame longer than the tick only nudges the estimate; consecutive ones, or slow frames, set it. */
+    const int stall = took >= render.period_ns - LATE_NS;
+    const int isolated = stall && !render.stalled && render.render_ns > 0.0 && render.render_ns < render.period_ns - LATE_NS;
+    render.stalled = stall;
+    render.render_ns = took > render.render_ns && !isolated ? took : render.render_ns * 0.97 + took * 0.03;
+    if (took > render.longest_ns) render.longest_ns = took;
     if (window_stats.sample_count < MAX_RENDER_SAMPLES) window_stats.samples[window_stats.sample_count++] = took;
     if (render.index < render.frames - 1) {
         regs->skip = 1;
         return;
     }
     render.active = 0;
-    if ((double)(now - render.tick_start) > render.period_ns - MARGIN_NS / 3) {
+    const double tick_ns = (double)(now - render.tick_start);
+    if (tick_ns > window_stats.tick_ns_max) window_stats.tick_ns_max = tick_ns;
+    ++counters.drawn[render.frames - 1];
+    if (tick_ns > render.period_ns - LATE_NS) {
         ++counters.late;
-        if (render.frames > 1) render.cooldown = 60;
+        /* A frame that alone outlasts the tick is a stall fewer frames would not avoid; the draw time estimate covers it. */
+        if (render.longest_ns < render.period_ns - LATE_NS) budget_late(render.frames);
     }
     report(now);
 }

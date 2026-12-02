@@ -80,7 +80,9 @@ check_appdir() { # dir [the AppImage file, whose runtime is an ELF too]
         [[ $name =~ $forbidden_names ]] && problem "forbidden name: $rel"
         [[ $name =~ $glibc_parts ]] && problem "glibc must come from the player's system: $rel"
         [[ -f $item && ! -L $item ]] && files+=("$item")
-        if [[ $rel != usr/share/licenses/* && $rel != usr/share/doc/* && -f $item && $name =~ $forbidden_patterns ]]; then
+        if [[ ${name,,} == *.json && $rel != recomplauncher.json ]]; then
+            problem "forbidden JSON: $rel"
+        elif [[ $rel != recomplauncher.json && $rel != usr/share/licenses/* && $rel != usr/share/doc/* && -f $item && $name =~ $forbidden_patterns ]]; then
             problem "forbidden file type: $rel"
         fi
         if [[ -f $item && ! -L $item ]]; then
@@ -91,6 +93,10 @@ check_appdir() { # dir [the AppImage file, whose runtime is an ELF too]
             done
         fi
     done < <(find "$dir" -mindepth 1 -print0)
+    if [[ ! -f $dir/recomplauncher.json || -L $dir/recomplauncher.json ]] ||
+       ! cmp -s "$root/recomplauncher.json" "$dir/recomplauncher.json"; then
+        problem 'missing or invalid AppDir root recomplauncher.json'
+    fi
     for leaf in AppRun "$desktop_file" dragons-crown-pro-pc.png usr/bin/dragons_crown_pro \
                 usr/bin/assets/launcher/header-art.png usr/bin/assets/launcher/home_background.png usr/bin/assets/launcher/sponsor-heart.png \
                 usr/share/licenses/DragonsCrownProPC/THIRD-PARTY-LICENSES.txt \
@@ -192,6 +198,7 @@ gcc_need=$(objdump -T "$appdir/usr/bin/dragons_crown_pro" "$appdir"/usr/lib/*.so
 sed "s/@GLIBCXX_NEED@/${glibcxx_need:-0}/g; s/@GCC_NEED@/${gcc_need:-0}/g" \
     packaging/linux/AppRun > "$appdir/AppRun"
 chmod 755 "$appdir/AppRun"
+install -m644 recomplauncher.json "$appdir/recomplauncher.json"
 install -m644 packaging/linux/dragons-crown-pro-pc.desktop "$appdir/$desktop_file"
 install -m644 packaging/linux/dragons-crown-pro-pc.desktop "$appdir/usr/share/applications/$desktop_file"
 install -m644 packaging/icons/app-icon-256.png "$appdir/dragons-crown-pro-pc.png"

@@ -29,11 +29,12 @@ struct Range {
     uint64_t begin = 0, end = 0;
 };
 
-// The structure of one SELF file. `valid` means the headers parsed; `mappable` means every loadable segment has its
-// data in the file.
+// The structure of one SELF or raw ELF file. `valid` means the headers parsed; `mappable` means every loadable segment
+// has its data in the file.
 struct ExecutableInfo {
     bool valid = false;
     bool mappable = false;
+    bool is_elf = false;
     std::string error;
     uint64_t file_size = 0;
     uint8_t ident[4] = {};

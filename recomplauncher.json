@@ -1,0 +1,107 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Dragon's Crown Pro PC",
+  "repo": "saulob/dragons-crown-pro-pc",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Dragon's Crown Pro PS4 game PKG or extracted game folder (USA, Japan, Asia / Hong Kong, Europe)",
+      "role": "game",
+      "formats": [
+        { "type": "file", "extensions": ["pkg"] },
+        { "type": "folder" }
+      ]
+    },
+    {
+      "id": "update",
+      "label": "Optional matching Dragon's Crown Pro PS4 update PKG",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["pkg"] }]
+    }
+  ],
+  "start": {
+    "program": ["dragons_crown_pro.exe", "DragonsCrownProPC-x86_64.AppImage"],
+    "args": ["--dcp-skip-launcher"]
+  },
+  "prepare": {
+    "program": ["dragons_crown_pro.exe", "DragonsCrownProPC-x86_64.AppImage"],
+    "args": ["--dcp-prepare", "--game={input:game}", "--update={input:update}"],
+    "label": "Installing Dragon's Crown Pro from your game files"
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/user/dcp.ini" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "startup",
+      "label": "Start with",
+      "in": "args",
+      "group": "Game",
+      "choices": [
+        { "label": "Game", "args": [] },
+        { "label": "Native launcher", "args": ["--launcher"] }
+      ]
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "group": "Display",
+      "defaults": { "display_mode": "windowed" },
+      "choices": [
+        { "label": "Windowed", "set": { "display_mode": "windowed" } },
+        { "label": "Borderless fullscreen", "set": { "display_mode": "borderless" } }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Display",
+      "defaults": { "vsync": "1" },
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ]
+    },
+    {
+      "id": "controller_prompts",
+      "label": "Controller prompts",
+      "group": "Controls",
+      "defaults": { "controller_prompts": "playstation" },
+      "choices": [
+        { "label": "PlayStation", "set": { "controller_prompts": "playstation" } },
+        { "label": "Xbox", "set": { "controller_prompts": "xbox" } }
+      ]
+    },
+    {
+      "id": "controller_rumble",
+      "label": "Controller rumble",
+      "group": "Controls",
+      "defaults": { "controller_rumble": "1" },
+      "choices": [
+        { "label": "On", "set": { "controller_rumble": "1" } },
+        { "label": "Off", "set": { "controller_rumble": "0" } }
+      ]
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip intro",
+      "group": "Game",
+      "defaults": { "skip_intro": "0" },
+      "choices": [
+        { "label": "Off", "set": { "skip_intro": "0" } },
+        { "label": "On", "set": { "skip_intro": "1" } }
+      ]
+    }
+  ],
+  "saves": ["{data}/user/savedata"],
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.31", "graphics": { "vulkan": "1.3" } }
+  }
+}

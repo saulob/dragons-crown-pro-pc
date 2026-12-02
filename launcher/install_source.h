@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "trg/platform.h"
+#include "game_install.h"
 
 namespace dcp {
 
@@ -14,6 +15,7 @@ enum class InstallSource { kPackage, kFolder };
 inline constexpr char kInstallStartLabel[] = "Checking the game files...";
 
 const char* InstallSourceLabel(InstallSource source);
+const char* InstallSourceTitle(InstallSource source, PackageKind kind);
 
 // The desktop's choosers; the launcher passes the native ones.
 struct SourceChoosers {
@@ -22,6 +24,7 @@ struct SourceChoosers {
 };
 
 // The UTF-8 path the player chose; empty when the chooser was cancelled.
-std::string ChooseInstallSource(InstallSource source, const SourceChoosers& choosers);
+std::string ChooseInstallSource(InstallSource source, const SourceChoosers& choosers,
+                                PackageKind kind = PackageKind::kBase);
 
 } // namespace dcp

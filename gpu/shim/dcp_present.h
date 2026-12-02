@@ -508,6 +508,7 @@ struct Progress {
     std::atomic<std::uint64_t> window_size{0};
     std::atomic<std::uint32_t> swapchain_generation{0};
     std::atomic<bool> recreation_pending{false};
+    std::atomic<std::uint64_t> frame_wait_ns{0}; ///< the GPU thread waiting for a free presentation frame
 };
 
 inline Progress g_progress;

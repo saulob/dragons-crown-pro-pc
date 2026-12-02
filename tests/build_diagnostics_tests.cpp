@@ -237,7 +237,36 @@ void TestExecutableParsing() {
     CHECK(!Parse(bad).mappable);
     bad = file;
     Put<uint64_t>(bad, 32, 0x800 | 0x2);
-    CHECK(!Parse(bad).mappable);
+    {
+        const scan::ExecutableInfo encrypted = Parse(bad);
+        CHECK(!encrypted.mappable && encrypted.error.find("encrypted") != std::string::npos);
+    }
+
+    // Raw decrypted ELF parsing and mapping.
+    {
+        Bytes raw_elf(0x3000, 0);
+        const uint8_t elf_ident[7] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
+        std::memcpy(raw_elf.data(), elf_ident, sizeof(elf_ident));
+        Put<uint16_t>(raw_elf, 16, 0xfe10);
+        Put<uint16_t>(raw_elf, 18, 62);
+        Put<uint64_t>(raw_elf, 24, 0x80);
+        Put<uint64_t>(raw_elf, 32, 64);
+        Put<uint16_t>(raw_elf, 54, 56);
+        Put<uint16_t>(raw_elf, 56, 1);
+        Put<uint32_t>(raw_elf, 64, 1);       // PT_LOAD
+        Put<uint32_t>(raw_elf, 64 + 4, 5);   // r-x
+        Put<uint64_t>(raw_elf, 64 + 8, 0x1000);
+        Put<uint64_t>(raw_elf, 64 + 16, 0);
+        Put<uint64_t>(raw_elf, 64 + 32, 0x1000);
+        Put<uint64_t>(raw_elf, 64 + 40, 0x1000);
+        raw_elf[0x1080] = 0xc3;
+        const scan::ExecutableInfo elf_info = Parse(raw_elf);
+        CHECK(elf_info.valid && elf_info.mappable && elf_info.is_elf && elf_info.entry == 0x80);
+        uint64_t elf_off = 0;
+        CHECK(scan::FileOffsetOf(elf_info, 0x80, elf_off) && elf_off == 0x1080);
+        scan::MappedImage elf_img;
+        CHECK(scan::MapExecutable(raw_elf, elf_info, 0, elf_img, error) && elf_img.bytes[0x80] == 0xc3);
+    }
 
     for (size_t length = 0; length < 512 && length < file.size(); ++length) {
         const Bytes cut(file.begin(), file.begin() + static_cast<std::ptrdiff_t>(length));

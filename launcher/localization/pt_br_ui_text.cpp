@@ -119,6 +119,64 @@ Graphics card detection was skipped (it did not finish last time)	A detecção d
 Select your Dragon's Crown Pro package	Selecione o pacote de Dragon's Crown Pro
 Select your Dragon's Crown Pro extracted game folder	Selecione a pasta extraída de Dragon's Crown Pro
 From PKG...	De um PKG...
+From PKG file...	De um arquivo PKG...
+Select your Dragon's Crown Pro extracted update folder	Selecione a pasta extraída da atualização de Dragon's Crown Pro
+Select your Dragon's Crown Pro update package	Selecione o pacote de atualização de Dragon's Crown Pro
+Open the update folder with eboot.bin and sce_sys, then select it.	Abra a pasta da atualização com eboot.bin e sce_sys e selecione-a.
+Install update	Instalar atualização
+Install update...	Instalar atualização...
+Installed versions	Versões instaladas
+Active version	Versão ativa
+Switch to this version	Ativar esta versão
+Remove this version	Remover esta versão
+Remove this version?	Remover esta versão?
+Cannot remove this version	Não é possível remover esta versão
+{version} is required by the following installed updates:	As seguintes atualizações instaladas dependem de {version}:
+Remove these updates first.	Remova primeiro essas atualizações.
+Are you sure you want to remove {version}?	Tem certeza de que deseja remover {version}?
+Only this installed version will be removed.	Apenas esta versão instalada será removida.
+Your saves and settings will be kept.	Seus saves e configurações serão mantidos.
+{version} will become the active version.	{version} será a versão ativa.
+The launcher will return to Install game.	O launcher voltará à opção Instalar jogo.
+The remaining versions need to be reinstalled before you can play.	Reinstale uma das versões restantes para jogar.
+Wait for the current game files operation to finish.	Aguarde o fim da operação atual nos arquivos do jogo.
+Finish the current operation before choosing an installation source.	Conclua a operação atual antes de escolher uma origem de instalação.
+Unset DCP_GAME_BUILD before removing a version.	Remova a variável DCP_GAME_BUILD antes de remover uma versão.
+Close the game before removing a version	Feche o jogo antes de remover uma versão
+Removing installed version...	Removendo a versão instalada...
+Could not remove the installed version	Não foi possível remover a versão instalada
+Close programs using the game files and try again.	Feche os programas que estão usando os arquivos do jogo e tente novamente.
+Version removed:\s	Versão removida:\s
+Base game.	Jogo base.
+Update laid over the base game. It can be removed.	Atualização aplicada sobre o jogo base. Ela pode ser removida.
+Complete package: the base game and the update in one. There is no separate update to remove.	Pacote completo com o jogo base e a atualização. A atualização faz parte do pacote.
+Not ready: install it again.	Versão indisponível. Instale-a novamente.
+Required by an installed update.	Uma atualização instalada depende desta versão.
+A newer update is installed	Uma atualização mais recente está instalada
+This update is older than the installed one. Remove the installed update first to go back.	Esta atualização é mais antiga que a instalada. Remova primeiro a atualização instalada para voltar.
+This game already contains this update	Este jogo já contém esta atualização
+It was installed from a complete package that includes the update, so there is nothing to apply. Nothing was changed.	Ele foi instalado a partir de um pacote completo que inclui a atualização, então não há nada a aplicar. Nada foi alterado.
+The installed complete package is not ready	O pacote completo instalado não está pronto
+This version's folder holds a complete package that does not pass the check. Nothing was changed. Use Replace with update on the Play page to lay this update over the base game instead.	A pasta desta versão contém um pacote completo que não passa na verificação. Nada foi alterado. Use Substituir pela atualização na página Jogar para aplicar esta atualização sobre o jogo base.
+This is the base game package	Este é o pacote do jogo base
+Install update needs an update package. Use Install game for the base game.	Instalar atualização precisa de um pacote de atualização. Use Instalar jogo para o jogo base.
+This is an update package	Este é um pacote de atualização
+Install game needs the base game. Use Install update for an update package.	Instalar jogo precisa do jogo base. Use Instalar atualização para um pacote de atualização.
+Update for another game version	Atualização de outra versão do jogo
+Install the matching game version before applying this update.	Instale a versão correspondente do jogo antes de aplicar esta atualização.
+Another installation is running	Outra instalação está em andamento
+Another window or setup is changing the game files. Wait for it to finish, then try again.	Outra janela ou configuração está alterando os arquivos do jogo. Aguarde o término e tente novamente.
+Close the game before changing the installed game versions.	Feche o jogo antes de alterar as versões instaladas do jogo.
+Close the game before switching the game version	Feche o jogo antes de trocar a versão do jogo
+Checking the installed version...	Verificando a versão instalada...
+Base game	Jogo base
+To play the base game again, install its base package with Reinstall game. The complete package stays installed.	Para jogar o jogo base novamente, instale o pacote base com Reinstalar jogo. O pacote completo continua instalado.
+The active game is a complete package that already includes version\s	O jogo ativo é um pacote completo que já inclui a versão\s
+Replace the complete package with this update?	Substituir o pacote completo por esta atualização?
+The complete package folder is replaced by the base game with this update laid over it, so the update can be removed later. The complete package stays in place until the new installation is ready and checked.	A pasta do pacote completo será substituída pelo jogo base com esta atualização aplicada, para que a atualização possa ser removida depois. O pacote completo permanece até que a nova instalação esteja pronta e verificada.
+Saves, settings and DLC are kept.	Seus saves, configurações e DLC serão mantidos.
+This version is installed from a complete package. It can be replaced by the base game with this update laid over it.	Esta versão está instalada a partir de um pacote completo. Ela pode ser substituída pelo jogo base com esta atualização aplicada.
+Replace with update...	Substituir pela atualização...
 From extracted folder...	De uma pasta extraída...
 PS4 packages (*.pkg)	Pacotes de PS4 (*.pkg)
 Display mode	Modo de tela

@@ -150,8 +150,8 @@ renderer failure apart.
    Japanese 1.00) and its update files (`sce_discmap_patch.plt` for Japanese 1.02 and 1.03) are present and not empty.
    The archives are not hashed: the marker records that their extraction finished (and the Controller prompts setting
    appends to them, see Controls).
-4. `eboot.bin` SHA-256 equals the build's hash (about 21 MB).
-5. `game\image\<build>`: `boot.bin`, `content.bin`, `image.json`, and `image.json` names the same title and eboot hash.
+4. `eboot.bin` SHA-256 equals the build's hash (about 21 MB), or—when the whole-file hash differs and the build has a verified canonical fingerprint—the validated plaintext SELF or decrypted x86-64 ELF matches the build's canonical executable SHA-256 (all execution-relevant segments, permissions, layout, entry point, dynamic linking, relocation, TLS and process-parameter metadata). Encrypted SELF executables are rejected.
+5. `game\image\<build>`: `boot.bin`, `content.bin`, `image.json`, and `image.json` matches the installed `eboot.bin` SHA-256 and identifies the same supported build (by exact file SHA-256 or canonical executable SHA-256).
 
 Steps 2 to 4 are `CheckGameTree`, which the installer also runs on the folder the player selects.
 
@@ -305,6 +305,8 @@ never open a window, a dialog, a chooser or the game. The command must be the on
 | `1` | the install failed, or the game files are not ready |
 | `2` | invalid arguments: no source, an extra argument, or another option next to the command |
 
+Every command that changes the installation (`--install`, `--install-update`, `--switch-version`, `--remove-updates`, `--dcp-prepare`) fails with exit code `1` while the game is running, and, like the launcher, while another installation change holds `game/install.lock`. Nothing is changed and no process is stopped. `--dcp-prepare` rejects an update PKG of another region before it installs anything.
+
 Progress and results go to the standard output, in a few lines: `Install: <phase>`, `Install: 50% 3227 / 6455 MB` in steps of
 10 %, then `Install: ready <build label>`; failures go to the standard error as `Install: failed: <title>. <text>`. `--check-game`
 prints `Game files: ready` with `Build:`, `Title ID:` and `Version:` lines, or `Game files: not ready` with `State:` and `Reason:` (not
@@ -313,6 +315,38 @@ The executable has no console of its own on Windows: a front end reads a pipe, a
 piped (`dragons_crown_pro.exe --check-game | Out-Host`) or, otherwise, the parent console it attaches to. Because the program is a
 Windows GUI executable, a shell does not wait for it: to read the exit code use `Start-Process -Wait -PassThru` (PowerShell) or
 `start /wait` (cmd).
+
+## RecompLauncher
+
+RecompLauncher runs `--dcp-prepare --game=PATH [--update=PATH]` with absolute paths. Setup uses the same installer as
+`--install` and reports progress without opening a window. It accepts a supported PS4 PKG or extracted game folder
+and an optional matching PS4 update PKG. `--check-game` checks the active build. Play starts directly when the game
+is ready. Choose **Native launcher** under **Start with** to open the TRG launcher and its tools.
+
+RecompLauncher creates an absolute `RECOMPLAUNCHER_DATA` directory and starts setup and Play with
+`RECOMPLAUNCHER=1`. Prepared files and boot images live under `game/`, settings in `user/dcp.ini`, and campaign saves
+in `user/savedata/`, relative to that directory. Logs are in `logs/`. RecompLauncher owns updates for this install.
+For standalone installs, use the existing paths in [Folders and defaults](#folders-and-defaults).
+
+### Release rollout
+
+- **Windows v1.6.1 bridge.** Package with `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone).
+  Use the usual ZIP name and checksum. The v1.6.0 and v0.7.0–v1.5.1 updaters reject every JSON file during extraction.
+  The bridge ZIP omits the manifest and upgrades the launcher and helper to accept the exact root manifest.
+- **Later Windows release.** Pass `-RecompLauncherManifest` to the same packaging command to include the file next to
+  `dragons_crown_pro.exe` in the ZIP's release folder. The checker requires a byte-for-byte match. The built-in updater
+  uses GitHub's latest release, so users who skipped the bridge must manually extract the latest ZIP over their
+  standalone installation with the launcher closed. Include this instruction in the later release notes.
+- **Linux v1.6.1 onward.** The AppImage contains the manifest at its root. Standalone updates replace the AppImage
+  as one file. RecompLauncher reads the embedded manifest, unpacks the AppImage and starts `AppRun`.
+
+Before packaging, download the [official schema](https://recomplauncher.com/schema/recomplauncher.json) to
+`cache/recomplauncher/recomplauncher.schema.json`, or set `DCP_RECOMPLAUNCHER_SCHEMA` to its absolute path. With Python
+available (no extra packages), run
+`tools\test.ps1 -RecompLauncher` on Windows and `bash tools/build.sh --recomplauncher` on Linux from configured
+Ninja builds. Point at an isolated build with `-RecompLauncherBuildDir` on Windows or
+`DCP_RECOMPLAUNCHER_BUILD_DIR` on Linux. After a manifest-enabled release, check which release RecompLauncher finds
+on [its submission page](https://recomplauncher.com/submit).
 
 ## Home
 

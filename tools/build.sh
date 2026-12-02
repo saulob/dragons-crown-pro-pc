@@ -17,8 +17,11 @@
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
 #                              and parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
+#   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
+#   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
+#                              supported-build parity tests (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
 #   tools/build.sh --korean-localization build and run only the Korean Menu & Subtitles tests (no game build)
 #   tools/build.sh --manual-visual    build and run only the PT-BR manual visual tests (no game build)
@@ -29,7 +32,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 localization=0 korean=0 manual_visual=0 run=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -43,13 +46,15 @@ while (($#)); do
         --save-page) save_page=1 ;;
         --appearance-store) appearance_store=1 ;;
         --launcher) launcher=1 ;;
+        --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
+        --native-frames) native_frames=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -142,6 +147,16 @@ check_editor() {
 }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This script builds for Linux x86_64 only (Windows: tools\build.ps1).'
+
+if ((recomp)); then
+    build_dir=${DCP_RECOMPLAUNCHER_BUILD_DIR:-$build_dir}
+    [[ -f $build_dir/build.ninja ]] || die 'Configure a Ninja build before running the RecompLauncher tests.'
+    ninja -C "$build_dir" dcp-update-tests dcp-launcher-tests
+    "$build_dir/bin/dcp-launcher-tests" headless
+    "$build_dir/bin/dcp-update-tests"
+    "${DCP_RECOMPLAUNCHER_PYTHON:-python3}" -B "$root/tests/recomplauncher_manifest_tests.py"
+    exit 0
+fi
 
 if ((image)); then
     update_image
@@ -276,9 +291,13 @@ if ((appearance_store)); then
 fi
 if ((launcher)); then
     step 'Building the launcher tests'
-    ninja -C "$build_dir" dcp-launcher-tests
+    ninja -C "$build_dir" dcp-launcher-tests dcp-executable-identity-tests dcp-game-install-tests
     step 'Running the launcher tests'
     "$build_dir/bin/dcp-launcher-tests"
+    step 'Running the canonical executable identity tests'
+    "$build_dir/bin/dcp-executable-identity-tests"
+    step 'Running the game installation tests'
+    "$build_dir/bin/dcp-game-install-tests"
     exit 0
 fi
 if ((steam_deck_input)); then
@@ -308,6 +327,16 @@ if ((vulkan_pipeline)); then
     step 'Running the frame pacing tests'
     "$build_dir/bin/dcp-frame-pacing-tests"
     exit 0
+fi
+if ((native_frames)); then
+    step 'Building the native high refresh rate tests'
+    ninja -C "$build_dir" dcp-native-frames-tests dcp-frame-pacing-tests dcp-present-tests dcp-build-parity-tests
+    failed=0
+    run_test 'native high refresh rate tests (adaptive frame budget, VSync changes, interpolation, sites)' "$build_dir/bin/dcp-native-frames-tests" || failed=1
+    run_test 'frame pacing tests (Frame rate setting, repeat cadence, limiter, native presentation wiring)' "$build_dir/bin/dcp-frame-pacing-tests" || failed=1
+    run_test 'present tests (swapchain images, present mode, flip pacing)' "$build_dir/bin/dcp-present-tests" || failed=1
+    run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
 fi
 if ((manual_visual)); then
     step 'Building the launcher manual visual tests'
@@ -341,7 +370,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -355,6 +384,8 @@ if ((test)); then
     run_test 'launcher startup without Vulkan tests' "$build_dir/bin/dcp-launcher-startup-tests"
     run_test 'Korean localization tests (USA and Europe profiles, corpus, Hangul atlas and glyph table)' "$build_dir/bin/dcp-korean-localization-tests"
     run_test 'unsupported-build diagnostics tests' "$build_dir/bin/dcp-build-diagnostics-tests"
+    run_test 'canonical executable identity tests' "$build_dir/bin/dcp-executable-identity-tests"
+    run_test 'game installation tests' "$build_dir/bin/dcp-game-install-tests"
     run_test 'build feature parity tests (contract, update parity, mappings, unknown builds)' "$build_dir/bin/dcp-build-parity-tests"
     run_test 'feature locator tests (Cheats, Voice Language, True Ultrawide)' "$build_dir/bin/dcp-feature-sites-tests"
     run_test 'trophy tests' "$build_dir/bin/dcp-trophy-tests"

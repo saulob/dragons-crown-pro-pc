@@ -370,6 +370,12 @@ void TestFingerprintMatchesProfile() {
         CHECK(profile.find("'app_ver': '" + std::string(FinishedLayer(build).app_ver) + "'") != std::string::npos);
         CHECK(profile.find("'sfo_version': '" + std::string(FinishedLayer(build).sfo_version) + "'") != std::string::npos);
         CHECK(profile.find("'eboot_sha256': '" + std::string(build.eboot_sha256) + "'") != std::string::npos);
+        const std::string canonical =
+            build.eboot_canonical_sha256 ? "'" + std::string(build.eboot_canonical_sha256) + "'" : "None";
+        CHECK(profile.find("'eboot_canonical_sha256': " + canonical) != std::string::npos);
+        if (build.eboot_canonical_sha256) {
+            CHECK(std::string(build.eboot_canonical_sha256).size() == 64);
+        }
         CHECK(profile.find("'folder': '" + std::string(build.folder) + "'") != std::string::npos);
         const std::string archive = build.regional_archive ? "'" + std::string(build.regional_archive) + "'" : "None";
         CHECK(profile.find("'regional_archive': " + archive) != std::string::npos);
@@ -3000,7 +3006,7 @@ void TestPinnedBuild(const fs::path& base) {
     // The pinned launcher refuses package selection, which would activate a build for every instance; the game
     // refuses an image of another build.
     const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
-    CHECK(launcher.find("if (picked.empty() || prompts_.running() || BuildPinned()) {") != std::string::npos);
+    CHECK(launcher.find("if (picked.empty() || install_.running() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     CHECK(launcher.find("browser_.active() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     const std::string loader = ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "loader.c");
     CHECK(loader.find("\"DCP_GAME_BUILD is %s but the game image is %s\"") != std::string::npos);
@@ -3299,7 +3305,7 @@ void TestLauncherStartup() {
     const std::string report = Between(app, "DcpLauncherResult ReportLauncherFailure(", "DcpLauncherResult ExplainInWindow(");
     CHECK(report.find("ShowNativeError(") != std::string::npos && report.find("return DCP_LAUNCHER_BLOCKED;") != std::string::npos);
     CHECK(report.find("DCP_LAUNCHER_PLAY") == std::string::npos && report.find("--launcher --launcher-renderer software") != std::string::npos);
-    const size_t bypass = entry.find("if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0)) {");
+    const size_t bypass = entry.find("if (!LauncherWanted(ready, show_setting, shift, config->skip_once != 0 && config->force_show == 0)) {");
     CHECK(bypass != std::string::npos &&
           entry.find("return PlayWithSavedPatches(*config, settings, paths, check);", bypass) < entry.find("LauncherApp app("));
     CHECK(loader.find("if (launched==DCP_LAUNCHER_BLOCKED) exit(1);") != std::string::npos);
@@ -10673,7 +10679,7 @@ void TestInstallSource() {
     CHECK(ChooseInstallSource(InstallSource::kPackage, choosers).empty());
     CHECK(ChooseInstallSource(InstallSource::kFolder, choosers).empty());
     CHECK(ChooseInstallSource(InstallSource::kFolder, {}).empty() && ChooseInstallSource(InstallSource::kPackage, {}).empty());
-    CHECK(std::string(InstallSourceLabel(InstallSource::kPackage)) == "From PKG...");
+    CHECK(std::string(InstallSourceLabel(InstallSource::kPackage)) == "From PKG file...");
     CHECK(std::string(InstallSourceLabel(InstallSource::kFolder)) == "From extracted folder...");
     CHECK(std::string(kInstallStartLabel) == "Checking the game files...");
 
@@ -10685,15 +10691,8 @@ void TestInstallSource() {
         return found;
     };
     CHECK(count(launcher, "Tr(\"Reinstall game...\")") == 1 && count(launcher, "ui.AccentButton(\"Install game...\")") == 1);
-    CHECK(count(launcher, "InstallSourceMenu(clicked);") == 1);
-    CHECK(launcher.find("for (const InstallSource source : {InstallSource::kPackage, InstallSource::kFolder})") !=
-          std::string::npos);
-    CHECK(launcher.find("BrowseAndInstall(*chosen);") != std::string::npos);
     CHECK(launcher.find("trg::BrowseForFile(title, filters)") != std::string::npos);
     CHECK(launcher.find("trg::BrowseForFolder(title)") != std::string::npos);
-    CHECK(launcher.find("browser_.Open(paths_.app0.parent_path().parent_path().parent_path(), source);") != std::string::npos);
-    CHECK(launcher.find("StartInstall(ChooseInstallSource(source, choosers));") != std::string::npos);
-    CHECK(launcher.find("if (picked.empty() || prompts_.running() || BuildPinned()) {") != std::string::npos);
     CHECK(launcher.find("kInstallStartLabel,") != std::string::npos && launcher.find("Checking the package...") == std::string::npos);
     CHECK(count(launcher, "InstallGame(source, roots, hooks)") == 1);
     for (const char* extra : {"StartFolderInstall", "InstallExtractedGame", "InstallFromShadPS4"}) {
@@ -10711,7 +10710,7 @@ void TestInstallSource() {
     }
 
     SetActiveLanguage(kPortugueseBrazilKey);
-    for (const char* text : {"From PKG...", "From extracted folder...", "Select your Dragon's Crown Pro extracted game folder",
+    for (const char* text : {"From PKG file...", "From extracted folder...", "Select your Dragon's Crown Pro extracted game folder",
                              "Select this folder", "Choose another source"}) {
         CHECK(std::string(Tr(text)) != text);
     }
@@ -11737,7 +11736,8 @@ void TestHeadlessContract() {
         }
         return names;
     };
-    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "utf8.h"};
+    const std::set<std::string> allowed{"headless.h", "dcp_launcher.h", "game_files.h", "game_install.h", "game_process.h", "paths.h",
+                                        "pkg_extract.h", "utf8.h"};
     for (const std::string& name : includes(cpp)) CHECK(allowed.count(name) == 1);
     for (const std::string& name : includes(header)) CHECK(allowed.count(name) == 1);
     for (const char* forbidden : {"SDL", "imgui", "ImGui", "LauncherHost", "dcp_launcher_run", "PlayOrExplain", "ExplainInWindow",
@@ -11779,6 +11779,79 @@ void TestHeadlessContract() {
     CHECK(loader.find("--install <PKG or extracted game folder>") != std::string::npos);
 }
 
+void TestRecompLauncher(const fs::path& base) {
+    const fs::path exe = base / "release files" / "usr" / "bin";
+    const fs::path data = base / fs::path(u8"player data 日本");
+    fs::create_directories(exe);
+    fs::create_directories(data);
+    std::string error;
+    CHECK(RecompLauncherDataRoot(exe, data, error) == fs::canonical(data) && error.empty());
+    for (const fs::path& bad : {fs::path{}, fs::path("."), base, exe, base / "missing", data.root_path()}) {
+        CHECK(RecompLauncherDataRoot(exe, bad, error).empty() && !error.empty());
+    }
+    const Paths standalone = ResolvePaths({}, exe);
+    CHECK(standalone.user_dir == exe / "user" && standalone.logs_dir == exe / "logs");
+    const Paths managed = ResolvePaths({}, exe, data);
+    CHECK(managed.user_dir == data / "user" && managed.logs_dir == data / "logs");
+    CHECK(managed.app0.parent_path() == data / "game" / "prepared");
+    CHECK(managed.image_dir.parent_path() == data / "game" / "image");
+
+    Fixture installed(base, "recomplauncher-installed");
+    const GameRoots roots = RootsOf({managed.app0, managed.image_dir});
+    const GamePaths target = BuildPaths(roots, installed.build);
+    fs::create_directories(target.app0.parent_path());
+    fs::create_directories(target.image_dir.parent_path());
+    fs::copy(installed.paths.app0, target.app0, fs::copy_options::recursive);
+    fs::copy(installed.paths.image_dir, target.image_dir, fs::copy_options::recursive);
+    const fs::path unicode_source = base / fs::path(u8"game copy 日本");
+    fs::rename(installed.paths.app0, unicode_source);
+    WriteAll(managed.user_dir / "dcp.ini", "vsync=1\n");
+    WriteAll(managed.user_dir / "savedata/1/CUSA10454/save/SAVE0.DAT", "saved game");
+    const auto before = TreeContents(data);
+
+    const std::string game_arg = "--game=" + Utf8(unicode_source);
+    const std::vector<std::string> prepare{"--dcp-prepare", game_arg};
+    CHECK(ParseHeadlessArguments(prepare).kind == HeadlessKind::kRecompPrepare);
+    for (const std::vector<std::string>& bad : std::vector<std::vector<std::string>>{
+             {"--dcp-prepare"}, {"--dcp-prepare", "--game=relative"},
+             {"--dcp-prepare", game_arg, game_arg}, {"--dcp-prepare", game_arg, "--unknown"},
+             {"--launcher", "--dcp-prepare", game_arg}}) {
+        CHECK(ParseHeadlessArguments(bad).kind == HeadlessKind::kInvalid);
+    }
+    SetHeadlessEnvironment("RECOMPLAUNCHER", nullptr);
+    CHECK(RunHeadlessCommand(prepare, target, installed.builds).code == kHeadlessFailed);
+
+    SetHeadlessEnvironment("RECOMPLAUNCHER", "1");
+    CHECK(RecompLauncherManagesUpdates());
+    DcpPaths resolved{};
+    const DcpPathRequest request{};
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
+#else
+    unsetenv("RECOMPLAUNCHER_DATA");
+#endif
+    CHECK(!dcp_resolve_paths(&request, &resolved) && std::string_view(resolved.error).starts_with("RECOMPLAUNCHER_DATA"));
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", data.c_str());
+#else
+    setenv("RECOMPLAUNCHER_DATA", data.c_str(), 1);
+#endif
+    CHECK(dcp_resolve_paths(&request, &resolved));
+    CHECK(PathFromUtf8(resolved.user_dir) == fs::canonical(data) / "user");
+    const HeadlessRun reuse = RunHeadlessCommand(prepare, target, installed.builds);
+    CHECK(reuse.code == kHeadlessOk && reuse.err.empty() && reuse.Printed("progress 1.00 Already built"));
+    CHECK(RunHeadlessCommand({"--dcp-prepare", game_arg, "--update="}, target, installed.builds).code == kHeadlessOk);
+    CHECK(RunHeadlessCommand({"--dcp-prepare", game_arg, "--update=" + Utf8(unicode_source)},
+                             target, installed.builds).code == kHeadlessFailed);
+    CHECK(TreeContents(data) == before && !fs::exists(exe / "user"));
+#ifdef _WIN32
+    _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
+#else
+    unsetenv("RECOMPLAUNCHER_DATA");
+#endif
+    SetHeadlessEnvironment("RECOMPLAUNCHER", nullptr);
+}
+
 void TestHeadlessCli() {
     const fs::path base = fs::temp_directory_path() / ("dcp_headless_tests_" + std::to_string(getpid()));
     fs::remove_all(base);
@@ -11786,6 +11859,7 @@ void TestHeadlessCli() {
     TestHeadlessParsing();
     TestHeadlessCheckGame(base);
     TestHeadlessInstall(base);
+    TestRecompLauncher(base);
     TestHeadlessContract();
     std::error_code ec;
     fs::remove_all(base, ec);
@@ -12950,6 +13024,10 @@ int main(int argc, char** argv) {
         TestOnlinePage();
         std::printf("%d checks, %d failed\n", g_checks, g_failures);
         std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "install-source") {
+        InGroup("install-source", TestInstallSource);
         return g_failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "build-profiles") {

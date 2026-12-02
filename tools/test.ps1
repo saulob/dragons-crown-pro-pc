@@ -30,11 +30,18 @@
   Builds and runs only the DCP-RFWKVY launcher renderer regression (the renderer group of dcp-launcher-tests: Direct3D 11
   with the issue #45 module pins, software fallback, present stall telemetry, frame cap) and reports its result alone. The
   normal run includes the same group.
+.PARAMETER RecompLauncher
+  Builds and runs the headless launcher, updater and manifest tests on Windows and, through WSL, tools/build.sh --recomplauncher. Requires Python and the official schema (DCP_RECOMPLAUNCHER_SCHEMA or cache\recomplauncher\recomplauncher.schema.json).
+.PARAMETER RecompLauncherBuildDir
+  Use an existing Ninja build directory for the RecompLauncher tests.
 .PARAMETER HeadlessCli
   Builds and runs only the headless command interface (the headless-cli group of dcp-launcher-tests: --install and --check-game
   parsing, reports and read-only guarantees on synthetic folders, the no-window contract, and the saved Controller prompts and
   Arachnophobia Safe Mode of a skipped launcher) and, through WSL, the syntax-only Linux compile of the portable launcher
   sources. No game, no window and no real game data. The normal run includes the same group.
+.PARAMETER GameInstall
+  Builds and runs the headless installation and version management tests on Windows and on a configured Linux build in WSL.
+  The tests use synthetic installations in isolated temporary directories.
 .PARAMETER EditorTranslation
   Builds and runs only the Character Editor + translation overlay regression (the appearance-translation group of
   dcp-save-editor-tests: custom looks composed on the translated DRACRO.CPK for every supported build and language) and
@@ -93,11 +100,12 @@
 .PARAMETER NativeHighRefreshRate
   Builds and runs only the HFR9K3 native high refresh rate tests (dcp-native-frames-tests: transform interpolation, the
   frames per tick, a simulated main thread, render thread and workers over ten minutes of ticks, restore of what a frame
-  changes, NP callbacks and draw list resets once per tick, identities, cuts, fallbacks, the sites in synthetic and local
+  changes, NP callbacks and draw list resets once per tick, identities, cuts, fallbacks, the adaptive frame budget under
+  synthetic presentation backpressure, spikes, stalls and live VSync changes, the sites in synthetic and local
   boot images, all-or-nothing install, the 5-second telemetry with no variable; dcp-frame-pacing-tests: frames per tick,
   the native presentation and the always-on summaries; present,
-  Options menu, launcher and build parity) and reports their result alone. No game, no window, no GPU. The normal run
-  includes them.
+  Options menu, launcher and build parity) and, through WSL, tools/build.sh --native-frames, and reports their result
+  alone. No game, no window, no GPU. The normal run includes them.
 .PARAMETER TouchscreenMode
   Builds and runs only the DCP-T7M4KC touchscreen mode regression (dcp-touch-absolute-tests: the mode setting, the option-read
   sites in every local boot image, local two-player isolation, the screen-to-surface mapping, wiring and refusals; the
@@ -169,7 +177,8 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir)
+param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+      [switch]$RecompLauncher, [string]$RecompLauncherBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 $script:StartClock = [datetime]::Now
@@ -182,6 +191,7 @@ $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
 $buildDir = Join-Path $script:RepoRoot 'build\cmake\clang64'
 if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -LiteralPath $WizardHoodBuildDir).ProviderPath }
+if ($RecompLauncher -and $RecompLauncherBuildDir) { $buildDir = (Resolve-Path -LiteralPath $RecompLauncherBuildDir).ProviderPath }
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
 
 if ($WizardHoodStyle) {
@@ -403,6 +413,27 @@ function Get-LinuxBuildCommand([string]$Option) {
                        Arguments = @('-d', $target.Distro, '--exec', 'bash', '-c', "cd '$($target.Root)' && ${jobs}DCP_TEST_PROGRESS=1 bash tools/build.sh $Option 2>&1") }
 }
 
+if ($RecompLauncher) {
+    & (Join-Path $tc.Bin 'ninja.exe') -C $buildDir dcp-update-tests dcp-launcher-tests
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'RecompLauncher test build failed' }
+    & (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') headless
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Headless launcher tests failed' }
+    & (Join-Path $buildDir 'bin\dcp-update-tests.exe')
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Updater tests failed' }
+    $python = if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }
+    & $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Manifest tests failed' }
+    $linux = Get-LinuxBuildCommand '--recomplauncher'
+    if ($linux.Skip) {
+        Write-Host "Linux RecompLauncher tests skipped ($($linux.Skip))" -ForegroundColor Yellow
+        exit 0
+    }
+    & $linux.File @($linux.Arguments)
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Linux RecompLauncher tests failed (WSL: tools/build.sh --recomplauncher)' }
+    Write-Host 'RecompLauncher tests passed on Windows and Linux.' -ForegroundColor Green
+    exit 0
+}
+
 function Find-ImagingPython {
     $candidates = New-Object System.Collections.Generic.List[string]
     foreach ($cmd in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
@@ -443,6 +474,13 @@ function Invoke-PtBrManualVisualChecks {
     @{ Code = 0; Lines = @($out); Hidden = @(); Skip = '' }
 }
 
+function Invoke-ExecutableIdentityParity {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $py) { return Skipped 'python is not installed' }
+    $r = Invoke-Native $py.Source @((Join-Path $script:RepoRoot 'tests\executable_identity_parity_tests.py')) $true $script:RepoRoot
+    @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+}
+
 function Invoke-PtBrLocalizationChecks {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) { return Skipped 'python is not installed' }
@@ -474,6 +512,9 @@ $tests = @(
     (Test-Step 'PT-BR localization checks (ptbr.py selftest, validate, parity)' -Block { Invoke-PtBrLocalizationChecks } -Capture -Key 'PT-BR localization checks'),
     (Test-Step 'PT-BR manual visual checks (visual_assets.py validate --manuals-only, manual_repairs.py check)' -Block { Invoke-PtBrManualVisualChecks } -Capture -Key 'PT-BR manual visual checks'),
     (Test-Step 'unsupported-build diagnostics tests (direct package analysis, one-shot report, loader validators, edge cases)' 'dcp-build-diagnostics-tests' -Parity),
+    (Test-Step 'canonical executable identity tests (SELF/ELF equivalence, mutations, security, installer, cache, headless CLI)' 'dcp-executable-identity-tests' -Parity),
+    (Test-Step 'canonical executable identity Python parity (scripts/ps4_module.py fingerprints, profile table)' -Block { Invoke-ExecutableIdentityParity } -Capture -Key 'Executable identity Python parity'),
+    (Test-Step 'game installation tests (package gates, complete packages, interrupted recovery, version switching, update removal, headless CLI)' 'dcp-game-install-tests'),
     (Test-Step 'build feature parity tests (contract, update parity, mappings, unknown builds)' 'dcp-build-parity-tests' -Parity -Capture),
     (Test-Step 'feature locator tests (Cheats, Voice Language, True Ultrawide: real and relocated images, synthetic images, known builds only)' 'dcp-feature-sites-tests' -Parity),
     (Test-Step 'trophy tests' 'dcp-trophy-tests'),
@@ -505,7 +546,7 @@ $tests = @(
     (Test-Step 'SDL compat tests (Proton/Wine HIDAPI default, Steam Wayland window backend)' 'dcp-sdl-compat-tests'),
     (Test-Step 'present tests (swapchain images, present mode, flip pacing)' 'dcp-present-tests' -Timing),
     (Test-Step 'frame pacing tests (Frame rate setting, repeat cadence, limiter)' 'dcp-frame-pacing-tests' -Timing),
-    (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity),
+    (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity -Capture -Quiet),
     (Test-Step 'copy pool tests (epoch accounting, stale epoch report, callback order)' 'dcp-copy-pool-tests' -Timing),
     (Test-Step 'Options menu tests (chord, close gate, live and restart settings, dcp.ini, Online Play lock)' 'dcp-options-menu-tests'),
     (Test-Step 'Comms Wheel UI tests (input glue, layout, key binding)' 'dcp-comms-wheel-ui-tests'),
@@ -602,7 +643,7 @@ $defaultFocusGroups = [ordered]@{
     'launcher language production compile' = @('GROUP|launcher-language-compile|PASS')
     'dcp-build-parity-tests contract' = @('GROUP|parity-contract|PASS')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $BuildParity -or $VoiceLanguage)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $BuildParity -or $VoiceLanguage)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -643,7 +684,7 @@ $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-
                            'dcp-launcher-tests', 'dcp-build-parity-tests', 'dcp-options-menu-tests')
 $buildParitySuites = @('dcp-build-parity-tests', 'dcp-feature-sites-tests', 'dcp-boss-battle-tests', 'dcp-item-attack-cap-tests', 'dcp-kraken-fix-tests',
                        'dcp-skip-intro-tests', 'dcp-skip-offers-tests', 'dcp-gallery-unlock-tests', 'dcp-endgame-unlocks-tests', 'dcp-menu-buttons-tests',
-                       'dcp-exit-game-tests', 'dcp-system-type-tests', 'dcp-build-diagnostics-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests',
+                       'dcp-exit-game-tests', 'dcp-system-type-tests', 'dcp-build-diagnostics-tests', 'dcp-executable-identity-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests',
                        'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-character-integrity-tests')
 $buildParityGroups = [ordered]@{
     'dcp-build-parity-tests' = 'GROUP|parity-contract|PASS'
@@ -704,6 +745,14 @@ if ($VoiceLanguage) {
             -Key 'Linux launcher syntax (WSL)' -Nominal 30)
     )
     $requiredSuites = $headlessCliSuites
+} elseif ($GameInstall) {
+    $tests = @(
+        (Test-Step 'game installation tests (ImGui source menus and removal dialogs, packages, recovery, switching, rollback, headless CLI)' 'dcp-game-install-tests'),
+        (Test-Step 'extracted partial update installation' 'dcp-executable-identity-tests' -Arguments @('game-install')),
+        (Test-Step 'canonical executable identity Python parity' -Block { Invoke-ExecutableIdentityParity } -Capture -Key 'Executable identity Python parity'),
+        (Test-Step 'Linux game installation and headless ImGui tests (WSL)' -Command { Get-LinuxScriptCommand 'test-linux-launcher.sh' @('--game-install') })
+    )
+    $requiredSuites = @('dcp-game-install-tests', 'dcp-executable-identity-tests')
 } elseif ($EditorTranslation) {
     $tests = @(
         (Test-Step 'Character Editor + translation overlay tests (custom looks composed on the translated DRACRO.CPK, every supported build and language)' 'dcp-save-editor-tests' -Parity -Capture -Quiet `
@@ -764,7 +813,13 @@ if ($VoiceLanguage) {
     $tests = @($tests | Where-Object { $gamescopePacingSuites -contains $_.Exe })
     $requiredSuites = $gamescopePacingSuites
 } elseif ($NativeHighRefreshRate) {
-    $tests = @($tests | Where-Object { $nativeHighRefreshRateSuites -contains $_.Exe -and -not $_.Key })
+    $tests = @(
+        ($tests | Where-Object { $nativeHighRefreshRateSuites -contains $_.Exe -and $_.Exe -ne 'dcp-build-parity-tests' -and -not $_.Key })
+        (Test-Step 'Supported-build parity contract (eight builds, synthetic executables)' 'dcp-build-parity-tests' -Capture -Quiet `
+            -Key 'dcp-build-parity-tests contract' -Arguments @('contract'))
+        (Test-Step 'Linux native high refresh rate tests (WSL: tools/build.sh --native-frames; skipped without WSL)' -Command { Get-LinuxBuildCommand '--native-frames' } `
+            -Key 'Linux native high refresh rate tests (WSL)' -Lane 'linux' -Nominal 240)
+    )
     $requiredSuites = $nativeHighRefreshRateSuites
 } elseif ($VulkanCompatibility) {
     $tests = @($tests | Where-Object { $vulkanCompatibilitySuites -contains $_.Exe -and -not $_.Key })
@@ -826,8 +881,8 @@ Write-Step 'Building the focused tests'
 if ($tests.Exe -contains 'dcp-launcher-tests') {
     Remove-Item -LiteralPath (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') -Force -ErrorAction SilentlyContinue
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($GameInstall) { & ninja -C $buildDir dcp-game-install-tests dcp-executable-identity-tests launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
 }
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'Test build failed' }
 foreach ($test in $tests) {
@@ -976,6 +1031,16 @@ if ($HeadlessCli) {
     Write-Host 'Headless command interface tests passed.' -ForegroundColor Green
     exit 0
 }
+if ($GameInstall) {
+    Write-Host ''
+    foreach ($key in $skipped.Keys) { Write-Host "$key skipped ($($skipped[$key]))" -ForegroundColor Yellow }
+    if ($failed.Count -gt 0) {
+        Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host 'Game installation tests passed.' -ForegroundColor Green
+    exit 0
+}
 if ($SavePage) {
     foreach ($key in @('dcp-save-page-tests', 'Linux Save page tests (WSL)')) {
         if ($skipped.ContainsKey($key)) { continue }
@@ -1102,6 +1167,8 @@ if ($GamescopePacing) {
 }
 if ($NativeHighRefreshRate) {
     Write-Host ''
+    $linuxNative = 'Linux native high refresh rate tests (WSL)'
+    if ($skipped.ContainsKey($linuxNative)) { Write-Host "${linuxNative}: SKIPPED ($($skipped[$linuxNative]))" -ForegroundColor Yellow }
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1

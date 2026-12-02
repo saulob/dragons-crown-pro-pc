@@ -8,6 +8,8 @@
 [![Downloads](https://img.shields.io/github/downloads/saulob/dragons-crown-pro-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/dragons-crown-pro-pc/releases)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
 
+<a href="https://recomplauncher.com/game/dragons-crown-pro-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <sub>The original PS4 game code runs on the PC with a replacement for the PS4 system libraries and a Vulkan renderer derived from <a href="https://github.com/shadps4-emu/shadPS4">shadPS4</a>. <b>The game itself is not included</b>: bring your own legally obtained Dragon's Crown Pro PS4 package.</sub>
 
 </div>
@@ -187,11 +189,13 @@ The launcher's Bug Report page sends a report only when you press Send report: y
 
 The Japanese 1.00 base package is a complete game on its own. The 1.02 and 1.03 updates are installed over that base, as are the USA 1.01 update over its 1.00 base and the Asia and Hong Kong 1.02 update over its 1.00 base, each into its own folder; the 1.03 update replaces every file the 1.02 update changes. The Japanese and Asia and Hong Kong builds are not yet fully tested. Every build has the cheats, True Ultrawide and the Xbox controller prompts; on the builds other than USA 1.00 the cheat, NPC voice and True Ultrawide sites are found in the build's own executable, and the cheats are not yet tested in game there. Every build supports the custom Render resolution and Aspect Ratio options; the USA 1.01 and Asia and Hong Kong 1.02 builds find their render size sites by signature. Both Asia and Hong Kong builds offer Traditional Chinese and Korean text. Traditional Chinese uses the bundled Noto Sans TC font; Korean is not yet tested in game, and that font has no Korean characters. The render resolution and Aspect Ratio patches use tables checked against each build's `eboot.bin`, and are not yet tested in game.
 
-The launcher checks the Title ID, Content ID and versions in the package's `param.sfo` before it unpacks anything, and the `eboot.bin` hash before it installs the result. Any other version is refused, because the port is built for this exact game code. A package encrypted for a PS4 console cannot be unpacked on a PC.
+The launcher checks the Title ID, Content ID and versions in the package's `param.sfo` before it unpacks anything, and validates `eboot.bin` before it installs the result. For the builds with a verified canonical executable fingerprint (USA 1.00/1.01, Japan 1.00/1.02/1.03, and Asia/Hong Kong 1.00), an equivalent already-decrypted `eboot.bin` (a plaintext PS4 SELF with a different outer wrapper, or a decrypted x86-64 ELF) is also recognized when its validated execution-relevant segments and metadata match the supported build exactly; builds without a local reference binary (Asia/Hong Kong 1.02 and Europe 1.03) still require an exact whole-file SHA-256 match. Encrypted retail packages and encrypted SELF executables cannot be unpacked or decrypted on a PC and remain unsupported. Any other or modified executable is refused, because the port is built for this exact game code.
 
 The Linux package is the same game and launcher, so the package requirements are the same.
 
 ## Installing
+
+RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP in a later release). Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
 
 1. Download the Windows x64 ZIP (`DragonsCrownProPC-v<version>-windows-x64.zip`) from the [latest release](https://github.com/saulob/dragons-crown-pro-pc/releases/latest) and extract it anywhere you can write to.
 2. Run **dragons_crown_pro.exe**. The launcher opens.

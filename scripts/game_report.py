@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import game_profiles  # noqa: E402
-from ps4_module import procparam_sdk_version, read_module  # noqa: E402
+from ps4_module import canonical_executable_fingerprint, procparam_sdk_version, read_module  # noqa: E402
 
 
 def describe(path):
@@ -32,19 +32,34 @@ def main():
         try:
             module, imports, exports, sdk = describe(path)
         except (OSError, ValueError, StopIteration, KeyError) as error:
-            print(f'  {name}: not a readable plaintext SELF ({error})')
+            print(f'  {name}: not a readable plaintext SELF/ELF ({error})')
             status = 1
             continue
+        fmt_label = 'decrypted ELF' if module.get('format') == 'elf' else 'plaintext SELF'
         extra = f', SDK {sdk:#x}, NEEDED {len(module["needed"])}' if sdk else ''
-        print(f'  {name}: plaintext SELF, {path.stat().st_size:,} bytes, imports {imports}, exports {exports}, '
+        print(f'  {name}: {fmt_label}, {path.stat().st_size:,} bytes, imports {imports}, exports {exports}, '
               f'relocations {len(module["relocs"])}{extra}')
         print(f'    sha256 {module["sha256"]}')
         if profile and name == profile['entry']:
             version = game_profiles.version_of(game)
-            known = profile['versions'].get(version or '', {}).get('eboot_sha256')
-            print(f'    profile: version {version or "unknown"}, entry hash '
-                  f'{"matches" if known == module["sha256"] else "DOES NOT match"} the profile')
-            if known != module['sha256']:
+            build = profile['versions'].get(version or '')
+            matched, match_kind, canonical_sha, match_error = (
+                game_profiles.match_eboot(build, path, module['sha256']) if build else (False, 'none', None, None)
+            )
+            if canonical_sha is None and match_error is None:
+                try:
+                    canonical_sha = canonical_executable_fingerprint(path.read_bytes())
+                except (OSError, ValueError) as error:
+                    match_error = str(error)
+            if canonical_sha:
+                print(f'    canonical_sha256 {canonical_sha}')
+            elif match_error:
+                print(f'    canonical_sha256 unavailable ({match_error})')
+            verdict = ('matches (exact)' if match_kind == 'exact'
+                       else 'matches (canonical fingerprint)' if match_kind == 'canonical'
+                       else 'DOES NOT match')
+            print(f'    profile: version {version or "unknown"}, entry {verdict} the profile')
+            if not matched:
                 status = 1
     if profile:
         missing = [m for m in profile['modules'] if not (game / 'sce_module' / m).is_file()]

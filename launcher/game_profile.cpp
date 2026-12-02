@@ -156,6 +156,14 @@ constexpr GameBuild kGameBuilds[] = {
         kUsResolutionSites,
         kWesternLanguages,
         &kUsaTranslation,
+        false,
+        false,
+        false,
+        true,
+        true,
+        false,
+        true,
+        "92338cee6f3856d94dbccbc912104d631d66a477f2d73d350646c3022229c233",
     },
     {
         "CUSA10454",
@@ -178,6 +186,11 @@ constexpr GameBuild kGameBuilds[] = {
         true,
         true,
         true,
+        true,
+        true,
+        false,
+        true,
+        "63f10bda03c57d31bd40e31ad3d1b04c4877d5cae441b93bd9443100e1d8a005",
     },
     {
         "CUSA07001",
@@ -200,6 +213,11 @@ constexpr GameBuild kGameBuilds[] = {
         false,
         false,
         true,
+        true,
+        true,
+        false,
+        true,
+        "d9d5d1c65606b0e3eafe769deba2229ecf49c7a41acf72848bde8420a7e0aa9c",
     },
     {
         "CUSA07001",
@@ -222,6 +240,11 @@ constexpr GameBuild kGameBuilds[] = {
         false,
         false,
         true,
+        true,
+        true,
+        false,
+        true,
+        "154577c527f7e571ec7357a44af67f53453f51f08a9d7f9e91a0a57466463a6e",
     },
     {
         "CUSA07001",
@@ -244,6 +267,11 @@ constexpr GameBuild kGameBuilds[] = {
         false,
         false,
         true,
+        true,
+        true,
+        false,
+        true,
+        "484fd3a2278da01c9d54e7ee525d4d97c377f6f29249de2e5546490a048cf69f",
     },
     {
         "CUSA10209",
@@ -266,6 +294,11 @@ constexpr GameBuild kGameBuilds[] = {
         false,
         false,
         true,
+        true,
+        true,
+        false,
+        true,
+        "2a0288171ca0b7323951db5f04d01ae3cfe3138e2daa7c514d468c4306f1fd0f",
     },
     {
         "CUSA10209",
@@ -343,6 +376,15 @@ const PackageLayer& FinishedLayer(const GameBuild& build) {
 std::string BuildMetadataText(const GameBuild& build) {
     const PackageLayer& finished = FinishedLayer(build);
     return "APP_VER " + DisplayVersion(finished.app_ver) + " \xC2\xB7 VERSION " + DisplayVersion(finished.sfo_version);
+}
+
+std::string BuildDisplayName(const GameBuild& build) {
+    const std::string_view label = build.label ? build.label : "";
+    const std::string_view region = build.region ? build.region : "";
+    if (region.empty() || label.find(region) != std::string_view::npos) {
+        return std::string(label);
+    }
+    return std::string(label) + " \xC2\xB7 " + std::string(region);
 }
 
 const GameBuild* BaseBuildOf(const GameBuild& build, std::span<const GameBuild> builds) {

@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # Syntax-only compile with g++ of the launcher sources that both platforms share, with the build's warning flags: no CMake, no
 # window, nothing linked or run. tools/test.ps1 runs it through WSL; it works on any Linux with g++.
-# Usage: tools/test-linux-launcher.sh [repository root]
+# Usage: tools/test-linux-launcher.sh [repository root] [--game-install]
 set -u
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$root" || exit 2
+
+if [[ ${2:-} == --game-install ]]; then
+    set -e
+    build_dir="$root/build/cmake/linux"
+    ninja -C "$build_dir" dcp-game-install-tests dcp-executable-identity-tests \
+        launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.o
+    "$build_dir/bin/dcp-game-install-tests"
+    "$build_dir/bin/dcp-executable-identity-tests" game-install
+    exit 0
+fi
 
 flags=(-std=c++20 -fsyntax-only -Wall -Wextra -Ilauncher -Isrc -Igpu/shim -Ithird_party/trg-launcher/include)
 failed=0
@@ -20,7 +30,7 @@ check() {
     log="$work/$(printf '%04d' "$count")"
     { g++ "${flags[@]}" "$@" > "$log.log" 2>&1 || touch "$log.failed"; } &
 }
-for unit in launcher/header_art.cpp launcher/page_icons.cpp launcher/home_stats.cpp launcher/home_art.cpp launcher/home_community.cpp launcher/home_portraits.cpp launcher/incident_report.cpp launcher/log_scrubber.cpp launcher/report_history.cpp launcher/cpk_patch.cpp launcher/appearance_runtime.cpp launcher/headless.cpp launcher/game_patches.cpp launcher/save_page_model.cpp launcher/save_import.cpp launcher/save_sfo.cpp launcher/save_zip.cpp launcher/save_ps3.cpp launcher/save_ps3_layout.cpp launcher/crypto_hmac.cpp launcher/inventory_data.cpp launcher/item_catalog.cpp launcher/inventory_model.cpp launcher/character_art.cpp launcher/game_translation.cpp; do
+for unit in launcher/executable_identity.cpp launcher/header_art.cpp launcher/page_icons.cpp launcher/home_stats.cpp launcher/home_art.cpp launcher/home_community.cpp launcher/home_portraits.cpp launcher/incident_report.cpp launcher/log_scrubber.cpp launcher/report_history.cpp launcher/cpk_patch.cpp launcher/appearance_runtime.cpp launcher/headless.cpp launcher/game_patches.cpp launcher/save_page_model.cpp launcher/save_import.cpp launcher/save_sfo.cpp launcher/save_zip.cpp launcher/save_ps3.cpp launcher/save_ps3_layout.cpp launcher/crypto_hmac.cpp launcher/inventory_data.cpp launcher/item_catalog.cpp launcher/inventory_model.cpp launcher/character_art.cpp launcher/game_translation.cpp; do
     check "$unit"
 done
 for unit in tests/save_editor_tests.cpp tests/save_page_tests.cpp tests/inventory_editor_tests.cpp; do

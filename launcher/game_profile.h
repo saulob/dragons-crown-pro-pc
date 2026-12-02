@@ -96,6 +96,7 @@ struct GameBuild {
     bool unlock_gallery = true;       // the Gallery list builder is found by signature (src/gallery_unlock.h)
     bool check_prompt_fit = false;    // no copy of this base's atlases was read: Xbox is offered only while they fit the patch
     bool boss_battle = true;          // src/boss_battle_hook.c lists this build's sites or finds them by signature
+    const char* eboot_canonical_sha256 = nullptr; // canonical executable SHA-256 fallback; nullptr if unavailable
 };
 
 // The supported builds, US first.
@@ -106,6 +107,9 @@ const PackageLayer& FinishedLayer(const GameBuild& build);
 
 // The finished package's APP_VER and VERSION, formatted for display (01.00 becomes 1.00).
 std::string BuildMetadataText(const GameBuild& build);
+
+// The build's label and region for display.
+std::string BuildDisplayName(const GameBuild& build);
 
 // The build whose base package a build's update is laid over, or nullptr when the build has no update.
 const GameBuild* BaseBuildOf(const GameBuild& build, std::span<const GameBuild> builds = SupportedBuilds());

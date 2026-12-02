@@ -602,7 +602,7 @@ void PresentUltrawideSideMask(vk::CommandBuffer cmdbuf, vk::ImageView attachment
     const vk::ClearAttachment clear_colour{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
         .colorAttachment = 0,
-        .clearValue = black,
+        .clearValue = vk::ClearValue{black},
     };
     const std::array rects{to_rect(sides.left), to_rect(sides.right)};
     const vk::RenderingAttachmentInfo attachment_info{
@@ -962,6 +962,7 @@ void Presenter::CheckFreeQueueFrame(const Frame* frame, const char* where) {
 
 Frame* Presenter::GetRenderFrame() {
     // Wait for free presentation frames
+    const auto wait_start = std::chrono::steady_clock::now();
     Frame* frame;
     {
         std::unique_lock lock{free_mutex};
@@ -1001,6 +1002,9 @@ Frame* Presenter::GetRenderFrame() {
             }
         }
     }
+    DcpPresent::g_progress.frame_wait_ns.fetch_add(
+        u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_start).count()),
+        std::memory_order_relaxed);
 
     const u64 expected_size = expected_frame_size.load(std::memory_order_relaxed);
     const u32 expected_width = u32(expected_size), expected_height = u32(expected_size >> 32);

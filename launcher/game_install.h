@@ -14,6 +14,14 @@
 
 namespace dcp {
 
+// How an installed build's folder was created.
+enum class InstallProvenance {
+    kNone,
+    kBasePackage,       // installed from a base package (or extracted base game folder)
+    kUpdateLayers,      // installed from an update package laid over the base game
+    kCompletePackage,   // installed from a complete package (base + update together)
+};
+
 enum class InstallStatus {
     kInstalled,
     kActivated,
@@ -33,7 +41,17 @@ enum class InstallStatus {
     kUpdateNeedsBase,
     kUpToDate,
     kUnsupportedBuild,
+    kOlderUpdate,
+    kAlreadyContainsUpdate,
+    kCompletePackageNeedsReplace,
+    kExpectedUpdatePackage,
+    kExpectedBasePackage,
+    kUpdateForOtherTitle,
+    kBusy,
 };
+
+// What the player asked to install. An update and a base package are refused for each other's action.
+enum class PackageKind { kAny, kBase, kUpdate };
 
 struct InstallResult {
     InstallStatus status = InstallStatus::kInstalled;
@@ -44,6 +62,17 @@ struct InstallResult {
     uint64_t bytes = 0;
     size_t files = 0, linked = 0;
     const GameBuild* build = nullptr; // the build that was installed
+    std::string eboot_sha256;
+    std::string eboot_canonical_sha256;
+    ExecutableMatchKind executable_match = ExecutableMatchKind::kNone;
+    ExecutableFormat executable_format = ExecutableFormat::kUnknown;
+    std::string installed_label; // kOlderUpdate: the newer installed build
+    std::string contained_version; // kAlreadyContainsUpdate: the version the installed complete package already is
+    std::string update_title_id; // kUpdateForOtherTitle: the title ID of the update being installed
+    std::string installed_title_id; // kUpdateForOtherTitle: the title ID of the installed game
+    bool complete_package = false;         // the package is one of the build's complete packages
+    bool installed_complete_package = false; // the build's own folder holds a complete package (reused or in the way)
+    bool dlc_bundle = false;               // kUnsupportedDlc: a catalog bundle, refused because the game never uses it
     bool ok() const {
         return status == InstallStatus::kInstalled || status == InstallStatus::kActivated || status == InstallStatus::kUpToDate;
     }
@@ -54,11 +83,21 @@ struct InstallHooks {
     // Returns false to cancel. Cancelling is possible until the new files are activated.
     std::function<bool(uint64_t done, uint64_t total)> progress;
     bool replace_active = false; // install the package even when its build is the active, ready one
+    // Install update only, confirmed by the player: lay the update over the base in place of a complete package that
+    // occupies the update's folder.
+    bool replace_complete_package = false;
+    PackageKind expected = PackageKind::kAny;
 };
 
 // The build is the one the source identifies as; it is installed into BuildPaths(roots, build). An update is laid over the
-// installed base build of its title (kUpdateNeedsBase when that is not installed). On any failure or cancellation that
-// build's current installation is left as it was. The source is a .pkg file or a game folder.
+// installed base build of its title (kUpdateNeedsBase when that is not installed). Install update (expected kUpdate)
+// refuses, before anything is written, an update of another title than the active build's (kUpdateForOtherTitle), one
+// older than the active update of its title (kOlderUpdate) and one an active complete package already contains
+// (kAlreadyContainsUpdate); the active update itself is up to date, never re-applied. A ready complete package in the
+// update's folder that is not active is activated as it is (kActivated, installed_complete_package); one that is not
+// ready is refused (kCompletePackageNeedsReplace). With replace_complete_package either is replaced by the update laid
+// over the base. On any failure or cancellation that build's current installation is left as it was. The source is a
+// .pkg file or a game folder.
 InstallResult InstallGame(const std::filesystem::path& source, const GameRoots& roots, const InstallHooks& hooks = {},
                           std::span<const GameBuild> builds = SupportedBuilds());
 InstallResult InstallFromPackage(const std::filesystem::path& package, const GameRoots& roots,
@@ -78,5 +117,79 @@ struct InstallMessage {
     std::string text;
 };
 InstallMessage DescribeInstall(InstallStatus status);
+
+struct InstalledBuild {
+    const GameBuild* build = nullptr;
+    InstallProvenance provenance = InstallProvenance::kNone;
+    bool active = false;
+    bool has_image = false; // the boot image exists; the full readiness check runs when it is activated
+};
+
+// The builds with a complete preparation in their own folder, in table order. Only small files are read.
+std::vector<InstalledBuild> InstalledBuilds(const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
+
+// Makes an installed build the active one without copying anything: kActivated, kUpToDate when it already is, or a
+// failure (the active build unchanged) when its files do not pass the readiness check.
+InstallResult ActivateInstalledBuild(const GameRoots& roots, const GameBuild& build,
+                                     std::span<const GameBuild> builds = SupportedBuilds());
+
+// The updates installed for a title.
+struct InstalledUpdate {
+    const GameBuild* build = nullptr;
+    InstallProvenance provenance = InstallProvenance::kNone;
+};
+std::vector<InstalledUpdate> InstalledUpdatesOf(const GameRoots& roots, std::string_view title_id,
+                                                std::span<const GameBuild> builds = SupportedBuilds());
+
+struct RemoveAllResult {
+    size_t removed = 0;
+    size_t failed = 0;
+    std::string detail;         // for the log, not the UI
+    bool base_selected = false; // the title's base build is the active build afterwards
+    bool base_missing = false;  // nothing was removed: the title's base is not ready to return to
+    bool ok() const { return failed == 0 && !base_missing; }
+};
+
+enum class RemoveStatus { kRemoved, kNotUpdate, kNotInstalled, kForeignFolder, kInUse, kHasDependentUpdates };
+
+struct RemoveResult {
+    RemoveStatus status = RemoveStatus::kRemoved;
+    std::string detail;
+    bool ok() const { return status == RemoveStatus::kRemoved; }
+};
+
+struct RemoveBuildResult {
+    RemoveStatus status = RemoveStatus::kRemoved;
+    std::string detail;
+    const GameBuild* fallback_build = nullptr; // new active build when the active version was removed, or nullptr
+    bool was_active = false;
+    bool ok() const { return status == RemoveStatus::kRemoved; }
+};
+
+// verify_files false only reads the small marker and metadata files, for a preview; removal always verifies.
+const GameBuild* SelectFallbackBuild(const GameRoots& roots, const GameBuild& removed,
+                                     std::span<const GameBuild> builds = SupportedBuilds(), bool verify_files = true);
+
+// Removes one installed build's verified managed folders. Refuses removing a base while a dependent update of the same
+// title is installed. When removing the active build, activates a validated fallback (same-region base first, then
+// same-region ready build, then first ready build in table order) or leaves none active.
+RemoveBuildResult RemoveInstalledBuild(const GameRoots& roots, const GameBuild& build,
+                                       std::span<const GameBuild> builds = SupportedBuilds());
+
+// Removes every installed update of one title, never the base, a complete package or another title, then makes the
+// title's prepared base the active build. Nothing is removed unless that base passes the readiness check. A failure on
+// one update does not stop the others.
+RemoveAllResult RemoveInstalledUpdatesOf(const GameRoots& roots, std::string_view title_id,
+                                         std::span<const GameBuild> builds = SupportedBuilds());
+
+// Deletes what an interrupted removal left aside. True when nothing is left.
+bool FinishInterruptedRemovals(const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
+
+// Puts back what an installation stopped during its swap left: the previous installation when the new one was not
+// fully in place, else the new one, and clears staging leftovers. True when nothing is left.
+bool FinishInterruptedInstalls(const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
+
+// True when the package was chosen in the wrong action: an update in Install game, or a base in Install update.
+bool RefusedPackageKind(InstallStatus status);
 
 } // namespace dcp

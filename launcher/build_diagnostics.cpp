@@ -20,6 +20,7 @@
 #include "skip_intro.h"
 #include "cpk_patch.h"
 #include "crypto.h"
+#include "executable_identity.h"
 #include "feature_sites.h"
 #include "game_files.h"
 #include "game_patches.h"
@@ -423,12 +424,28 @@ void DescribeExecutable(Lines& out, const Executables& exe) {
     out.Add("Executable (eboot.bin):");
     out.Add("  size: %llu bytes", static_cast<unsigned long long>(info.file_size));
     out.Add("  SHA-256: %s", Shown(Sha256Of(exe.eboot)).c_str());
+    const CanonicalIdentity canon = ComputeCanonicalIdentity(exe.eboot);
+    if (canon.status == ExecutableStatus::kOk) {
+        out.Add("  canonical SHA-256: %s", canon.canonical_sha256.c_str());
+        for (const GameBuild& build : SupportedBuilds()) {
+            if (build.eboot_canonical_sha256 && canon.canonical_sha256 == build.eboot_canonical_sha256) {
+                out.Add("  canonical identity matches: %s", build.label);
+            }
+        }
+    } else {
+        out.Add("  canonical SHA-256: unavailable (%s: %s)", ExecutableStatusName(canon.status), canon.error.c_str());
+    }
     const std::string known = KnownUnsupportedBuild(Sha256Of(exe.eboot));
     if (!known.empty()) {
         out.Add("  known unsupported build: %s", known.c_str());
     }
-    out.Add("  format: PS4 SELF, ident %02x %02x %02x %02x, header 0x%x, meta 0x%x", info.ident[0], info.ident[1],
-            info.ident[2], info.ident[3], info.header_size, info.meta_size);
+    if (info.is_elf) {
+        out.Add("  format: decrypted ELF, ident %02x %02x %02x %02x", info.ident[0], info.ident[1], info.ident[2],
+                info.ident[3]);
+    } else {
+        out.Add("  format: PS4 SELF, ident %02x %02x %02x %02x, header 0x%x, meta 0x%x", info.ident[0], info.ident[1],
+                info.ident[2], info.ident[3], info.header_size, info.meta_size);
+    }
     out.Add("  ELF: type 0x%x, machine %u, entry %s, %zu program headers, %zu SELF segments", info.elf_type, info.machine,
             Hex(info.entry).c_str(), info.headers.size(), info.segments.size());
     if (!info.valid) {
@@ -1063,7 +1080,19 @@ std::string KnownUnsupportedBuild(const std::string& eboot_sha256) {
 
 bool ExecutableDiffers(const GameSource& source, const GameBuild& build) {
     Bytes eboot;
-    return source.Read("eboot.bin", kMaxExecutable, eboot) && Sha256Of(eboot) != build.eboot_sha256;
+    if (!source.Read("eboot.bin", kMaxExecutable, eboot)) {
+        return false;
+    }
+    if (Sha256Of(eboot) == build.eboot_sha256) {
+        return false;
+    }
+    if (build.eboot_canonical_sha256) {
+        const CanonicalIdentity id = ComputeCanonicalIdentity(eboot);
+        if (id.status == ExecutableStatus::kOk && id.canonical_sha256 == build.eboot_canonical_sha256) {
+            return false;
+        }
+    }
+    return true;
 }
 
 UnsupportedReport DiagnoseUnsupportedBuild(const GameSource& source, const std::string& sfo) {

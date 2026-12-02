@@ -15,8 +15,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import game_profiles  # noqa: E402
-from ps4_module import (MAX_IMAGE, PT_LOAD, PT_SCE_PROCPARAM, PT_SCE_RELRO, PT_TLS, canonical, nid,  # noqa: E402
-                        parse_sfo, procparam_sdk_version, read_module, span, unpack)
+from ps4_module import (MAX_IMAGE, PT_LOAD, PT_SCE_PROCPARAM, PT_SCE_RELRO, PT_TLS, canonical,  # noqa: E402
+                        canonical_executable_fingerprint, nid, parse_sfo, procparam_sdk_version, read_module, span,
+                        unpack)
 
 MAGIC = b'DCPBOOT1'
 FS_LOAD = bytes.fromhex('64488b042500000000')  # mov rax, fs:[0]
@@ -172,7 +173,12 @@ def link_modules(game, main, image, segments, relocs, imported, module_names):
 
 
 def build(game, out, module_names):
-    main = read_module(game / 'eboot.bin')
+    eboot_path = game / 'eboot.bin'
+    main = read_module(eboot_path)
+    try:
+        eboot_canonical_sha256 = canonical_executable_fingerprint(eboot_path.read_bytes())
+    except (OSError, ValueError):
+        eboot_canonical_sha256 = None
     libc = read_module(game / 'sce_module' / 'libc.prx')
     init_env_ret = libc_init_env_is_ret(libc)
     image, segments, relocs, imported, entry, _ = map_eboot(main)
@@ -224,7 +230,10 @@ def build(game, out, module_names):
     sfo = parse_sfo((game / 'sce_sys' / 'param.sfo').read_bytes())
     libraries = collections.Counter(n.split('#')[1] for n in names)
     report = dict(
-        title_id=sfo.get('TITLE_ID'), app_ver=sfo.get('APP_VER'), eboot_sha256=main['sha256'],
+        title_id=sfo.get('TITLE_ID'), app_ver=sfo.get('APP_VER'), eboot_sha256=main['sha256'])
+    if eboot_canonical_sha256:
+        report['eboot_canonical_sha256'] = eboot_canonical_sha256
+    report.update(dict(
         entry=hex(entry), image_bytes=len(image), eboot_image_bytes=eboot_size,
         sdk_version=hex(procparam_sdk_version(main) or 0), needed_modules=main['needed'],
         init_env_is_ret=init_env_ret, fs_loads_patched=fs_patched,

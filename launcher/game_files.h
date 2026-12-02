@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "executable_identity.h"
 #include "game_profile.h"
 
 namespace dcp {
@@ -32,6 +33,9 @@ struct GameCheck {
     GameFileState state = GameFileState::kMissing;
     std::string detail;       // for the log, not the UI
     std::string eboot_sha256; // lower-case hex, set once eboot.bin was read
+    std::string eboot_canonical_sha256; // lower-case hex when computed via canonical validation
+    ExecutableMatchKind executable_match = ExecutableMatchKind::kNone;
+    ExecutableFormat executable_format = ExecutableFormat::kUnknown;
     const GameBuild* build = nullptr; // the supported build the files were identified as
     size_t layer = 0;                 // for a package: its index in build->layers
 };
@@ -68,6 +72,8 @@ GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> buil
 // The game itself, without a preparation marker or boot image: param.sfo, the required files and eboot.bin. The
 // installer checks what it unpacked or the folder the player chose with it.
 GameCheck CheckGameTree(const std::filesystem::path& app0, std::span<const GameBuild> builds = SupportedBuilds());
+GameCheck CheckInstallFolder(const std::filesystem::path& app0, std::span<const GameBuild> builds,
+                             bool allow_partial, std::string& category);
 
 // TITLE_ID, CONTENT_ID, APP_VER and VERSION of a finished game's param.sfo name a supported build.
 GameCheck CheckSfoIdentity(const std::string& sfo, std::span<const GameBuild> builds = SupportedBuilds());

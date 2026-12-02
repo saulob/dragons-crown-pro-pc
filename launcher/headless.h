@@ -29,12 +29,24 @@ inline constexpr int kHeadlessOk = 0;
 inline constexpr int kHeadlessFailed = 1;
 inline constexpr int kHeadlessUsage = 2;
 
-enum class HeadlessKind { kNone, kInstall, kCheckGame, kInvalid };
+enum class HeadlessKind {
+    kNone,
+    kInstall,
+    kInstallUpdate,
+    kSwitchVersion,
+    kRemoveUpdates,
+    kCheckGame,
+    kRecompPrepare,
+    kInvalid
+};
 
 struct HeadlessCommand {
     HeadlessKind kind = HeadlessKind::kNone;
     std::string source;
+    std::string update;
     std::string error;
+    bool replace_complete_package = false;
+    bool confirm = false;
 };
 
 // The arguments after the program name. kNone when neither command is named.
@@ -48,15 +60,15 @@ struct HeadlessOutput {
 // Where the active build's folders are; false with the reason when they cannot be located.
 using HeadlessPaths = std::function<bool(GamePaths& paths, std::string& error)>;
 
-int InstallHeadless(const std::filesystem::path& source, const GameRoots& roots, const HeadlessOutput& output,
-                    std::span<const GameBuild> builds = SupportedBuilds());
 // Read-only: nothing is written, repaired or built.
 int CheckGameHeadless(const GamePaths& paths, const HeadlessOutput& output,
                       std::span<const GameBuild> builds = SupportedBuilds());
 
-// -1 when `args` holds no headless command.
+// -1 when `args` holds no headless command. Commands that change an installation fail while game_running says the game
+// is running.
 int RunHeadless(std::span<const std::string> args, const HeadlessOutput& output, const HeadlessPaths& locate,
-                std::span<const GameBuild> builds = SupportedBuilds());
+                std::span<const GameBuild> builds = SupportedBuilds(),
+                const std::function<bool()>& game_running = {});
 
 } // namespace dcp
 #endif
