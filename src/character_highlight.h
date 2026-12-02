@@ -42,6 +42,11 @@ void character_highlight_set_forward(void (*forward)(uint64_t unit));
 void character_highlight_observe_unit(uint64_t unit);
 void character_highlight_observe_local_unit(uint64_t unit);
 
+/* Shares the seat ownership above (Advanced Camera): called for every observed player unit after its slot was refreshed,
+ * with its party slot and who controls its seat: 1 this machine, 2 another machine's player, 0 anything else (AI allies,
+ * unknown seats). NULL removes it. */
+void character_highlight_set_unit_listener(void (*listener)(uint64_t unit, int slot, int kind));
+
 /* The GPU image lifecycle: registered once with its guest range, unregistered when it goes away. */
 void character_highlight_image_registered(uint32_t image, uint64_t guest_address, uint64_t guest_size, uint32_t width,
                                           uint32_t height);

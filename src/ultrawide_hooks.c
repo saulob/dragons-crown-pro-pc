@@ -95,6 +95,8 @@ const UltrawideRecord ultrawide_records[ULTRAWIDE_RECORD_COUNT] = {
 static float widening = 1.0f;
 static uint64_t image_base;
 static const UltrawideRecord *installed;
+static int ultrawide_logic, world_installed;
+static const UltrawideCameraBridge *camera_bridge;
 
 void ultrawide_hooks_configure(float scale) {
     widening = scale;
@@ -370,6 +372,8 @@ static void read_layers(uint64_t stage) {
 void GUEST_HOOK_ABI ultrawide_camera_hook(GuestRegs *regs) {
     const uint8_t *camera = (const uint8_t *)(uintptr_t)regs->rdi;
     if (!installed || !camera) return;
+    if (camera_bridge) camera_bridge->observe_camera(camera);
+    if (!ultrawide_logic) return;
     float centre, view_left, view_right;
     int32_t left, right;
     load(&centre, camera + CAMERA_CENTRE, 4);
@@ -420,11 +424,13 @@ int ultrawide_fixed_transition_active(void) {
 /* The first pass of a frame commit: the frame's windows from everything its walk saw. */
 static void settle_frame(uint64_t passes) {
     UltrawideSpan limits = {0.0f, 1.0f}, playfield;
-    if (frame.camera)
-        limits = ultrawide_limits_span(frame.centre, frame.view_width, widening, frame.left, frame.right);
+    float centre = frame.centre, view_width = frame.view_width;
+    if (camera_bridge) camera_bridge->presented(&centre, &view_width);
+    if (frame.camera) limits = ultrawide_limits_span(centre, view_width, widening, frame.left, frame.right);
     if (frame.playfield) {
         float vp[16];
         load(vp, (const void *)(uintptr_t)(passes + PLAYFIELD_LAYER * PASS_SIZE + PASS_VIEW_PROJECTION), sizeof(vp));
+        if (camera_bridge) camera_bridge->present_view_projection(PLAYFIELD_LAYER, vp);
         const float a = (frame.playfield_left * vp[0] + vp[12] + 1.0f) * 0.5f;
         const float b = (frame.playfield_right * vp[0] + vp[12] + 1.0f) * 0.5f;
         playfield.left = fminf(a, b);
@@ -481,10 +487,19 @@ void GUEST_HOOK_ABI ultrawide_commit_hook(GuestRegs *regs) {
     const uint64_t passes = regs->rbx, offset = regs->r13;
     if (!installed || !passes || offset % PASS_SIZE) return;
     const uint32_t layer = (uint32_t)(offset / PASS_SIZE), id = layer % PASSES_PER_VIEW;
-    if (layer == 0) settle_frame(passes);
+    if (layer == 0) {
+        if (camera_bridge) {
+            camera_bridge->settle();
+            camera_bridge->observe_bank((const uint8_t *)(uintptr_t)passes);
+        }
+        if (ultrawide_logic) settle_frame(passes);
+    }
     uint8_t *pass = (uint8_t *)(uintptr_t)(passes + offset);
     if (pass[PASS_SET_INDEX] > 2) return;
     uint8_t *set = pass + PASS_SETS + pass[PASS_SET_INDEX] * SET_SIZE;
+    /* The world move first, the clip-space window second: the window follows what is drawn. */
+    if (camera_bridge && layer < PASSES_PER_VIEW) camera_bridge->commit(set, id);
+    if (!ultrawide_logic) return;
     if (id + 1 < PASSES_PER_VIEW && committed.backdrop_sets[id] == (uint64_t)(uintptr_t)set) {
         place_backdrop(set, (uint64_t)(uintptr_t)pass + PASS_SIZE, committed.backdrop_reach[id]);
         return;
@@ -954,6 +969,7 @@ static int install_record(const UltrawideRecord *record, uint8_t *image, uint64_
     ultrawide_hooks_configure((float)scale);
     image_base = (uint64_t)(uintptr_t)image;
     installed = record;
+    ultrawide_logic = 1;
     size_t first = 0, used = 0, written = 0;
     int any = 0;
     detail[0] = 0;
@@ -970,6 +986,7 @@ static int install_record(const UltrawideRecord *record, uint8_t *image, uint64_
         if (status == GUEST_HOOK_OK) {
             used += room;
             any = 1;
+            if (group == 1) world_installed = 1;
             written += (size_t)snprintf(detail + written, detail_size - written, "%s%s hooks installed",
                                         written ? "; " : "", group_names[group]);
         } else {
@@ -993,6 +1010,84 @@ int ultrawide_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, uint8
     }
     snprintf(detail, detail_size, "no hook record for this image");
     return 0;
+}
+
+int ultrawide_hooks_world_ready(void) {
+    return world_installed;
+}
+
+void ultrawide_hooks_set_camera_bridge(const UltrawideCameraBridge *bridge) {
+    camera_bridge = bridge && world_installed ? bridge : NULL;
+}
+
+void ultrawide_hooks_forget(void) {
+    installed = NULL;
+    camera_bridge = NULL;
+    ultrawide_logic = world_installed = 0;
+    widening = 1.0f;
+}
+
+static int install_world(const UltrawideRecord *record, uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs,
+                         size_t stubs_size, char *detail, size_t detail_size) {
+    if (world_installed) {
+        snprintf(detail, detail_size, "world hooks already installed");
+        return 1;
+    }
+    /* True Ultrawide's own groups use the same stub area. */
+    if (installed && ultrawide_logic) {
+        snprintf(detail, detail_size, "True Ultrawide's world hooks are off");
+        return 0;
+    }
+    GuestHook hooks[ULTRAWIDE_HOOK_COUNT];
+    ultrawide_record_hooks(record, hooks);
+    GuestHook *world = hooks + ULTRAWIDE_FILL_HOOKS;
+    const size_t room = ULTRAWIDE_WORLD_HOOKS * guest_hook_stub_size();
+    size_t bad = 0;
+    const GuestHookStatus status = room > stubs_size ? GUEST_HOOK_NO_ROOM
+                                                     : guest_hooks_install(image, size, entry, &record->image, world,
+                                                                           ULTRAWIDE_WORLD_HOOKS, stubs, room, &bad);
+    if (status != GUEST_HOOK_OK) {
+        snprintf(detail, detail_size, "world hooks off (%s: %s)", world[status == GUEST_HOOK_NO_ROOM ? 0 : bad].name,
+                 guest_hook_status_text(status));
+        return 0;
+    }
+    ultrawide_hooks_configure(1.0f);
+    image_base = (uint64_t)(uintptr_t)image;
+    installed = record;
+    ultrawide_logic = 0;
+    world_installed = 1;
+    snprintf(detail, detail_size, "camera view and frame commit hooks installed");
+    return 1;
+}
+
+int ultrawide_hooks_install_world(uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs, size_t stubs_size,
+                                  char *detail, size_t detail_size) {
+    for (size_t i = 0; i < ULTRAWIDE_RECORD_COUNT; ++i) {
+        const UltrawideRecord *record = &ultrawide_records[i];
+        if (size != record->image.size || entry != record->image.entry) continue;
+        return install_world(record, image, size, entry, stubs, stubs_size, detail, detail_size);
+    }
+    snprintf(detail, detail_size, "no hook record for this image");
+    return 0;
+}
+
+int ultrawide_hooks_install_world_located(uint8_t *image, uint64_t size, uint64_t entry, const DcpUltrawideSites *sites,
+                                          uint8_t *stubs, size_t stubs_size, char *detail, size_t detail_size) {
+    static UltrawideRecord located;
+    if (!sites) {
+        snprintf(detail, detail_size, "no sites");
+        return 0;
+    }
+    located = ultrawide_record_from_sites(sites, size, entry);
+    GuestHook hooks[ULTRAWIDE_HOOK_COUNT];
+    ultrawide_record_hooks(&located, hooks);
+    size_t bad = 0;
+    const GuestHookStatus status = guest_hooks_verify(image, size, entry, &located.image, hooks, ULTRAWIDE_HOOK_COUNT, &bad);
+    if (status != GUEST_HOOK_OK) {
+        snprintf(detail, detail_size, "%s: %s", hooks[bad].name, guest_hook_status_text(status));
+        return 0;
+    }
+    return install_world(&located, image, size, entry, stubs, stubs_size, detail, detail_size);
 }
 
 UltrawideRecord ultrawide_record_from_sites(const DcpUltrawideSites *sites, uint64_t size, uint64_t entry) {

@@ -354,6 +354,19 @@ extern "C" void dcpgpu_set_controller_rumble(int enabled) {
     DcpSettings::Get().controller_rumble = enabled != 0;
 }
 
+extern "C" void dcpgpu_set_feature(uint32_t feature, int available) {
+    if (available) DcpSettings::Get().features.fetch_or(feature);
+    else DcpSettings::Get().features.fetch_and(~feature);
+}
+
+extern "C" int dcpgpu_camera_mode(void) {
+    return DcpSettings::Get().camera_mode.load(std::memory_order_relaxed);
+}
+
+extern "C" int dcpgpu_camera_zoom(void) {
+    return DcpSettings::Get().camera_zoom.load(std::memory_order_relaxed);
+}
+
 extern "C" int dcpgpu_controller_exit_shortcut(void) {
     return DcpSettings::Get().controller_exit_shortcut ? 1 : 0;
 }

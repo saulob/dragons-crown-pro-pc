@@ -180,6 +180,11 @@ int dcp_voice_language(const char *settings_file);
 /* 1 when the settings file asks for True Ultrawide (true_ultrawide; 0 by default, and for a missing or unknown value). */
 int dcp_true_ultrawide(const char *settings_file);
 
+/* Advanced Camera's camera_mode and camera_zoom (advanced_camera_settings.h); Original and Dynamic when missing or
+ * unknown. */
+int dcp_camera_mode(const char *settings_file);
+int dcp_camera_zoom(const char *settings_file);
+
 /* 1 when the settings file skips the startup logos and the opening (skip_intro; 0 by default). */
 int dcp_skip_intro(const char *settings_file);
 
@@ -291,6 +296,11 @@ int dcp_resolve_voice_language(const DcpGameBuild *build, const DcpImageView *im
  * the four displacements it observes. `failure` says why nothing resolved. Returns 1 when resolved. */
 int dcp_resolve_party(const DcpGameBuild *build, const DcpImageView *image, DcpPartySites *out, char *failure,
                       size_t failure_size);
+
+/* The same gate for Advanced Camera's fairy pointer draw: every supported build, found by its signature. `failure` says
+ * why nothing resolved. Returns 1 when resolved. */
+int dcp_resolve_camera_pointer(const DcpGameBuild *build, const DcpImageView *image, uint32_t *site, char *failure,
+                               size_t failure_size);
 
 /* The same gate for the title menu's Exit Game row: every supported build with exit_game set, tables or not. `failure`
  * says why nothing resolved. Returns 1 when resolved. */

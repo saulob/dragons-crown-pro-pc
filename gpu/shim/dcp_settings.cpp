@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "dcp_settings.h"
+#include "advanced_camera_settings.h"
 #include "dcp_frame_pacing.h"
 #include "dcp_graphics.h"
 #include "character_highlight_core.h"
@@ -124,6 +125,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_controls = ParseBool(value, v.mouse_controls);
     } else if (key == "enable_boss_battle") {
         v.enable_boss_battle = ParseBool(value, v.enable_boss_battle);
+    } else if (key == ADVANCED_CAMERA_MODE_KEY) {
+        v.camera_mode = advanced_camera_mode_or_default(advanced_camera_mode_from_key(value.c_str()));
+    } else if (key == ADVANCED_CAMERA_ZOOM_KEY) {
+        v.camera_zoom = advanced_camera_zoom_or_default(advanced_camera_zoom_from_key(value.c_str()));
     } else if (key == dcp::highlight::kChordKey) {
         if (const int chord = dcp::highlight::ChordFromName(value); chord >= 0) v.character_highlight_chord = chord;
     } else if (key == dcp::comms::kControllerShortcutKey) {

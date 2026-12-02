@@ -20,6 +20,7 @@ typedef struct {
 #define DCP_GPU_FEATURE_VOICE_LANGUAGE (1u << 2)
 #define DCP_GPU_FEATURE_UNLOCK_GALLERY (1u << 3)
 #define DCP_GPU_FEATURE_BOSS_BATTLE (1u << 4)
+#define DCP_GPU_FEATURE_ADVANCED_CAMERA (1u << 5)
 /* 1 when a video core is linked in, 0 for the stub. */
 int dcpgpu_available(void);
 /* Registers kernel event queues (needed with or without graphics). */
@@ -47,6 +48,11 @@ void dcpgpu_choice_set_input(uint32_t (*buttons)(void));
 /* Whether the game's vibration reaches the controllers (the Options menu changes it live). */
 int dcpgpu_controller_rumble(void);
 void dcpgpu_set_controller_rumble(int enabled);
+/* Marks a DCP_GPU_FEATURE_* the loader learned about after dcpgpu_init (a hook installed or refused). */
+void dcpgpu_set_feature(uint32_t feature, int available);
+/* Advanced Camera's settings as the Options menu last set them (advanced_camera_settings.h). */
+int dcpgpu_camera_mode(void);
+int dcpgpu_camera_zoom(void);
 /* Whether L1 + R1 + Options held for two seconds closes the game; the pad hides the chord from the game while it is on. */
 int dcpgpu_controller_exit_shortcut(void);
 /* 1 while the settings menu is open: the game's pad input should be held neutral. */

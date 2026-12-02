@@ -169,7 +169,7 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
@@ -479,7 +479,7 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     src/title_layout.c src/voice_hooks.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
     src/boss_battle_record.cpp src/boss_battle_text.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c
-    src/party_hook.cpp src/comms_text.c
+    src/party_hook.cpp src/comms_text.c src/advanced_camera.c
     tests/parity/build_contract.cpp tests/parity/fixture.cpp tests/parity/scan_fixture.cpp
     tests/parity/boss_battle_fixture.c tests/parity/item_attack_cap_fixture.c tests/parity/kraken_fixture.c
     tests/parity/native_frames_fixture.c
@@ -768,6 +768,18 @@ target_include_directories(dcp-ultrawide-tests PRIVATE src)
 target_compile_options(dcp-ultrawide-tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror -fno-omit-frame-pointer>)
 if(NOT WIN32)
     target_link_libraries(dcp-ultrawide-tests PRIVATE m)
+endif()
+
+# Focused tests of Advanced Camera and its share of True Ultrawide's world hooks (tools/test.ps1); not part of the
+# default build.
+add_executable(dcp-advanced-camera-tests EXCLUDE_FROM_ALL tests/advanced_camera_tests.cpp src/advanced_camera.c src/guest_hook.c
+    src/ultrawide_hooks.c)
+set_target_properties(dcp-advanced-camera-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-advanced-camera-tests PRIVATE src)
+target_compile_definitions(dcp-advanced-camera-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-advanced-camera-tests PRIVATE -Wall -Wextra -Werror)
+if(NOT WIN32)
+    target_link_libraries(dcp-advanced-camera-tests PRIVATE m)
 endif()
 
 # Focused tests of the True Ultrawide side areas (tools/test.ps1); not part of the default build.

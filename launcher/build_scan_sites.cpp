@@ -554,6 +554,11 @@ constexpr SiteSpec kSiteTable[] = {
         "74 11 0f b6 f3 48 89 c7 48 83 c4 08 5b 5d e9 ?? "
         "?? ?? ?? 48 83 c4 08 5b 5d c3",
         0, 3, {0x477870, 0x476a70, 0x476e40, 0x476f00, 0x476be0}},
+    // The fairy pointer: pass 0x29 to pass 0x28, then the read of the converted position for its draw.
+    {"Advanced Camera", "pointer draw", SiteKind::kHook,
+        "be 28 00 00 00 48 89 c7 e8 ?? ?? ?? ?? 48 8b 8b bc 0a 00 00 48 8d 7d c8 89 c6 44 89 f2 48 89 4d d0 "
+        "48 8d 4d d0 e8 ?? ?? ?? ?? 8b 45 c8 31 ff 41 89 84 24 fc 38 00 00 8b 4d cc 41 89 8c 24 00 39 00 00",
+        42, 1, {0x39acde, 0x39a25e, 0x39a5ce, 0x39a61e, 0x39a3ce}},
 };
 
 constexpr RelationSpec kRelationTable[] = {

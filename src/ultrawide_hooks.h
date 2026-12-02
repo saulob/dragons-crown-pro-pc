@@ -165,6 +165,34 @@ int ultrawide_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, uint8
 int ultrawide_hooks_install_located(uint8_t *image, uint64_t size, uint64_t entry, const DcpUltrawideSites *sites,
                                     uint8_t *stubs, size_t stubs_size, double scale, char *detail, size_t detail_size);
 
+/* Advanced Camera shares the world group's two hooks. Per frame: the camera at its view build, then on the first pass of
+ * the commit its settle and the game's pass bank, then each main-view set is moved before True Ultrawide's window, which
+ * follows the presented camera. */
+typedef struct {
+    void (*observe_camera)(const uint8_t *camera);
+    void (*settle)(void);
+    void (*observe_bank)(const uint8_t *passes);
+    int (*commit)(uint8_t *set, uint32_t id);
+    /* The presented centre x and 16:9 view width; 0 while the game's own camera is shown. */
+    int (*presented)(float *centre_x, float *width);
+    /* Moves pass `id`'s view-projection as the commit moves its set; 0 when it does not. */
+    int (*present_view_projection)(uint32_t id, float matrix[16]);
+} UltrawideCameraBridge;
+
+/* NULL removes it. Ignored until the world group is installed. */
+void ultrawide_hooks_set_camera_bridge(const UltrawideCameraBridge *bridge);
+/* 1 once the world group is installed, with True Ultrawide or alone. */
+int ultrawide_hooks_world_ready(void);
+/* The world group alone (camera view call and frame commit) for Advanced Camera while True Ultrawide is off: True
+ * Ultrawide's own work stays off and the fill, part and fade sites are not written. The located form first verifies every
+ * site of the whole set. 1 when the group is in, or already was. */
+int ultrawide_hooks_install_world(uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs, size_t stubs_size,
+                                  char *detail, size_t detail_size);
+int ultrawide_hooks_install_world_located(uint8_t *image, uint64_t size, uint64_t entry, const DcpUltrawideSites *sites,
+                                          uint8_t *stubs, size_t stubs_size, char *detail, size_t detail_size);
+/* For the test build: forgets an installation whose image is gone. */
+void ultrawide_hooks_forget(void);
+
 /* The record a locator's sites make for an image of `size` and `entry`. */
 UltrawideRecord ultrawide_record_from_sites(const DcpUltrawideSites *sites, uint64_t size, uint64_t entry);
 

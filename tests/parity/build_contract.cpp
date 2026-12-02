@@ -13,6 +13,7 @@
 #include <sstream>
 #include <string_view>
 
+#include "advanced_camera.h"
 #include "appearance_hooks.h"
 #include "boss_battle.h"
 #include "boss_battle_online.h"
@@ -238,6 +239,18 @@ bool Ultrawide(Run& run) {
     return ultrawide_hooks_install_located(run.image, run.size, run.entry, &located.ultrawide_sites, run.stubs,
                                            ultrawide_hooks_stub_bytes(), 1.3125, detail, sizeof(detail)) == 1 &&
            dcp_apply_true_ultrawide(run.image, run.size, slots, loads, DCP_ORTHO_LOADS, 1.3125, error, sizeof(error)) == 1;
+}
+
+// The camera view and frame commit hooks are True Ultrawide's; Advanced Camera adds the pointer draw.
+bool AdvancedCamera(Run& run) {
+    if (!run.game || !run.game->true_ultrawide) return false;
+    DcpExecRange range;
+    const DcpImageView view = run.View(range);
+    uint32_t site = 0;
+    char failure[192];
+    return dcp_resolve_camera_pointer(run.game, &view, &site, failure, sizeof(failure)) == 1 &&
+           advanced_camera_pointer_install(run.image, run.size, run.entry, site, run.stubs,
+                                           advanced_camera_pointer_stub_bytes()) == 1;
 }
 
 bool Lzcnt(Run& run) {
@@ -519,6 +532,7 @@ const std::vector<Feature>& Features() {
     static const std::vector<Feature> features = {
         {"Render resolution and 4K", Resolution, ResolutionPath, kNone},
         {"True Ultrawide", Ultrawide, CheatPath, kParts},
+        {"Advanced Camera", AdvancedCamera, Shared, kNone},
         {"LZCNT compatibility", Lzcnt, [](const GameBuild& b) { return RecordPath(lzcnt_builds, b); }, kAnyImage},
         {"Cheats", Cheats, CheatPath, kIndependent},
         {"Voice Language", Voice, Shared, kParts},
@@ -821,6 +835,7 @@ struct Installer {
     const char* feature;
 };
 constexpr Installer kInstallers[] = {
+    {"advanced_camera_pointer_install", "Advanced Camera"},
     {"appearance_hooks_install", "Appearance Editor hooks"},
     {"boss_battle_install", "Boss Battle"},
     {"character_override_hooks_install", "Character stat hooks"},
@@ -853,6 +868,8 @@ constexpr Installer kInstallers[] = {
     {"touch_absolute_install", "Touchscreen mode"},
     {"ultrawide_hooks_install", "True Ultrawide"},
     {"ultrawide_hooks_install_located", "True Ultrawide"},
+    {"ultrawide_hooks_install_world", "True Ultrawide"},
+    {"ultrawide_hooks_install_world_located", "True Ultrawide"},
     {"voice_hooks_install", "Voice Language"},
 };
 

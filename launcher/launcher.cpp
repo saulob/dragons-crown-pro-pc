@@ -168,6 +168,14 @@ constexpr char kTrueUltrawideHelp[] =
     "21:9 and 32:9.";
 constexpr char kUnverifiedTrueUltrawideHelp[] =
     "This game build's scene projection is not verified; True Ultrawide is not available for it.";
+constexpr char kCameraModeHelp[] =
+    "Original keeps the game's camera. Stable smooths small camera movements and zoom changes. Follow Player keeps "
+    "the camera on your character, also online; with several players on this PC the screen stays shared. Scripted "
+    "scenes keep their own camera. Also in the in-game Options menu (F1).";
+constexpr char kCameraZoomHelp[] =
+    "Dynamic keeps the game's automatic zoom. A percentage fixes the world's size against the game's single-player "
+    "view: lower shows more of the stage, 125% shows characters larger. Small rooms and the stage's edges can hold "
+    "the view closer. The HUD does not change. Also in the in-game Options menu (F1).";
 constexpr char kRestrictedRenderResolutionHelp[] =
     "This game build renders at its original size; the custom render resolutions are not available for it.";
 constexpr char kAntiAliasingHelp[] =
@@ -1527,6 +1535,7 @@ private:
         ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
                   kTrueUltrawideKey, false, "Off", "On");
         ImGui::EndDisabled();
+        CameraRows(ui);
         RendererRow(ui);
         ui.Row("Graphics card", kGraphicsCardHelp);
         GraphicsCardCombo();
@@ -1543,6 +1552,20 @@ private:
         ui.SliderInt("Sharpening strength", "How strong the sharpening is.", kSharpenStrengthKey, 75, 0, 100, "%d%%", 5);
         ImGui::EndDisabled();
         ui.EndRows();
+    }
+
+    static void CameraRows(trg::Ui& ui) {
+        std::vector<trg::Option> modes, zooms;
+        for (int mode = 0; mode < ADVANCED_CAMERA_MODE_COUNT; ++mode) {
+            modes.push_back({advanced_camera_mode_key(mode),
+                             mode == ADVANCED_CAMERA_ORIGINAL ? "Original (Default)" : advanced_camera_mode_label(mode)});
+        }
+        for (int zoom = 0; zoom < ADVANCED_CAMERA_ZOOM_COUNT; ++zoom) {
+            zooms.push_back({advanced_camera_zoom_key(zoom),
+                             zoom == ADVANCED_CAMERA_ZOOM_DYNAMIC ? "Dynamic (Default)" : advanced_camera_zoom_label(zoom)});
+        }
+        ui.Choice("Camera Mode", kCameraModeHelp, kCameraModeKey, "original", modes, 3);
+        ui.Combo("Camera Zoom", kCameraZoomHelp, kCameraZoomKey, "dynamic", zooms);
     }
 
     const DcpAspectRatio& SavedAspectRatio() const {

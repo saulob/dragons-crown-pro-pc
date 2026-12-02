@@ -195,6 +195,7 @@ only read, and a failed step leaves the active build as it was.
 | Menu & Subtitles | 5 Western | 5 Western | Japanese, English (port) | Chinese, Korean, English (port) | Chinese, Korean, English (port) | 5 Western |
 | Render resolution, Aspect Ratio | yes | yes (sites found by signature) | yes | yes | yes (sites found by signature) | yes (sites found by signature) |
 | True Ultrawide | yes | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
+| Advanced Camera | yes (pointer draw found by signature) | yes (pointer draw found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
 | Story and Tutorial Skip Offers | yes | yes (found by signature) | yes | yes | yes (found by signature) | yes (found by signature) |
 | Online Play, System type | yes | yes (found by signature) | yes | yes | yes (found by signature) | yes (found by signature) |
 | Processors without LZCNT | yes | yes (found by signature) | yes | yes | yes (found by signature) | yes (found by signature) |
@@ -430,6 +431,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 |---|---|---|
 | Display | Display mode (also F11), VSync | at once |
 | Display | Aspect Ratio (also saves the window width that goes with it), True Ultrawide | saved now, applies at the next start; shown only for builds that support them |
+| Display | Camera Mode, Camera Zoom | at once; shown when Advanced Camera's hooks are installed |
 | Graphics | Presentation, Upscaling (FSR 1), Sharpening, Sharpening strength, Anti-aliasing | at once |
 | Graphics | Renderer, Render resolution (builds that support it), Texture filtering | saved now, applies at the next start |
 | Gameplay | Frame rate in title, Render resolution in title, Frame counter | at once |
@@ -542,6 +544,18 @@ vertex descriptor validation and the 10% stick dead zone are not exposed.
   changes nothing. Off gives back the Aspect Ratio's own picture exactly. It is available on
   every supported build; on CUSA10454 1.01, CUSA10209 1.02 and CUSA10487 1.03 its sites are found by signature, and if any of them does
   not resolve the feature stays off and the log says which.
+- **Camera Mode**: Original (Default), Stable or Follow Player (`camera_mode=original`, `stable` or `follow_player`).
+  Original keeps the game's camera. Stable smooths the small camera movements and zoom changes the game makes as
+  characters and the pointer move. Follow Player keeps the camera on the character this PC controls, also online as
+  host or client, each player with their own choice; with several players on one PC the screen stays shared, and when
+  your character is down or not in play the game's camera shows. **Camera Zoom**: Dynamic (Default), 50%, 75%, 85%, 100%
+  or 125% (`camera_zoom=dynamic`, `50`, `75`, `85`, `100` or `125`). Dynamic keeps the game's automatic zoom; a
+  percentage fixes the world's size against the game's single-player view of the area, lower showing more of the stage
+  and 125% closer. The two combine freely. Scripted scenes, boss introductions and one-screen places (the Inn, the guilds,
+  the shop) keep the game's own camera, and the view never goes past the stage's ends: small rooms hold it closer. The
+  HUD, menus and the port's overlays keep their size. Both are presentation only: the game's camera, movement limits and
+  online messages do not change. A missing or unknown value is the default. The Options menu (F1) changes both at once.
+  See docs/GRAPHICS.md for how it works and its limits.
 - **Monitor**: `Display N`, the primary display first, then SDL's order; the same list creates the game window.
 - **Renderer**: Auto (Recommended, the default), Vulkan 1.3, Vulkan 1.2 (Experimental), Vulkan 1.1 (Experimental),
   OpenGL (Experimental) or, on Windows, Direct3D 11 (Experimental). Auto takes the highest Vulkan level the selected card
@@ -611,6 +625,13 @@ projection 6 sites, horizontal x1.3125, vertical unchanged; fill hooks installed
 map and fade hooks installed`, or the reason it is
 off: not requested, a shape not wider than 16:9, a build whose sites are not verified, or a site that does not match (the
 game then starts with the plain Aspect Ratio picture).
+
+**Advanced Camera** logs one line at start, for example `DCP: Advanced Camera available (CUSA10454 1.00 USA): camera view
+and frame commit hooks installed; pointer draw hook installed; camera controller found; camera mode Stable, camera zoom
+75%`, sharing True Ultrawide's hooks when that is on, or why it is unavailable (the game's camera is then used). While
+playing it logs each settings change (`Advanced Camera: camera mode Follow Player, camera zoom Dynamic`) and, at most
+every 10 seconds each, when it hands the view to the game and back (`Advanced Camera: original camera shown (scripted
+camera)`, `Advanced Camera: active`).
 
 **Anti-aliasing** is SMAA 1x (tlg_pc's host pass, MIT): a post-process on the finished picture at the game's render
 resolution, before FSR 1 and sharpening. **Texture filtering** forces 2x to 16x anisotropic filtering on the game's

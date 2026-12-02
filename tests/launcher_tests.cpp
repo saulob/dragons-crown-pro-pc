@@ -1349,6 +1349,40 @@ void TestVoiceLanguageSetting(const fs::path& base) {
     CHECK(!SupportsVoiceLanguage(nullptr));
 }
 
+// Advanced Camera: one default for the launcher and the game, the loader's reader, and invalid values fall back.
+void TestCameraSettings(const fs::path& base) {
+    const fs::path file = base / "camera" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    const DcpSettings::Values game;
+    std::string mode_default, zoom_default;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        if (setting.key == kCameraModeKey) mode_default = setting.default_value;
+        if (setting.key == kCameraZoomKey) zoom_default = setting.default_value;
+    }
+    CHECK(mode_default == advanced_camera_mode_key(game.camera_mode) && mode_default == "original");
+    CHECK(zoom_default == advanced_camera_zoom_key(game.camera_zoom) && zoom_default == "dynamic");
+    CHECK(IsValidSetting(kCameraModeKey, "follow_player") && IsValidSetting(kCameraModeKey, "stable") &&
+          !IsValidSetting(kCameraModeKey, "follow") && !IsValidSetting(kCameraModeKey, "Stable"));
+    CHECK(IsValidSetting(kCameraZoomKey, "85") && IsValidSetting(kCameraZoomKey, "dynamic") && !IsValidSetting(kCameraZoomKey, "60") &&
+          !IsValidSetting(kCameraZoomKey, "85%"));
+    CHECK(dcp_camera_mode(nullptr) == ADVANCED_CAMERA_ORIGINAL && dcp_camera_zoom(nullptr) == ADVANCED_CAMERA_ZOOM_DYNAMIC);
+    CHECK(dcp_camera_mode(file.string().c_str()) == ADVANCED_CAMERA_ORIGINAL &&
+          dcp_camera_zoom(file.string().c_str()) == ADVANCED_CAMERA_ZOOM_DYNAMIC);
+    WriteAll(file, "camera_mode = follow_player\ncamera_zoom = 125\n");
+    CHECK(dcp_camera_mode(file.string().c_str()) == ADVANCED_CAMERA_FOLLOW_PLAYER &&
+          dcp_camera_zoom(file.string().c_str()) == ADVANCED_CAMERA_ZOOM_125);
+    DcpSettings::Values read;
+    CHECK(DcpSettings::Read(file.string(), read) && read.camera_mode == ADVANCED_CAMERA_FOLLOW_PLAYER &&
+          read.camera_zoom == ADVANCED_CAMERA_ZOOM_125);
+    WriteAll(file, "camera_mode = sideways\ncamera_zoom = 300\n");
+    CHECK(dcp_camera_mode(file.string().c_str()) == ADVANCED_CAMERA_ORIGINAL &&
+          dcp_camera_zoom(file.string().c_str()) == ADVANCED_CAMERA_ZOOM_DYNAMIC);
+    DcpSettings::Values invalid;
+    CHECK(DcpSettings::Read(file.string(), invalid) && invalid.camera_mode == ADVANCED_CAMERA_ORIGINAL &&
+          invalid.camera_zoom == ADVANCED_CAMERA_ZOOM_DYNAMIC);
+    fs::remove_all(file.parent_path());
+}
+
 // Online play: managed keys with their defaults, the reader the game uses, validation, kept by Reset, and only the
 // builds whose network imports are verified (docs/ONLINE.md) offer it. The lobby and UPnP are not settings.
 void TestOnlineSettings(const fs::path& base) {
@@ -13125,6 +13159,7 @@ int main(int argc, char** argv) {
     TestCheatSettings(base);
     TestOnlineCheatLockout(base);
     TestVoiceLanguageSetting(base);
+    TestCameraSettings(base);
     TestOnlineSettings(base);
     InGroup("online-page", TestOnlinePage);
     TestConnectionTestGate(base);

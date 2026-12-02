@@ -48,6 +48,7 @@
 #include "comms_text.h"
 #include "comms_session.h"
 #include "ultrawide_hooks.h"
+#include "advanced_camera.h"
 #include "voice_hooks.h"
 #include "dcpgpu.h"
 #include "dcp_launcher.h"
@@ -535,6 +536,58 @@ static int install_true_ultrawide(int requested, const DcpGameBuild *build, cons
            build ? build->label : "unknown game build",detail);
     return effective;
 }
+static int saved_camera_mode, saved_camera_zoom;
+static int loader_camera_mode(void) { return saved_camera_mode; }
+static int loader_camera_zoom(void) { return saved_camera_zoom; }
+
+/* Advanced Camera shares True Ultrawide's camera view and frame commit hooks when they are in, otherwise installs that
+ * world group alone at the same verified sites. Installed whatever the settings, so the Options menu can switch it live;
+ * with Original and Dynamic every handler leaves the game's view as it is. Logs one line; 1 when available. */
+static int install_advanced_camera(int wanted, const DcpGameBuild *build, const DcpFeatureSites *located, uint64_t image_size,
+                                   uint64_t entry, uint8_t *world_stubs, const uint32_t *pointer_site,
+                                   const char *pointer_failure, uint8_t *pointer_stubs, size_t pointer_stub_bytes,
+                                   int live_settings) {
+    static const UltrawideCameraBridge bridge = {advanced_camera_observe_camera, advanced_camera_settle,
+                                                 advanced_camera_observe_bank,   advanced_camera_commit,
+                                                 advanced_camera_presented,      advanced_camera_present_view_projection};
+    char detail[440]="", hooks[400]="", pointer[240]="", controller[96]="";
+    int installed=0;
+    if (!wanted || !build) snprintf(detail,sizeof(detail),"not verified for this game build, the original camera stays");
+    else if (ultrawide_hooks_world_ready()) {
+        installed=1;
+        snprintf(detail,sizeof(detail),"sharing True Ultrawide's camera view and frame commit hooks");
+    } else if (build->features_by_signature) {
+        if (!located->ultrawide) snprintf(detail,sizeof(detail),"camera sites not found (%s)",located->ultrawide_failure);
+        else if (!ultrawide_hooks_install_world_located(image,image_size,entry,&located->ultrawide_sites,world_stubs,
+                                                        ultrawide_hooks_stub_bytes(),hooks,sizeof(hooks)))
+            snprintf(detail,sizeof(detail),"hooks not installed (%s)",hooks);
+        else { installed=1; snprintf(detail,sizeof(detail),"%s, sites found by signature",hooks); }
+    } else if (ultrawide_hooks_install_world(image,image_size,entry,world_stubs,ultrawide_hooks_stub_bytes(),hooks,sizeof(hooks))) {
+        installed=1;
+        snprintf(detail,sizeof(detail),"%s",hooks);
+    } else snprintf(detail,sizeof(detail),"hooks not installed (%s)",hooks);
+    if (installed) {
+        advanced_camera_reset();
+        advanced_camera_set_settings_source(live_settings ? dcpgpu_camera_mode : loader_camera_mode,
+                                            live_settings ? dcpgpu_camera_zoom : loader_camera_zoom);
+        const uint64_t vtable=advanced_camera_locate_controller_vtable(image,image_size);
+        advanced_camera_set_controller_vtable(vtable ? (uint64_t)(uintptr_t)(image+vtable) : 0);
+        if (vtable) snprintf(controller,sizeof(controller),"camera controller found");
+        else snprintf(controller,sizeof(controller),"camera controller not found, scripted cameras unseen");
+        character_highlight_set_unit_listener(advanced_camera_observe_unit);
+        ultrawide_hooks_set_camera_bridge(&bridge);
+        if (!pointer_site) snprintf(pointer,sizeof(pointer),"pointer draw not found (%s)",pointer_failure);
+        else if (!advanced_camera_pointer_install(image,image_size,entry,*pointer_site,pointer_stubs,pointer_stub_bytes))
+            snprintf(pointer,sizeof(pointer),"pointer draw hook refused");
+        else snprintf(pointer,sizeof(pointer),"pointer draw hook installed");
+    }
+    dcpgpu_set_feature(DCP_GPU_FEATURE_ADVANCED_CAMERA,installed);
+    printf("DCP: Advanced Camera %s (%s): %s%s%s%s%s; camera mode %s, camera zoom %s%s\n",installed ? "available" : "unavailable",
+           build ? build->label : "unknown game build",detail,installed ? "; " : "",pointer,installed ? "; " : "",controller,
+           advanced_camera_mode_label(saved_camera_mode),advanced_camera_zoom_label(saved_camera_zoom),
+           installed ? "" : " requested, original camera used");
+    return installed;
+}
 static int overlay_archive(const char *archive, uint64_t length, const DcpFilePatch *patches, size_t count) {
     char guest[256];
     snprintf(guest,sizeof(guest),"/app0/%s",archive);
@@ -901,6 +954,8 @@ int main(int argc, char **argv) {
     aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio(settings_file,paths.image_dir)];
     render_target=dcp_render_target(render_resolution,aspect_ratio);
     const int true_ultrawide_requested=dcp_true_ultrawide(settings_file);
+    saved_camera_mode=dcp_camera_mode(settings_file);
+    saved_camera_zoom=dcp_camera_zoom(settings_file);
     runtime_dcp_set_neo_mode(render_target.pro_memory);
     runtime_set_language(dcp_text_language(settings_file,paths.image_dir,app0));
     early_story_hint_set_portuguese(dcp_text_language_is_portuguese_brazil(settings_file,paths.image_dir,app0));
@@ -1073,12 +1128,15 @@ int main(int argc, char **argv) {
     }
     const int ultrawide_wanted=true_ultrawide_requested && dcp_true_ultrawide_applies(aspect_ratio) &&
                                known_build && game_build.true_ultrawide;
+    /* Advanced Camera uses True Ultrawide's camera view and frame commit sites, verified wherever those are. */
+    const int advanced_camera_wanted=known_build && game_build.true_ultrawide;
+    const int world_hooks_wanted=ultrawide_wanted || advanced_camera_wanted;
     const size_t cheat_stub_bytes = runtime_cheat_hooks_stub_bytes();
     const size_t save_stub_bytes = startup_save_hook_stub_bytes();
     const size_t voice_stub_bytes = voice_hooks_stub_bytes();
     const size_t system_type_stub_bytes = system_type_hook_stub_bytes();
     const size_t party_stub_bytes = party_hook_stub_bytes();
-    const size_t ultrawide_stub_bytes = ultrawide_wanted ? ultrawide_hooks_stub_bytes() : 0;
+    const size_t ultrawide_stub_bytes = world_hooks_wanted ? ultrawide_hooks_stub_bytes() : 0;
     const size_t exit_game_stub_bytes = known_build && game_build.exit_game ? exit_game_hook_stub_bytes() : 0;
     const int skip_intro_requested=skip_intro_wanted(dcp_skip_intro(settings_file));
     const size_t skip_intro_stub_area = known_build && skip_intro_requested ? skip_intro_stub_bytes() : 0;
@@ -1106,7 +1164,9 @@ int main(int argc, char **argv) {
     const size_t combat_stub_offset = message_stub_offset + default_message_stub_bytes() + appearance_stub_area +
                                       comms_stub_area + character_override_stub_area;
     const size_t combat_stub_area = known_build ? combat_hook_stub_bytes() : 0;
-    const size_t hook_bytes = round_page(combat_stub_offset + combat_stub_area);
+    const size_t camera_pointer_stub_offset = combat_stub_offset + combat_stub_area;
+    const size_t camera_pointer_stub_area = advanced_camera_wanted ? advanced_camera_pointer_stub_bytes() : 0;
+    const size_t hook_bytes = round_page(camera_pointer_stub_offset + camera_pointer_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1201,13 +1261,19 @@ int main(int argc, char **argv) {
     DcpVoiceSites voice_sites;
     int voice_located=0;
     char voice_failure[192]="";
+    uint32_t camera_pointer_site=0;
+    int camera_pointer_located=0;
+    char camera_pointer_failure[192]="";
     {
         DcpExecRange ranges[64];
         size_t range_count=0;
         for (uint64_t i=0;i<ns && range_count<64;++i)
             if (segments[i].flags&1) { ranges[range_count].begin=segments[i].address; ranges[range_count].end=segments[i].address+segments[i].size; ++range_count; }
         const DcpImageView view={image,size,ranges,range_count};
-        dcp_resolve_features(known_build ? &game_build : NULL,&view,runtime_cheats_hooks_wanted(1),ultrawide_wanted,&located);
+        dcp_resolve_features(known_build ? &game_build : NULL,&view,runtime_cheats_hooks_wanted(1),world_hooks_wanted,&located);
+        if (advanced_camera_wanted)
+            camera_pointer_located=dcp_resolve_camera_pointer(&game_build,&view,&camera_pointer_site,camera_pointer_failure,
+                                                              sizeof(camera_pointer_failure));
         if (known_build && voice_language!=DCP_VOICE_DEFAULT)
             voice_located=dcp_resolve_voice_language(&game_build,&view,&voice_sites,voice_failure,sizeof(voice_failure));
         if (known_build) {
@@ -1378,6 +1444,10 @@ int main(int argc, char **argv) {
     const int ultrawide_effective=install_true_ultrawide(true_ultrawide_requested,known_build ? &game_build : NULL,&located,size,entry,
                            ultrawide_bytes ? round_page(size)+hook_bytes : 0,
                            image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes);
+    install_advanced_camera(advanced_camera_wanted,known_build ? &game_build : NULL,&located,size,entry,
+                            image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes,
+                            camera_pointer_located ? &camera_pointer_site : NULL,camera_pointer_failure,
+                            image+round_page(size)+camera_pointer_stub_offset,camera_pointer_stub_area,gpu_enabled);
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());
     if (app0) install_custom_appearance(paths.image_dir,app0,user_dir ? user_dir : "user",runtime_online_active(),image,size,entry,

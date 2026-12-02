@@ -210,6 +210,66 @@ match stays off on its own and the log line says which:
   plates, ornaments, menus, the fade's crest, text) and every y is left as it is. Each written polygon is remembered, so
   it is never extended twice whatever the animation's matrix, and a reloaded model is extended again.
 
+## Advanced Camera
+
+`camera_mode` (Original, Stable, Follow Player) and `camera_zoom` (Dynamic, 50%, 75%, 85%, 100%, 125%) in `dcp.ini`;
+both default to Original and Dynamic, where nothing changes. The Options menu (F1, Display page) switches both while
+playing. Code: `src/advanced_camera.c`, sharing True Ultrawide's camera view and frame commit hooks
+(`src/ultrawide_hooks.c`).
+
+**The game's camera.** Each simulation tick the camera task (CUSA10454 1.00 `0x11890`) builds its view rectangle
+(`0x10ac0`) and then the view of every stage layer's pass (`0x110b0`). The rectangle starts at 812 × 456 world units
+divided by the zoom at `+0xc4`, grows to contain the region rectangle at `+0x88` (the floor-to-ceiling height of the
+corridor at the camera's x, in 16:9), is shifted inside it and inside the region's limits (`+0xe4/+0xe8`, eased), and
+its centre is written back truncated to whole units. The centre and the zoom come from the camera controller (vtable
+`0xaffd40`), a host-replicated object: its gameplay state measures the party's horizontal spread and asks for a zoom of
+649.6 / max(300, spread), capped at the area's zoom cap `+0xc8`; the host posts its target and zoom as messages every time
+they change, and every peer's follow step moves the centre towards them. The instability players see comes from these
+systems together: every move of a party member changes the spread and so the zoom, the corridor height changes the
+rectangle while walking, the centre steps by whole units, and online the client follows the host's messages. The view
+rectangle and the game's own pass bank are also read by gameplay (map queries with a 50-unit margin, the on-screen test
+`0x149c0` of many AI routines, the shared-camera clamp that keeps players inside the view), so none of them is changed.
+
+**What Advanced Camera changes.** Only the frame commit's copy of each main-view world pass, the copy the render
+workers draw: its view, view-projection, world-to-window and window-to-world matrices move by the presented centre's
+offset times the layer's parallax (`+0x348`; stage layer i draws in pass i + 1, passes `0x2a` and `0x23` at 1) and scale
+about the screen centre. Screen passes (HUD, menus, dialogue, fades, the port's overlays) are untouched, so their size and
+place stay. The fairy pointer's draw position (a hook at the read of its converted position, found by signature on every
+build) moves with the same mapping, so the hand stays over what it points at; picking stays the game's.
+
+- **Original**: the game's centre. **Stable**: the game's centre and zoom through a per-tick filter with a small dead zone
+  (2.5% of the width, 4% of the height, 3% of the zoom with Dynamic), easing and a bounded lag; centres are not truncated.
+  **Follow Player**: the centre of the one character this PC controls (Character Highlight's seat ownership: owner local
+  and, past slot 0, not the AI) at the native follow point (x, y + z), with a vertical dead zone, eased like Stable. No
+  live local character (dead, spectating, loading) or several local players on one screen: the game's shared centre.
+- **Zoom**: Dynamic keeps the game's zoom. A percentage fixes the view height at 456 / zoom cap (the area's single-player
+  framing, which the game itself shows a lone player) divided by the percentage, so 100% is the game's own framing with
+  the automatic zoom-out removed and 50% shows twice the width and height.
+- **Constraints**, every tick after the target: never wider than the stage (`+0xec/+0xf0`, the whole stage's extent, so
+  a combat lock does not hold it; the region's limits when the stage has none) and never past its ends; vertically the
+  game's own rule for its rectangle: centred on the region when taller, kept inside otherwise. With a closer view than
+  the game's the local players stay inside it when they fit.
+- **Suspended**, the game's own view drawn: Original + Dynamic; no main view (title, menus, loading); a stage of one view
+  (town facility pictures, the Inn, illustrated scenes); and, eased quickly, while the camera controller's override mask
+  (`+0xaf8` bits 0-2: a script's or a boss's target or zoom) is set. A jump of the game's camera (more than half a view,
+  a zoom change of more than 35%, another stage) starts the presented camera again at its target.
+
+**True Ultrawide.** Both run in the same two hooks, in a fixed order: at the view build the camera is read; at the first
+pass of each commit Advanced Camera settles its transform and True Ultrawide its windows around the presented centre and
+width; for each pass the world move comes first and True Ultrawide's clip-space window second. Zoom acts on the world
+scale and True Ultrawide on the canvas width, so neither is applied twice. True Ultrawide's one-screen pictures are
+fixed screens for both.
+
+**Native frames.** The camera is decided once per simulation tick; the render thread's extra frames interpolate the
+moved parts in screen space as before, and its camera-cut test sees the presented matrices, so a jump is not smeared.
+
+**Limitations.** Objects the game culls because they are outside its own view (map records past the 50-unit margin)
+can appear late at the edges of a wider or offset view. A view wider than the region's art (the corridor's art above or
+below, far background layers) can show their ends at 50% in some stages. World-space indicators drawn in screen passes
+from the game's view, absolute touch (PS Vita Direct Touch) and the game's Absolute cursor modes keep the game's framing.
+Fixed zoom changes the reach of the camera but not the movement limits: players are still held inside the game's own
+view. Local co-op keeps one shared screen.
+
 ## Texture filtering
 
 Texture filtering 2x to 16x replaces the filter of the game's mipmapped bilinear samplers in graphics draws with anisotropic

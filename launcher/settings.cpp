@@ -44,6 +44,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kRenderResolutionKey, kNativeResolution},
     {kAspectRatioKey, kDefaultAspectRatio},
     {kTrueUltrawideKey, "0"},
+    {kCameraModeKey, "original"},
+    {kCameraZoomKey, "dynamic"},
     {kGraphicsCardKey, ""},
     {kRendererKey, kDefaultRenderer},
     {kAntiAliasingKey, "0"},
@@ -192,6 +194,12 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     }
     if (key == kTouchscreenModeKey) {
         return one_of({kTouchscreenModePs4Touchpad, kTouchscreenModePsVitaDirectTouch});
+    }
+    if (key == kCameraModeKey) {
+        return advanced_camera_mode_from_key(std::string(value).c_str()) >= 0;
+    }
+    if (key == kCameraZoomKey) {
+        return advanced_camera_zoom_from_key(std::string(value).c_str()) >= 0;
     }
     if (key == kFrameRateKey) {
         return one_of({"30", "60", "90", "120", "144", "165", "240", "0"});
@@ -546,6 +554,18 @@ extern "C" int dcp_true_ultrawide(const char* settings_file) {
     }
     const LauncherSettings settings(PathFromUtf8(settings_file));
     return settings.GetBool(kTrueUltrawideKey, false) ? 1 : 0;
+}
+
+extern "C" int dcp_camera_mode(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return advanced_camera_mode_or_default(advanced_camera_mode_from_key(settings.Get(kCameraModeKey, "original").c_str()));
+}
+
+extern "C" int dcp_camera_zoom(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return advanced_camera_zoom_or_default(advanced_camera_zoom_from_key(settings.Get(kCameraZoomKey, "dynamic").c_str()));
 }
 
 extern "C" int dcp_skip_intro(const char* settings_file) {

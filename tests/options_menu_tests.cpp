@@ -1073,8 +1073,8 @@ void TestBuildFeatureRows() {
     DcpSettings::Values none;
     none.features = 0;
     DcpSettings::Values all;
-    const Id gated[] = {Id::AspectRatio,  Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage, Id::UnlockGallery,
-                        Id::EnableBossBattle};
+    const Id gated[] = {Id::AspectRatio,   Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage, Id::UnlockGallery,
+                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom};
     for (const Setting& setting : kSettings) {
         const bool is_gated = std::find(std::begin(gated), std::end(gated), setting.id) != std::end(gated);
         Check(Available(setting, all), "a build with every feature offers every row");
@@ -1090,7 +1090,7 @@ void TestBuildFeatureRows() {
     const std::string loader = Source("src/loader.c");
     for (const char* feature : {"DCP_GPU_FEATURE_RENDER_RESOLUTION", "DCP_GPU_FEATURE_TRUE_ULTRAWIDE",
                                 "DCP_GPU_FEATURE_VOICE_LANGUAGE", "DCP_GPU_FEATURE_UNLOCK_GALLERY",
-                                "DCP_GPU_FEATURE_BOSS_BATTLE"}) {
+                                "DCP_GPU_FEATURE_BOSS_BATTLE", "DCP_GPU_FEATURE_ADVANCED_CAMERA"}) {
         Check(Contains(loader, feature) && Contains(Source("src/dcpgpu.h"), feature), "the loader reports every feature");
     }
     Check(Contains(loader, "dcp_voice_language_resources(app0,DCP_VOICE_ENGLISH) || dcp_voice_language_resources(app0,DCP_VOICE_JAPANESE)"),

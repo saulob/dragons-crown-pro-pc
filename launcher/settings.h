@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "advanced_camera_settings.h"
 #include "dcp_cheats.h"
 #include "game_profile.h"
 #include "trg/settings.h"
@@ -32,6 +33,11 @@ inline constexpr char kAspectRatioKey[] = "aspect_ratio";
 inline constexpr char kDefaultAspectRatio[] = "16:9";
 // Widens the scene's horizontal view (Hor+) for the aspect ratios wider than 16:9 (dcp_true_ultrawide_scale).
 inline constexpr char kTrueUltrawideKey[] = "true_ultrawide";
+// Advanced Camera (src/advanced_camera_settings.h): changed live by the Options menu too.
+inline constexpr char kCameraModeKey[] = "camera_mode";
+inline constexpr char kCameraZoomKey[] = "camera_zoom";
+static_assert(std::string_view(kCameraModeKey) == ADVANCED_CAMERA_MODE_KEY &&
+              std::string_view(kCameraZoomKey) == ADVANCED_CAMERA_ZOOM_KEY);
 inline constexpr char kGraphicsCardKey[] = "graphics_card";
 // Which renderer and Vulkan level run the game (gpu/shim/dcp_renderer.h, the same keys); read when the game starts.
 inline constexpr char kRendererKey[] = "renderer";

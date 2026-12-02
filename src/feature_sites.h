@@ -218,6 +218,9 @@ int dcp_locate_exit_game_sites(const DcpImageView *image, DcpExitGameSites *out,
 int dcp_locate_early_story_sites(const DcpImageView *image, DcpEarlyStorySites *out, DcpLocateReport *report);
 int dcp_locate_voice_sites(const DcpImageView *image, DcpVoiceSites *out, DcpLocateReport *report);
 int dcp_locate_ultrawide_sites(const DcpImageView *image, DcpUltrawideSites *out, DcpLocateReport *report);
+/* Advanced Camera's fairy pointer draw: the read of the pointer converted into its screen pass (mov eax,[rbp-0x38];
+ * xor edi,edi). */
+int dcp_locate_camera_pointer_site(const DcpImageView *image, uint32_t *site, DcpLocateReport *report);
 
 static inline const char *dcp_layout_field_name(DcpLayoutField field) {
     static const char *const names[DCP_LAYOUT_COUNT] = {

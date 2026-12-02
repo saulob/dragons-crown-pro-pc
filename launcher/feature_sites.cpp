@@ -459,6 +459,31 @@ int dcp_locate_exit_game_sites(const DcpImageView* image, DcpExitGameSites* out,
     return 1;
 }
 
+int dcp_resolve_camera_pointer(const DcpGameBuild* build, const DcpImageView* image, uint32_t* site, char* failure,
+                               size_t failure_size) {
+    DcpLocateReport report{};
+    std::snprintf(report.failure, sizeof(report.failure), "not a supported game build");
+    const int resolved = build && image && site && dcp_locate_camera_pointer_site(image, site, &report);
+    if (failure && failure_size) {
+        std::snprintf(failure, failure_size, "%s", report.failure);
+    }
+    return resolved;
+}
+
+int dcp_locate_camera_pointer_site(const DcpImageView* image, uint32_t* site, DcpLocateReport* report) {
+    if (!ValidView(image, report) || !site) {
+        return 0;
+    }
+    Locator locator(*image, *report);
+    const SiteSpec* spec = SpecNamed("Advanced Camera", "pointer draw");
+    std::vector<uint64_t> found;
+    if (!spec ? locator.Fail("site", "pointer draw", "not defined") : !locator.Site(*spec, found)) {
+        return 0;
+    }
+    *site = uint32_t(found.front());
+    return 1;
+}
+
 int dcp_resolve_party(const DcpGameBuild* build, const DcpImageView* image, DcpPartySites* out, char* failure,
                       size_t failure_size) {
     DcpLocateReport report{};

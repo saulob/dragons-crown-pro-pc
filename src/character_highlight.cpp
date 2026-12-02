@@ -57,6 +57,7 @@ std::atomic<bool> g_table_ready{false};
 std::mutex g_mutex;
 CharacterHighlightLook g_look = nullptr;
 void (*g_forward)(uint64_t) = nullptr;
+std::atomic<void (*)(uint64_t, int, int)> g_unit_listener{nullptr};
 std::array<unsigned, kPlayers> g_ticks{};
 std::array<int, kPlayers> g_reported{{kNoKey, kNoKey, kNoKey, kNoKey}};
 std::array<int, kPlayers> g_not_matched{{kNoKey, kNoKey, kNoKey, kNoKey}};
@@ -289,6 +290,14 @@ extern "C" void character_highlight_observe_local_unit(uint64_t unit) {
     if ((g_enabled_mask.load() & (1u << slot)) && g_table_ready.load() && tick % kSelectionRefreshTicks == 1) {
         ReportMissingMatch(slot);
     }
+    if (auto* const listener = g_unit_listener.load()) {
+        const int kind = g_local_key[slot].load() != kNoKey ? 1 : g_remote_key[slot].load() != kNoKey ? 2 : 0;
+        listener(unit, slot, kind);
+    }
+}
+
+extern "C" void character_highlight_set_unit_listener(void (*listener)(uint64_t unit, int slot, int kind)) {
+    g_unit_listener.store(listener);
 }
 
 extern "C" void character_highlight_observe_unit(uint64_t unit) {

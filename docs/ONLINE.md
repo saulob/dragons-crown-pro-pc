@@ -746,6 +746,16 @@ or file crosses the network.
   weapons follow the saved-look rule: replaced only while the game would draw the default one. With Online Play on, the
   Fighter model with helmet copies is always served so another player's hidden helmet draws as it does locally.
 
+### Advanced Camera online
+
+Camera Mode and Camera Zoom (docs/GRAPHICS.md) are each player's own and never sent: the host and every client choose
+theirs, and nothing in the lobby, the room or the game's messages changes. The game's camera stays the host-replicated
+one: its target and zoom still arrive from the host, the shared-camera clamp still keeps every player inside that view,
+and enemies, map records and the off-screen tests still use it, so a player's camera choice cannot change what another
+PC simulates. Follow Player follows the one character this PC controls (as host or client); Character integrity,
+cheat detection, Combat Statistics, Boss Battle and the Leaderboards treat it as the visual setting it is, like True
+Ultrawide. A wider zoom shows more of the stage than the game's own view, as True Ultrawide does at 21:9 and 32:9.
+
 ### Character integrity
 
 Competitive integrity belongs to each character, never to the account or the save: one account may hold clean and edited
