@@ -621,6 +621,7 @@ void TestInstallPath() {
     const InstallResult result = InstallFromFolder(game, roots);
     CHECK(result.status == InstallStatus::kUnsupportedBuild && !result.ok());
     CHECK(!result.diagnostics.empty() && result.diagnostics.front() == kDiagnosticsBegin);
+    CHECK(result.recognized == nullptr && Contains(result.diagnostics, "this exact build is not supported"));
     CHECK(!fs::exists(roots.prepared) && !fs::exists(roots.image));
     CHECK(Snapshot(game) == before);
     const InstallMessage message = DescribeInstall(InstallStatus::kUnsupportedBuild);
@@ -1109,6 +1110,44 @@ void TestEuropeanExecutableIdentity() {
     CHECK(Contains(result.diagnostics, "TITLE_ID: CUSA10487"));
     CHECK(!fs::exists(roots.prepared / europe->folder) && !fs::exists(roots.image / europe->folder));
     CHECK(Snapshot(game) == before);
+
+    CHECK(std::string(FinishedLayer(*europe).app_ver) == "01.00" && std::string(FinishedLayer(*europe).sfo_version) == "01.03");
+    CHECK(BuildMetadataText(*europe).find("APP_VER 1.00") != std::string::npos &&
+          BuildMetadataText(*europe).find("VERSION 1.03") != std::string::npos);
+    CHECK(result.recognized == europe);
+    CHECK(result.detail.find("CUSA10487 1.03 Europe was recognized, but this executable variant is not supported yet") == 0);
+    CHECK(Contains(result.diagnostics, "CUSA10487 1.03 Europe was recognized from param.sfo, but this executable variant is not supported yet"));
+    CHECK(Contains(result.diagnostics, "neither means an update is missing"));
+    CHECK(!Contains(result.diagnostics, "update is required") && !Contains(result.diagnostics, "install the update"));
+    CHECK(europe->eboot_canonical_sha256 != nullptr ||
+          Contains(result.diagnostics, "CUSA10487 1.03 Europe has no canonical executable fingerprint registered"));
+}
+
+// A recognized build whose canonical fingerprint is registered is not reported as lacking one, and is still refused.
+void TestRecognizedBuildWithCanonicalFingerprint() {
+    const GameBuild* usa = FindBuildOfTitle("CUSA10454");
+    CHECK(usa != nullptr && usa->eboot_canonical_sha256 != nullptr);
+    if (!usa || !usa->eboot_canonical_sha256) return;
+
+    GameFolder base(fs::temp_directory_path() / "dcp_diag_cusa10454_canonical");
+    const fs::path game = base.root / "game";
+    WriteFile(game / "sce_sys" / "param.sfo",
+              MakeSfo({{"APP_VER", FinishedLayer(*usa).app_ver}, {"CATEGORY", "gd"}, {"CONTENT_ID", usa->content_id},
+                       {"TITLE", "Dragon's Crown Pro"}, {"TITLE_ID", "CUSA10454"}, {"VERSION", FinishedLayer(*usa).sfo_version}}));
+    WriteFile(game / "eboot.bin", SyntheticExecutable());
+    for (const char* module : kBundledModules) WriteFile(game / "sce_module" / module, SyntheticExecutable(0x90));
+    WriteFile(game / "sce_discmap.plt", std::string(64, 'p'));
+    WriteFile(game / "DRACRO.CPK", GameCpk());
+    WriteFile(game / "DRACRO_US.CPK", GameCpk());
+    const GameRoots roots{base.root / "prepared", base.root / "image"};
+    const auto before = Snapshot(game);
+
+    const InstallResult result = InstallFromFolder(game, roots);
+    CHECK(result.status == InstallStatus::kUnsupportedBuild && result.recognized == usa);
+    CHECK(Contains(result.diagnostics, "CUSA10454 1.00 USA was recognized from param.sfo"));
+    CHECK(!Contains(result.diagnostics, "has no canonical executable fingerprint registered"));
+    CHECK(!fs::exists(roots.prepared) && !fs::exists(roots.image));
+    CHECK(Snapshot(game) == before);
 }
 
 // ---- known-build self-test against the local game fixtures ----
@@ -1367,6 +1406,7 @@ int main() {
     TestPackageEdgeCases();
     TestUnknownTitleInstall();
     TestEuropeanExecutableIdentity();
+    TestRecognizedBuildWithCanonicalFingerprint();
     TestSiteReport();
     TestKnownBuilds();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

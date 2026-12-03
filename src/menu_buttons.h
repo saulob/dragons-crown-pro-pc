@@ -21,6 +21,9 @@ typedef struct {
     uint64_t compares[MENU_BUTTONS_COMPARES]; /* the immediates of the readers that test the flag against 0 */
     uint64_t load;                            /* the reader that copies the flag */
     int western_sites;                        /* all five readers were found */
+    int reader_candidates;                    /* places matching the whole key setup in a searched build */
+    int store_count;                          /* stores of 1 into the flag found in the whole image */
+    int stores_ok;                            /* no store, or exactly the two stores of the known shapes */
 } MenuButtonSites;
 
 /* The saved choice (0/1) with DCP_JAPANESE_MENU_BUTTONS (0/1, off/on) taking precedence. */

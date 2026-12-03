@@ -342,6 +342,10 @@ InstallResult UnsupportedOrFailure(const GameCheck& check, const GameSource& sou
         if (report.dragons_crown) {
             InstallResult result = Failure(InstallStatus::kUnsupportedBuild, check.detail);
             result.diagnostics = std::move(report.lines);
+            result.recognized = report.recognized;
+            if (report.recognized) {
+                result.detail = std::string(report.recognized->label) + " was recognized, but this executable variant is not supported yet: " + check.detail;
+            }
             return result;
         }
         if (!report.rejection.empty()) {

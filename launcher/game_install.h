@@ -62,6 +62,7 @@ struct InstallResult {
     uint64_t bytes = 0;
     size_t files = 0, linked = 0;
     const GameBuild* build = nullptr; // the build that was installed
+    const GameBuild* recognized = nullptr; // kUnsupportedBuild: the build param.sfo identifies, whose executable differs
     std::string eboot_sha256;
     std::string eboot_canonical_sha256;
     ExecutableMatchKind executable_match = ExecutableMatchKind::kNone;

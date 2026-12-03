@@ -34,7 +34,6 @@ constexpr size_t kMaxSelfSegments = 4096;
 
 constexpr uint8_t kSelfMagic[4] = {'O', 0x15, '=', 0x1d};
 constexpr uint8_t kElfIdent[7] = {0x7f, 'E', 'L', 'F', 2, 1, 1};
-constexpr char kCanonicalDomain[] = "DCP-CANON-EXE-V1";
 
 bool AddOk(uint64_t a, uint64_t b, uint64_t& out) {
     out = a + b;
@@ -454,7 +453,7 @@ CanonicalIdentity ComputeCanonicalIdentity(std::span<const uint8_t> data) {
     }
 
     crypto::Sha256Stream stream;
-    bool ok = stream.Update(kCanonicalDomain, sizeof(kCanonicalDomain));
+    bool ok = stream.Update(kCanonicalAlgorithm, sizeof(kCanonicalAlgorithm));
     ok = ok && stream.Update(kElfIdent, sizeof(kElfIdent));
     UpdateLe16(stream, parsed.elf_type, ok);
     UpdateLe16(stream, parsed.machine, ok);
@@ -513,6 +512,27 @@ CanonicalIdentity ComputeCanonicalIdentity(const std::filesystem::path& path) {
         return result;
     }
     return ComputeCanonicalIdentity(bytes);
+}
+
+std::vector<SegmentDigest> ComputeSegmentDigests(std::span<const uint8_t> data) {
+    std::vector<SegmentDigest> digests;
+    const ParsedExecutable parsed = ParsePlaintextExecutable(data);
+    std::string error;
+    if (parsed.status != ExecutableStatus::kOk || !ValidateForCanonical(parsed, error)) {
+        return digests;
+    }
+    for (const ElfProgramHeader& h : parsed.ph) {
+        if (IsWrapperOnlyProgramHeader(h.type) || h.filesz == 0) {
+            continue;
+        }
+        crypto::Sha256Stream stream;
+        uint8_t digest[32] = {};
+        if (!stream.Update(parsed.elf.data() + h.offset, static_cast<size_t>(h.filesz)) || !stream.Finish(digest)) {
+            return {};
+        }
+        digests.push_back({h.type, h.flags, h.vaddr, h.filesz, h.memsz, HexDigest(digest)});
+    }
+    return digests;
 }
 
 const char* ExecutableFormatName(ExecutableFormat format) {

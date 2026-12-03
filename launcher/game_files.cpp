@@ -544,7 +544,11 @@ GameCheck CheckGameFiles(const GamePaths& paths, std::span<const GameBuild> buil
     if (JsonString(report, "eboot_sha256") != sha || BuildOfImageReport(report, builds) != &build) {
         return Result(GameFileState::kDifferentVersion, "the boot image was built from another eboot.bin", sha, &build);
     }
-    return tree;
+    GameCheck ready = tree;
+    if (ready.eboot_canonical_sha256.empty()) {
+        ready.eboot_canonical_sha256 = JsonString(report, "eboot_canonical_sha256");
+    }
+    return ready;
 }
 
 const GameBuild* BuildOfImageDir(const char* image_dir) {

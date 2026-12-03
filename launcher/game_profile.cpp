@@ -347,6 +347,8 @@ constexpr GameBuild kGameBuilds[] = {
         true,
         true,
         true,
+        true,
+        "3881ffacb94bccd993caf3d142c83839f97bb762958903f6e0deaf7aa4c0a294",
     },
 };
 

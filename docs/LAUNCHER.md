@@ -182,6 +182,22 @@ as USA 1.00's, and the title tells them apart. The hash covers the whole `eboot.
 wrapper included, so a copy of the same game re-wrapped by a dump or packaging tool has another hash and is diagnosed as an
 unknown executable.
 
+APP_VER 01.00 with VERSION 01.03 is the metadata of this build, not of an outdated copy, and no update exists for it. A
+copy whose `param.sfo` matches but whose `eboot.bin` matches neither accepted identity is refused with "<build> was
+recognized, but this executable variant is not supported yet".
+
+DCP-ESFYPQ (extracted folder, 22267211-byte decrypted ELF, canonical SHA-256
+`3881ffacb94bccd993caf3d142c83839f97bb762958903f6e0deaf7aa4c0a294`) is registered as a second accepted Europe 1.03
+executable, matched by canonical fingerprint, and the user-facing build stays Europe 1.03. The registered file's canonical
+SHA-256 has never been computed, so the two are not claimed identical. The evidence is the reporter's scan: all 85 sites
+the repository pins for Europe match at the same offsets, 7 more Voice Language sites were located, every feature group
+mapped without ambiguity and the Cheats, Voice Language and True Ultrawide validators accepted. A log cannot prove the
+executable, so the install still checks the real file: SELF/ELF structure, segment layout and dynamic metadata for the
+canonical hash, then the bundled modules and archives, and the loader's own locators at run time. A feature whose
+sites do not verify stays unavailable and the others are unaffected; Japanese Menu Buttons did not resolve in the scan
+and is optional. Startup logs record the canonical SHA-256, and the unsupported-build block lists per-segment SHA-256
+values.
+
 **Update archives.** A finished update is its base plus the update. An archive (`.CPK`) that the update holds and that
 lacks some entries of the base's archive at the same path is composed, not swapped: the staged game gets a copy of the
 base's archive with every entry of the update's laid over it (the USA 1.01 regional archive keeps the base's language

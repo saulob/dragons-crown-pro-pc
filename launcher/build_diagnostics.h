@@ -37,6 +37,7 @@ std::unique_ptr<GameSource> OpenPackageSource(Package& package);
 
 struct UnsupportedReport {
     bool dragons_crown = false;       // the selection is Dragon's Crown Pro
+    const GameBuild* recognized = nullptr; // the supported build its param.sfo identifies, whose executable differs
     std::vector<std::string> evidence; // why it was or was not classified so
     std::vector<std::string> lines;   // the delimited log block; empty unless dragons_crown
     std::string rejection;            // identified as Dragon's Crown Pro but its executable cannot be analyzed: why

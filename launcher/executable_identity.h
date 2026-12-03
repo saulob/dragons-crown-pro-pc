@@ -53,6 +53,17 @@ struct ParsedExecutable {
     std::string error;
 };
 
+struct SegmentDigest {
+    uint32_t type = 0;
+    uint32_t flags = 0;
+    uint64_t vaddr = 0;
+    uint64_t filesz = 0;
+    uint64_t memsz = 0;
+    std::string sha256;
+};
+
+inline constexpr char kCanonicalAlgorithm[] = "DCP-CANON-EXE-V1";
+
 struct CanonicalIdentity {
     ExecutableStatus status = ExecutableStatus::kMalformed;
     ExecutableFormat format = ExecutableFormat::kUnknown;
@@ -68,6 +79,9 @@ ParsedExecutable ParsePlaintextExecutable(std::span<const uint8_t> data);
 // Fails closed on encrypted, compressed, malformed, truncated or invalid executables.
 CanonicalIdentity ComputeCanonicalIdentity(std::span<const uint8_t> data);
 CanonicalIdentity ComputeCanonicalIdentity(const std::filesystem::path& path);
+
+// SHA-256 of each segment the canonical identity covers, in program header order; empty when the executable is invalid.
+std::vector<SegmentDigest> ComputeSegmentDigests(std::span<const uint8_t> data);
 
 const char* ExecutableFormatName(ExecutableFormat format);
 const char* ExecutableStatusName(ExecutableStatus status);

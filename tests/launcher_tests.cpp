@@ -11114,6 +11114,23 @@ void TestEuropeBuild(const fs::path& base) {
     };
     CHECK(report(kEu.eboot_sha256) == &kEu);
     CHECK(report("7362f2e73396a188e18b64fb7aa7cd762f87e70ee0e71a13d727d95b0ab20796") == nullptr);
+
+    const std::string variant_raw = "231ec4257872b65f3659f568bd19af466276f14626f8322dc1ef4d33a68d1539";
+    const std::string variant_canonical = "3881ffacb94bccd993caf3d142c83839f97bb762958903f6e0deaf7aa4c0a294";
+    CHECK(kEu.eboot_canonical_sha256 != nullptr && variant_canonical == kEu.eboot_canonical_sha256);
+    CHECK(variant_raw != kEu.eboot_sha256 && variant_canonical != kEu.eboot_sha256);
+    const auto canonical_report = [&](const std::string& sha, const std::string& canonical) {
+        WriteAll(image / "image.json", "{\n  \"title_id\": \"CUSA10487\",\n  \"eboot_sha256\": \"" + sha +
+                                           "\",\n  \"eboot_canonical_sha256\": \"" + canonical +
+                                           "\",\n  \"app_ver\": \"01.00\"\n}");
+        return BuildOfImageDir(image.string().c_str());
+    };
+    CHECK(canonical_report(variant_raw, variant_canonical) == &kEu);
+    CHECK(canonical_report(variant_raw, std::string(64, '0')) == nullptr);
+    CHECK(canonical_report(variant_raw, "") == nullptr);
+    for (const GameBuild& build : SupportedBuilds()) {
+        CHECK(&build == &kEu || !build.eboot_canonical_sha256 || variant_canonical != build.eboot_canonical_sha256);
+    }
     fs::remove_all(image);
 
     using namespace cpk_test;

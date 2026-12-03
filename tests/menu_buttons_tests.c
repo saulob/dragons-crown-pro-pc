@@ -155,6 +155,13 @@ static void test_locate_synthetic(void) {
     CHECK(sites.compares[0] == kReader + 12 && sites.compares[1] == kPrompt0 + kPromptCompare &&
           sites.compares[2] == kPrompt1 + kPromptCompare && sites.compares[3] == kPrompt2 + kPromptCompare);
     CHECK(sites.load == kLoad + kLoadSite);
+    CHECK(sites.reader_candidates == 1 && sites.store_count == 2 && sites.stores_ok);
+
+    unsigned char *broken = synthetic(1);
+    broken[kReader + 2] ^= 0xff;
+    CHECK(menu_buttons_locate(broken, kSize, "CUSA10487-1.03", &sites) == 0 && !sites.reader);
+    CHECK(sites.reader_candidates == 0 && sites.store_count == 2 && sites.stores_ok);
+    free(broken);
 
     unsigned char *native = synthetic(0);
     CHECK(menu_buttons_locate(native, kSize, "CUSA10209-1.02", &sites) == 0);

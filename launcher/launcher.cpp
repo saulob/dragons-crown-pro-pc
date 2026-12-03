@@ -377,6 +377,10 @@ GameCheck CheckAndLog(const GamePaths& paths) {
     if (!check.eboot_sha256.empty()) {
         Log("eboot.bin SHA-256 %s", check.eboot_sha256.c_str());
     }
+    if (check.build && !check.eboot_canonical_sha256.empty()) {
+        Log("executable canonical SHA-256 %s (%s), build %s, registered canonical fingerprint %s", check.eboot_canonical_sha256.c_str(),
+            kCanonicalAlgorithm, check.build->label, check.build->eboot_canonical_sha256 ? "yes" : "no");
+    }
     if (check.executable_match == ExecutableMatchKind::kCanonicalFingerprint && check.build) {
         Log("eboot.bin matched %s by canonical executable fingerprint %s (%s wrapper)", check.build->label,
             check.eboot_canonical_sha256.c_str(), ExecutableFormatName(check.executable_format));
@@ -1326,6 +1330,10 @@ private:
         Log("game install failed: %s (%s)", message.title.c_str(), outcome->detail.c_str());
         install_failure_ = message.title;
         install_failure_text_ = message.text;
+        if (outcome->recognized) {
+            install_failure_text_ = std::string(outcome->recognized->label) + " " +
+                                    Tr("was recognized, but this executable variant is not supported yet.") + " " + message.text;
+        }
         launcher_->SetStatus(Tr("Install failed: ") + install_failure_, 8.0);
     }
 

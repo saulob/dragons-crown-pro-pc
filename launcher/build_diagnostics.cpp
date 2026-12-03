@@ -387,7 +387,20 @@ const char* PermissionName(uint32_t flags) {
     return names[flags & 7];
 }
 
-void DescribeIdentity(Lines& out, const std::string& sfo, const Classification& cls, const GameSource& source) {
+const GameBuild* RecognizedBuild(const std::string& sfo) {
+    for (const GameBuild& build : SupportedBuilds()) {
+        const PackageLayer& layer = FinishedLayer(build);
+        if (SfoString(sfo, "TITLE_ID") == build.title_id && SfoString(sfo, "CONTENT_ID") == build.content_id &&
+            SfoString(sfo, "APP_VER") == layer.app_ver && SfoString(sfo, "VERSION") == layer.sfo_version &&
+            (SfoString(sfo, "CATEGORY") == "gp") == layer.update) {
+            return &build;
+        }
+    }
+    return nullptr;
+}
+
+void DescribeIdentity(Lines& out, const std::string& sfo, const Classification& cls, const GameSource& source,
+                      const GameBuild* recognized) {
     out.Add("Game identification:");
     out.Add("  source: %s", source.Kind().c_str());
     for (const std::string& line : cls.evidence) {
@@ -408,6 +421,11 @@ void DescribeIdentity(Lines& out, const std::string& sfo, const Classification& 
                     layer.app_ver, layer.sfo_version, build.eboot_sha256);
         }
     }
+    if (recognized) {
+        out.Add("  param.sfo identifies %s; APP_VER is the package version and VERSION the disc version the console "
+                "shows, so neither means an update is missing",
+                recognized->label);
+    }
     std::string others;
     for (const SfoField& field : SfoFields(sfo)) {
         if (field.key == "TITLE" || field.key == "TITLE_ID" || field.key == "CONTENT_ID" || field.key == "APP_VER" ||
@@ -419,7 +437,7 @@ void DescribeIdentity(Lines& out, const std::string& sfo, const Classification& 
     out.Add("  other param.sfo fields: %s", others.empty() ? "(none)" : others.c_str());
 }
 
-void DescribeExecutable(Lines& out, const Executables& exe) {
+void DescribeExecutable(Lines& out, const Executables& exe, const GameBuild* recognized) {
     const scan::ExecutableInfo& info = exe.eboot_info;
     out.Add("Executable (eboot.bin):");
     out.Add("  size: %llu bytes", static_cast<unsigned long long>(info.file_size));
@@ -432,8 +450,26 @@ void DescribeExecutable(Lines& out, const Executables& exe) {
                 out.Add("  canonical identity matches: %s", build.label);
             }
         }
+        out.Add("  canonicalization %s; SHA-256 of each covered segment (type 0x2 holds the dynamic table, 0x61000000 the "
+                "relocations, imports and exports):",
+                kCanonicalAlgorithm);
+        for (const SegmentDigest& segment : ComputeSegmentDigests(exe.eboot)) {
+            out.Add("    type 0x%x %s vaddr %s filesz %s memsz %s sha256 %s", segment.type, PermissionName(segment.flags),
+                    Hex(segment.vaddr).c_str(), Hex(segment.filesz).c_str(), Hex(segment.memsz).c_str(),
+                    segment.sha256.c_str());
+        }
+        if (recognized && recognized->eboot_canonical_sha256 && canon.canonical_sha256 != recognized->eboot_canonical_sha256) {
+            out.Add("  canonical SHA-256 differs from the %s fingerprint %s: the executable's loaded layout or content differs",
+                    recognized->label, recognized->eboot_canonical_sha256);
+        }
     } else {
         out.Add("  canonical SHA-256: unavailable (%s: %s)", ExecutableStatusName(canon.status), canon.error.c_str());
+    }
+    if (recognized && !recognized->eboot_canonical_sha256) {
+        out.Add("  %s has no canonical executable fingerprint registered: only its exact eboot.bin SHA-256 identifies it, so "
+                "a decrypted or re-wrapped copy of the same executable is refused until the canonical SHA-256 of the "
+                "supported file is known and compared with this file's",
+                recognized->label);
     }
     const std::string known = KnownUnsupportedBuild(Sha256Of(exe.eboot));
     if (!known.empty()) {
@@ -969,6 +1005,12 @@ size_t DescribeSearchOnly(Lines& out, const scan::MappedImage& image) {
     for (int i = 0; i < buttons.write_count; ++i) writes += " " + Hex(buttons.writes[i]);
     out.Add("  Japanese Menu Buttons: %s, key setup %s, %d flag stores%s, readers %s", buttons_ok ? "resolved" : "UNRESOLVED",
             SearchedSite(buttons.reader).c_str(), buttons.write_count, writes.c_str(), buttons.western_sites ? "found" : "not found");
+    if (!buttons_ok) {
+        out.Add("    search detail: %d places match the whole key setup (exactly 1 is required), %d stores of 1 into the flag in "
+                "the image (0 or 2 are accepted), %s",
+                buttons.reader_candidates, buttons.store_count,
+                buttons.stores_ok ? "the stores match their shapes" : "the stores do not match their shapes");
+    }
 
     out.Add("  Shapes behind these searches:");
     for (const SearchShape& shape : kSearchShapes) {
@@ -1118,9 +1160,16 @@ UnsupportedReport DiagnoseUnsupportedBuild(const GameSource& source, const std::
 
     Lines out;
     out.Add(kDiagnosticsBegin);
-    out.Add("The game was recognized as Dragon's Crown Pro, but this exact build is not supported; nothing was installed.");
-    DescribeIdentity(out, sfo, cls, source);
-    DescribeExecutable(out, exe);
+    const GameBuild* recognized = RecognizedBuild(sfo);
+    if (recognized) {
+        out.Add("Dragon's Crown Pro %s was recognized from param.sfo, but this executable variant is not supported yet; "
+                "nothing was installed.",
+                recognized->label);
+    } else {
+        out.Add("The game was recognized as Dragon's Crown Pro, but this exact build is not supported; nothing was installed.");
+    }
+    DescribeIdentity(out, sfo, cls, source, recognized);
+    DescribeExecutable(out, exe, recognized);
     DescribeModules(out, exe);
     DescribeLimits(out, sfo, files);
     DescribeFiles(out, source, files);
@@ -1176,6 +1225,7 @@ UnsupportedReport DiagnoseUnsupportedBuild(const GameSource& source, const std::
     out.Add(kDiagnosticsEnd);
 
     report.dragons_crown = true;
+    report.recognized = recognized;
     report.evidence = std::move(cls.evidence);
     report.lines = std::move(out.Take());
     return report;

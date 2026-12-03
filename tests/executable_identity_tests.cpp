@@ -356,6 +356,13 @@ void TestEquivalenceAndMutations() {
     CHECK(ComputeCanonicalIdentity(rewrapped_self).canonical_sha256 == elf_id.canonical_sha256);
     CHECK(ComputeCanonicalIdentity(rewrapped_elf.elf).canonical_sha256 == elf_id.canonical_sha256);
 
+    const std::vector<SegmentDigest> digests = ComputeSegmentDigests(base_elf.elf);
+    CHECK(!digests.empty() && digests.size() == ComputeSegmentDigests(rewrapped_self).size());
+    for (size_t i = 0; i < digests.size(); ++i) {
+        CHECK(digests[i].sha256.size() == 64 && digests[i].sha256 == ComputeSegmentDigests(base_self)[i].sha256);
+    }
+    CHECK(ComputeSegmentDigests(Bytes(64, 0)).empty());
+
     // Every execution-relevant mutation MUST change the canonical fingerprint.
     const auto expect_diff = [&](const SyntheticExeSpec& mutated) {
         const BuiltElf me = BuildSyntheticElf(mutated);

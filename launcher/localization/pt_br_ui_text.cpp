@@ -523,6 +523,7 @@ Already up to date	Já está atualizado
 This version is already the active game.	Esta versão já é o jogo ativo.
 Dragon's Crown Pro version not supported yet	Versão de Dragon's Crown Pro ainda não compatível
 Diagnostic information was written to the latest log. Please share the latest log when reporting this version on GitHub.	As informações de diagnóstico foram gravadas no log mais recente. Compartilhe o log mais recente ao relatar esta versão no GitHub.
+was recognized, but this executable variant is not supported yet.	foi reconhecida, mas esta variante do executável ainda não é compatível.
 An unexpected error occurred.	Ocorreu um erro inesperado.
 Online play	Jogo online
 Lets the game's own Online menu create and join rooms. Players meet in the lobby; the game itself runs directly between your PCs. With Leaderboard Participation on, your Online name and eligible results can appear in the public Leaderboards.	Permite que o menu Online do próprio jogo crie e entre em salas. Os jogadores se encontram no lobby; o jogo em si roda diretamente entre os seus PCs. Com a Participação nos Rankings ligada, seu Nome online e resultados elegíveis podem aparecer nos rankings públicos.

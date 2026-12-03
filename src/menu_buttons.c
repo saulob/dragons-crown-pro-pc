@@ -106,15 +106,14 @@ static int reader_matches(const unsigned char *image, uint64_t size, uint64_t at
            bytes_at(image, size, circle, kCircleBranch, sizeof(kCircleBranch)) && getter_before(image, size, at);
 }
 
-static uint64_t find_reader(const unsigned char *image, uint64_t size) {
+static uint64_t find_reader(const unsigned char *image, uint64_t size, int *matches) {
     uint64_t found = 0;
-    int matches = 0;
+    *matches = 0;
     for (uint64_t at = 0; at + kReaderCount <= size; ++at) {
         if (image[at] != kReader[0] || !reader_matches(image, size, at)) continue;
-        if (matches++) return 0;
-        found = at;
+        if (!(*matches)++) found = at;
     }
-    return found;
+    return *matches == 1 ? found : 0;
 }
 
 /* Every `mov dword [reg+0x134], 1` of the image, as the offset of its immediate; the count may exceed `max`. */
@@ -206,11 +205,13 @@ int menu_buttons_locate(const unsigned char *image, uint64_t size, const char *g
     uint64_t immediates[MENU_BUTTONS_MAX_WRITES + 1] = {0};
     const int stores = stores_of_one(image, size, immediates, MENU_BUTTONS_MAX_WRITES + 1);
     uint64_t writes[MENU_BUTTONS_MAX_WRITES] = {0};
+    sites->store_count = stores;
+    sites->stores_ok = !stores || sites_from_stores(image, size, immediates, stores, writes);
     const uint64_t reader = listed ? (reader_matches(image, size, listed->reader) ? listed->reader : 0)
-                                   : find_reader(image, size);
+                                   : find_reader(image, size, &sites->reader_candidates);
     if (!reader) return listed != NULL;
     if (stores) {
-        if (stores > MENU_BUTTONS_MAX_WRITES || !sites_from_stores(image, size, immediates, stores, writes)) return listed != NULL;
+        if (!sites->stores_ok) return listed != NULL;
         if (listed && (listed->write_count != stores || writes[0] != listed->writes[0] || writes[1] != listed->writes[1]))
             return 1;
     } else if (listed && listed->write_count) {

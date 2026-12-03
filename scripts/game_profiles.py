@@ -104,7 +104,7 @@ PROFILES = {
             '1.03': {
                 'layers': ({'app_ver': '01.00', 'sfo_version': '01.03', 'update': False},),
                 'eboot_sha256': '25c58f473337bc1da768d86e4cd12fe8a15e4af48e0826ac9a857fd9e3c09845',
-                'eboot_canonical_sha256': None,
+                'eboot_canonical_sha256': '3881ffacb94bccd993caf3d142c83839f97bb762958903f6e0deaf7aa4c0a294',
                 'folder': 'CUSA10487-1.03', 'regional_archive': 'DRACRO_EU.CPK', 'extra_files': (),
             },
         },
