@@ -169,7 +169,7 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/debug_cooking_camp.c src/cooking_capture.c src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/debug_cooking_camp.c src/cooking_capture.c src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
@@ -281,7 +281,7 @@ target_include_directories(dcp-endgame-unlocks-tests PRIVATE src)
 target_compile_definitions(dcp-endgame-unlocks-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-endgame-unlocks-tests PRIVATE -Wall -Wextra -Werror)
 add_executable(dcp-boss-battle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
-    src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c src/latin_glyphs.c
+    src/boss_battle_hook.c src/debug_cooking_camp.c src/cooking_capture.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c src/latin_glyphs.c
     src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
 set_target_properties(dcp-boss-battle-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -291,7 +291,7 @@ target_compile_options(dcp-boss-battle-tests PRIVATE -Wall -Wextra -Werror)
 # The Boss Battle visitor lifecycle alone, on the same fixture: own page, Network Menu, join, Inn rebuild, page back,
 # guest seat, host 2 of 2, first start followed (tools/test.ps1).
 add_executable(dcp-boss-battle-visitor-lifecycle-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
-    src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
+    src/boss_battle_campaign.c src/boss_battle_hook.c src/debug_cooking_camp.c src/cooking_capture.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
 set_target_properties(dcp-boss-battle-visitor-lifecycle-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -301,7 +301,7 @@ target_compile_definitions(dcp-boss-battle-visitor-lifecycle-tests PRIVATE DCP_S
 target_compile_options(dcp-boss-battle-visitor-lifecycle-tests PRIVATE -Wall -Wextra -Werror)
 # The handoff from a Boss Battle visit back to normal online play on the same fixture: page closed, room kept, seats.
 add_executable(dcp-boss-battle-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
-    src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
+    src/boss_battle_campaign.c src/boss_battle_hook.c src/debug_cooking_camp.c src/cooking_capture.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c)
 set_target_properties(dcp-boss-battle-handoff-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -310,7 +310,7 @@ target_compile_definitions(dcp-boss-battle-handoff-tests PRIVATE DCP_SOURCE_DIR=
 target_compile_options(dcp-boss-battle-handoff-tests PRIVATE -Wall -Wextra -Werror)
 # The same handoff with the real Early Story session and room-wish code: who keeps the shared room after the visit.
 add_executable(dcp-boss-battle-early-story-handoff-tests EXCLUDE_FROM_ALL tests/boss_battle_tests.c src/boss_battle.c src/boss_battle_telemetry.c
-    src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
+    src/boss_battle_campaign.c src/boss_battle_hook.c src/debug_cooking_camp.c src/cooking_capture.c src/boss_battle_record.cpp src/boss_battle_text.c src/cyrillic_glyphs.c
     src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c)
 set_target_properties(dcp-boss-battle-early-story-handoff-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -347,7 +347,7 @@ target_compile_options(dcp-default-message-tests PRIVATE -Wall -Wextra -Werror)
 # Focused tests of Boss Battle Online: the session rules, room isolation, host authority and the Inn hooks on fakes
 # (tools/test.ps1); not part of the default build.
 add_executable(dcp-boss-battle-online-tests EXCLUDE_FROM_ALL tests/boss_battle_online_tests.c src/boss_battle_online.c
-    src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c src/boss_battle_hook.c src/boss_battle_record.cpp src/boss_battle_text.c
+    src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c src/boss_battle_hook.c src/debug_cooking_camp.c src/cooking_capture.c src/boss_battle_record.cpp src/boss_battle_text.c
     src/cyrillic_glyphs.c src/latin_glyphs.c src/guest_hook.c src/hydeland_town.c src/inn_layout.c src/network_access.c src/network_hint.c
     src/online_prompt.c src/early_story_online.c src/early_story_session.c)
 set_target_properties(dcp-boss-battle-online-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -389,6 +389,14 @@ set_target_properties(dcp-kraken-fix-tests PROPERTIES CXX_STANDARD 20 CXX_STANDA
 target_include_directories(dcp-kraken-fix-tests PRIVATE src)
 target_compile_definitions(dcp-kraken-fix-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-kraken-fix-tests PRIVATE -Wall -Wextra)
+
+# Focused tests of the online party pass guard (DCP-KGKAMF): the slot tests in every local build image, the patch, the
+# missing-seat path and every refusal (tools/test.ps1); not part of the default build.
+add_executable(dcp-party-pass-guard-tests EXCLUDE_FROM_ALL tests/party_pass_guard_tests.cpp src/party_pass_guard.c src/guest_hook.c)
+set_target_properties(dcp-party-pass-guard-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-party-pass-guard-tests PRIVATE src)
+target_compile_definitions(dcp-party-pass-guard-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-party-pass-guard-tests PRIVATE -Wall -Wextra)
 
 # DEBUG_SAULO: focused headless tests of the temporary Cooking Camp entry (tools/test.ps1 -CookingCamp); removed with it.
 add_executable(dcp-debug-cooking-camp-tests EXCLUDE_FROM_ALL tests/debug_cooking_camp_tests.cpp src/debug_cooking_camp.c src/cooking_capture.c src/guest_hook.c)
@@ -494,10 +502,10 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     src/title_layout.c src/voice_hooks.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
     src/boss_battle_record.cpp src/boss_battle_text.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c
-    src/party_hook.cpp src/comms_text.c src/advanced_camera.c
+    src/party_hook.cpp src/comms_text.c src/advanced_camera.c src/debug_cooking_camp.c src/cooking_capture.c
     tests/parity/build_contract.cpp tests/parity/fixture.cpp tests/parity/scan_fixture.cpp
     tests/parity/boss_battle_fixture.c tests/parity/item_attack_cap_fixture.c tests/parity/kraken_fixture.c
-    tests/parity/native_frames_fixture.c
+    tests/parity/party_pass_guard_fixture.c tests/parity/native_frames_fixture.c
     tests/parity/skip_intro_fixture.c tests/parity/skip_offers_fixture.c tests/parity/gallery_fixture.c
     tests/parity/menu_buttons_fixture.c tests/parity/endgame_fixture.c tests/parity/system_type_fixture.c
     tests/parity/exit_game_fixture.c tests/parity/ultrawide_fixture.c tests/parity/touch_fixture.c tests/parity/appearance_fixture.c

@@ -44,6 +44,7 @@
 #include "latin_glyphs.h"
 #include "gallery_unlock.h"
 #include "kraken_fix.h"
+#include "party_pass_guard.h"
 #include "touch_absolute.h"
 #include "feature_sites.h"
 #include "game_files.h"
@@ -1511,7 +1512,7 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
                         system_type_hook_stub_bytes() + ultrawide_hooks_stub_bytes() + lzcnt_compat_stub_bytes() +
                         exit_game_hook_stub_bytes() + skip_intro_stub_bytes() + gallery_unlock_stub_bytes() +
                         boss_battle_stub_bytes() + endgame_unlocks_stub_bytes() + kraken_fix_stub_bytes() +
-                        touch_absolute_stub_bytes() + appearance_hooks_stub_bytes();
+                        party_pass_guard_stub_bytes() + touch_absolute_stub_bytes() + appearance_hooks_stub_bytes();
     std::vector<uint8_t> memory(base + room + page, 0);
     std::memcpy(memory.data(), image.bytes.data(), size);
     uint8_t* area = memory.data() + base;
@@ -1532,6 +1533,7 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
     uint8_t* boss_battle_area = take(boss_battle_stub_bytes());
     uint8_t* endgame_area = take(endgame_unlocks_stub_bytes());
     uint8_t* kraken_area = take(kraken_fix_stub_bytes());
+    uint8_t* party_guard_area = take(party_pass_guard_stub_bytes());
     uint8_t* touch_area = take(touch_absolute_stub_bytes());
     uint8_t* appearance_area = take(appearance_hooks_stub_bytes());
     uint8_t* image_bytes = memory.data();
@@ -1687,6 +1689,10 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
         CHECK(kraken_fix_locate(image.bytes.data(), size, Key(build).c_str(), &kraken_site) == 1 && kraken_site != 0);
         CHECK(kraken_fix_install(image_bytes, size, entry, Key(build).c_str(), kraken_area, kraken_fix_stub_bytes()) == 1);
         CHECK(kraken_site != 0 && image_bytes[kraken_site] == 0xe9);
+        PartyPassGuardSites guard_sites{};
+        CHECK(party_pass_guard_locate(image_bytes, size, &guard_sites) == nullptr && guard_sites.sites[0] != 0);
+        CHECK(party_pass_guard_install(image_bytes, size, entry, Key(build).c_str(), party_guard_area, party_pass_guard_stub_bytes()) == 1);
+        CHECK(image_bytes[guard_sites.sites[0]] == 0xe9 && image_bytes[guard_sites.sites[1]] == 0xe9);
         TouchAbsoluteSites touch_sites{};
         CHECK(touch_absolute_locate(image.bytes.data(), size, &touch_sites) == 1 && touch_sites.sites[0] != 0);
         CHECK(touch_absolute_install(image_bytes, size, entry, Key(build).c_str(), touch_area, touch_absolute_stub_bytes()) == 1);

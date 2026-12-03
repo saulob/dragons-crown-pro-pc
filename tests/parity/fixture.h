@@ -50,6 +50,7 @@ void fixture_boss_battle(Fx *fx, const char *layout, uint64_t text_changed);
 void fixture_room_leave(Fx *fx, uint64_t room_wish);
 void fixture_item_attack_cap(Fx *fx, const char *layout);
 void fixture_kraken(Fx *fx, const char *layout);
+void fixture_party_pass_guard(Fx *fx, const char *layout);
 void fixture_native_frames(Fx *fx, const char *layout);
 void fixture_skip_intro(Fx *fx, const char *layout);
 void fixture_skip_offers(Fx *fx, const char *layout);

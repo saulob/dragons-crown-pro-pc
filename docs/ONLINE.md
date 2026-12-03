@@ -126,6 +126,67 @@ out before the game's room callback (an update with nothing else is not delivere
 session ends for everyone in it, the room follows the normal-room rule, and the new owner's search attributes drop
 `0x7f01`.
 
+### Party pass guard (DCP-KGKAMF)
+
+Crash report DCP-KGKAMF: recruiting an ally in Dragon's Haven Inn while an Early Story Online room was active closed the
+game with an access violation (USA 1.01, host at story step 7, room kept after the Adventurers Guild and Canaan Temple
+visits).
+
+**Established (USA 1.00, USA 1.01, JP 1.00 executables).**
+
+- The scene's online party pass visits each of the four local players. For every one with a controller it asks the game's
+  lookup (`0x29e90` in USA) for that player's party slot and makes the slot address from the answer, 0 for an answer past
+  the fourth slot. The lookup answers 4 for a signed-in local player that has no local-human slot.
+- USA then tests the slot with a function that reads its owner field (`+0x21e0`); JP reads the slot's flags (`+0x21e4`)
+  inline. Both read through the slot pointer without testing it, so a missing seat faults at address `0x21e0` / `0x21e4`.
+  The crash is this: `RIP 0x271a0`, `RDI = 0`, local player 0, the host.
+- Slot fields: `+0x21dc` pad, `+0x21e0` owner (-1 empty, 0 local, 1 remote), `+0x21e4` flags (bit 0 = AI).
+- A slot that is not a local human is skipped by the pass: the branch after the test goes straight to the next player.
+- Early Story Online keeps the room alive inside the Inn; the original game closes it before the Inn, so a signed-in
+  local player without a seat during the pass is a state the shipped game does not reach in normal online play.
+
+**Not established.** Why the host had no seat at that moment. A seat created by the recruitment is a hypothesis, not a
+finding; the log of a reproduction would show it (below).
+
+**Correction.** `src/party_pass_guard.c` hooks the two tests of the looked-up slot and answers them as the game answers
+for a slot that is not a local human, only when the slot is null:
+
+- USA family: the call to the local-human function is replaced when its argument is null; the result is false and the
+  call is not made. Nothing else changes: every register, the loop counter and the branch the game takes for a slot that
+  is not a local human are the game's own.
+- JP/HK family: the inline test cannot be skipped from a hook, so a null slot is replaced for that one read by a host-owned
+  record whose flags have the AI bit set. The game takes the same skip branch (the slot register is dead there).
+- A slot that exists, whatever its owner, flags or pad (local, AI, remote, empty, a full party), is read as before. No
+  other seat, empty seat or character is ever substituted, so occupancy and flags of empty slots play no part. The earlier
+  substitute-seat approach in the Boss Battle party-slot hook was not kept: it could leave the null in place when no slot was
+  free and depended on Boss Battle being installed.
+
+**Independence.** The guard is its own module and its own hook set; it is installed whenever Online Play is active on a
+supported build, whether or not Boss Battle is enabled, installed or refused. It finds its two sites by their code, not
+by the Boss Battle sites, and is not affected by a hook already sitting on the lookup calls. Online Play off: not installed.
+
+**Installation safeguards.** The sites are accepted only when the lookup call, the slot arithmetic (`imul 0x23b0`,
+`cmp 3`, `lea [+0xa8]`, `cmovbe`) and the test match exactly, and there are exactly two in one function of one form; the
+USA form also requires the target to be the game's local-human function. Anything else leaves the image untouched and logs
+`Party pass guard: unavailable`. A hook on a missing seat logs
+`Online party pass: a local player has no seat; skipped safely (n)` at counts 1, 2, 4, 8 ... only.
+
+**Builds.**
+
+| Build | Evidence |
+| --- | --- |
+| USA 1.00, USA 1.01 | executable disassembled; sites `0x4293ae`, `0x4295fd`; seat-test form |
+| JP 1.00 | executable disassembled; sites `0x428634`, `0x4287ff`; inline flags form |
+| JP 1.02, JP 1.03, HK 1.00, HK 1.02, EU 1.03 | no executable available; located by the same signature in the synthetic parity images only. If a real executable has another layout the guard is not installed (logged) and the crash remains possible there |
+
+**Other callers of the same lookup, not changed.** USA `0x42e4b7`, `0x430412`, `0x438c3b`, `0x51b639` (and the equivalents
+in JP) build the slot the same way and read through it (`+0x27`, `+0x2c`) without a test. Each is a null read for a missing
+seat; none was in the crash and none has a verified skip path, so they are listed here, not patched.
+
+**Manual reproduction.** Host an Early Story Online room with a remote participant connected, reach story step 7, enter
+Dragon's Haven Inn with the room still active, recruit a CPU ally, remove it and recruit another, and continue the
+adventure. Look in the log for `Online party pass:`: any line is a pass that met a missing seat and skipped it.
+
 ### Boss Battle Online (experimental)
 
 With Online Play on, opening Boss Battle in the Inn first runs the game's own "Go online?" prompt (the same prompt and

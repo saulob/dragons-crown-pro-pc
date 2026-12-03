@@ -35,6 +35,7 @@
 #include "hydeland_town.h"
 #include "item_attack_cap.h"
 #include "kraken_fix.h"
+#include "party_pass_guard.h"
 #include "latin_glyphs.h"
 #include "lzcnt_compat.h"
 #include "menu_buttons.h"
@@ -162,6 +163,7 @@ Subject MakeSubject(const GameBuild& build, const GameBuild& layout, uint64_t sh
     fixture_boss_battle(fx, key.c_str(), TextChangedSite(fx));
     fixture_item_attack_cap(fx, key.c_str());
     fixture_kraken(fx, key.c_str());
+    fixture_party_pass_guard(fx, key.c_str());
     fixture_native_frames(fx, key.c_str());
     fixture_skip_intro(fx, key.c_str());
     fixture_skip_offers(fx, key.c_str());
@@ -422,6 +424,10 @@ bool Kraken(Run& run) {
     return kraken_fix_install(run.image, run.size, run.entry, run.key, run.stubs, kraken_fix_stub_bytes()) == 1;
 }
 
+bool PartyPassGuard(Run& run) {
+    return party_pass_guard_install(run.image, run.size, run.entry, run.key, run.stubs, party_pass_guard_stub_bytes()) == 1;
+}
+
 bool Combat(Run& run) {
     return combat_hook_install(run.image, run.size, run.entry, run.key, run.stubs, combat_hook_stub_bytes()) == 1;
 }
@@ -554,6 +560,7 @@ const std::vector<Feature>& Features() {
         {"Endgame unlocks", Endgame, TableOrSignature, kNone},
         {"Kraken fix", Kraken,
          [](const GameBuild& b) { return fixture_lists_kraken(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
+        {"Party pass guard", PartyPassGuard, Shared, kNone},
         {"Native frames", NativeFrames,
          [](const GameBuild& b) { return fixture_lists_native_frames(BuildKey(b).c_str()) == 1 ? Path::kStatic : Path::kSignature; }, kNone},
         {"Combat Statistics", Combat,
@@ -666,7 +673,7 @@ void CheckTogether(const Subject& subject, bool online) {
         const Feature& feature = Features()[i];
         const std::string_view name = feature.name;
         if (feature.expect(*subject.build) == Path::kNotNeeded || name == "Menu Buttons (Japanese)") continue;
-        const bool online_only = name == "Party hooks" || name == "Early Story Online" || name == "Boss Battle Online" ||
+        const bool online_only = name == "Party hooks" || name == "Party pass guard" || name == "Early Story Online" || name == "Boss Battle Online" ||
                                  name == "Quick Chat" || name == "Online System type" || name == "Character stat hooks";
         if (name == "Early Story Online" || (online ? name == "Cheats" || name == "Boss Battle" : online_only)) continue;
         g_feature = feature.name;
@@ -861,6 +868,7 @@ constexpr Installer kInstallers[] = {
     {"menu_buttons_install", "Menu Buttons (Western)"},
     {"native_frames_install", "Native frames"},
     {"party_hook_install_located", "Party hooks"},
+    {"party_pass_guard_install", "Party pass guard"},
     {"runtime_cheat_hooks_install", "Cheats"},
     {"runtime_cheat_hooks_install_located", "Cheats"},
     {"runtime_log_install_cleanup", nullptr},

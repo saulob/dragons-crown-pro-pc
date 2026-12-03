@@ -27,6 +27,7 @@
 #include "endgame_unlocks.h"
 #include "character_highlight.h"
 #include "kraken_fix.h"
+#include "party_pass_guard.h"
 #include "touch_absolute.h"
 #include "native_frames.h"
 #include "skip_offers.h"
@@ -1173,7 +1174,9 @@ int main(int argc, char **argv) {
     const size_t debug_cooking_stub_area = known_build ? debug_cooking_camp_stub_bytes(build_key) : 0; /* DEBUG_SAULO */
     const size_t ai_cooking_stub_offset = debug_cooking_stub_offset + debug_cooking_stub_area;
     const size_t ai_cooking_stub_area = known_build ? ai_cooking_stub_bytes(build_key) : 0;
-    const size_t hook_bytes = round_page(ai_cooking_stub_offset + ai_cooking_stub_area);
+    const size_t party_pass_guard_stub_offset = ai_cooking_stub_offset + ai_cooking_stub_area;
+    const size_t party_pass_guard_stub_area = known_build && runtime_online_active() ? party_pass_guard_stub_bytes() : 0;
+    const size_t hook_bytes = round_page(party_pass_guard_stub_offset + party_pass_guard_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1431,6 +1434,9 @@ int main(int argc, char **argv) {
     kraken_fix_install(image,size,entry,known_build ? build_key : NULL,
                        image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area+boss_battle_stub_area+endgame_stub_area,
                        kraken_fix_stub_area);
+    if (party_pass_guard_stub_area)
+        party_pass_guard_install(image,size,entry,known_build ? build_key : NULL,image+round_page(size)+party_pass_guard_stub_offset,
+                                 party_pass_guard_stub_area);
     if (!touchscreen_direct_touch) puts("Touchscreen mode: PS4 Touchpad");
     else touch_absolute_install(image,size,entry,known_build ? build_key : NULL,
                                 image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area+early_story_stub_area+boss_battle_stub_area+endgame_stub_area+kraken_fix_stub_area,

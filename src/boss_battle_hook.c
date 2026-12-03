@@ -4035,6 +4035,7 @@ static int holds_inn_departure(int row, uint64_t context) {
  * chosen on the screen starts here, from the menu frame as before, under the held black. */
 /* DEBUG_SAULO: the temporary Cooking Camp entry runs from the Inn menu frame. */
 static int debug_camp_inn_frame(uint64_t inn, uint64_t context) {
+    if (!context) return 0;
     const uint64_t scene = guest_u64(context + HYDELAND_MANAGER_SCENE);
     const DebugCookingInn frame = {inn, context, scene, is_scene(scene) ? scene_server(scene) : 0,
                                    seats_owned(context, SEAT_LOCAL), seats_owned(context, SEAT_REMOTE),
