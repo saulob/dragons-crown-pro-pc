@@ -1,8 +1,8 @@
-# Compiles the production sources of Touchscreen Mode (or of the launcher language or the build parity, -Group) into throwaway
+# Compiles the production sources of Touchscreen Mode (or of the launcher language, build parity or AI Cooking, -Group) into throwaway
 # objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. Prints
 # GROUP|<group>-compile|PASS or FAIL.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity')][string]$Group = 'touchscreen')
+param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking')][string]$Group = 'touchscreen')
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tools\_common.ps1')
@@ -25,6 +25,12 @@ $parityUnits = @(
     @{ Source = 'launcher/game_profile.cpp'; Target = 'dcp_launcher_core' }
     @{ Source = 'launcher/launcher.cpp'; Target = 'dcp_launcher' }
 )
+$cookingUnits = @(
+    @{ Source = 'src/ai_cooking.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/ai_cooking_hooks.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/ai_cooking_recipes.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
+)
 $units = @(
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/runtime_pad.c'; Target = 'dragons_crown_pro' }
@@ -35,6 +41,7 @@ $units = @(
 )
 if ($Group -eq 'launcher-language') { $units = $languageUnits }
 if ($Group -eq 'build-parity') { $units = $parityUnits }
+if ($Group -eq 'ai-cooking') { $units = $cookingUnits }
 
 $failures = 0
 $json = (& ninja -C $BuildDir -t compdb 2>$null | Out-String)

@@ -109,10 +109,9 @@ typedef struct {
 
 typedef struct {
     uint32_t seed;
-    int seed_overridden;
     int forget_previous; /* assign profiles without avoiding the previous camp's */
     unsigned session;
-    const char *camp; /* "A".."C" for the debug entry, "-" otherwise */
+    const char *camp; /* optional camp name for the log */
     const char *build;
 } AiCookCamp;
 
@@ -124,8 +123,8 @@ typedef struct {
     unsigned served_to[AI_COOK_SEATS];
     unsigned requested, confirmed, failures, recoveries, recoveries_ok;
     unsigned idle_frames;
-    unsigned handler_entered, handler_rejected, stir_commands, remove_commands, serve_commands, eat_commands;
-    unsigned stir_dispatched, remove_dispatched, serve_frames, serve_frames_max, deferred, cache_hits, cache_cross, cache_misses;
+    unsigned handler_entered, handler_rejected;
+    unsigned serve_frames, serve_frames_max, deferred, cache_hits, cache_cross, cache_misses;
 } AiCookSeatSummary;
 
 /* What a companion does right now, for the per-frame input capture. */
@@ -190,10 +189,6 @@ void ai_cooking_forget_hover(void);
  * "SERVE", "EAT") or why it returns without a command. */
 void ai_cooking_native_click(int seat, AiCookGroup group, int index, const char *branch, int accepted, float x, float y);
 
-/* A CAMPCMD the game dispatched: the station click is sub 14, a stir request sub 4 (mode 2), a lift sub 5 (mode 1), a
- * serve sub 6 (mode 2) and an eat sub 8. */
-void ai_cooking_native_message(int seat, int sub, int mode, int target);
-
 /* Receives every telemetry event: `fields` is ready JSON without braces. */
 void ai_cooking_set_event_sink(void (*sink)(int seat, const char *event, const char *fields));
 
@@ -201,29 +196,6 @@ void ai_cooking_set_event_sink(void (*sink)(int seat, const char *event, const c
 void ai_cooking_set_enabled(int enabled);
 int ai_cooking_enabled(void);
 
-/* The game side (ai_cooking_hooks.c). */
-size_t ai_cooking_stub_bytes(const char *game);
-int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char *game, int online, uint8_t *stubs,
-                       size_t stubs_size);
-int ai_cooking_available(void);
-/* Called once per camp when an AI companion first served a dish: its buffs and score count as assistance. */
-void ai_cooking_set_assist_observer(void (*observer)(void));
-/* The debug camp entry's current camp (0..2, -1 outside one), whether it is the solo reference capture, and whether
- * the tutorial was kept. */
-void ai_cooking_set_debug_session(int (*camp_variant)(void), int (*solo)(void), int (*tutorial_kept)(void));
-/* For the tests: a build's hook sites; 0 for a build without verified sites. */
-size_t ai_cooking_build_sites(const char *game, uint32_t offsets[], uint8_t lengths[], const uint8_t **originals);
-/* For the tests: the profiles the next camp assigns instead of the random assignment (NULL restores it). */
-void ai_cooking_set_profiles_for_tests(const int8_t profiles[AI_COOK_SEATS]);
-/* For the tests: selects a build without patching anything and runs one site's handler on host memory. */
-int ai_cooking_select_build_for_tests(const char *game);
-void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs);
-int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
-/* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
-int ai_cooking_confirm_button_for_tests(void);
-/* The game's food cooking times and values read from an image; the number of items found. */
-int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, const char *game, AiCookFood *foods, int capacity,
-                               int *first_item);
 enum {
     AI_COOK_SITE_MANAGER_FRAME,
     AI_COOK_SITE_GET_PAD,
@@ -239,6 +211,38 @@ enum {
     AI_COOK_SITE_PLATE_CLICK,
     AI_COOK_SITE_COUNT
 };
+
+/* The camp hook sites and the food table a build's image holds. */
+typedef struct {
+    uint32_t sites[AI_COOK_SITE_COUNT];
+    uint8_t originals[AI_COOK_SITE_COUNT][GUEST_HOOK_MAX_LENGTH]; /* the bytes each hook replaces, as located */
+    uint32_t food_table;
+} AiCookSites;
+
+/* The game side (ai_cooking_hooks.c). Locate reads the unpatched image: every site once, the callees and witnesses, the
+ * camp code against the verified code and the food table; NULL when all hold, else why not. */
+const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *game, AiCookSites *sites);
+/* 1 for a build whose executable was read (its sites are pinned), 0 for a supported build that is searched. */
+int ai_cooking_build_known(const char *game);
+size_t ai_cooking_stub_bytes(const char *game);
+/* `sites` NULL: not located, `failure` says why. */
+int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char *game, int online, const AiCookSites *sites,
+                       const char *failure, uint8_t *stubs, size_t stubs_size);
+int ai_cooking_available(void);
+/* Called once per camp when an AI companion first served a dish: its buffs and score count as assistance. */
+void ai_cooking_set_assist_observer(void (*observer)(void));
+/* For the tests: the profiles the next camp assigns instead of the random assignment (NULL restores it). */
+void ai_cooking_set_profiles_for_tests(const int8_t profiles[AI_COOK_SEATS]);
+/* For the tests: selects a build without patching anything and runs one site's handler on host memory. */
+int ai_cooking_select_build_for_tests(const char *game);
+void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs);
+int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
+/* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
+int ai_cooking_confirm_button_for_tests(void);
+/* The game's food table: where it is (0 unless found exactly once), and its cooking times and values. */
+uint64_t ai_cooking_find_food_table(const uint8_t *image, uint64_t size);
+int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, uint64_t table, AiCookFood *foods, int capacity,
+                               int *first_item);
 
 #ifdef __cplusplus
 }

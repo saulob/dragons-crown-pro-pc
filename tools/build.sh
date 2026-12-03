@@ -22,6 +22,8 @@
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
 #   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
 #                              supported-build parity tests (no game build)
+#   tools/build.sh --ai-cooking       rebuild and run only the AI Companion Cooking tests with every research image required,
+#                              the recipe catalog check and the supported-build parity contract (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
 #   tools/build.sh --korean-localization build and run only the Korean Menu & Subtitles tests (no game build)
 #   tools/build.sh --manual-visual    build and run only the PT-BR manual visual tests (no game build)
@@ -32,7 +34,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -50,11 +52,12 @@ while (($#)); do
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
         --native-frames) native_frames=1 ;;
+        --ai-cooking) ai_cooking=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -338,6 +341,20 @@ if ((native_frames)); then
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
 fi
+if ((ai_cooking)); then
+    step 'Building the AI Companion Cooking tests'
+    rm -f "$build_dir/bin/dcp-ai-cooking-tests" "$build_dir/bin/dcp-build-parity-tests"
+    ninja -C "$build_dir" -j 4 dcp-ai-cooking-tests dcp-build-parity-tests
+    failed=0
+    run_test 'AI Companion Cooking tests (simulated camps, native hooks, research images required, eight-build matrix)'         "$build_dir/bin/dcp-ai-cooking-tests" --require-images || failed=1
+    if command -v python3 >/dev/null && [[ -f $root/build/image/v1.03/boot.bin ]]; then
+        run_test 'cooking recipe catalog check' python3 -I "$root/tools/cooking_recipe_catalog.py" --check || failed=1
+    else
+        echo 'Cooking recipe catalog: SKIPPED (no python3 or no local CUSA10454 1.00 boot image)'
+    fi
+    run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
+fi
 if ((manual_visual)); then
     step 'Building the launcher manual visual tests'
     ninja -C "$build_dir" dcp-launcher-tests
@@ -370,7 +387,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -435,6 +452,7 @@ if ((test)); then
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"
     run_test 'Advanced Camera tests' "$build_dir/bin/dcp-advanced-camera-tests"
+    run_test 'AI Companion Cooking tests' "$build_dir/bin/dcp-ai-cooking-tests"
     run_test 'True Ultrawide side area tests' "$build_dir/bin/dcp-ultrawide-sides-tests"
     run_test 'module history tests (crash report)' "$build_dir/bin/dcp-module-history-tests"
     run_test 'MOVBE, BMI1 and LZCNT tests' "$build_dir/bin/dcp-isa-tests"

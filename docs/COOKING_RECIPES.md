@@ -11,7 +11,7 @@ Evidence tags used in both documents:
 - **Unverified**: assumed or unknown.
 
 The tables below are produced by `python tools/cooking_recipe_catalog.py --markdown` from the local image and the English
-`ItemList` sheet; `--check` compares them with `src/ai_cooking_recipes.c` and runs in `tools\test.ps1 -CookingCamp`.
+`ItemList` sheet; `--check` compares them with `src/ai_cooking_recipes.c` and runs in `tools\test.ps1`.
 
 ## Totals
 
@@ -37,14 +37,14 @@ All **verified native** unless tagged.
 | +0x18 | a flag whose meaning is **unverified** (set for items 118, 127, 139, 141, 149 and 5 more); it is not "boss" |
 | +0x1c..+0x28 | cooking-pot block, same order |
 | +0x30, +0x34, +0x38 | frames of cooking levels 1, 2 and 3 |
-| +0x3c | frames the food object waits before leaving its first step (code 0x38f083): **verified** as the respawn wait (capture 697: a replacement of an item with +0x3c = 700 / 1500 / 2500 / 4000 became pickable after 733 / 1532-1535 / 2535 / 4032 frames, i.e. the record's wait plus about 32; the guides say it grows with the stat gain, 9999 for Red Dragon). A respawned unit sits in state 11 for that time, then 0xa4 |
+| +0x3c | frames the food object waits before leaving its first step (code 0x38f083): **verified** as the respawn wait (recorded camps: a replacement of an item with +0x3c = 700 / 1500 / 2500 / 4000 became pickable after 733 / 1532-1535 / 2535 / 4032 frames, i.e. the record's wait plus about 32; the guides say it grows with the stat gain, 9999 for Red Dragon). A respawned unit sits in state 11 for that time, then 0xa4 |
 | +0x40..+0x50 | quality multiplier of each of the five seasonings (1.1 to 1.4) |
 
 **Cookware kind**: the cookware placing the food stores its kind on the food (0x3836f0): cookware 0 and 3 use the
 frying-pan block and the dish names `ItemList[660 + record]`; cookware 1 and 2 use the cooking-pot block and
 `ItemList[700 + record]`.
 
-**Quality**, computed when the dish is served (0x389f39..0x38a2a6) and stored on the food (capture 693: every dish the
+**Quality**, computed when the dish is served (0x389f39..0x38a2a6) and stored on the food (recorded camps: every dish the
 player lifted at level 4 stored 0.3 and scored exactly `value x 0.3`, for example 4500 x 0.3 = 1350):
 
 ```
@@ -195,11 +195,11 @@ The 4Gamer table (2013, original release) was compared with the native values fo
 - The meaning of the record flag at +0x18, and the camp A Barracuda gate.
 - Labyrinth of Chaos camps: **external** sources say the camp appears after every floor without boss ingredients; not
   verified locally, and the camp variant of the Labyrinth has not been captured.
-- A lift at level 3 for a companion's click is **verified** (capture 697, camps A and B). A lift right after a seasoning
+- A lift at level 3 for a companion's click is **verified** (recorded camps, camps A and B). A lift right after a seasoning
   was consumed produced the station click without the lift in two cases; the companions wait for the cookware to settle.
   Lifting at level 2 was never attempted.
 
-## Measured cooking times (capture 697)
+## Measured cooking times (recorded camps)
 
 Level times are the record's three frame values; a stirred level ends about 170 frames after it starts (84 to 178
 measured), an unstirred one at its table time, and level 3 always runs fully. Time from placing to level 3 for dishes

@@ -35,6 +35,7 @@
 - **Render resolution** from 480p to 4K (3840×2160), with the game's native 1080p as the default
 - **Aspect Ratio**: 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4
 - **Experimental True Ultrawide** (off by default): 21:9 and 32:9 show more of the world at the sides on the supported builds
+- **AI Companion Cooking** (off by default, every supported build): AI companions cook, season, serve and eat at offline Cooking Camps through their own cursors, with six cooking personalities; see [AI Companion Cooking](docs/AI_COOKING.md)
 - **Advanced Camera**: Camera Mode (Original, Stable, Follow Player) and Camera Zoom (Dynamic, 50%, 75%, 85%, 100%, 125%), set in the launcher or live in the F1 Options menu; local presentation only, also online
 - **Frame rate** option: 30, 60 (Original, default), 90, 120, 144, 165, 240 or Unlimited; the game's speed stays at 60. From 120 up, the game's render thread draws extra frames with characters, scenery and the camera interpolated between its own (90, and displays or builds without support, repeat the last frame)
 - **Local PS4 trophies**, offline on this PC, shown on the launcher's Trophies page, with an animated in-game notification and chime when you earn one
@@ -196,7 +197,7 @@ The Linux package is the same game and launcher, so the package requirements are
 
 ## Installing
 
-RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP from v1.6.2). Standalone installations are unchanged. If you skipped v1.6.1, extract the v1.6.2 ZIP over your installation once. Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
+RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP from v1.7.0). Standalone installations are unchanged. If you are updating from v1.6.0 or earlier, extract the v1.7.0 ZIP over your installation once. Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
 
 1. Download the Windows x64 ZIP (`DragonsCrownProPC-v<version>-windows-x64.zip`) from the [latest release](https://github.com/saulob/dragons-crown-pro-pc/releases/latest) and extract it anywhere you can write to.
 2. Run **dragons_crown_pro.exe**. The launcher opens.
@@ -307,7 +308,7 @@ The launcher opens before the game. Your choices are saved to `user\dcp.ini`. To
 - **Share Boss Battle Statistics** (Off by default): sends your Boss Battle results to the community server, with or without Online Play, for statistics only (never a public ranking: the Leaderboards come from Online Play). Off discards results not sent yet. Applies at the next game start
 - **Unlock Labyrinth of Chaos** (Off by default): once the character's story has opened the Stables, the Stables list the Labyrinth of Chaos from its first floor, with the game's own floors, rewards and saves
 - **Unlock Ultimate + Tower of Mirages** (Off by default): once the Stables are open, the Temple offers the game's own change to Ultimate difficulty (and back to Normal); on Ultimate the Labyrinth entry is the Tower of Mirages. It does not need Unlock Labyrinth of Chaos, and that option does not need it. A character left on Ultimate stays on it when the option is turned Off, so change back to Normal at the Temple first. Both unlocks apply at the next game start and mark nothing as cleared
-- **AI Companion Cooking** (Off by default, CUSA10454 1.00 for now): at an offline cooking camp, AI companions cook with their own cursors and serve the party; you keep cooking as usual. Applies at once in the F1 Options menu
+- **AI Companion Cooking** (Off by default): at an offline cooking camp, AI companions cook with their own cursors and serve the party; you keep cooking as usual. Applies at once in the F1 Options menu
 - **Allow overlay programs** (Windows, Off by default): starts the game as a separate process from the launcher, which recording, chat, store and performance overlays can attach to cleanly. Turn it on if the game closes right after Play while such a program is running
 
 The game runs at its own 60 frames per second unless the Frame rate setting asks for more; its logic stays at 60 either way.

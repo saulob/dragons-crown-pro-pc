@@ -9,7 +9,8 @@
 #include "ai_cooking_profiles.h"
 #include "ai_cooking_recipes.h"
 
-#define LOG "DEBUG_SAULO AI Cooking: "
+#define LOG "AI Cooking: "
+enum { LOG_LINE_LIMIT = 2000 };
 
 enum {
     FPS = 60,
@@ -262,6 +263,7 @@ static int8_t previous_profile[AI_COOK_SEATS] = {-1, -1, -1, -1};
 static const AiCookWorld *cur;
 static int camp_frames;
 static unsigned camp_session;
+static unsigned log_lines;
 static uint32_t camp_seed;
 static AiCookFood foods[FOOD_TABLE];
 static int food_first, food_count;
@@ -717,6 +719,11 @@ static void emit(int seat, const char *name, Json *j, const char *fmt, ...) {
     }
     if (event_sink) event_sink(seat, name, all.text);
     if (!fmt) return;
+    if (log_lines >= LOG_LINE_LIMIT) {
+        if (log_lines++ == LOG_LINE_LIMIT) puts(LOG "event lines limit reached for this camp; the camp summary is still printed");
+        return;
+    }
+    ++log_lines;
     char text[400];
     va_list args;
     va_start(args, fmt);
@@ -769,28 +776,6 @@ void ai_cooking_native_click(int seat, AiCookGroup group, int index, const char 
              station ? "station" : "plate", index, branch);
         return;
     }
-}
-
-/* The handler only predicts a command; these count what the game actually dispatched afterwards. */
-void ai_cooking_native_message(int seat, int sub, int mode, int target) {
-    if (seat < 0 || seat >= AI_COOK_SEATS || !agents[seat].profile) return;
-    Agent *a = &agents[seat];
-    const int recent = a->now - a->click_frame <= 4 && a->click_accepted;
-    const char *event = NULL;
-    if (sub == 14 && recent && !strcmp(a->click_branch, "STIR")) event = "STIR_COMMAND_GENERATED", ++a->summary.stir_commands;
-    else if (sub == 14 && recent && !strcmp(a->click_branch, "REMOVE")) event = "REMOVE_COMMAND_GENERATED", ++a->summary.remove_commands;
-    else if (sub == 4 && mode == 2) event = "STIR_COMMAND_ACCEPTED", ++a->summary.stir_dispatched;
-    else if (sub == 5 && mode == 1) event = "REMOVE_COMMAND_ACCEPTED", ++a->summary.remove_dispatched;
-    else if (sub == 6 && mode == 2) event = "SERVE_COMMAND_GENERATED", ++a->summary.serve_commands;
-    else if (sub == 8) event = "EAT_COMMAND_GENERATED", ++a->summary.eat_commands;
-    if (!event) return;
-    Json j = {0};
-    jadd(&j, "sub", "%d", sub);
-    jadd(&j, "mode", "%d", mode);
-    jadd(&j, "target_unit", "%d", target);
-    jadd(&j, "frames_since_click", "%d", a->now - a->click_frame);
-    if (sub == 8) jstr(&j, "note", "the game's own eating request, repeated every 16 frames while the plate holds food; a bite follows every fourth request");
-    emit(seat, event, &j, "native %s (sub %d mode %d, target %d)", event, sub, mode, target);
 }
 
 /* A target the cursor could not reach stays unavailable to this companion for a growing time, across replans and flow
@@ -3828,6 +3813,7 @@ void ai_cooking_begin(const AiCookCamp *camp, const AiCookWorld *world) {
     cur = world;
     camp_frames = world->frames_left > 0 ? world->frames_left : 1;
     camp_session = camp->session;
+    log_lines = 0;
     camp_seed = camp->seed;
     cache_begin(world, camp->camp);
     memset(human_idle_frames, 0, sizeof(human_idle_frames));
@@ -3877,10 +3863,9 @@ void ai_cooking_begin(const AiCookCamp *camp, const AiCookWorld *world) {
         pots[i] = pots[j];
         pots[j] = t;
     }
-    printf(LOG "[00:00] SESSION %u camp %s build %s | timer %d frames (%.1f s) | seed 0x%08x (%s) | companions %d\n",
+    printf(LOG "[00:00] SESSION %u camp %s build %s | timer %d frames (%.1f s) | seed 0x%08x | companions %d\n",
            camp->session, camp->camp ? camp->camp : "-", camp->build ? camp->build : "?", world->frames_left,
-           world->frames_left / (double)FPS, camp->seed, camp->seed_overridden ? "from DCP_DEBUG_SAULO_AI_COOKING_SEED" : "random",
-           count);
+           world->frames_left / (double)FPS, camp->seed, count);
     int pot = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         Agent *a = &agents[seat];
@@ -4158,15 +4143,11 @@ void ai_cooking_print_summary(const AiCookWorld *w) {
         jadd(&j, "serve_frames", "{\"count\":%u,\"mean\":%.0f,\"max\":%u}", s->served,
              s->served ? (double)s->serve_frames / s->served : 0.0, s->serve_frames_max);
         jadd(&j, "cache", "{\"hit\":%u,\"cross_context\":%u,\"miss\":%u}", s->cache_hits, s->cache_cross, s->cache_misses);
-        jadd(&j, "native_dispatch",
-             "{\"handler_entered\":%u,\"handler_rejected\":%u,\"stir_commands\":%u,\"stir_accepted\":%u,\"remove_commands\":%u,"
-             "\"remove_accepted\":%u,\"serve_commands\":%u,\"eat_commands\":%u,\"deferred\":%u}",
-             s->handler_entered, s->handler_rejected, s->stir_commands, s->stir_dispatched, s->remove_commands, s->remove_dispatched,
-             s->serve_commands, s->eat_commands, s->deferred);
-        printf(LOG "seat %d native dispatch: handler entered %u, predicted rejected %u; dispatched: stir click %u (accepted %u), remove "
-                   "click %u (accepted %u), serve %u, eat %u; confirmed by state: stirs %u, removals %u, serves %u; deferred %u\n",
-               seat, s->handler_entered, s->handler_rejected, s->stir_commands, s->stir_dispatched, s->remove_commands,
-               s->remove_dispatched, s->serve_commands, s->eat_commands, s->stirs_accepted, s->removed, s->served, s->deferred);
+        jadd(&j, "native_dispatch", "{\"handler_entered\":%u,\"handler_rejected\":%u,\"deferred\":%u}", s->handler_entered,
+             s->handler_rejected, s->deferred);
+        printf(LOG "seat %d native handlers: entered %u, rejected %u; confirmed by state: stirs %u, removals %u, serves %u; "
+                   "deferred %u\n",
+               seat, s->handler_entered, s->handler_rejected, s->stirs_accepted, s->removed, s->served, s->deferred);
         emit(seat, "SEAT_REPORT", &j,
              "report: cycles %u/%u | picked %u placed %u | seasoning %u/%u | stirs %u/%u | removed %u served %u (to seats %u/%u/%u/%u) "
              "| eat clicks %u, own plate filled %d times | requested %u confirmed %u failed %u recoveries %u | idle %.1fs | "

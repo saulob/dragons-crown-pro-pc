@@ -174,7 +174,7 @@ constexpr char kCameraModeHelp[] =
     "scenes keep their own camera. Also in the in-game Options menu (F1).";
 constexpr char kCameraZoomHelp[] =
     "Dynamic keeps the game's automatic zoom. A percentage fixes the world's size against the game's single-player "
-    "view: lower shows more of the stage, 125% shows characters larger. Small rooms and the stage's edges can hold "
+    "view: lower values show more of the stage, higher values show characters larger. Small rooms and the stage's edges can hold "
     "the view closer. The HUD does not change. Also in the in-game Options menu (F1).";
 constexpr char kRestrictedRenderResolutionHelp[] =
     "This game build renders at its original size; the custom render resolutions are not available for it.";

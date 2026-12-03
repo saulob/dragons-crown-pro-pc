@@ -181,21 +181,6 @@ int32_t HpFloor(const HostMemory& memory, uint64_t owner) {
     return owner != 0 ? HeldHpFloor(memory.U32(owner + kOwnerStateOffset)) : 0;
 }
 
-// DEBUG_SAULO: the first multiplied hits the game's 1 HP hold limited (issue #97).
-constexpr uint64_t kOwnerTypeOffset = 0x2980;
-constexpr int kHeldHitLines = 24;
-std::atomic<int> g_held_hit_lines{0};
-
-void TraceHeldHit(const HostMemory& memory, const char* site, uint64_t owner, int32_t hp, int32_t amount, int multiplier,
-                  int32_t applied) {
-    if (g_held_hit_lines.fetch_add(1, std::memory_order_relaxed) >= kHeldHitLines) {
-        return;
-    }
-    std::printf("Cheats: DEBUG_SAULO held hit at %s: owner %#llx type %#x hp %d hit %d x%d -> %d (floor 1)\n", site,
-                static_cast<unsigned long long>(owner), memory.U32(owner + kOwnerTypeOffset), hp, amount, multiplier,
-                applied);
-}
-
 // Lowers HP so the game's own, unchanged hit takes it to hp - amount * multiplier, or to the floor the game holds.
 void MultiplyHpLoss(const HostMemory& memory, uint64_t owner, uint64_t unit, UnitKind kind, int multiplier,
                     int32_t amount) {
@@ -205,9 +190,6 @@ void MultiplyHpLoss(const HostMemory& memory, uint64_t owner, uint64_t unit, Uni
     const int32_t hp = memory.S32(unit + kUnitHpOffset);
     const int32_t floor = HpFloor(memory, owner);
     const int32_t before_hit = MultipliedHpBeforeHit(multiplier, kind, hp, amount, floor);
-    if (floor > 0 && before_hit != hp && before_hit - amount == floor) {
-        TraceHeldHit(memory, "damage", owner, hp, amount, multiplier, hp - floor);
-    }
     if (before_hit != hp) {
         HostMemory::Store<int32_t>(unit + kUnitHpOffset, before_hit);
         runtime_cheat_used_party();
@@ -293,12 +275,7 @@ void GUEST_HOOK_ABI LethalCheckHook(GuestRegs* regs) {
     const int32_t floor = HpFloor(memory, regs->r15);
     const uint64_t unit = floor > 0 ? memory.U64(regs->r15 + kOwnerUnitOffset) : 0;
     if (unit != 0) {
-        const int32_t hp = memory.S32(unit + kUnitHpOffset);
-        const int32_t held = DamageAboveFloor(hit, amount, hp, floor);
-        if (held != hit) {
-            TraceHeldHit(memory, "lethal check", regs->r15, hp, amount, multiplier, held);
-        }
-        hit = held;
+        hit = DamageAboveFloor(hit, amount, memory.S32(unit + kUnitHpOffset), floor);
     }
     if (hit != amount) {
         runtime_cheat_used_party();

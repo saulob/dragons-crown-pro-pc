@@ -218,6 +218,7 @@ only read, and a failed step leaves the active build as it was.
 | Cheats | yes | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
 | Voice Language | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
 | Boss Battle | yes | yes | yes | yes | yes (found by signature) | yes (found by signature) |
+| AI Companion Cooking | yes (camp code checked at startup) | yes (camp code checked at startup) | yes (camp code checked at startup) | yes (camp code checked at startup) | yes (found by signature) | yes (found by signature) |
 | Kraken crash fix, item attack cap kept on load | yes | yes | yes | yes | yes (found by signature) | yes (found by signature) |
 | Skip Intro, Unlock Gallery, Japanese Menu Buttons, endgame unlocks | yes | yes | yes | yes | yes (found by signature) | yes (found by signature) |
 | Xbox prompts | yes | yes, when its archives hold the patch's files | yes, in `DRACRO.CPK` | yes, in `DRACRO.CPK` | yes, in `DRACRO.CPK`, when it holds the patch's file | yes, when its archives hold the patch's files |
@@ -349,12 +350,12 @@ For standalone installs, use the existing paths in [Folders and defaults](#folde
 
 - **Windows v1.6.1 bridge (completed).** The v0.7.0 through v1.6.0 updaters reject every JSON file during
   extraction, so the v1.6.1 ZIP omitted the manifest and upgraded the updater to accept the exact root manifest.
-- **Windows v1.6.2 onward.** `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone) always places
+- **Windows v1.7.0 onward.** `tools\package-release.ps1` (or `tools\package.ps1` for Windows alone) always places
   `recomplauncher.json` next to `dragons_crown_pro.exe` in the ZIP's release folder, and the checker requires a
   byte-for-byte match with the repository copy. No flag is needed. `-OmitRecompLauncherManifest` rebuilds the legacy
   bridge layout only. The v1.6.1 updater installs the manifest like any root file and keeps saves, settings, game
   files, Character Integrity data, trophies and logs.
-- **Skipped v1.6.1.** The v1.6.0 and earlier updaters refuse the v1.6.2 ZIP before changing anything. Close the
+- **Updating from v1.6.0 or earlier.** Those updaters refuse the v1.7.0 ZIP before changing anything. Close the
   launcher, then extract the latest ZIP over the standalone installation once; later updates work normally. Nothing
   needs reinstalling.
 - **Linux v1.6.1 onward.** The AppImage contains the manifest at its root. Standalone updates replace the AppImage
@@ -452,7 +453,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Graphics | Renderer, Render resolution (builds that support it), Texture filtering | saved now, applies at the next start |
 | Gameplay | Frame rate in title, Render resolution in title, Frame counter | at once |
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
-| Gameplay | AI Companion Cooking (CUSA10454 1.00 for now) | at once |
+| Gameplay | AI Companion Cooking | at once |
 | Gameplay | Share Boss Battle Statistics (launcher only) | the next game start |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
@@ -929,7 +930,7 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   Online): a guest with a compatible version joins the host's Boss Battle room whatever its own setting, follows the
   host for that session and does not get the row afterwards. The F1 Options menu changes it the next time the
   Inn menu opens.
-- **AI Companion Cooking** (Gameplay page, after Unlock Ultimate + Tower of Mirages; CUSA10454 1.00 for now): Off by
+- **AI Companion Cooking** (Gameplay page, after Unlock Ultimate + Tower of Mirages): Off by
   default (`ai_companion_cooking`). On, AI companions at an offline cooking camp cook through their own cursors: they
   pick ingredients, cook, stir, take dishes out and serve the party, and the game itself scores, feeds and buffs. Every
   camp with companions has exactly one Gourmet Cook that goes for the best dishes the table offers (details in

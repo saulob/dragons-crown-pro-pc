@@ -1,5 +1,6 @@
 /* AI Companion Cooking on the game: the camp snapshot, the per-seat virtual pads and the gates that let an AI seat's
- * native cursor take them. Only the build table below knows addresses and layouts. */
+ * native cursor take them. The sites are located by their bytes; the layout holds only where the camp's code is the
+ * code the layout was read from. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,16 +8,81 @@
 #include <time.h>
 
 #include "ai_cooking.h"
-#include "cooking_capture.h"
 
-#define LOG "DEBUG_SAULO AI Cooking: "
-#define SEED_ENV "DCP_DEBUG_SAULO_AI_COOKING_SEED"
+#define LOG "AI Cooking: "
+#define ANY (-1)
 
 typedef struct {
-    uint32_t offset;
-    uint8_t length;
-    uint8_t original[GUEST_HOOK_MAX_LENGTH];
-} Site;
+    const short *bytes;
+    size_t count;
+    uint32_t anchor;
+} SiteWindow;
+
+/* Native code that must equal the reference once the displacements that move with the build are left out. */
+typedef struct {
+    const char *name;
+    int site;
+    uint32_t from_site, length;
+    const uint8_t *relocations; /* gaps to each 4-byte displacement; 255 continues the gap */
+    size_t relocation_count;
+    uint64_t digest;
+} Region;
+
+#include "ai_cooking_regions.inc"
+
+static const uint8_t kSiteLengths[AI_COOK_SITE_COUNT] = {6, 6, 7, 8, 8, 5, 5, 5, 5, 5, 6, 6};
+static const char *const kNames[AI_COOK_SITE_COUNT] = {
+    "camp manager frame", "cursor pad",         "pad axis",          "cursor seat gate", "touch seat gate",
+    "touch human test A", "touch human test B", "touch human test C", "confirm human test", "confirm pad",
+    "station click handler", "plate click handler"};
+
+/* The callees the replaced calls stand for: the local-human test and the seat's pad lookup. */
+static const short kLocalHuman[] = {0x48, 0x8b, 0x8f, 0xe0, 0x21, 0x00, 0x00, 0x85, 0xc9, 0x75, 0x11, 0x48, 0x8d, 0x15, ANY, ANY,
+                                    ANY,  ANY,  0x48, 0xc1, 0xe9, 0x20, 0xb0, 0x01, 0x85, 0x0a, 0x74, 0x02, 0x31, 0xc0, 0xc3};
+static const short kSeatPad[] = {0x8b, 0xb7, 0xdc, 0x21, 0x00, 0x00, 0x81, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x75, 0x03, 0x31,
+                                 0xc0, 0xc3, 0x48, 0x8b, 0xbf, 0xd0, 0x21, 0x00, 0x00, 0xe9};
+/* The camp's timer getter (the camp window's +0x738), called from before the manager frame. */
+static const short kTimerGetter[] = {0x48, 0x8b, 0x87, 0x38, 0x07, 0x00, 0x00, 0xc3};
+enum { TIMER_CALL_BEFORE_MANAGER = 0x11d1 };
+/* A pad by index (stride 0x920, four pads) and the touch point's hit offsets. */
+static const short kPadByIndex[] = {0x89, 0xf0, 0x48, 0x69, 0xc8, 0x20, 0x09, 0x00, 0x00, 0x31, 0xc0,
+                                   0x48, 0x01, 0xf9, 0x83, 0xfe, 0x03, 0x48, 0x0f, 0x46, 0xc1, 0xc3};
+static const short kHitX[] = {0x89, 0x45, 0xc8, 0x48, 0x8b, 0x83, 0xf0, 0x03, 0x00, 0x00, 0x48, 0x89, 0x45, 0xc0, 0xc5, 0xfa,
+                              0x10, 0x83, 0x00, 0x2c, 0x00, 0x00, 0xc5, 0xfa, 0x58, 0x45, 0xc0, 0xc5, 0xfa, 0x11, 0x45, 0xc0};
+static const short kHitYZ[] = {0xc5, 0xfa, 0x11, 0x45, 0xc0, 0xc5, 0xfa, 0x10, 0x83, 0x04, 0x2c, 0x00, 0x00, 0xc5,
+                               0xfa, 0x58, 0x45, 0xc4, 0xc5, 0xfa, 0x11, 0x45, 0xc4, 0xc5, 0xfa, 0x10, 0x83, 0x08,
+                               0x2c, 0x00, 0x00, 0xc5, 0xfa, 0x58, 0x45, 0xc8, 0xc5, 0xfa, 0x11, 0x45, 0xc8, 0xe8,
+                               ANY,  ANY,  ANY,  ANY,  0x44, 0x0f, 0xbf, 0xab, 0x74, 0x02, 0x00, 0x00};
+
+/* Where the sites were found in the builds whose executables were read; the other supported builds are searched. */
+typedef struct {
+    const char *game;
+    uint32_t sites[AI_COOK_SITE_COUNT];
+    uint32_t food_table;
+} KnownBuild;
+
+static const KnownBuild kBuilds[] = {
+    {"CUSA10454-1.00",
+     {0x37ce60, 0x39b880, 0x43cf0, 0x39ae86, 0x39b6df, 0x2b8c12, 0x2b8df6, 0x2b8ee6, 0x37e891, 0x37e89d, 0x3815a0, 0x389a50},
+     0xbda4d0},
+    {"CUSA10454-1.01",
+     {0x37ce60, 0x39b880, 0x43cf0, 0x39ae86, 0x39b6df, 0x2b8c12, 0x2b8df6, 0x2b8ee6, 0x37e891, 0x37e89d, 0x3815a0, 0x389a50},
+     0xbda4d0},
+    {"CUSA07001-1.00",
+     {0x37c3f0, 0x39ae00, 0x43640, 0x39a406, 0x39ac5f, 0x2b8122, 0x2b8306, 0x2b83f6, 0x37de21, 0x37de2d, 0x380b30, 0x388fe0},
+     0xbd6180},
+    {"CUSA07001-1.02",
+     {0x37c750, 0x39b170, 0x436c0, 0x39a776, 0x39afcf, 0x2b84e2, 0x2b86c6, 0x2b87b6, 0x37e181, 0x37e18d, 0x380e90, 0x389340},
+     0xbd6180},
+    {"CUSA07001-1.03",
+     {0x37c7a0, 0x39b1c0, 0x436c0, 0x39a7c6, 0x39b01f, 0x2b8532, 0x2b8716, 0x2b8806, 0x37e1d1, 0x37e1dd, 0x380ee0, 0x389390},
+     0xbd6180},
+    {"CUSA10209-1.00",
+     {0x37c560, 0x39af70, 0x43700, 0x39a576, 0x39adcf, 0x2b82b2, 0x2b8496, 0x2b8586, 0x37df91, 0x37df9d, 0x380ca0, 0x389150},
+     0xc1e200},
+    {"CUSA10209-1.02", {0}, 0},
+    {"CUSA10487-1.03", {0}, 0},
+};
 
 /* Where the camp keeps what the AI reads, relative to the objects named. */
 typedef struct {
@@ -24,94 +90,190 @@ typedef struct {
     uint32_t timer_frames, timer_paused, manager_state, manager_phase;
     int cooking_phase;
     uint32_t seat_base, seat_size, seat_kind, seat_flags, seat_pad;
-    uint32_t units_cursors, cursor_stride, cursor_controller, cursor_active, cursor_x, cursor_y, cursor_world_x, cursor_world_y,
-        cursor_held, held_offset, controller_screen_x, controller_screen_y;
+    uint32_t units_cursors, cursor_stride, cursor_controller, cursor_active, cursor_x, cursor_y, cursor_held, held_offset;
     uint32_t units_begin, units_end, unit_entry, unit_object;
     uint32_t object_category, object_subtype, object_state, object_x, object_y, object_z, object_item, hit_x, hit_y, hit_z,
         record_class;
-    uint32_t food_first, food_count, params_base, params_stride, params_value, params_special, params_duration;
+    uint32_t food_first, food_count, params_stride, params_value, params_special, params_duration;
     uint32_t params_bonus[2], params_seasoning, owner_camp;
     uint32_t vessel_food, utensil_level, utensil_placer;
     uint32_t game_pads, pad_size, pad_modal, pad_actions, action_size, action_raw, action_flag, action_count, action_disabled,
         action_blocked, action_source, action_total, pad_buttons, button_size;
     uint32_t manager_tutorial, manager_hover_units, manager_score, object_step, object_ai, ai_unit, unit_id_getter;
-    uint32_t controller_velocity_x, controller_velocity_y, controller_touch_state, controller_tapped, controller_press_latch,
-        controller_touch_mode, cursor_unit_x, cursor_unit_y;
-    uint32_t input_root, input_screen, screen_width, screen_height, input_devices, device_stride, device_axes, pad_slot,
-        pad_axis_map;
-    uint32_t vessel_counter_frames, plate_bites, plate_dishes, food_target, food_quality;
+    uint32_t controller_press_latch;
+    uint32_t plate_bites, food_target, food_quality;
     uint32_t station_controls[2]; /* min x, min y, max x, max y of the stir and remove controls */
     int stir_level_limit;
-    uint32_t class_bytes[5]; /* subtypes 0-3, 4-7, 8-11, 12-15, 16+ */
     int tutorial_done;
     int camp_category;
     int confirm_action;
 } Layout;
 
-typedef struct {
-    const char *game;
-    uint64_t image_bytes, entry;
-    Site sites[AI_COOK_SITE_COUNT];
-    Layout layout;
-} Build;
-
-#define PROLOGUE6 {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}
-
-static const Build kBuilds[] = {
-    {"CUSA10454-1.00",
-     18841696,
-     0x54c690,
-     {
-         {0x37ce60, 6, PROLOGUE6},
-         {0x39b880, 6, PROLOGUE6},
-         {0x43cf0, 7, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53}},
-         {0x39ae86, 8, {0x8b, 0x09, 0x85, 0x88, 0xe4, 0x21, 0x00, 0x00}},
-         {0x39b6df, 8, {0x8b, 0x00, 0x85, 0x81, 0xe4, 0x21, 0x00, 0x00}},
-         {0x2b8c12, 5, {0xe8, 0x89, 0xe5, 0xd6, 0xff}},
-         {0x2b8df6, 5, {0xe8, 0xa5, 0xe3, 0xd6, 0xff}},
-         {0x2b8ee6, 5, {0xe8, 0xb5, 0xe2, 0xd6, 0xff}},
-         {0x37e891, 5, {0xe8, 0x0a, 0x89, 0xca, 0xff}},
-         {0x37e89d, 5, {0xe8, 0x1e, 0x89, 0xca, 0xff}},
-         {0x3815a0, 6, PROLOGUE6},
-         {0x389a50, 6, PROLOGUE6},
-     },
-     {
-         .manager_owner = 0x1e0, .owner_units = 0x998, .units_game = 0x20, .game_party = 0x80, .game_ui = 0xa8,
-         .ui_timer = 0x738, .ui_window = 0x238, .timer_frames = 0x610, .timer_paused = 0x614,
-         .manager_state = 0x5b, .manager_phase = 0x5c, .cooking_phase = 0,
-         .seat_base = 0xa8, .seat_size = 0x23b0, .seat_kind = 0x21e0, .seat_flags = 0x21e4, .seat_pad = 0x21dc,
-         .units_cursors = 0x1a0, .cursor_stride = 0x20, .cursor_controller = 0x9b8, .cursor_active = 0x1bb,
-         .cursor_x = 0x3f0, .cursor_y = 0x3f4, .cursor_world_x = 0x38fc, .cursor_world_y = 0x3900, .cursor_held = 0x3910,
-         .held_offset = 0x3e8,
-         .controller_screen_x = 0xabc, .controller_screen_y = 0xac0,
-         .units_begin = 0xa0, .units_end = 0xa8, .unit_entry = 0x20, .unit_object = 8,
-         .object_category = 0x2980, .object_subtype = 0x7b8, .object_state = 0x103, .object_x = 0x3f0,
-         .object_y = 0x3f4, .object_z = 0x3f8, .object_item = 0x29c4, .hit_x = 0x2c00, .hit_y = 0x2c04, .hit_z = 0x2c08,
-         .record_class = 0x27,
-         .food_first = 113, .food_count = 40, .params_base = 0xbda4d0, .params_stride = 0x54, .params_value = 4,
-         .params_special = 0x18, .params_duration = 0x30, .params_bonus = {0x08, 0x1c}, .params_seasoning = 0x40,
-         .owner_camp = 0x4418,
-         .vessel_food = 0x38c0, .utensil_level = 0x38c2, .utensil_placer = 0x4cb0,
-         .game_pads = 0x110, .pad_size = 0x920, .pad_modal = 0x8dd, .pad_actions = 0xa0, .action_size = 0x30,
-         .action_raw = 0, .action_flag = 0x14, .action_count = 0x15, .action_disabled = 0x11, .action_blocked = 0x13,
-         .action_source = 0x28, .action_total = 0x2b, .pad_buttons = 0x28, .button_size = 5,
-         .camp_category = 2,
-         .confirm_action = 0x2a,
-         .manager_tutorial = 0x5d, .manager_hover_units = 0xae0, .manager_score = 0xaec, .object_step = 0x104,
-         .object_ai = 0x9b8, .ai_unit = 0x70, .unit_id_getter = 0xf8,
-         .controller_velocity_x = 0xac4, .controller_velocity_y = 0xac8, .controller_touch_state = 0xae8,
-         .controller_tapped = 0xb18, .controller_press_latch = 0xb1b, .controller_touch_mode = 0xb1c,
-         .cursor_unit_x = 0x3f0, .cursor_unit_y = 0x3f4,
-         .input_root = 0xe78708, .input_screen = 0x40, .screen_width = 0x3c, .screen_height = 0x40, .input_devices = 0x68,
-         .device_stride = 0x1d0, .device_axes = 0x50, .pad_slot = 0xc, .pad_axis_map = 0x8b0,
-         .vessel_counter_frames = 0x38c4, .plate_bites = 0x3bb8, .plate_dishes = 0x3bc0, .food_target = 0x3bb8,
-         .food_quality = 0x3bbc,
-         .station_controls = {0x3bbc, 0x3bd0},
-         .stir_level_limit = 3,
-         .class_bytes = {0x4190, 0x3bc0, 0x4cc0, 0x4190, 0x3bf0},
-         .tutorial_done = 0x13,
-     }},
+static const Layout kLayout = {
+    .manager_owner = 0x1e0, .owner_units = 0x998, .units_game = 0x20, .game_party = 0x80, .game_ui = 0xa8,
+    .ui_timer = 0x738, .ui_window = 0x238, .timer_frames = 0x610, .timer_paused = 0x614,
+    .manager_state = 0x5b, .manager_phase = 0x5c, .cooking_phase = 0,
+    .seat_base = 0xa8, .seat_size = 0x23b0, .seat_kind = 0x21e0, .seat_flags = 0x21e4, .seat_pad = 0x21dc,
+    .units_cursors = 0x1a0, .cursor_stride = 0x20, .cursor_controller = 0x9b8, .cursor_active = 0x1bb,
+    .cursor_x = 0x3f0, .cursor_y = 0x3f4, .cursor_held = 0x3910, .held_offset = 0x3e8,
+    .units_begin = 0xa0, .units_end = 0xa8, .unit_entry = 0x20, .unit_object = 8,
+    .object_category = 0x2980, .object_subtype = 0x7b8, .object_state = 0x103, .object_x = 0x3f0,
+    .object_y = 0x3f4, .object_z = 0x3f8, .object_item = 0x29c4, .hit_x = 0x2c00, .hit_y = 0x2c04, .hit_z = 0x2c08,
+    .record_class = 0x27,
+    .food_first = 113, .food_count = 40, .params_stride = 0x54, .params_value = 4,
+    .params_special = 0x18, .params_duration = 0x30, .params_bonus = {0x08, 0x1c}, .params_seasoning = 0x40,
+    .owner_camp = 0x4418,
+    .vessel_food = 0x38c0, .utensil_level = 0x38c2, .utensil_placer = 0x4cb0,
+    .game_pads = 0x110, .pad_size = 0x920, .pad_modal = 0x8dd, .pad_actions = 0xa0, .action_size = 0x30,
+    .action_raw = 0, .action_flag = 0x14, .action_count = 0x15, .action_disabled = 0x11, .action_blocked = 0x13,
+    .action_source = 0x28, .action_total = 0x2b, .pad_buttons = 0x28, .button_size = 5,
+    .camp_category = 2,
+    .confirm_action = 0x2a,
+    .manager_tutorial = 0x5d, .manager_hover_units = 0xae0, .manager_score = 0xaec, .object_step = 0x104,
+    .object_ai = 0x9b8, .ai_unit = 0x70, .unit_id_getter = 0xf8,
+    .controller_press_latch = 0xb1b,
+    .plate_bites = 0x3bb8, .food_target = 0x3bb8, .food_quality = 0x3bbc,
+    .station_controls = {0x3bbc, 0x3bd0},
+    .stir_level_limit = 3,
+    .tutorial_done = 0x13,
 };
+
+static const KnownBuild *find_build(const char *game) {
+    for (size_t i = 0; game && i < sizeof(kBuilds) / sizeof(kBuilds[0]); ++i)
+        if (!strcmp(game, kBuilds[i].game)) return &kBuilds[i];
+    return NULL;
+}
+
+static int window_at(const uint8_t *image, uint64_t size, uint64_t at, const short *bytes, size_t count) {
+    if (at > size || size - at < count) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (bytes[i] != ANY && image[at + i] != (uint8_t)bytes[i]) return 0;
+    return 1;
+}
+
+/* How often the window occurs (counting stops at 2); `found` is its first match. */
+static int count_window(const uint8_t *image, uint64_t size, const short *bytes, size_t count, uint64_t *found) {
+    int matches = 0;
+    if (count > size) return 0;
+    for (const uint8_t *p = image, *end = image + (size - count) + 1; matches < 2 && (p = memchr(p, bytes[0], (size_t)(end - p)));
+         ++p) {
+        if (!window_at(image, size, (uint64_t)(p - image), bytes, count)) continue;
+        if (!matches++) *found = (uint64_t)(p - image);
+    }
+    return matches;
+}
+
+static int call_target(const uint8_t *image, uint64_t size, uint64_t at, uint64_t *target) {
+    int32_t rel;
+    if (at + 5 > size || image[at] != 0xe8) return 0;
+    memcpy(&rel, image + at + 1, sizeof(rel));
+    const int64_t to = (int64_t)at + 5 + rel;
+    if (to < 0 || (uint64_t)to >= size) return 0;
+    *target = (uint64_t)to;
+    return 1;
+}
+
+static int calls_shape(const uint8_t *image, uint64_t size, uint64_t at, const short *bytes, size_t count) {
+    uint64_t target;
+    return call_target(image, size, at, &target) && window_at(image, size, target, bytes, count);
+}
+
+static uint64_t region_digest(const uint8_t *code, const Region *r) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    uint32_t next = 0, skip = 0;
+    size_t reloc = 0;
+    while (reloc < r->relocation_count && r->relocations[reloc] == 255) next += 255, ++reloc;
+    if (reloc < r->relocation_count) next += r->relocations[reloc++];
+    else next = UINT32_MAX;
+    for (uint32_t i = 0; i < r->length; ++i) {
+        if (i == next) {
+            skip = 4;
+            uint32_t gap = 0;
+            while (reloc < r->relocation_count && r->relocations[reloc] == 255) gap += 255, ++reloc;
+            next = reloc < r->relocation_count ? next + gap + r->relocations[reloc++] : UINT32_MAX;
+        }
+        hash ^= skip ? 0u : code[i];
+        hash *= 0x100000001b3ull;
+        if (skip) --skip;
+    }
+    return hash;
+}
+
+uint64_t ai_cooking_find_food_table(const uint8_t *image, uint64_t size) {
+    const uint64_t record = kLayout.params_stride, span = record * kLayout.food_count;
+    uint64_t found = 0;
+    int matches = 0;
+    for (uint64_t at = 0; image && span <= size && at + span <= size; at += 4) {
+        uint32_t index = 0;
+        for (; index < kLayout.food_count; ++index) {
+            int32_t value;
+            memcpy(&value, image + at + index * record, sizeof(value));
+            if (value != (int32_t)index) break;
+        }
+        if (index != kLayout.food_count) continue;
+        if (matches++) return 0;
+        found = at;
+    }
+    return found;
+}
+
+const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *game, AiCookSites *out) {
+    static char reason[160];
+    const KnownBuild *known = find_build(game);
+    memset(out, 0, sizeof(*out));
+    if (!known) return "not a supported build";
+    if (!image) return "no game image";
+    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
+        uint64_t at = 0;
+        const int matches = count_window(image, size, kWindows[i].bytes, kWindows[i].count, &at);
+        if (matches != 1) {
+            snprintf(reason, sizeof(reason), "the %s site was %s", kNames[i], matches ? "found more than once" : "not found");
+            return reason;
+        }
+        out->sites[i] = (uint32_t)(at + kWindows[i].anchor);
+        if (known->sites[i] && out->sites[i] != known->sites[i]) {
+            snprintf(reason, sizeof(reason), "the %s site is not where this build's executable has it", kNames[i]);
+            return reason;
+        }
+    }
+    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i)
+        for (int j = i + 1; j < AI_COOK_SITE_COUNT; ++j)
+            if (out->sites[i] < out->sites[j] + kSiteLengths[j] && out->sites[j] < out->sites[i] + kSiteLengths[i])
+                return "two camp sites overlap";
+    for (int i = AI_COOK_SITE_HUMAN_TOUCH_A; i <= AI_COOK_SITE_HUMAN_CONFIRM; ++i)
+        if (!calls_shape(image, size, out->sites[i], kLocalHuman, sizeof(kLocalHuman) / sizeof(*kLocalHuman)))
+            return "a replaced call does not reach the local-human test";
+    if (!calls_shape(image, size, out->sites[AI_COOK_SITE_CONFIRM_PAD], kSeatPad, sizeof(kSeatPad) / sizeof(*kSeatPad)))
+        return "the confirm pad call does not reach the seat's pad lookup";
+    const uint32_t manager = out->sites[AI_COOK_SITE_MANAGER_FRAME];
+    if (manager < TIMER_CALL_BEFORE_MANAGER ||
+        !calls_shape(image, size, manager - TIMER_CALL_BEFORE_MANAGER, kTimerGetter, sizeof(kTimerGetter) / sizeof(*kTimerGetter)))
+        return "the camp timer getter differs";
+    uint64_t at = 0;
+    if (count_window(image, size, kPadByIndex, sizeof(kPadByIndex) / sizeof(*kPadByIndex), &at) != 1 ||
+        count_window(image, size, kHitX, sizeof(kHitX) / sizeof(*kHitX), &at) != 1 ||
+        count_window(image, size, kHitYZ, sizeof(kHitYZ) / sizeof(*kHitYZ), &at) != 1)
+        return "the pad or touch point layout differs";
+    for (size_t i = 0; i < sizeof(kRegions) / sizeof(kRegions[0]); ++i) {
+        const Region *r = &kRegions[i];
+        const uint32_t site = out->sites[r->site];
+        if (site < r->from_site || site - r->from_site + (uint64_t)r->length > size ||
+            region_digest(image + site - r->from_site, r) != r->digest) {
+            snprintf(reason, sizeof(reason), "the %s code differs from the verified code", r->name);
+            return reason;
+        }
+    }
+    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) memcpy(out->originals[i], image + out->sites[i], kSiteLengths[i]);
+    const uint64_t table = ai_cooking_find_food_table(image, size);
+    if (!table || (known->food_table && table != known->food_table)) return "the food table was not found exactly once";
+    out->food_table = (uint32_t)table;
+    return NULL;
+}
+
+int ai_cooking_build_known(const char *game) {
+    const KnownBuild *known = find_build(game);
+    return known && known->sites[0] != 0;
+}
 
 enum { PAD_BYTES = 0x920, PAD_BUTTONS = 0x18, NO_BUTTON = 0x18, FRESH_MS = 150, STATUS_FRAMES = 300, FRAMES_PER_SECOND = 60 };
 
@@ -127,7 +289,8 @@ typedef struct {
     int held_object;
 } SeatNative;
 
-static const Build *build;
+static int selected;
+static const char *active_game;
 static int installed;
 static void (*assist_observer)(void);
 
@@ -141,13 +304,9 @@ static AiCookInput inputs[AI_COOK_SEATS], last_inputs[AI_COOK_SEATS];
 static uint64_t last_frame_ms;
 static int assist_reported, summary_printed, online_logged;
 static unsigned manager_frames, driving_frames, unreadable_frames, session_count;
-static int (*camp_source)(void), (*solo_source)(void), (*tutorial_source)(void);
 static const uint8_t *image_base;
 static uint64_t image_bytes;
-static int solo_logged;
 static int last_frames_left;
-static uint32_t camp_seed;
-static int camp_seed_overridden;
 static SeatCounters counters[AI_COOK_SEATS];
 static const uint32_t kZero = 0;
 static AiCookWorld camp_world;
@@ -159,12 +318,6 @@ int ai_cooking_available(void) {
 
 void ai_cooking_set_assist_observer(void (*observer)(void)) {
     assist_observer = observer;
-}
-
-void ai_cooking_set_debug_session(int (*camp_variant)(void), int (*solo)(void), int (*tutorial_kept)(void)) {
-    camp_source = camp_variant;
-    solo_source = solo;
-    tutorial_source = tutorial_kept;
 }
 
 static uint64_t u64_at(uint64_t a) {
@@ -224,20 +377,20 @@ static int any_seat_of_controller(uint64_t controller) {
 }
 
 static uint8_t *action_entry(uint8_t *pad, int action) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     return pad + l->pad_actions + (uint32_t)action * l->action_size;
 }
 
 static int action_raw(const uint8_t *entry, int r) {
     int32_t raw;
-    memcpy(&raw, entry + build->layout.action_raw + 4u * (uint32_t)r, sizeof(raw));
+    memcpy(&raw, entry + kLayout.action_raw + 4u * (uint32_t)r, sizeof(raw));
     return raw;
 }
 
 /* An AI seat's cursor reads its own pad: a copy of the player's in which no action reads a device (the player's input
  * never reaches it) and the camp confirm (action 0x2a, which the cursor update tests) sits alone on one raw button. */
 static int build_pads(uint64_t game, uint64_t player_record) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     const uint64_t pads_base = u64_at(game + l->game_pads);
     uint32_t pad = u8_at(player_record + l->seat_pad);
     if (!pads_base) return 0;
@@ -279,7 +432,7 @@ static int build_pads(uint64_t game, uint64_t player_record) {
 }
 
 static void press_confirm(int seat, int press) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     if (confirm_raw < 0) return;
     const int was = last_inputs[seat].button;
     if (press && !was) ++counters[seat].presses;
@@ -300,7 +453,7 @@ static AiCookGroup group_of(int subtype, int *index) {
 
 /* The unit id getter is a virtual call; only a plain field read (movzx from rdi) is followed, never called. */
 static int unit_id_of(uint64_t object) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     if (!image_base) return -1;
     const uint64_t ai = u64_at(object + l->object_ai), unit = ai ? u64_at(ai + l->ai_unit) : 0;
     const uint64_t vtable = unit ? u64_at(unit) : 0, base = (uint64_t)(uintptr_t)image_base;
@@ -329,7 +482,7 @@ static int control_ok(const float r[4]) {
 static void read_controls(uint64_t station, AiCookObject *obj) {
     obj->controls_valid = 1;
     for (int c = 0; c < 2; ++c) {
-        for (int i = 0; i < 4; ++i) obj->control[c][i] = f32_at(station + build->layout.station_controls[c] + 4u * (uint32_t)i);
+        for (int i = 0; i < 4; ++i) obj->control[c][i] = f32_at(station + kLayout.station_controls[c] + 4u * (uint32_t)i);
         obj->controls_valid &= control_ok(obj->control[c]);
     }
 }
@@ -339,7 +492,7 @@ static int in_control(const float r[4], float x, float y) {
 }
 
 static void read_objects(uint64_t units, AiCookWorld *w) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     const uint64_t begin = u64_at(units + l->units_begin), end = u64_at(units + l->units_end);
     if (!begin || end < begin || (end - begin) % l->unit_entry || (end - begin) / l->unit_entry > 4096) return;
     for (uint64_t e = begin; e < end && w->object_count < AI_COOK_MAX_OBJECTS; e += l->unit_entry) {
@@ -392,7 +545,7 @@ static void read_objects(uint64_t units, AiCookWorld *w) {
 }
 
 static AiCookSeatKind seat_kind(uint64_t record) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     const int32_t kind = i32_at(record + l->seat_kind);
     if (kind == -1) return AI_COOK_SEAT_EMPTY;
     if (kind != 0) return AI_COOK_SEAT_REMOTE;
@@ -402,7 +555,7 @@ static AiCookSeatKind seat_kind(uint64_t record) {
 /* The manager frame runs its cooking branch only in phase 0 with frames left on the timer; the game's own
  * "camp is interactive" test also wants no camp window (tutorial or message) open. */
 static const char *camp_gate(uint64_t manager, uint64_t ui, uint64_t timer, int frames_left) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     if (!timer) return "no camp timer";
     if (u8_at(manager + l->manager_phase) != l->cooking_phase) return "camp phase is not cooking";
     if (frames_left <= 0) return "timer at zero";
@@ -415,7 +568,7 @@ static const char *camp_gate(uint64_t manager, uint64_t ui, uint64_t timer, int 
  * that object is in its carried state. */
 static int held_object(const AiCookWorld *w, uint64_t iface) {
     for (int i = 0; iface && i < w->object_count; ++i)
-        if (iface == w->objects[i].address + build->layout.held_offset) return i;
+        if (iface == w->objects[i].address + kLayout.held_offset) return i;
     return -1;
 }
 
@@ -426,7 +579,7 @@ static int carried_state(const AiCookObject *o) {
 
 static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint64_t records[AI_COOK_SEATS],
                       SeatNative native[AI_COOK_SEATS]) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     memset(w, 0, sizeof(*w));
     w->camp = -1;
     memset(native, 0, sizeof(SeatNative) * AI_COOK_SEATS);
@@ -474,167 +627,6 @@ static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint
     return 1;
 }
 
-static void read_pad(uint64_t game, uint64_t record, CookingCaptureSeat *c) {
-    const Layout *l = &build->layout;
-    const uint64_t pads_base = u64_at(game + l->game_pads);
-    const uint32_t pad_index = u8_at(record + l->seat_pad);
-    if (!pads_base || pad_index > 3) return;
-    const uint64_t pad = pads_base + pad_index * l->pad_size;
-    for (int i = 0; i < PAD_BUTTONS; ++i)
-        if (u8_at(pad + l->pad_buttons + (uint64_t)i * l->button_size)) c->buttons_held |= 1u << i;
-    /* As 0x44930 tests an action: a device source decides alone (its pointer is not followed here); otherwise any raw
-     * button of the action. */
-    static const int actions[3] = {1, 0x29, 0x2a};
-    for (int a = 0; a < 3; ++a) {
-        const uint64_t action = pad + l->pad_actions + (uint64_t)actions[a] * l->action_size;
-        if (u64_at(action + l->action_source)) {
-            c->actions_source |= 1u << a;
-            continue;
-        }
-        int count = u8_at(action + l->action_count);
-        if (count > 4) count = 4;
-        for (int r = 0; r < count; ++r) {
-            const int32_t raw = i32_at(action + l->action_raw + 4u * (uint32_t)r);
-            if (raw >= 0 && raw < PAD_BUTTONS && (c->buttons_held >> raw & 1u)) c->actions_held |= 1u << a;
-        }
-    }
-    c->pad_valid = 1;
-    if (!image_base) return;
-    const uint64_t root = u64_at((uint64_t)(uintptr_t)image_base + l->input_root);
-    const uint64_t devices = root ? u64_at(root + l->input_devices) : 0;
-    const uint32_t slot = (uint32_t)i32_at(pad + l->pad_slot);
-    if (!devices || slot > 7) return;
-    for (int i = 0; i < COOKING_CAPTURE_AXES; ++i) {
-        const int32_t map = i32_at(pad + l->pad_axis_map + 4u * (uint32_t)(2 + i));
-        if (map < 0 || (uint32_t)map * 4u + l->device_axes + 4u > l->device_stride) continue;
-        c->axes[i] = f32_at(devices + slot * l->device_stride + l->device_axes + (uint32_t)map * 4u);
-    }
-}
-
-static void read_virtual_pad(int seat, CookingCaptureSeat *c) {
-    const Layout *l = &build->layout;
-    for (int i = 0; i < PAD_BUTTONS; ++i)
-        if (pads[seat][l->pad_buttons + (uint32_t)i * l->button_size]) c->buttons_held |= 1u << i;
-    if (confirm_raw >= 0 && (c->buttons_held >> confirm_raw & 1u)) c->actions_held |= 4u;
-    c->pad_valid = 1;
-}
-
-static void capture_frame(uint64_t manager, uint64_t game, const AiCookWorld *w, const uint64_t records[AI_COOK_SEATS],
-                          const SeatNative native[AI_COOK_SEATS]) {
-    const Layout *l = &build->layout;
-    static CookingCaptureFrame f;
-    memset(&f, 0, sizeof(f));
-    f.frame = manager_frames;
-    f.frames_left = w->frames_left;
-    const uint64_t ui = u64_at(game + l->game_ui), timer = ui ? u64_at(ui + l->ui_timer) : 0;
-    f.paused = timer ? u8_at(timer + l->timer_paused) : -1;
-    f.phase = u8_at(manager + l->manager_phase);
-    f.state = u8_at(manager + l->manager_state);
-    f.tutorial_step = w->tutorial_step;
-    f.window_open = ui && u64_at(ui + l->ui_window) != 0;
-    f.score_total = w->score_total;
-    for (int i = 0; i < w->object_count && i < COOKING_CAPTURE_OBJECTS; ++i) {
-        const AiCookObject *o = &w->objects[i];
-        CookingCaptureObject *c = &f.objects[f.object_count++];
-        c->address = o->address;
-        c->unit = o->unit;
-        c->subtype = o->subtype;
-        c->item = o->group == AI_COOK_FOOD ? o->item : 0;
-        c->state = o->state;
-        c->step = o->step;
-        c->x = o->x, c->y = o->y, c->z = o->z;
-        c->hit_x = o->hit_x, c->hit_y = o->hit_y, c->hit_z = o->hit_z;
-        c->touch_x = o->touch_x, c->touch_y = o->touch_y;
-        c->linked_unit = o->group == AI_COOK_FOOD ? -1 : o->linked;
-        c->level = o->group == AI_COOK_COOKWARE ? o->level : -1;
-        c->frames = i32_at(o->address + l->vessel_counter_frames);
-        c->placer = o->group == AI_COOK_COOKWARE ? o->placer : -1;
-        c->bites = o->group == AI_COOK_PLATE ? o->bites : -1;
-        c->dishes = o->group == AI_COOK_PLATE ? i32_at(o->address + l->plate_dishes) : -1;
-        c->target_unit = o->group == AI_COOK_FOOD ? o->target : -1;
-        c->quality = o->group == AI_COOK_FOOD ? o->quality : 0.0f;
-        if (o->group == AI_COOK_STATION) memcpy(c->control, o->control, sizeof(c->control));
-    }
-    for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
-        CookingCaptureSeat *c = &f.seats[seat];
-        const SeatNative *n = &native[seat];
-        const AiCookSeat *s = &w->seats[seat];
-        c->kind = (int)s->kind;
-        c->klass = s->klass;
-        c->participant = s->participant;
-        c->hover_unit = s->hover_unit;
-        c->held_iface = n->held_iface;
-        c->held_object = n->held_object;
-        const AiCookObject *held = s->held ? &w->objects[n->held_object] : NULL;
-        c->held_unit = !held ? -1 : held->group == AI_COOK_CARRIER ? held->linked : held->unit;
-        c->confirm_button = confirm_raw;
-        c->expected_unit = -1;
-        if (s->kind == AI_COOK_SEAT_HUMAN) read_pad(game, records[seat], c);
-        if (driven >> seat & 1u) {
-            AiCookSeatStatus status;
-            read_virtual_pad(seat, c);
-            c->driven = 1;
-            if (ai_cooking_seat_status(seat, &status)) {
-                c->profile = status.profile;
-                c->step = status.step;
-                c->action = status.action;
-                c->phase = status.phase;
-                c->expected_unit = status.expected_unit;
-                c->action_corr = status.corr;
-            }
-            c->requested_x = inputs[seat].stick_x;
-            c->requested_y = inputs[seat].stick_y;
-            c->requested_button = inputs[seat].button;
-        }
-        c->consumed_x = counters[seat].consumed_x;
-        c->consumed_y = counters[seat].consumed_y;
-        c->axis_reads = counters[seat].frame_axis_reads;
-        c->pad_lookups = counters[seat].frame_pad_lookups;
-        if (!s->has_cursor) continue;
-        c->cursor = n->cursor;
-        c->controller = n->controller;
-        c->active = s->active;
-        c->screen_x = f32_at(n->controller + l->controller_screen_x);
-        c->screen_y = f32_at(n->controller + l->controller_screen_y);
-        c->velocity_x = f32_at(n->controller + l->controller_velocity_x);
-        c->velocity_y = f32_at(n->controller + l->controller_velocity_y);
-        c->world_x = f32_at(n->cursor + l->cursor_world_x);
-        c->world_y = f32_at(n->cursor + l->cursor_world_y);
-        c->unit_x = s->x;
-        c->unit_y = s->y;
-        c->touch_state = i32_at(n->controller + l->controller_touch_state);
-        c->touch_mode = u8_at(n->controller + l->controller_touch_mode);
-        c->press_latch = s->press_latch;
-        c->tapped = u8_at(n->controller + l->controller_tapped);
-    }
-    cooking_capture_frame(&f);
-}
-
-static void start_capture(void) {
-    const Layout *l = &build->layout;
-    static const char *const camp_names[] = {"A", "B", "C"};
-    const int variant = camp_source ? camp_source() : -1;
-    if (variant < 0) return;
-    CookingCaptureStart start = {0};
-    start.session = session_count;
-    start.build = build->game;
-    start.camp = variant < 3 ? camp_names[variant] : "-";
-    start.solo = solo_source && solo_source();
-    start.tutorial_kept = tutorial_source && tutorial_source();
-    start.ai_setting = ai_cooking_enabled();
-    start.seed = camp_seed;
-    start.seed_overridden = camp_seed_overridden;
-    if (image_base) {
-        const uint64_t root = u64_at((uint64_t)(uintptr_t)image_base + l->input_root);
-        const uint64_t screen = root ? u64_at(root + l->input_screen) : 0;
-        if (screen) {
-            start.screen_width = f32_at(screen + l->screen_width);
-            start.screen_height = f32_at(screen + l->screen_height);
-        }
-    }
-    cooking_capture_begin(&start);
-}
-
 static void print_layout(const AiCookWorld *w) {
     for (int i = 0; i < w->object_count; ++i) {
         const AiCookObject *o = &w->objects[i];
@@ -647,7 +639,7 @@ static void print_layout(const AiCookWorld *w) {
 }
 
 static void print_status(uint64_t manager, const AiCookWorld *w, int enabled, const char *gate) {
-    const Layout *l = &build->layout;
+    const Layout *l = &kLayout;
     int ai_seats = 0, ingredients = 0, pots_free = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) ai_seats += w->seats[seat].kind == AI_COOK_SEAT_AI;
     for (int i = 0; i < w->object_count; ++i)
@@ -687,20 +679,9 @@ static void begin_camp(uint64_t manager, const AiCookWorld *w) {
     memset(last_inputs, 0, sizeof(last_inputs));
     memset(inputs, 0, sizeof(inputs));
     AiCookCamp camp = {0};
-    const char *override = getenv(SEED_ENV);
-    char *end = NULL;
-    const unsigned long forced = override && *override ? strtoul(override, &end, 0) : 0;
-    camp.seed_overridden = override && end && end != override && !*end;
-    camp.seed = camp.seed_overridden ? (uint32_t)forced : (uint32_t)now_ms() * 2654435761u ^ (uint32_t)manager ^ session_count * 0x9e3779b9u;
+    camp.seed = (uint32_t)now_ms() * 2654435761u ^ (uint32_t)manager ^ session_count * 0x9e3779b9u;
     camp.session = ++session_count;
-    camp_seed = camp.seed;
-    camp_seed_overridden = camp.seed_overridden;
-    static const char *const camp_names[] = {"A", "B", "C"};
-    const int variant = camp_source ? camp_source() : -1;
-    camp.camp = variant >= 0 && variant < 3 ? camp_names[variant] : "-";
-    camp.build = build->game;
-    solo_logged = 0;
-    start_capture();
+    camp.build = active_game;
     ai_cooking_begin(&camp, w);
     printf(LOG "camp initialization, setting %s; seats:", ai_cooking_enabled() ? "on" : "off");
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat)
@@ -729,17 +710,10 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     int remote = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) remote |= camp_world.seats[seat].kind == AI_COOK_SEAT_REMOTE;
     if (remote && !online_logged++) puts(LOG "a remote player is seated; AI Cooking stays off in online camps");
-    const int solo = solo_source && solo_source();
-    if (solo && !solo_logged++) puts(LOG "reference capture session: AI input is off for this camp");
-    const int enabled = ai_cooking_enabled() && !remote && !solo;
+    const int enabled = ai_cooking_enabled() && !remote;
     AiCookInput out[AI_COOK_SEATS];
-    if (solo) {
-        memset(out, 0, sizeof(out));
-        ai_cooking_learn_hover(&camp_world);
-    } else {
-        ai_cooking_frame(&camp_world, enabled, out);
-    }
-    unsigned mask = solo ? 0 : ai_cooking_driven_mask();
+    ai_cooking_frame(&camp_world, enabled, out);
+    unsigned mask = ai_cooking_driven_mask();
     if (mask && !pads_ready) {
         pads_ready = build_pads(game, records[0]);
         if (!pads_ready) puts(LOG "the player's pad was not found; AI cursors stay native");
@@ -747,11 +721,6 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     if (!pads_ready) mask = 0;
     memcpy(seat_records, records, sizeof(seat_records));
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) controllers[seat] = native[seat].controller;
-    if (cooking_capture_active()) {
-        driven = mask;
-        for (int seat = 0; seat < AI_COOK_SEATS; ++seat) inputs[seat] = (mask >> seat & 1u) ? out[seat] : (AiCookInput){0};
-        capture_frame(manager, game, &camp_world, records, native);
-    }
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         inputs[seat] = (mask >> seat & 1u) ? out[seat] : (AiCookInput){0};
         if (pads_ready) press_confirm(seat, inputs[seat].button);
@@ -767,13 +736,12 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
         assist_reported = 1;
         if (assist_observer) assist_observer();
     }
-    if (u8_at(manager + build->layout.manager_phase) != build->layout.cooking_phase && camp_world.frames_left <= 0 &&
+    if (u8_at(manager + kLayout.manager_phase) != kLayout.cooking_phase && camp_world.frames_left <= 0 &&
         !summary_printed) {
         summary_printed = 1;
         puts(LOG "camp completion");
         print_status(manager, &camp_world, enabled, gate);
         ai_cooking_print_summary(&camp_world);
-        cooking_capture_end("camp completion");
     }
 }
 
@@ -794,12 +762,12 @@ static void GUEST_HOOK_ABI station_click_hook(GuestRegs *regs) {
     const float x = f32_at(regs->rdx), y = f32_at(regs->rdx + 4);
     const float *stir = station->control[AI_COOK_CONTROL_STIR], *remove = station->control[AI_COOK_CONTROL_REMOVE];
     const AiCookObject *pot = ai_cooking_object_of(&camp_world, AI_COOK_COOKWARE, station->index);
-    const int level = pot ? (int8_t)u8_at(pot->address + build->layout.utensil_level) : -1;
+    const int level = pot ? (int8_t)u8_at(pot->address + kLayout.utensil_level) : -1;
     const char *branch;
     int accepted = 0;
     if (level <= 0) branch = "cookware level is 0 or empty";
     else if (camp_world.seats[seat].held) branch = "the cursor carries an object";
-    else if (level < build->layout.stir_level_limit && in_control(stir, x, y)) branch = "STIR", accepted = 1;
+    else if (level < kLayout.stir_level_limit && in_control(stir, x, y)) branch = "STIR", accepted = 1;
     else if (in_control(remove, x, y)) branch = "REMOVE", accepted = 1;
     else if (in_control(stir, x, y)) branch = "point on the stir control at level 3 or more";
     else branch = "point outside the stir and remove controls";
@@ -813,7 +781,7 @@ static void GUEST_HOOK_ABI plate_click_hook(GuestRegs *regs) {
     const int seat = (int)(int32_t)regs->rsi;
     if (!plate || plate->group != AI_COOK_PLATE || seat < 0 || seat >= AI_COOK_SEATS) return;
     const AiCookObject *held = camp_object_at(camp_world.seats[seat].held);
-    const int food = linked_word(regs->rdi + build->layout.vessel_food);
+    const int food = linked_word(regs->rdi + kLayout.vessel_food);
     const char *branch;
     int accepted = 0;
     if (held && held->group == AI_COOK_CARRIER) branch = food < 0 ? (accepted = 1, "SERVE") : "plate already holds food";
@@ -885,79 +853,58 @@ static const GuestHookHandler kHandlers[AI_COOK_SITE_COUNT] = {
     manager_frame_hook, get_pad_hook,     pad_axis_hook,    cursor_gate_hook,  touch_gate_hook,
     human_touch_hook,   human_touch_hook, human_touch_hook, human_touch_hook, confirm_pad_hook,
     station_click_hook, plate_click_hook};
-static const char *const kNames[AI_COOK_SITE_COUNT] = {
-    "camp manager frame", "cursor pad",         "pad axis",          "cursor seat gate", "touch seat gate",
-    "touch human test A", "touch human test B", "touch human test C", "confirm human test", "confirm pad",
-    "station click handler", "plate click handler"};
-
-static const Build *find_build(const char *game) {
-    for (size_t i = 0; game && i < sizeof(kBuilds) / sizeof(kBuilds[0]); ++i)
-        if (!strcmp(game, kBuilds[i].game)) return &kBuilds[i];
-    return NULL;
-}
-
 size_t ai_cooking_stub_bytes(const char *game) {
     return find_build(game) ? AI_COOK_SITE_COUNT * guest_hook_stub_size() : 0;
 }
 
-int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char *game, int online, uint8_t *stubs,
-                       size_t stubs_size) {
+int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char *game, int online, const AiCookSites *sites,
+                       const char *failure, uint8_t *stubs, size_t stubs_size) {
     installed = 0;
-    const Build *b = find_build(game);
-    if (!b) {
-        printf("AI Cooking: unavailable for %s: the camp sites are not verified\n", game ? game : "an unknown game build");
+    if (!find_build(game)) {
+        printf("AI Cooking: unavailable for %s: not a supported build\n", game ? game : "an unknown game build");
         return 0;
     }
     if (online) {
         puts("AI Cooking: unavailable while Online Play is on (offline camps only)");
         return 0;
     }
+    if (!sites) {
+        printf("AI Cooking: unavailable for %s: %s\n", game, failure && *failure ? failure : "the camp sites were not located");
+        return 0;
+    }
     GuestHook hooks[AI_COOK_SITE_COUNT];
     for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
-        hooks[i] = (GuestHook){kNames[i], b->sites[i].offset, b->sites[i].length, {0}, kHandlers[i]};
-        memcpy(hooks[i].original, b->sites[i].original, b->sites[i].length);
+        hooks[i] = (GuestHook){kNames[i], sites->sites[i], kSiteLengths[i], {0}, kHandlers[i]};
+        memcpy(hooks[i].original, sites->originals[i], kSiteLengths[i]);
     }
-    const GuestImageId id = {b->image_bytes, b->entry};
     size_t bad = 0;
-    const GuestHookStatus status =
-        guest_hooks_install(image, size, entry, &id, hooks, AI_COOK_SITE_COUNT, stubs, stubs_size, &bad);
+    const GuestHookStatus status = guest_hooks_install(image, size, entry, NULL, hooks, AI_COOK_SITE_COUNT, stubs, stubs_size, &bad);
     if (status != GUEST_HOOK_OK) {
         printf("AI Cooking: unavailable for %s: %s (%s)\n", game, guest_hook_status_text(status), hooks[bad].name);
         return 0;
     }
-    build = b;
+    selected = 1;
+    active_game = game;
     installed = 1;
     image_base = image;
     image_bytes = size;
-    ai_cooking_set_event_sink(cooking_capture_ai_event);
-    cooking_capture_set_campcmd_observer(ai_cooking_native_message);
     AiCookFood table[64];
     int first = 0;
-    const int items = ai_cooking_read_food_table(image, size, game, table, 64, &first);
+    const int items = ai_cooking_read_food_table(image, size, sites->food_table, table, 64, &first);
     ai_cooking_set_food_table(table, first, items);
     if (!items) puts("AI Cooking: the game's food table was not found; ingredient choices ignore cooking times");
-    printf("AI Cooking: available (%s), setting %s\n", game, ai_cooking_enabled() ? "on" : "off");
+    printf("AI Cooking: available (%s, %s), setting %s\n", game,
+           ai_cooking_build_known(game) ? "sites as in this build's executable" : "sites located and verified at startup",
+           ai_cooking_enabled() ? "on" : "off");
     return 1;
 }
 
-size_t ai_cooking_build_sites(const char *game, uint32_t offsets[], uint8_t lengths[], const uint8_t **originals) {
-    const Build *b = find_build(game);
-    if (!b) return 0;
-    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
-        offsets[i] = b->sites[i].offset;
-        lengths[i] = b->sites[i].length;
-        originals[i] = b->sites[i].original;
-    }
-    return AI_COOK_SITE_COUNT;
-}
-
-int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, const char *game, AiCookFood *out, int capacity, int *first_item) {
-    const Build *b = find_build(game);
-    if (!b || !image || !out || !first_item) return 0;
-    const Layout *l = &b->layout;
-    if ((int)l->food_count > capacity || l->params_base + (uint64_t)l->food_count * l->params_stride > size) return 0;
+int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, uint64_t table, AiCookFood *out, int capacity, int *first_item) {
+    const Layout *l = &kLayout;
+    if (!image || !out || !first_item || !table) return 0;
+    if ((int)l->food_count > capacity || table + (uint64_t)l->food_count * l->params_stride > size) return 0;
     for (uint32_t i = 0; i < l->food_count; ++i) {
-        const uint8_t *record = image + l->params_base + (uint64_t)i * l->params_stride;
+        const uint8_t *record = image + table + (uint64_t)i * l->params_stride;
         int32_t index, value, special, total = 0;
         memcpy(&index, record, sizeof(index));
         if (index != (int32_t)i) return 0;
@@ -985,22 +932,23 @@ int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, const char *
 }
 
 int ai_cooking_select_build_for_tests(const char *game) {
-    build = find_build(game);
+    selected = find_build(game) != NULL;
+    active_game = selected ? game : NULL;
     camp_manager = 0;
     driven = 0;
     pads_ready = 0;
     confirm_raw = -1;
-    return build != NULL;
+    return selected;
 }
 
 void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs) {
-    if (build && site >= 0 && site < AI_COOK_SITE_COUNT) kHandlers[site](regs);
+    if (selected && site >= 0 && site < AI_COOK_SITE_COUNT) kHandlers[site](regs);
 }
 
 int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world) {
     SeatNative native[AI_COOK_SEATS];
     uint64_t game = 0, records[AI_COOK_SEATS];
-    return build && read_world(manager, world, &game, records, native);
+    return selected && read_world(manager, world, &game, records, native);
 }
 
 int ai_cooking_confirm_button_for_tests(void) {

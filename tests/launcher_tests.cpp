@@ -1476,6 +1476,16 @@ void TestOnlineSettings(const fs::path& base) {
     CHECK(SupportedBuilds().size() == 8);
 }
 
+// A number standing alone in the text; the digits of a version such as 1.7.0 do not count.
+bool NumberToken(const std::string& text, const std::string& number) {
+    const auto joins = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '.'; };
+    for (size_t at = text.find(number); at != std::string::npos; at = text.find(number, at + 1)) {
+        const bool before = at > 0 && joins(text[at - 1]), after = at + number.size() < text.size() && joins(text[at + number.size()]);
+        if (!before && !after) return true;
+    }
+    return false;
+}
+
 // Each friend's line under the name: presence, then the platform and port version that friend's own client advertised,
 // kept per account; "Incompatible" only for a room of another online protocol, never a protocol number.
 void TestFriendStatus(const std::string& page) {
@@ -1516,7 +1526,7 @@ void TestFriendStatus(const std::string& page) {
         for (const char* hidden : {"rotocol", "unknown", "missing", "PlayStation", "Incompatible", "("}) {
             CHECK(text.find(hidden) == std::string::npos);
         }
-        CHECK(text.find(std::to_string(other)) == std::string::npos && text.find(player.account) == std::string::npos);
+        CHECK(!NumberToken(text, std::to_string(other)) && text.find(player.account) == std::string::npos);
     }
 
     // Same Online name, different accounts; then a rename: the metadata follows the account, never the name.

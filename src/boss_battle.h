@@ -137,10 +137,6 @@ int boss_battle_session_active(void);
 typedef void (*BossBattleSceneObserver)(int act, int round, int end_kind, uint64_t party);
 void boss_battle_set_scene_observer(BossBattleSceneObserver observer);
 
-/* DEBUG_SAULO: begin and end a campaign-protected session that is not a boss fight (the cooking camp debug entry). */
-int boss_battle_debug_session_begin(void);
-void boss_battle_debug_session_end(void);
-
 /* The Inn menu offers the row: enabled, installed, and no session running. */
 int boss_battle_inn_row_wanted(void);
 

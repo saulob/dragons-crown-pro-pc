@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "recomplauncher.json"
 SCHEMA_URL = "https://recomplauncher.com/schema/recomplauncher.json"
 WRAPPER = "DragonsCrownProPC-v1.6.1-windows-x64"
-NEXT_WRAPPER = "DragonsCrownProPC-v1.6.2-windows-x64"
+NEXT_WRAPPER = "DragonsCrownProPC-v1.7.0-windows-x64"
 UPDATER_SOURCES = ("update_paths.cpp", "update_zip.cpp", "install_transaction.cpp", "update_job.cpp",
                    "update_platform.cpp", "sha256.cpp")
 UPDATER_SOURCES_161 = UPDATER_SOURCES + ("version.cpp",)

@@ -97,7 +97,7 @@ struct GameBuild {
     bool check_prompt_fit = false;    // no copy of this base's atlases was read: Xbox is offered only while they fit the patch
     bool boss_battle = true;          // src/boss_battle_hook.c lists this build's sites or finds them by signature
     const char* eboot_canonical_sha256 = nullptr; // canonical executable SHA-256 fallback; nullptr if unavailable
-    bool ai_companion_cooking = false; // src/ai_cooking_hooks.c lists this build's camp sites
+    bool ai_companion_cooking = false; // src/ai_cooking_hooks.c locates this build's camp sites
 };
 
 // The supported builds, US first.
@@ -164,7 +164,7 @@ inline bool BossBattleAvailable(const GameBuild* build) {
     return build == nullptr || build->boss_battle;
 }
 
-// Only a build whose camp sites src/ai_cooking_hooks.c lists; the unknown build gets no hook.
+// Only a build whose camp sites src/ai_cooking_hooks.c locates; the unknown build gets no hook.
 inline bool AiCompanionCookingAvailable(const GameBuild* build) {
     return build != nullptr && build->ai_companion_cooking;
 }

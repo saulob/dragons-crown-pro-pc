@@ -1,9 +1,10 @@
 // AI Companion Cooking: native semantics on keyframes of the human reference capture 693, the profile assignment and
 // flow tables, the executor against a camp model built from the contracts and hover regions verified in capture 693,
-// and the hook sites, virtual pad and capture against the local US 1.00 image. A pass here does not prove cooking in
+// and the hook sites and virtual pad against the local US 1.00 image. A pass here does not prove cooking in
 // the real game.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,7 +21,6 @@
 #include "ai_cooking.h"
 #include "ai_cooking_profiles.h"
 #include "ai_cooking_recipes.h"
-#include "cooking_capture.h"
 #include "guest_hook.h"
 
 namespace fs = std::filesystem;
@@ -82,7 +82,7 @@ int Count(const char* name, int seat = -2) {
 }
 
 // frame, unit, subtype, item, state, linked, target, level, placer, bites, x, y, held by seat 0. Unit -1 rows are seat 0:
-// its hovered unit (linked column) and cursor point. Replayed from build/logs/dragons_crown_pro_693_cooking_capture.jsonl.
+// its hovered unit (linked column) and cursor point. Replayed from a recorded human camp.
 struct Row {
     int frame, unit, subtype, item, state, linked, target, level, placer, bites;
     float x, y;
@@ -431,6 +431,7 @@ struct Model {
     bool plate_hover_states = false; // an empty plate shows 0 under a cursor and 1 afterwards, as in capture 697
     int unreachable_unit = -1;       // an ingredient the native hover never reports
     std::map<int, std::pair<float, float>> food_home;
+    std::vector<int> picked_items;
 
     uint64_t next_address = 0x200000u;
 
@@ -566,6 +567,7 @@ struct Model {
         if (carry == AI_COOK_CARRY_NONE && h && h->group == AI_COOK_FOOD && h->state == AI_COOK_IDLE) {
             h->state = AI_COOK_FOOD_HELD;
             s.held = h->address;
+            picked_items.push_back(h->item);
         } else if ((carry == AI_COOK_CARRY_FOOD || carry == AI_COOK_CARRY_SEASONING) && h && h->group == AI_COOK_COOKWARE) {
             AiCookObject* food = Unit(carried);
             if (carry == AI_COOK_CARRY_FOOD && h->linked < 0 && h->level < 0 && h->state != AI_COOK_POT_SERVED) {
@@ -600,7 +602,6 @@ struct Model {
             ai_cooking_native_click(seat, AI_COOK_STATION, h->index, branch, accepted, s.x, s.y);
             if (!accepted) return;
             const bool stir = !std::strcmp(branch, "STIR");
-            ai_cooking_native_message(seat, 14, 0, -1);
             ++(stir ? sub14_stir : sub14_remove);
             if (stir && pot->state != AI_COOK_POT_HIGHLIGHTED) {
                 ++stir_wasted;
@@ -610,12 +611,10 @@ struct Model {
             if (stir && pot->state == AI_COOK_POT_HIGHLIGHTED) {
                 pot->state = AI_COOK_POT_STIRRING;
                 Timer(pot) = 107;
-                ai_cooking_native_message(seat, 4, 2, pot->linked);
                 ++sub4;
             } else if (!stir && decline_lifts > 0) {
                 --decline_lifts;
             } else if (!stir && pot->state == AI_COOK_POT_COOKING && pot->level >= lift_level) {
-                ai_cooking_native_message(seat, 5, 1, pot->linked);
                 ++sub5;
                 AiCookObject* carrier = Of(AI_COOK_CARRIER, h->index);
                 carrier->linked = pot->linked;
@@ -630,7 +629,6 @@ struct Model {
             AiCookObject* pot = Of(AI_COOK_COOKWARE, carrier->index);
             if (h && h->group == AI_COOK_PLATE) ai_cooking_native_click(seat, AI_COOK_PLATE, h->index, h->linked < 0 ? "SERVE" : "plate already holds food", h->linked < 0, s.x, s.y);
             if (h && h->group == AI_COOK_PLATE && h->linked < 0) {
-                ai_cooking_native_message(seat, 6, 2, h->unit);
                 ++sub6;
                 h->linked = carried;
                 h->state = AI_COOK_PLATE_FILLED;
@@ -647,7 +645,6 @@ struct Model {
             }
         } else if (carry == AI_COOK_CARRY_NONE && h && h->group == AI_COOK_PLATE && h->index == seat && h->state == AI_COOK_PLATE_EAT_READY) {
             ai_cooking_native_click(seat, AI_COOK_PLATE, h->index, "EAT", 1, s.x, s.y);
-            ai_cooking_native_message(seat, 8, 0, h->linked);
             h->state = AI_COOK_PLATE_EATING;
             Timer(h) = 61;
         }
@@ -895,9 +892,10 @@ void ContractCampTest(uint32_t seed) {
     CHECK(model.stale_stick_frames == 0);
     CHECK(model.stir_wasted <= 1);  // a press can land just as the model's stir window ends
     CHECK(model.reversals <= 12);
-    CHECK(Count("STIR_COMMAND_GENERATED") == model.sub14_stir && Count("STIR_COMMAND_ACCEPTED") == model.sub4);
-    CHECK(Count("REMOVE_COMMAND_GENERATED") == model.sub14_remove && Count("REMOVE_COMMAND_ACCEPTED") == model.sub5);
-    CHECK(Count("SERVE_COMMAND_GENERATED") == model.sub6);
+    CHECK(Count("STATION_HANDLER_ENTERED") - Count("STATION_HANDLER_REJECTED") == model.sub14_stir + model.sub14_remove);
+    unsigned served_total = 0;
+    for (int seat = 1; seat <= 3; ++seat) served_total += ai_cooking_summary(seat)->served;
+    CHECK(model.sub4 >= 1 && model.sub5 >= 1 && served_total <= unsigned(model.sub6));
     CHECK(Count("ACTION_METRICS") >= Count("CONFIRM"));
     CHECK(Count("DISH_TIMING") >= 2 * Count("SEAT_REPORT"));
     for (const Event& e : g_events) {
@@ -918,12 +916,16 @@ void ContractCampTest(uint32_t seed) {
     std::printf("AI Cooking serving: %u serves, mean %.0f frames, max %u, direction reversals %d\n", serves,
                 serves ? double(serve_frames) / serves : 0.0, serve_max, model.reversals);
     CHECK(serves && serve_frames / serves <= 150 && serve_max <= 330);
-    CHECK(Count("STIR_COMMAND_GENERATED") >= 3 && Count("REMOVE_COMMAND_GENERATED") >= 3 && Count("SERVE_COMMAND_GENERATED") >= 3);
     CHECK(Count("NATIVE_ACTION_CONFIRMED") == Count("CONFIRM"));
+    unsigned stirs = 0, removals = 0, serves_confirmed = 0;
     for (int seat = 1; seat <= 3; ++seat) {
         const AiCookSeatSummary* s = ai_cooking_summary(seat);
-        CHECK(s->stir_commands >= s->stirs_accepted && s->remove_commands >= s->removed && s->serve_commands >= s->served);
+        CHECK(s->handler_entered >= s->stirs_accepted + s->removed + s->served);
+        stirs += s->stirs_accepted;
+        removals += s->removed;
+        serves_confirmed += s->served;
     }
+    CHECK(stirs >= 3 && removals >= 3 && serves_confirmed >= 3);
 }
 
 // Plate points: strict carry contexts, interior points over edge points, confirmed points first, kept for the same layout
@@ -1314,9 +1316,12 @@ void RecipeScoringTest(const std::vector<uint8_t>& image);
 void FoodTableTest(const std::vector<uint8_t>& image) {
     AiCookFood table[64];
     int first = 0;
-    CHECK(ai_cooking_read_food_table(image.data(), image.size(), "CUSA10454-1.01", table, 64, &first) == 0);
-    CHECK(ai_cooking_read_food_table(image.data(), 16, "CUSA10454-1.00", table, 64, &first) == 0);
-    CHECK(ai_cooking_read_food_table(image.data(), image.size(), "CUSA10454-1.00", table, 64, &first) == 40 && first == 113);
+    const uint64_t at = ai_cooking_find_food_table(image.data(), image.size());
+    CHECK(at == 0xbda4d0);
+    CHECK(ai_cooking_read_food_table(image.data(), image.size(), at + 4, table, 64, &first) == 0);
+    CHECK(ai_cooking_read_food_table(image.data(), 16, at, table, 64, &first) == 0);
+    CHECK(ai_cooking_read_food_table(image.data(), image.size(), 0, table, 64, &first) == 0);
+    CHECK(ai_cooking_read_food_table(image.data(), image.size(), at, table, 64, &first) == 40 && first == 113);
     // The per-level times the capture measured: item 127 420/420/420, item 124 300/300/640, item 129 640/640/300.
     CHECK(table[127 - 113].level_frames[0] == 420 && table[127 - 113].level_frames[2] == 420 && table[127 - 113].special);
     CHECK(table[124 - 113].level_frames[1] == 300 && table[124 - 113].level_frames[2] == 640);
@@ -1324,79 +1329,370 @@ void FoodTableTest(const std::vector<uint8_t>& image) {
     CHECK(table[151 - 113].value == 15000 && table[0].total_frames == 0);
 }
 
-// The sites never overlap one another, the debug camp's hooks or the voice cue, and read as the local image has them;
-// the evidence bytes are the native behavior the executor depends on.
-void SiteTests() {
-    uint32_t offsets[16];
-    uint8_t lengths[16];
-    const uint8_t* originals[16];
-    CHECK(ai_cooking_build_sites("CUSA10454-1.01", offsets, lengths, originals) == 0);
-    CHECK(ai_cooking_stub_bytes("CUSA07001-1.00") == 0 && ai_cooking_stub_bytes(nullptr) == 0);
-    const size_t count = ai_cooking_build_sites("CUSA10454-1.00", offsets, lengths, originals);
-    CHECK(count == 12 && ai_cooking_stub_bytes("CUSA10454-1.00") == count * guest_hook_stub_size());
-    const uint32_t others[][2] = {{0x3772e0, 6}, {0x378f50, 6}, {0x37b8e0, 6}, {0x38f380, 6}, {0x38c0c0, 6},
-                                  {0x378660, 6}, {0x38f726, 7}, {0x37ba8f, 7}, {0x430eae, 5}, {0x378862, 6},
-                                  {0x4300ef, 5}};
-    for (size_t i = 0; i < count; ++i) {
-        CHECK(lengths[i] >= GUEST_HOOK_MIN_LENGTH && lengths[i] <= GUEST_HOOK_MAX_LENGTH);
-        for (size_t j = i + 1; j < count; ++j) CHECK(offsets[i] + lengths[i] <= offsets[j] || offsets[j] + lengths[j] <= offsets[i]);
-        for (const auto& o : others) CHECK(offsets[i] + lengths[i] <= o[0] || o[0] + o[1] <= offsets[i]);
+const char* const kAllBuilds[] = {"CUSA10454-1.00", "CUSA10454-1.01", "CUSA07001-1.00", "CUSA07001-1.02",
+                                  "CUSA07001-1.03", "CUSA10209-1.00", "CUSA10209-1.02", "CUSA10487-1.03"};
+
+std::vector<uint8_t> ReadFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// An image with room for the hook stubs right after it, as the loader lays it out.
+struct Patchable {
+    std::vector<uint8_t> memory;
+    uint64_t size = 0;
+    explicit Patchable(const std::vector<uint8_t>& image) : memory(image.size() + 0x10000), size(image.size()) {
+        std::memcpy(memory.data(), image.data(), image.size());
     }
-    std::vector<uint8_t> image;
-    const fs::path local = fs::path(DCP_SOURCE_DIR) / "build" / "image" / "v1.03" / "boot.bin";
-    if (!fs::exists(local) || !ReadBootImage(local, &image)) {
-        std::puts("AI Cooking: no local US 1.00 boot image; real-executable checks SKIPPED");
-        return;
+    uint8_t* stubs() { return memory.data() + size; }
+};
+
+// Refusals that need no game file: a supported build whose image lacks the camp code, an unsupported build, and the
+// install's own checks, none of which may leave a patched byte behind.
+void LocatorRefusalTests() {
+    for (const char* game : kAllBuilds) CHECK(ai_cooking_stub_bytes(game) == AI_COOK_SITE_COUNT * guest_hook_stub_size());
+    for (const char* game : {"CUSA10454-1.00", "CUSA10454-1.01", "CUSA07001-1.00", "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10209-1.00"})
+        CHECK(ai_cooking_build_known(game));
+    CHECK(!ai_cooking_build_known("CUSA10209-1.02") && !ai_cooking_build_known("CUSA10487-1.03"));
+    CHECK(ai_cooking_stub_bytes(nullptr) == 0 && ai_cooking_stub_bytes("CUSA99999-1.00") == 0);
+    std::vector<uint8_t> blank(0x40000, 0x90);
+    AiCookSites sites;
+    CHECK(ai_cooking_locate(blank.data(), blank.size(), "CUSA99999-1.00", &sites) != nullptr);
+    for (const char* game : kAllBuilds) {
+        const char* why = ai_cooking_locate(blank.data(), blank.size(), game, &sites);
+        CHECK(why && std::strstr(why, "not found"));
     }
-    for (size_t i = 0; i < count; ++i) CHECK(std::memcmp(image.data() + offsets[i], originals[i], lengths[i]) == 0);
-    for (size_t i = 5; i < 10; ++i) {
-        int32_t rel;
-        std::memcpy(&rel, image.data() + offsets[i] + 1, sizeof(rel));
-        const uint64_t target = offsets[i] + 5 + int64_t(rel);
-        CHECK(target == (i == 9 ? 0x271c0u : 0x271a0u));
+    CHECK(ai_cooking_find_food_table(blank.data(), blank.size()) == 0);
+    // Two copies of a food table are ambiguous; one is found.
+    std::vector<uint8_t> tables(0x2000);
+    for (int copy = 0; copy < 2; ++copy)
+        for (int32_t i = 0; i < 40; ++i) std::memcpy(tables.data() + 0x100 + copy * 0xe00 + i * 0x54, &i, 4);
+    CHECK(ai_cooking_find_food_table(tables.data(), tables.size()) == 0);
+    CHECK(ai_cooking_find_food_table(tables.data(), 0x100 + 40 * 0x54) == 0x100);
+    CHECK(ai_cooking_find_food_table(tables.data(), 0x100 + 40 * 0x54 - 1) == 0);
+    Patchable image(blank);
+    const std::vector<uint8_t> before = image.memory;
+    CHECK(!ai_cooking_install(image.memory.data(), image.size, 0, "CUSA10454-1.00", 0, nullptr, "the camp sites were not found",
+                              image.stubs(), 0x10000));
+    CHECK(!ai_cooking_install(image.memory.data(), image.size, 0, "CUSA99999-1.00", 0, &sites, nullptr, image.stubs(), 0x10000));
+    CHECK(image.memory == before && !ai_cooking_available());
+}
+
+// What the executor depends on in the camp code, at US 1.00 offsets.
+struct Evidence {
+    uint32_t offset;
+    std::vector<uint8_t> bytes;
+};
+const Evidence kEvidence[] = {
+    {0x37da03, {0x80, 0x7b, 0x5b, 0xaa, 0x75, 0x08, 0x80, 0x7b, 0x5c, 0x00}},
+    {0x4b0680, {0x48, 0x8b, 0x87, 0x38, 0x02, 0x00, 0x00, 0xc3}},
+    {0x4c2040, {0x83, 0xbf, 0x10, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x94, 0xc0}},
+    {0x37d095, {0xc6, 0x83, 0x14, 0x06, 0x00, 0x00, 0x00}},
+    {0x37d038, {0x41, 0x0f, 0xb6, 0x45, 0x5c, 0x48, 0x83, 0xf8, 0x03}},
+    {0x39af88, {0x80, 0xb8, 0xbb, 0x01, 0x00, 0x00, 0x00}},
+    {0x399d61, {0xbe, 0x04, 0x00, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xe8}},
+    // The cursor's pressed value is action 0x2a, the click the release edge of its latch at controller +0xb1b.
+    {0x39af5a, {0xbe, 0x2a, 0x00, 0x00, 0x00}},
+    {0x39b22a, {0x41, 0x80, 0xbc, 0x24, 0x1b, 0x0b, 0x00, 0x00, 0x00}},
+    // An action's raw buttons are int32 at +0, its source pointer at +0x28 decides alone (0x44930).
+    {0x44a20, {0x48, 0x63, 0x04, 0xb2}},
+    {0x449d4, {0x49, 0x8b, 0x84, 0x16, 0xc8, 0x00, 0x00, 0x00}},
+    // The touch point: position +0x3f0 (interface +0x430 - 0x40) plus hit offset +0x2c00, z folded into y.
+    {0x28c159, {0x48, 0x8b, 0x43, 0xc0}},
+    {0x28c161, {0xc5, 0xfa, 0x10, 0x83, 0xd0, 0x27, 0x00, 0x00}},
+    {0x4a480, {0xc5, 0xfa, 0x10, 0x46, 0x04, 0x8b, 0x06, 0xc5, 0xfa, 0x58, 0x46, 0x08}},
+    // The camp object constructor puts the touchable interface at +0x430 and the held interface at +0x3e8.
+    {0x37ecc8, {0x48, 0x8d, 0x90, 0xe8, 0x14, 0x00, 0x00}},
+    // The station click handler: cookware level above 0, the stir control (+0x3bbc) only while the level is below
+    // 3, the remove control (+0x3bd0), then sub 14; the station initializer's control offsets (+-50, -50).
+    {0x3816af, {0x41, 0x80, 0xbd, 0xc2, 0x38, 0x00, 0x00, 0x00}},
+    {0x37b603, {0x41, 0x80, 0xbd, 0xc2, 0x38, 0x00, 0x00, 0x03}},
+    {0x381739, {0xc4, 0xc1, 0x78, 0x2e, 0x84, 0x24, 0xbc, 0x3b, 0x00, 0x00}},
+    {0x38178b, {0xc4, 0xc1, 0x78, 0x2e, 0x84, 0x24, 0xd0, 0x3b, 0x00, 0x00}},
+    {0x381857, {0xc6, 0x85, 0xb6, 0xfe, 0xff, 0xff, 0x0e}},
+    {0x37f5db, {0x48, 0xb8, 0x00, 0x00, 0x48, 0x42, 0x00, 0x00, 0x48, 0xc2}},
+    // The plate handler: a carried carrier serves; with an empty cursor only the plate's owner eats.
+    {0x389aea, {0x41, 0x8b, 0x87, 0xb8, 0x07, 0x00, 0x00, 0x83, 0xe0, 0xfc, 0x83, 0xf8, 0x04}},
+    {0x389dfb, {0x41, 0x8b, 0x85, 0xb8, 0x07, 0x00, 0x00, 0x83, 0xc0, 0xf4, 0x44, 0x39}},
+};
+
+// Locates a real image, checks the hooks' shape and installs them on a copy: the patched sites jump to the stubs, and a
+// changed site byte or a stub area too small leaves the image untouched.
+bool LocateAndInstall(const std::vector<uint8_t>& image, const char* game, const char* label, AiCookSites* sites) {
+    const char* why = ai_cooking_locate(image.data(), image.size(), game, sites);
+    CHECK(why == nullptr);
+    if (why) {
+        std::printf("AI Cooking: %s (%s): %s\n", label, game, why);
+        return false;
     }
-    struct Evidence {
-        uint32_t offset;
-        std::vector<uint8_t> bytes;
-    };
-    const Evidence evidence[] = {
-        {0x37da03, {0x80, 0x7b, 0x5b, 0xaa, 0x75, 0x08, 0x80, 0x7b, 0x5c, 0x00}},
-        {0x4b0680, {0x48, 0x8b, 0x87, 0x38, 0x02, 0x00, 0x00, 0xc3}},
-        {0x4c2040, {0x83, 0xbf, 0x10, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x94, 0xc0}},
-        {0x37d095, {0xc6, 0x83, 0x14, 0x06, 0x00, 0x00, 0x00}},
-        {0x37d038, {0x41, 0x0f, 0xb6, 0x45, 0x5c, 0x48, 0x83, 0xf8, 0x03}},
-        {0x39af88, {0x80, 0xb8, 0xbb, 0x01, 0x00, 0x00, 0x00}},
-        {0x399d61, {0xbe, 0x04, 0x00, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xe8}},
-        // The cursor's pressed value is action 0x2a, the click the release edge of its latch at controller +0xb1b.
-        {0x39af5a, {0xbe, 0x2a, 0x00, 0x00, 0x00}},
-        {0x39b22a, {0x41, 0x80, 0xbc, 0x24, 0x1b, 0x0b, 0x00, 0x00, 0x00}},
-        // An action's raw buttons are int32 at +0, its source pointer at +0x28 decides alone (0x44930).
-        {0x44a20, {0x48, 0x63, 0x04, 0xb2}},
-        {0x449d4, {0x49, 0x8b, 0x84, 0x16, 0xc8, 0x00, 0x00, 0x00}},
-        // The touch point: position +0x3f0 (interface +0x430 - 0x40) plus hit offset +0x2c00, z folded into y.
-        {0x28c159, {0x48, 0x8b, 0x43, 0xc0}},
-        {0x28c161, {0xc5, 0xfa, 0x10, 0x83, 0xd0, 0x27, 0x00, 0x00}},
-        {0x4a480, {0xc5, 0xfa, 0x10, 0x46, 0x04, 0x8b, 0x06, 0xc5, 0xfa, 0x58, 0x46, 0x08}},
-        // The camp object constructor puts the touchable interface at +0x430 and the held interface at +0x3e8.
-        {0x37ecc8, {0x48, 0x8d, 0x90, 0xe8, 0x14, 0x00, 0x00}},
-        // The station click handler: cookware level above 0, the stir control (+0x3bbc) only while the level is below
-        // 3, the remove control (+0x3bd0), then sub 14; the station initializer's control offsets (+-50, -50).
-        {0x3816af, {0x41, 0x80, 0xbd, 0xc2, 0x38, 0x00, 0x00, 0x00}},
-        {0x37b603, {0x41, 0x80, 0xbd, 0xc2, 0x38, 0x00, 0x00, 0x03}},
-        {0x381739, {0xc4, 0xc1, 0x78, 0x2e, 0x84, 0x24, 0xbc, 0x3b, 0x00, 0x00}},
-        {0x38178b, {0xc4, 0xc1, 0x78, 0x2e, 0x84, 0x24, 0xd0, 0x3b, 0x00, 0x00}},
-        {0x381857, {0xc6, 0x85, 0xb6, 0xfe, 0xff, 0xff, 0x0e}},
-        {0x37f5db, {0x48, 0xb8, 0x00, 0x00, 0x48, 0x42, 0x00, 0x00, 0x48, 0xc2}},
-        // The plate handler: a carried carrier serves; with an empty cursor only the plate's owner eats.
-        {0x389aea, {0x41, 0x8b, 0x87, 0xb8, 0x07, 0x00, 0x00, 0x83, 0xe0, 0xfc, 0x83, 0xf8, 0x04}},
-        {0x389dfb, {0x41, 0x8b, 0x85, 0xb8, 0x07, 0x00, 0x00, 0x83, 0xc0, 0xf4, 0x44, 0x39}},
-    };
-    for (const Evidence& e : evidence) CHECK(std::memcmp(image.data() + e.offset, e.bytes.data(), e.bytes.size()) == 0);
-    FoodTableTest(image);
+    const uint32_t others[][2] = {{0x378862, 6}, {0x4300ef, 5}};  // Voice Language camp cue, Boss Battle town return (US)
+    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
+        const uint8_t length = i == AI_COOK_SITE_PAD_AXIS ? 7 : i == AI_COOK_SITE_CURSOR_GATE || i == AI_COOK_SITE_TOUCH_GATE ? 8
+                               : i >= AI_COOK_SITE_HUMAN_TOUCH_A && i <= AI_COOK_SITE_CONFIRM_PAD                      ? 5
+                                                                                                                       : 6;
+        CHECK(std::memcmp(image.data() + sites->sites[i], sites->originals[i], length) == 0);
+        if (i >= AI_COOK_SITE_HUMAN_TOUCH_A && i <= AI_COOK_SITE_CONFIRM_PAD) CHECK(sites->originals[i][0] == 0xe8);
+        if (std::string(game).rfind("CUSA10454", 0) == 0)
+            for (const auto& o : others) CHECK(sites->sites[i] + length <= o[0] || o[0] + o[1] <= sites->sites[i]);
+    }
+    AiCookFood table[64];
+    int first = 0;
+    CHECK(ai_cooking_read_food_table(image.data(), image.size(), sites->food_table, table, 64, &first) == 40 && first == 113);
+    Patchable copy(image);
+    const std::vector<uint8_t> pristine = copy.memory;
+    AiCookSites changed = *sites;
+    changed.originals[AI_COOK_SITE_PLATE_CLICK][0] ^= 0xff;
+    CHECK(!ai_cooking_install(copy.memory.data(), copy.size, 0, game, 0, &changed, nullptr, copy.stubs(), 0x10000));
+    CHECK(!ai_cooking_install(copy.memory.data(), copy.size, 0, game, 0, sites, nullptr, copy.stubs(), guest_hook_stub_size()));
+    CHECK(!ai_cooking_install(copy.memory.data(), copy.size, 0, game, 1, sites, nullptr, copy.stubs(), 0x10000));
+    CHECK(copy.memory == pristine && !ai_cooking_available());
+    CHECK(ai_cooking_install(copy.memory.data(), copy.size, 0, game, 0, sites, nullptr, copy.stubs(), 0x10000));
+    CHECK(ai_cooking_available());
+    for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) CHECK(copy.memory[sites->sites[i]] == 0xe9);
+    // Patched code is not the verified code any more: a second locate refuses.
+    AiCookSites again;
+    const std::vector<uint8_t> patched(copy.memory.begin(), copy.memory.begin() + int64_t(copy.size));
+    CHECK(ai_cooking_locate(patched.data(), patched.size(), game, &again) != nullptr);
+    ai_cooking_select_build_for_tests(nullptr);
+    return true;
+}
+
+// The eight-build summary the test prints: each build's hook sites, the game's recipe tables read from its image and a
+// simulated camp, and whether the image was the build's real executable or a synthetic fixture.
+struct BuildRow {
+    const char* game = nullptr;
+    const char* evidence = "no image";
+    int hooks = -1, recipes = -1, camp = -1;
+    std::string signatures = "not checked";
+    int checks = 0, failures = 0;
+};
+BuildRow g_rows[8];
+int g_sessions = -1;
+bool g_require_images = false;
+
+BuildRow& Row(const char* game) {
+    for (BuildRow& row : g_rows)
+        if (row.game && !std::strcmp(row.game, game)) return row;
+    std::abort();
+}
+
+int Combine(int a, int b) { return a < 0 ? b : b < 0 ? a : (a && b); }
+
+template <typename F>
+int Section(BuildRow& row, F&& run) {
+    const int checks = g_checks, failures = g_failures;
+    const bool ok = run();
+    row.checks += g_checks - checks;
+    row.failures += g_failures - failures;
+    return ok && g_failures == failures;
+}
+
+bool NativeLifecycleTest(const char* game);
+
+bool RecipeChecks(const std::vector<uint8_t>& image) {
     RecipeTableTest(image);
     RecipeFormulaTest(image);
     RecipeScoringTest(image);
-    std::printf("AI Cooking: local US 1.00 sites and native evidence verified (%zu hooks)\n", count);
+    return true;
+}
+
+// The image as a build whose code and data moved by `shift` bytes; relative calls and RIP references move with it.
+std::vector<uint8_t> Shifted(const std::vector<uint8_t>& image, size_t shift) {
+    std::vector<uint8_t> moved(shift, 0xcc);
+    moved.insert(moved.end(), image.begin(), image.end());
+    return moved;
+}
+
+uint64_t CallTarget(const std::vector<uint8_t>& image, uint32_t at) {
+    int32_t rel;
+    std::memcpy(&rel, image.data() + at + 1, sizeof(rel));
+    return uint64_t(int64_t(at) + 5 + rel);
+}
+
+// A real image changed in one place for each refusal of the locator, and refused installs: nothing is left patched.
+bool LocatorFailureFixtures(const std::vector<uint8_t>& image, const char* game, const AiCookSites& sites) {
+    auto refuse = [game](const std::vector<uint8_t>& bytes, const char* expected) {
+        AiCookSites out;
+        const char* why = ai_cooking_locate(bytes.data(), bytes.size(), game, &out);
+        CHECK(why && std::strstr(why, expected));
+        if (!why || !std::strstr(why, expected)) std::printf("AI Cooking fixture: expected [%s], got [%s]\n", expected, why ? why : "located");
+        Patchable copy(bytes);
+        const std::vector<uint8_t> pristine = copy.memory;
+        CHECK(!ai_cooking_install(copy.memory.data(), copy.size, 0, game, 0, nullptr, why, copy.stubs(), 0x10000));
+        CHECK(copy.memory == pristine && !ai_cooking_available());
+    };
+    const uint32_t manager = sites.sites[AI_COOK_SITE_MANAGER_FRAME];
+    std::vector<uint8_t> bytes = image;
+    bytes[sites.sites[AI_COOK_SITE_PLATE_CLICK]] ^= 0xff;
+    refuse(bytes, "plate click handler site was not found");
+    bytes = image;
+    bytes.insert(bytes.end(), image.begin() + manager - 0x20, image.begin() + manager + 0x40);
+    refuse(bytes, "found more than once");
+    refuse(std::vector<uint8_t>(image.begin(), image.begin() + sites.sites[AI_COOK_SITE_STATION_CLICK]), "was not found");
+    bytes = image;
+    bytes[manager + 0x1fb] ^= 0x04;  // mov rdi,r13 becomes mov rdi,rbp: same length, other code
+    refuse(bytes, "camp code differs from the verified code");
+    bytes = image;
+    bytes[CallTarget(image, sites.sites[AI_COOK_SITE_HUMAN_TOUCH_A])] ^= 0xff;
+    refuse(bytes, "does not reach the local-human test");
+    bytes = image;
+    bytes[CallTarget(image, sites.sites[AI_COOK_SITE_CONFIRM_PAD])] ^= 0xff;
+    refuse(bytes, "does not reach the seat's pad lookup");
+    bytes = image;
+    bytes[CallTarget(image, manager - 0x11d1)] ^= 0xff;
+    refuse(bytes, "camp timer getter differs");
+    bytes = image;
+    bytes.resize((bytes.size() + 3) & ~size_t(3));
+    bytes.insert(bytes.end(), image.begin() + sites.food_table, image.begin() + sites.food_table + 40 * 0x54);
+    refuse(bytes, "food table was not found exactly once");
+    AiCookSites out;
+    CHECK(ai_cooking_locate(image.data(), image.size(), "CUSA99999-1.00", &out) != nullptr);
+
+    // Another patch took the last site after the sites were located: the install refuses before any site is written.
+    Patchable copy(image);
+    copy.memory[sites.sites[AI_COOK_SITE_PLATE_CLICK]] = 0xe9;
+    const std::vector<uint8_t> expected = copy.memory;
+    CHECK(!ai_cooking_install(copy.memory.data(), copy.size, 0, game, 0, &sites, nullptr, copy.stubs(), 0x10000));
+    CHECK(copy.memory == expected && !ai_cooking_available());
+    // Two sites that would overlap are refused as a whole.
+    AiCookSites overlapping = sites;
+    overlapping.sites[AI_COOK_SITE_GET_PAD] = manager + 2;
+    std::memcpy(overlapping.originals[AI_COOK_SITE_GET_PAD], image.data() + manager + 2, 6);
+    Patchable other(image);
+    const std::vector<uint8_t> untouched = other.memory;
+    CHECK(!ai_cooking_install(other.memory.data(), other.size, 0, game, 0, &overlapping, nullptr, other.stubs(), 0x10000));
+    CHECK(other.memory == untouched && !ai_cooking_available());
+    return true;
+}
+
+// Locates, verifies and installs on one image; the searched path must find the very sites the pinned table has.
+bool ImageHooks(const std::vector<uint8_t>& image, const char* game, const char* label, AiCookSites* sites) {
+    if (!LocateAndInstall(image, game, label, sites)) return false;
+    AiCookSites searched;
+    for (const char* key : {"CUSA10209-1.02", "CUSA10487-1.03"})
+        CHECK(ai_cooking_locate(image.data(), image.size(), key, &searched) == nullptr &&
+              std::memcmp(searched.sites, sites->sites, sizeof(sites->sites)) == 0 && searched.food_table == sites->food_table);
+    return true;
+}
+
+// The locator on every local game image (the boot images the loader reads and the research images, image offsets as
+// addresses); each build's sites where its executable has them, and a build's pinned sites refuse another build's image.
+// Asia/Hong Kong 1.02 and Europe 1.03 have no local executable: their searched path runs on relocated copies of a real
+// image, which is synthetic evidence only.
+void SiteTests() {
+    for (int i = 0; i < 8; ++i) g_rows[i] = BuildRow{kAllBuilds[i]};
+    LocatorRefusalTests();
+    std::vector<uint8_t> image;
+    const fs::path local = fs::path(DCP_SOURCE_DIR) / "build" / "image" / "v1.03" / "boot.bin";
+    AiCookSites sites;
+    if (fs::exists(local) && ReadBootImage(local, &image)) {
+        BuildRow& row = Row("CUSA10454-1.00");
+        row.hooks = Combine(row.hooks, Section(row, [&] {
+            const bool ok = LocateAndInstall(image, "CUSA10454-1.00", "US 1.00 boot image", &sites);
+            for (int i = AI_COOK_SITE_HUMAN_TOUCH_A; ok && i <= AI_COOK_SITE_CONFIRM_PAD; ++i)
+                CHECK(CallTarget(image, sites.sites[i]) == (i == AI_COOK_SITE_CONFIRM_PAD ? 0x271c0u : 0x271a0u));
+            for (const Evidence& e : kEvidence) CHECK(std::memcmp(image.data() + e.offset, e.bytes.data(), e.bytes.size()) == 0);
+            FoodTableTest(image);
+            return ok;
+        }));
+        std::puts("AI Cooking: local US 1.00 boot image located, installed and verified");
+    } else {
+        std::puts("AI Cooking: no local US 1.00 boot image; its real-executable checks SKIPPED");
+    }
+    const fs::path research = fs::path(DCP_SOURCE_DIR) / "build" / "research" / "image" / "CUSA10454-1.01" / "boot.bin";
+    std::vector<uint8_t> update;
+    if (fs::exists(research) && ReadBootImage(research, &update)) {
+        BuildRow& row = Row("CUSA10454-1.01");
+        row.hooks = Combine(row.hooks, Section(row, [&] {
+            const bool ok = LocateAndInstall(update, "CUSA10454-1.01", "US 1.01 boot image", &sites);
+            if (update.size() == image.size())
+                for (const Evidence& e : kEvidence) CHECK(std::memcmp(update.data() + e.offset, e.bytes.data(), e.bytes.size()) == 0);
+            return ok;
+        }));
+        std::puts("AI Cooking: local US 1.01 boot image located, installed and verified");
+    } else {
+        std::puts("AI Cooking: no local US 1.01 boot image; its real-executable checks SKIPPED");
+    }
+    const fs::path folder = fs::path(DCP_SOURCE_DIR) / "build" / "research" / "archaeology" / "img";
+    const struct {
+        const char* file;
+        const char* game;
+    } research_images[] = {{"us100.img", "CUSA10454-1.00"}, {"ru101.img", "CUSA10454-1.01"}, {"jp100.img", "CUSA07001-1.00"},
+                           {"jp102.img", "CUSA07001-1.02"}, {"jp103.img", "CUSA07001-1.03"}, {"hk100.img", "CUSA10209-1.00"}};
+    std::map<std::string, AiCookSites> located;
+    std::vector<uint8_t> us100, hk100;
+    for (const auto& r : research_images) {
+        const std::vector<uint8_t> bytes = ReadFile(folder / r.file);
+        BuildRow& row = Row(r.game);
+        if (bytes.empty()) {
+            row.signatures = std::string(r.file) + " missing";
+            continue;
+        }
+        row.evidence = "real executable";
+        AiCookSites found;
+        const int hooks = Section(row, [&] { return ImageHooks(bytes, r.game, r.file, &found); });
+        row.hooks = Combine(row.hooks, hooks);
+        const char* why = ai_cooking_locate(bytes.data(), bytes.size(), r.game, &found);
+        row.signatures = why ? why : "12/12 sites found once, 4 region digests match";
+        row.recipes = Section(row, [&] { return RecipeChecks(bytes); });
+        if (!why) located[r.game] = found;
+        if (!std::strcmp(r.file, "us100.img")) us100 = bytes, row.hooks = Combine(row.hooks, Section(row, [&] { return LocatorFailureFixtures(bytes, r.game, found); }));
+        if (!std::strcmp(r.file, "hk100.img")) hk100 = bytes;
+        std::printf("LOCAL-IMAGE|%s|%s|camp manager 0x%x, food table 0x%x\n", r.file, r.game, found.sites[0], found.food_table);
+    }
+    // A build's pinned sites refuse every image whose sites differ.
+    for (const auto& [game, own] : located)
+        for (const auto& r : research_images) {
+            const auto other = located.find(r.game);
+            if (other == located.end() || !std::memcmp(other->second.sites, own.sites, sizeof(own.sites))) continue;
+            const std::vector<uint8_t> bytes = ReadFile(folder / r.file);
+            AiCookSites out;
+            const char* why = ai_cooking_locate(bytes.data(), bytes.size(), game.c_str(), &out);
+            CHECK(why && std::strstr(why, "not where"));
+        }
+    const struct {
+        const char* game;
+        const std::vector<uint8_t>* source;
+        const char* source_game;
+        size_t shift;
+        const char* evidence;
+    } synthetic[] = {{"CUSA10209-1.02", &hk100, "CUSA10209-1.00", 0x40, "synthetic fixture (hk100 relocated)"},
+                     {"CUSA10487-1.03", &us100, "CUSA10454-1.00", 0x10, "synthetic fixture (us100 relocated)"}};
+    for (const auto& s : synthetic) {
+        BuildRow& row = Row(s.game);
+        if (s.source->empty() || !located.count(s.source_game)) {
+            row.signatures = "searched at startup; no source image for the fixture";
+            continue;
+        }
+        row.evidence = s.evidence;
+        const std::vector<uint8_t> moved = Shifted(*s.source, s.shift);
+        const AiCookSites& base = located[s.source_game];
+        row.hooks = Section(row, [&] {
+            AiCookSites found;
+            const bool ok = ImageHooks(moved, s.game, s.evidence, &found);
+            for (int i = 0; ok && i < AI_COOK_SITE_COUNT; ++i) CHECK(found.sites[i] == base.sites[i] + s.shift);
+            CHECK(!ok || found.food_table == base.food_table + s.shift);
+            AiCookSites pinned;
+            const char* why = ai_cooking_locate(moved.data(), moved.size(), s.source_game, &pinned);
+            CHECK(why && std::strstr(why, "not where"));
+            return ok;
+        });
+        row.signatures = "no pinned sites: searched at startup; 12/12 found once on the fixture";
+        row.recipes = Section(row, [&] { return RecipeChecks(moved); });
+    }
+    if (located.empty()) std::puts("NO_EXECUTABLE: the AI Cooking locator was not run on the research images");
+    for (BuildRow& row : g_rows) row.camp = Combine(Section(row, [&] { return NativeLifecycleTest(row.game); }), g_sessions);
+}
+
+const char* Verdict(int result) { return result < 0 ? "NOT RUN" : result ? "PASS" : "FAIL"; }
+
+void PrintMatrix() {
+    if (g_require_images)
+        for (const BuildRow& row : g_rows) CHECK(row.hooks == 1 && row.recipes == 1 && row.camp == 1);
+    std::puts("AI-COOKING-MATRIX|build|hooks|recipe tables|simulated camp|evidence|signatures|checks|failures");
+    for (const BuildRow& row : g_rows)
+        std::printf("AI-COOKING-MATRIX|%s|%s|%s|%s|%s|%s|%d|%d\n", row.game, Verdict(row.hooks), Verdict(row.recipes),
+                    Verdict(row.camp), row.evidence, row.signatures.c_str(), row.checks, row.failures);
 }
 
 // A camp laid out in host memory with the US 1.00 offsets, driven through the real hook handlers.
@@ -1590,59 +1886,132 @@ void NativeInputTest() {
     ai_cooking_select_build_for_tests(nullptr);
 }
 
-int FakeVariant() { return 0; }
-int FakeSolo() { return 1; }
-int FakeTutorial() { return 0; }
-int NoVariant() { return -1; }
-
-// The hooks feed the capture from native memory in a solo session: AI input stays off whatever the setting says.
-void NativeCaptureTest() {
-    const fs::path temp = fs::weakly_canonical(fs::temp_directory_path());
-    const fs::path dir = temp / "dcp_ai_cooking_capture_test";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    const fs::path log = dir / "dragons_crown_pro_42.log";
-    cooking_capture_configure(nullptr, 0, log.string().c_str());
-    ai_cooking_set_debug_session(FakeVariant, FakeSolo, FakeTutorial);
-    ai_cooking_set_enabled(1);
-    CHECK(ai_cooking_select_build_for_tests("CUSA10454-1.00"));
-    NativeCamp camp;
-    NativeCamp::Put<uint8_t>(camp.manager, 0x5d, 0x13);
-    NativeCamp::Put<int16_t>(camp.manager, 0xae0, 77);
-    fs::path file;
-    {
-        Quiet quiet;
-        for (int frame = 0; frame < 30; ++frame) {
-            NativeCamp::Put<float>(camp.controllers[0], 0xabc, float(frame));
-            NativeCamp::Put<uint8_t>(camp.pads, 0x28 + 3 * 5, frame >= 10 && frame < 15 ? 1 : 0);
-            camp.Frame();
-        }
-        file = cooking_capture_path();
-        cooking_capture_end("test");
-    }
-    CHECK(ai_cooking_driven_mask() == 0);
-    CHECK(file.parent_path() == dir && file.filename().string().rfind("dragons_crown_pro_42_cooking_capture", 0) == 0);
-    std::ifstream in(file);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    in.close();
-    CHECK(text.find("\"version\":2") != std::string::npos);
-    CHECK(text.find("\"mode\":\"solo reference (Ctrl+F3)\"") != std::string::npos);
-    CHECK(text.find("\"ev\":\"OBJECT_DISCOVERED\"") != std::string::npos && text.find("\"touch\":[120.00,40.00]") != std::string::npos);
-    CHECK(text.find("\"ev\":\"BUTTON_DOWN\"") != std::string::npos && text.find("\"held_frames\":5") != std::string::npos);
-    CHECK(text.find("\"ev\":\"HOVER_CHANGED\"") != std::string::npos && text.find("\"hover_unit\":77") != std::string::npos);
-    CHECK(text.find("\"ev\":\"INPUT_SAMPLE\"") != std::string::npos && text.find("\"ev\":\"PARTICIPANT\"") != std::string::npos);
-    CHECK(text.find("\"sid\":") != std::string::npos && text.find("\"rem\":5000") != std::string::npos);
-    CHECK(text.find("\"step\":19,\"previous\":-1,\"complete\":1") != std::string::npos);
-    CHECK(text.find("\"ev\":\"CAPTURE_END\"") != std::string::npos && text.find("\"event_counts\":{") != std::string::npos);
-    const fs::path canonical = fs::weakly_canonical(file, ec);
-    if (!ec && canonical.parent_path() == dir) fs::remove(canonical, ec);
-    fs::remove(dir, ec);
-    ai_cooking_set_debug_session(NoVariant, nullptr, nullptr);
-    cooking_capture_configure(nullptr, 0, "");
-    ai_cooking_set_enabled(0);
-    ai_cooking_select_build_for_tests(nullptr);
+GuestRegs Pattern(uint64_t rdi, uint64_t rsi = 0, uint64_t rax = 0, uint64_t rcx = 0) {
+    GuestRegs regs;
+    std::memset(&regs, 0x5a, sizeof(regs));
+    regs.skip = 0;
+    regs.rdi = rdi, regs.rsi = rsi, regs.rax = rax, regs.rcx = rcx;
+    return regs;
 }
 
+// The 8-byte words of the saved registers a handler changed, as offsets into GuestRegs; the stub reloads all of them.
+std::set<size_t> Changed(int site, GuestRegs regs) {
+    const GuestRegs before = regs;
+    ai_cooking_run_handler_for_tests(site, &regs);
+    std::set<size_t> changed;
+    const auto* a = reinterpret_cast<const uint8_t*>(&before);
+    const auto* b = reinterpret_cast<const uint8_t*>(&regs);
+    for (size_t at = 0; at < sizeof(GuestRegs); at += 8)
+        if (std::memcmp(a + at, b + at, 8)) changed.insert(at);
+    return changed;
+}
+
+int g_assists = 0;
+void CountAssist() { ++g_assists; }
+
+// One build's camp through the real hook handlers: entry, a distinct cook per companion, register use, a remote player,
+// the setting, assistance, the end of the camp and the next camp.
+bool NativeLifecycleTest(const char* game) {
+    const int failures = g_failures;
+    CHECK(ai_cooking_select_build_for_tests(game));
+    ai_cooking_set_enabled(1);
+    ai_cooking_set_event_sink(Sink);
+    ai_cooking_set_assist_observer(CountAssist);
+    g_events.clear();
+    g_assists = 0;
+    NativeCamp camp;
+    int timer = 5000;
+    auto frames = [&](int count) {
+        Quiet quiet;
+        for (int frame = 0; frame < count; ++frame) {
+            timer = timer > 0 ? timer - 1 : 0;
+            NativeCamp::Put<int32_t>(camp.timer, 0x610, timer);
+            camp.Frame();
+        }
+    };
+    frames(10);
+    CHECK(Count("FLOW_ASSIGNED") == 3 && ai_cooking_driven_mask() == 0xe);
+    std::set<int> cooks;
+    int gourmets = 0;
+    for (int seat = 1; seat < 4; ++seat) {
+        const int profile = ai_cooking_summary(seat)->profile;
+        cooks.insert(profile);
+        gourmets += profile == AI_COOK_GOURMET_PROFILE;
+    }
+    CHECK(cooks.size() == 3 && gourmets == 1 && ai_cooking_summary(0)->profile == -1);
+
+    const uint64_t human = NativeCamp::Address(camp.controllers[0]), cpu = NativeCamp::Address(camp.controllers[1]);
+    static const uint32_t kMask = 1;
+    const uint64_t mask = reinterpret_cast<uintptr_t>(&kMask);
+    const std::set<size_t> none, rax_skip = {offsetof(GuestRegs, rax), offsetof(GuestRegs, skip)};
+    CHECK(Changed(AI_COOK_SITE_MANAGER_FRAME, Pattern(0)) == none);
+    CHECK(Changed(AI_COOK_SITE_GET_PAD, Pattern(human)) == none);
+    CHECK(Changed(AI_COOK_SITE_PAD_AXIS, Pattern(NativeCamp::Address(camp.pads), 4)) == none);
+    CHECK(Changed(AI_COOK_SITE_CURSOR_GATE, Pattern(0, 0, camp.Record(0), mask)) == none);
+    CHECK(Changed(AI_COOK_SITE_TOUCH_GATE, Pattern(0, 0, mask, camp.Record(0))) == none);
+    for (int site = AI_COOK_SITE_HUMAN_TOUCH_A; site <= AI_COOK_SITE_CONFIRM_PAD; ++site) CHECK(Changed(site, Pattern(camp.Record(0))) == none);
+    CHECK(Changed(AI_COOK_SITE_STATION_CLICK, Pattern(NativeCamp::Address(camp.objects[1]), 1)) == none);
+    CHECK(Changed(AI_COOK_SITE_PLATE_CLICK, Pattern(NativeCamp::Address(camp.objects[1]), 1)) == none);
+    GuestRegs pad = Pattern(cpu);
+    ai_cooking_run_handler_for_tests(AI_COOK_SITE_GET_PAD, &pad);
+    CHECK(Changed(AI_COOK_SITE_GET_PAD, Pattern(cpu)) == rax_skip);
+    CHECK(Changed(AI_COOK_SITE_PAD_AXIS, Pattern(pad.rax, 4)) == (std::set<size_t>{0, 8, offsetof(GuestRegs, skip)}));
+    CHECK(Changed(AI_COOK_SITE_CURSOR_GATE, Pattern(0, 0, camp.Record(1), mask)) == std::set<size_t>{offsetof(GuestRegs, rcx)});
+    CHECK(Changed(AI_COOK_SITE_TOUCH_GATE, Pattern(0, 0, mask, camp.Record(2))) == std::set<size_t>{offsetof(GuestRegs, rax)});
+    for (int site = AI_COOK_SITE_HUMAN_TOUCH_A; site <= AI_COOK_SITE_CONFIRM_PAD; ++site)
+        CHECK(Changed(site, Pattern(camp.Record(3))) == rax_skip);
+
+    // A remote player seated (Online Play): the companions are left to the game until the seat is local again.
+    const size_t remote_kind = 0xa8 + 2 * 0x23b0 + 0x21e0;
+    NativeCamp::Put<int32_t>(camp.party, remote_kind, 1);
+    frames(5);
+    CHECK(ai_cooking_driven_mask() == 0 && Changed(AI_COOK_SITE_GET_PAD, Pattern(cpu)) == none);
+    NativeCamp::Put<int32_t>(camp.party, remote_kind, 0);
+    frames(5);
+    CHECK(ai_cooking_driven_mask() == 0xe);
+    ai_cooking_set_enabled(0);
+    frames(5);
+    CHECK(ai_cooking_driven_mask() == 0 && Changed(AI_COOK_SITE_GET_PAD, Pattern(cpu)) == none);
+    ai_cooking_set_enabled(1);
+    frames(5);
+    CHECK(ai_cooking_driven_mask() == 0xe);
+
+    // Assistance: a companion's served dish is reported once per camp, which keeps the session off the boards.
+    CHECK(g_assists == 0 && !ai_cooking_served_any());
+    {
+        SetFoodTable();
+        Model model(1);
+        const AiCookCamp served = Camp(7);
+        Quiet quiet;
+        ai_cooking_begin(&served, &model.w);
+        for (int frame = 0; frame < 6000 && !ai_cooking_served_any(); ++frame) model.Step();
+    }
+    CHECK(ai_cooking_served_any());
+    frames(3);
+    CHECK(g_assists == 1);
+
+    // The end of the camp: one completion report, nothing driven.
+    const int reports = Count("CAMP_REPORT");
+    NativeCamp::Put<uint8_t>(camp.manager, 0x5c, 1);
+    timer = 0;
+    frames(3);
+    CHECK(Count("CAMP_REPORT") == reports + 1 && ai_cooking_driven_mask() == 0 && g_assists == 1);
+    CHECK(Changed(AI_COOK_SITE_GET_PAD, Pattern(cpu)) == none);
+
+    // The next camp starts clean.
+    const int flows = Count("FLOW_ASSIGNED");
+    NativeCamp::Put<uint8_t>(camp.manager, 0x5c, 0);
+    timer = 5000;
+    frames(5);
+    CHECK(Count("FLOW_ASSIGNED") == flows + 3 && !ai_cooking_served_any() && ai_cooking_driven_mask() == 0xe && g_assists == 1);
+    for (int seat = 1; seat < 4; ++seat) CHECK(ai_cooking_summary(seat)->picked == 0 && ai_cooking_summary(seat)->served == 0);
+
+    ai_cooking_set_enabled(0);
+    frames(2);
+    ai_cooking_set_assist_observer(nullptr);
+    ai_cooking_select_build_for_tests(nullptr);
+    return g_failures == failures;
+}
 
 // ---- Recipe knowledge, scoring and the Gourmet Cook ------------------------------------------------------------------
 
@@ -1685,7 +2054,8 @@ std::map<int, std::string> LoadItemNames(const fs::path& sheet) {
 void RecipeTableTest(const std::vector<uint8_t>& image) {
     AiCookFood table[64];
     int first = 0;
-    CHECK(ai_cooking_read_food_table(image.data(), image.size(), "CUSA10454-1.00", table, 64, &first) == 40 && first == 113);
+    const uint64_t at = ai_cooking_find_food_table(image.data(), image.size());
+    CHECK(ai_cooking_read_food_table(image.data(), image.size(), at, table, 64, &first) == 40 && first == 113);
     const std::map<int, std::string> names = LoadItemNames(fs::path(DCP_SOURCE_DIR) / "localization" / "en" / "sheets" / "ItemList.json");
     const bool have_names = names.count(151) != 0;
     if (!have_names) std::puts("AI Cooking: no English ItemList sheet; name checks SKIPPED");
@@ -1693,13 +2063,18 @@ void RecipeTableTest(const std::vector<uint8_t>& image) {
         uint32_t offset;
         int count;
     };
-    const Camp camps[3] = {{0xbdb1f0, 15}, {0xbdb580, 13}, {0xbdb890, 17}};
+    // The camp ingredient lists follow the food table (US 1.00: 0xbdb1f0, 0xbdb580, 0xbdb890).
+    const Camp camps[3] = {{uint32_t(at) + 0xd20, 15}, {uint32_t(at) + 0x10b0, 13}, {uint32_t(at) + 0x13c0, 17}};
     unsigned mask[AI_COOK_INGREDIENT_COUNT] = {};
     unsigned seasoning_mask[AI_COOK_SEASONING_TYPES] = {};
     for (int c = 0; c < 3; ++c)
         for (int i = 0; i < camps[c].count; ++i) {
             int32_t item;
+            if (!at || camps[c].offset + size_t(i) * 0x3c + 4 > image.size()) continue;
             std::memcpy(&item, image.data() + camps[c].offset + size_t(i) * 0x3c, sizeof(item));
+            const bool known = ai_cooking_is_seasoning(item) || ai_cook_ingredient(item);
+            CHECK(known);
+            if (!known) continue;
             if (item >= AI_COOK_FIRST_INGREDIENT) mask[item - AI_COOK_FIRST_INGREDIENT] |= 1u << c;
             else seasoning_mask[item - AI_COOK_FIRST_SEASONING] |= 1u << c;
         }
@@ -1734,7 +2109,7 @@ void RecipeTableTest(const std::vector<uint8_t>& image) {
 void RecipeFormulaTest(const std::vector<uint8_t>& image) {
     AiCookFood table[64];
     int first = 0;
-    ai_cooking_read_food_table(image.data(), image.size(), "CUSA10454-1.00", table, 64, &first);
+    ai_cooking_read_food_table(image.data(), image.size(), ai_cooking_find_food_table(image.data(), image.size()), table, 64, &first);
     const AiCookFood& dragon = table[151 - 113];
     // The game's level multipliers: capture 693 stored 0.3 for every dish lifted at level 4 and scored 4500 * 0.3 = 1350.
     CHECK(ai_cook_level_quality(3) == 1.0f && ai_cook_level_quality(4) == 0.3f && ai_cook_level_quality(2) == 0.6f && ai_cook_level_quality(1) == 0.2f);
@@ -1783,7 +2158,7 @@ AiCookRecipeResult Score(int profile, const AiCookFood& food, int item, int pot,
 void RecipeScoringTest(const std::vector<uint8_t>& image) {
     AiCookFood table[64];
     int first = 0;
-    ai_cooking_read_food_table(image.data(), image.size(), "CUSA10454-1.00", table, 64, &first);
+    ai_cooking_read_food_table(image.data(), image.size(), ai_cooking_find_food_table(image.data(), image.size()), table, 64, &first);
     const AiCookFood& dragon = table[151 - 113];
     const AiCookFood& chicken = table[152 - 113];
     const AiCookFood& heart = table[147 - 113];
@@ -2497,7 +2872,146 @@ void LateCampFeasibilityTest() {
 
 }  // namespace
 
-int main() {
+// ---- Whole camps: A, B and C with one to three companions, from the opening to the end of the timer ----
+
+// Each camp's dishes and seasonings, boss ingredients first; RecipeTableTest checks the camp lists against the game.
+const int kCampFood[3][7] = {{119, 123, 129, 122, 124, 126, 120}, {132, 139, 130, 133, 135, 136, 137}, {151, 147, 142, 141, 145, 148, 152}};
+const int kCampSeasonings[3][3] = {{113, 114, 115}, {113, 115, 116}, {113, 115, 117}};
+
+void Stock(Model& model, int camp) {
+    model.w.camp = camp;
+    model.food_home.clear();
+    int slot = 0;
+    for (int i = 0; i < model.w.object_count; ++i) {
+        AiCookObject& o = model.w.objects[i];
+        if (o.group != AI_COOK_FOOD) continue;
+        o.item = slot < 7 ? kCampFood[camp][slot] : kCampSeasonings[camp][slot - 7];
+        model.food_home[o.item] = {o.x, o.y};
+        ++slot;
+    }
+    CHECK(slot == 10);
+}
+
+bool InCamp(int item, int camp) {
+    for (int food : kCampFood[camp]) if (food == item) return true;
+    for (int seasoning : kCampSeasonings[camp]) if (seasoning == item) return true;
+    return false;
+}
+
+unsigned Activity() {
+    unsigned total = 0;
+    for (int seat = 1; seat < 4; ++seat) {
+        const AiCookSeatSummary* s = ai_cooking_summary(seat);
+        total += s->picked + s->placed + s->removed + s->served + s->eat_clicks + s->stirs_attempted + s->requested;
+    }
+    return total;
+}
+
+bool FullCampSession(int variant, int companions, uint32_t seed, bool first, int8_t profiles[4]) {
+    static const char* const kCampNames[] = {"A", "B", "C"};
+    const int failures = g_failures;
+    SetFoodTable();
+    g_events.clear();
+    ai_cooking_set_event_sink(PendingSink);
+    Model model(companions);
+    Stock(model, variant);
+    g_model = &model;
+    AiCookCamp camp = Camp(seed);
+    camp.camp = kCampNames[variant];
+    camp.forget_previous = first ? 1 : 0;
+    unsigned at_expiry = 0, after = 0;
+    int driven_after_expiry = 0;
+    {
+        Quiet quiet;
+        ai_cooking_begin(&camp, &model.w);
+        for (int seat = 1; seat < 4; ++seat) {
+            const AiCookSeatSummary* s = ai_cooking_summary(seat);
+            CHECK(s->picked == 0 && s->placed == 0 && s->served == 0 && s->eaten_bites == 0 && s->cycles_completed == 0);
+        }
+        CHECK(!ai_cooking_served_any());
+        AiCookObject* human_pot = model.Of(AI_COOK_COOKWARE, 3);
+        human_pot->linked = 500;
+        human_pot->placer = 0;
+        human_pot->level = 1;
+        human_pot->state = AI_COOK_POT_COOKING;
+        while (model.w.frames_left > 0) model.Step();
+        at_expiry = Activity();
+        for (int frame = 0; frame < 120; ++frame) {
+            model.Step();
+            driven_after_expiry += ai_cooking_driven_mask() != 0;
+        }
+        after = Activity();
+        ai_cooking_print_summary(&model.w);
+        ai_cooking_end();
+    }
+    g_model = nullptr;
+    CHECK(ai_cooking_driven_mask() == 0 && driven_after_expiry == 0 && after == at_expiry);
+    CHECK(Count("FLOW_ASSIGNED") == companions && Count("CAMP_REPORT") == 1 && Count("SEAT_REPORT") == companions);
+    std::set<int> used;
+    int gourmet_seat = -1;
+    unsigned served = 0;
+    for (int seat = 0; seat < 4; ++seat) {
+        const AiCookSeatSummary* s = ai_cooking_summary(seat);
+        profiles[seat] = int8_t(s->profile);
+        if (seat == 0 || seat > companions) {
+            CHECK(s->profile == -1 && s->picked == 0);
+            continue;
+        }
+        used.insert(s->profile);
+        if (s->profile == AI_COOK_GOURMET_PROFILE) gourmet_seat = seat;
+        CHECK(s->picked >= 1 && s->placed >= 1 && s->removed >= 1 && s->served >= 1 && s->cycles_completed >= 1);
+        CHECK(s->confirmed <= s->requested);
+        for (int r = companions + 1; r < 4; ++r) CHECK(s->served_to[r] == 0);
+        served += s->served;
+    }
+    CHECK(int(used.size()) == companions && gourmet_seat > 0);
+    CHECK(served <= unsigned(model.sub6) && Count("EAT_OBSERVED") >= 1);
+    for (int item : model.picked_items) CHECK(InCamp(item, variant));
+    const AiCookObject* human_pot = model.Of(AI_COOK_COOKWARE, 3);
+    CHECK(human_pot->linked == 500 && human_pot->placer == 0);
+    for (const Event& e : g_events)
+        if (e.name == "NATIVE_ACTION_REQUEST" || e.name == "RESERVATION") CHECK(e.fields.find("\"pot\":3,") == std::string::npos);
+    const Event* gourmet_first = nullptr;
+    for (const Event& e : g_events)
+        if (e.name == "RECIPE_SELECTED" && e.seat == gourmet_seat) {
+            gourmet_first = &e;
+            break;
+        }
+    CHECK(gourmet_first && gourmet_first->fields.find("\"special\":1") != std::string::npos);
+    CHECK(model.presses_while_pending == 0 && model.stale_stick_frames == 0);
+    const bool ok = g_failures == failures;
+    std::printf("AI-COOKING-SESSION|camp %s|companions %d|cooks %d/%d/%d|served %u|bites %d|%s\n", kCampNames[variant], companions,
+                profiles[1], profiles[2], profiles[3], served, Count("EAT_OBSERVED"), ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// Camps A, B and C in turn for one, two and three companions: the camp's own ingredients, a guaranteed Gourmet Cook,
+// distinct cooks, the player's dish left alone, serving and eating, nothing driven after the timer, and each next camp
+// drawn again without carrying anything over.
+void CampSessionsTest() {
+    for (int camp = 0; camp < 3; ++camp) {
+        for (int item : kCampFood[camp]) CHECK(ai_cook_ingredient(item) && (ai_cook_ingredient(item)->camps >> camp & 1u));
+        CHECK(ai_cook_special_ingredient(kCampFood[camp][0], camp) && ai_cook_special_ingredient(kCampFood[camp][1], camp));
+        for (int seasoning : kCampSeasonings[camp]) CHECK(ai_cook_absent_reason(seasoning, camp) != AI_COOK_NOT_AVAILABLE_IN_THIS_CAMP);
+    }
+    bool ok = true;
+    for (int companions = 1; companions <= 3; ++companions) {
+        int8_t previous[4] = {-1, -1, -1, -1};
+        for (int variant = 0; variant < 3; ++variant) {
+            int8_t profiles[4];
+            ok &= FullCampSession(variant, companions, 0x5a17u + 97u * unsigned(companions) + unsigned(variant), variant == 0, profiles);
+            for (int seat = 1; variant > 0 && seat <= companions; ++seat) {
+                if (companions == 1) CHECK(profiles[seat] == AI_COOK_GOURMET_PROFILE);
+                else CHECK(profiles[seat] != previous[seat]);
+            }
+            std::memcpy(previous, profiles, sizeof(previous));
+        }
+    }
+    g_sessions = ok;
+}
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) g_require_images |= !std::strcmp(argv[i], "--require-images");
     CaptureSemanticsTest();
     HoverLearningTest();
     AssignmentTest();
@@ -2536,11 +3050,12 @@ int main() {
     UnresponsiveGameTest();
     HoverMismatchTest();
     TimerTest();
+    CampSessionsTest();
     SiteTests();
     NativeGateTest();
     NativeLayoutTest();
     NativeInputTest();
-    NativeCaptureTest();
+    PrintMatrix();
     std::printf("AI Cooking tests: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -164,7 +164,7 @@ inline constexpr char kCameraModeHelp[] =
     "scenes keep their own camera.";
 inline constexpr char kCameraZoomHelp[] =
     "Dynamic keeps the game's automatic zoom. A percentage fixes the world's size against the game's single-player "
-    "view: lower shows more of the stage, 125% shows characters larger. Small rooms and the stage's edges can hold "
+    "view: lower values show more of the stage, higher values show characters larger. Small rooms and the stage's edges can hold "
     "the view closer. The HUD does not change.";
 inline constexpr Choice kUpscaling[] = {{"0", "Off"}, {"1", "FSR 1"}};
 inline constexpr Choice kAntiAliasing[] = {{"0", "Off"}, {"1", "SMAA"}};

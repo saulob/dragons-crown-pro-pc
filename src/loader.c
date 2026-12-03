@@ -38,9 +38,7 @@
 #include "boss_battle_online.h"
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
-#include "debug_cooking_camp.h"
 #include "ai_cooking.h"
-#include "cooking_capture.h"
 #include "boss_battle_telemetry.h"
 #include "combat_hooks.h"
 #include "cyrillic_glyphs.h"
@@ -1173,9 +1171,7 @@ int main(int argc, char **argv) {
     const size_t combat_stub_area = known_build ? combat_hook_stub_bytes() : 0;
     const size_t camera_pointer_stub_offset = combat_stub_offset + combat_stub_area;
     const size_t camera_pointer_stub_area = advanced_camera_wanted ? advanced_camera_pointer_stub_bytes() : 0;
-    const size_t debug_cooking_stub_offset = camera_pointer_stub_offset + camera_pointer_stub_area;
-    const size_t debug_cooking_stub_area = known_build ? debug_cooking_camp_stub_bytes(build_key) : 0; /* DEBUG_SAULO */
-    const size_t ai_cooking_stub_offset = debug_cooking_stub_offset + debug_cooking_stub_area;
+    const size_t ai_cooking_stub_offset = camera_pointer_stub_offset + camera_pointer_stub_area;
     const size_t ai_cooking_stub_area = known_build ? ai_cooking_stub_bytes(build_key) : 0;
     const size_t party_pass_guard_stub_offset = ai_cooking_stub_offset + ai_cooking_stub_area;
     const size_t party_pass_guard_stub_area = known_build && runtime_online_active() ? party_pass_guard_stub_bytes() : 0;
@@ -1277,6 +1273,8 @@ int main(int argc, char **argv) {
     uint32_t camera_pointer_site=0;
     int camera_pointer_located=0;
     char camera_pointer_failure[192]="";
+    AiCookSites ai_cooking_sites;
+    const char *ai_cooking_failure="not a supported build";
     {
         DcpExecRange ranges[64];
         size_t range_count=0;
@@ -1296,6 +1294,7 @@ int main(int argc, char **argv) {
             exit_game_located=dcp_resolve_exit_game(&game_build,&view,&exit_game_sites,exit_game_failure,sizeof(exit_game_failure));
         if (known_build)
             early_story_located=dcp_resolve_early_story(&game_build,&view,&early_story_sites,early_story_failure,sizeof(early_story_failure));
+        if (known_build) ai_cooking_failure=ai_cooking_locate(image,size,build_key,&ai_cooking_sites);
     }
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
@@ -1464,14 +1463,11 @@ int main(int argc, char **argv) {
                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes,
                             camera_pointer_located ? &camera_pointer_site : NULL,camera_pointer_failure,
                             image+round_page(size)+camera_pointer_stub_offset,camera_pointer_stub_area,gpu_enabled);
-    if (debug_cooking_stub_area) /* DEBUG_SAULO */
-        debug_cooking_camp_install(image,size,entry,build_key,online_play,image+round_page(size)+debug_cooking_stub_offset,debug_cooking_stub_area);
     ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));
     ai_cooking_set_assist_observer(cheat_used);
-    ai_cooking_set_debug_session(debug_cooking_camp_variant,debug_cooking_camp_solo,debug_cooking_camp_tutorial_kept);
-    cooking_capture_configure(image,size,runtime_log_session_path()); /* DEBUG_SAULO */
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING,
                        ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,online_play,
+                                                                  ai_cooking_failure ? NULL : &ai_cooking_sites,ai_cooking_failure,
                                                                   image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());

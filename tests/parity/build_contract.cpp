@@ -12,8 +12,10 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <vector>
 
 #include "advanced_camera.h"
+#include "ai_cooking.h"
 #include "appearance_hooks.h"
 #include "boss_battle.h"
 #include "boss_battle_online.h"
@@ -844,8 +846,7 @@ struct Installer {
 };
 constexpr Installer kInstallers[] = {
     {"advanced_camera_pointer_install", "Advanced Camera"},
-    {"ai_cooking_install", nullptr},                 // CUSA10454 1.00 only until its camp sites are mapped
-    {"debug_cooking_camp_install", nullptr},         // DEBUG_SAULO
+    {"ai_cooking_install", nullptr},                 // located and verified against the camp code (CheckAiCooking)
     {"appearance_hooks_install", "Appearance Editor hooks"},
     {"boss_battle_install", "Boss Battle"},
     {"character_override_hooks_install", "Character stat hooks"},
@@ -911,8 +912,6 @@ void CheckBuildTables() {
         if (Listed(build) && BuildKey(build) != "CUSA10454-1.01") records.insert(BuildKey(build));
     }
     const std::set<std::string> startup = {"CUSA07001-1.00", "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10487-1.03"};
-    const std::set<std::string> first_build = {"CUSA10454-1.00"};
-    const std::set<std::string> first_build_sources = {"ai_cooking_hooks.c", "debug_cooking_camp.c"};
     const std::regex key("\"(CUSA[0-9]{5})[- ]([0-9][.][0-9]{2})[^\"]*\"");
     for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(DCP_SOURCE_DIR) / "src")) {
         const std::string name = entry.path().filename().string(), extension = entry.path().extension().string();
@@ -921,9 +920,27 @@ void CheckBuildTables() {
         std::set<std::string> found;
         for (std::sregex_iterator it(text.begin(), text.end(), key), end; it != end; ++it) found.insert((*it)[1].str() + "-" + (*it)[2].str());
         if (found.empty()) continue;
-        const bool complete = found == all || found == tabled || found == records || (name == "startup_save_hook.c" && found == startup) ||
-                              (first_build_sources.count(name) && found == first_build);
+        const bool complete = found == all || found == tabled || found == records || (name == "startup_save_hook.c" && found == startup);
         Check(complete, name + " lists every build, or every build that has tables");
+    }
+}
+
+// AI Companion Cooking is offered on every supported build. Its sites are pinned for the builds whose executables were
+// read and searched for the others, and an image without the verified camp code is refused, whatever the build.
+void CheckAiCooking() {
+    g_scope = "contract";
+    const std::set<std::string> read = {"CUSA10454-1.00", "CUSA10454-1.01", "CUSA07001-1.00",
+                                        "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10209-1.00"};
+    std::vector<uint8_t> blank(0x100000, 0xcc);
+    for (const GameBuild& build : SupportedBuilds()) {
+        const std::string key = BuildKey(build);
+        const bool listed = ai_cooking_stub_bytes(key.c_str()) != 0;
+        Check(listed && build.ai_companion_cooking, key + " offers AI Companion Cooking and the loader reserves its hooks");
+        Check((ai_cooking_build_known(key.c_str()) != 0) == (read.count(key) != 0),
+              key + " has pinned camp sites exactly when its executable was read");
+        AiCookSites sites;
+        Check(ai_cooking_locate(blank.data(), blank.size(), key.c_str(), &sites) != nullptr,
+              key + " refuses an image without the verified camp code");
     }
 }
 
@@ -1007,6 +1024,7 @@ ContractResult RunBuildContract() {
     CheckRegistration();
     CheckLauncherBuildUses();
     CheckBuildTables();
+    CheckAiCooking();
     ListDifferences();
     for (const Feature& feature : Features()) g_result.features.push_back(feature.name);
     for (const GameBuild& build : SupportedBuilds()) {

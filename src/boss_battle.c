@@ -1277,15 +1277,6 @@ int boss_battle_party_wiped(void) {
     return 1;
 }
 
-/* DEBUG_SAULO: the cooking camp debug session borrows the campaign guard without any boss state. */
-int boss_battle_debug_session_begin(void) {
-    return !boss_battle_session_active() && begin_session();
-}
-
-void boss_battle_debug_session_end(void) {
-    end_session(0);
-}
-
 void boss_battle_inn_arrived(void) {
     if (!boss_battle_session_active() || boss_battle_state() == BOSS_BATTLE_OFF) return;
     LOG("back in Dragon's Haven Inn (%s, outcome %d)", boss_battle_state_text(boss_battle_state()), s.outcome);
