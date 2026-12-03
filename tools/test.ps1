@@ -89,7 +89,8 @@
   Builds and runs only the Vulkan compatibility and unified Renderer regression (dcp-vulkan-compat-tests: profiles, API
   negotiation, extension equivalents, fallback selection, synchronization2 conversion, render pass emulation, probe and
   Renderer row on synthetic devices; dcp-vulkan-compat-gpu-tests: headless execution of the render pass, legacy barrier
-  and descriptor set fallbacks and the float controls query on this machine's GPU, SKIPPED without one;
+  and descriptor set fallbacks, rect and quad lists through the generated tessellation shaders and the float
+  controls query on this machine's GPU, SKIPPED without one; dcp-issue84-tests: Adreno routes and draw diagnostics;
   dcp-renderer-selection-tests: every Renderer choice, Auto, migration of the retired vulkan_compatibility key; the GPU
   compatibility, pipeline cache, launcher startup, Options menu and launcher suites) and reports their result alone. No
   game, no window. The normal run includes the same tests.
@@ -591,7 +592,7 @@ $tests = @(
     (Test-Step 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' 'dcp-pipeline-cache-tests'),
     (Test-Step 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' 'dcp-gpu-compat-tests'),
     (Test-Step 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' 'dcp-vulkan-compat-tests'),
-    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier and descriptor set fallbacks on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
+    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set and rect/quad list tessellation fallbacks on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
     (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' 'dcp-issue84-tests'),
     (Test-Step 'water diagnostics tests (AMD only, deduplication, cap)' 'dcp-water-diag-tests'),
     (Test-Step 'narrow water reader tests (16:10 skip, 16:9 and ultrawide untouched, signature)' 'dcp-narrow-water-reader-tests'),
@@ -716,7 +717,7 @@ $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
 $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-options-menu-tests',
                                  'dcp-launcher-tests', 'dcp-build-parity-tests')
 $vulkanCompatibilitySuites = @('dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-renderer-selection-tests', 'dcp-gpu-compat-tests', 'dcp-pipeline-cache-tests',
-                               'dcp-launcher-startup-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
+                               'dcp-issue84-tests', 'dcp-launcher-startup-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
 $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests',
                            'dcp-launcher-tests', 'dcp-build-parity-tests', 'dcp-options-menu-tests')
 $buildParitySuites = @('dcp-build-parity-tests', 'dcp-feature-sites-tests', 'dcp-boss-battle-tests', 'dcp-item-attack-cap-tests', 'dcp-kraken-fix-tests', 'dcp-party-pass-guard-tests',

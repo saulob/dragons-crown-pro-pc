@@ -18,5 +18,10 @@ IsaHostFeatures isa_host_features(void);
 int isa_missing_sets(IsaHostFeatures host, int emulated, char *out, size_t size);
 /* The CPUID brand string. */
 void isa_host_name(char *out, size_t size);
+/* The machine the operating system runs on ("x86-64", "ARM64", ... or "unknown"). Under Windows on Arm or an x86-64
+ * translator it differs from this process, and CPUID describes the translator's virtual processor. */
+void isa_native_machine(char *out, size_t size);
+/* "process x86-64, native <native>", marked as emulation when the native machine is known and not x86-64. */
+void isa_format_host_machine(const char *native, char *out, size_t size);
 
 #endif

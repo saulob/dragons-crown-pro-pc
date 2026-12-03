@@ -670,7 +670,7 @@ find_package(fmt REQUIRED)
 find_package(Vulkan REQUIRED)
 set(DCP_COMPAT_SHADER_DIR ${CMAKE_BINARY_DIR}/vulkan_compat_shaders)
 set(DCP_COMPAT_SHADERS "")
-foreach(SHADER compat_fill.vert compat_fill.frag compat_store.comp)
+foreach(SHADER compat_fill.vert compat_fill.frag compat_patch.vert compat_patch.frag compat_store.comp)
     string(REPLACE "." "_" SHADER_NAME ${SHADER})
     string(TOUPPER ${SHADER_NAME} SHADER_SYMBOL)
     set(SHADER_HEADER ${DCP_COMPAT_SHADER_DIR}/${SHADER_NAME}.h)
@@ -684,11 +684,15 @@ foreach(SHADER compat_fill.vert compat_fill.frag compat_store.comp)
     list(APPEND DCP_COMPAT_SHADERS ${SHADER_HEADER})
 endforeach()
 add_executable(dcp-vulkan-compat-gpu-tests EXCLUDE_FROM_ALL tests/vulkan_compat_gpu_tests.cpp
-    gpu/shadps4/video_core/renderer_vulkan/vk_compat_device.cpp gpu/shim/common/logging/log.cpp ${DCP_COMPAT_SHADERS})
+    gpu/shadps4/video_core/renderer_vulkan/vk_compat_device.cpp gpu/shim/common/logging/log.cpp
+    gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp ${DCP_COMPAT_SHADERS})
 set_target_properties(dcp-vulkan-compat-gpu-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 target_include_directories(dcp-vulkan-compat-gpu-tests PRIVATE gpu/shim gpu/shadps4 ${DCP_COMPAT_SHADER_DIR})
 target_compile_options(dcp-vulkan-compat-gpu-tests PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-target_link_libraries(dcp-vulkan-compat-gpu-tests PRIVATE Vulkan::Headers fmt::fmt ${CMAKE_DL_LIBS})
+target_link_libraries(dcp-vulkan-compat-gpu-tests PRIVATE Vulkan::Headers fmt::fmt sirit ${CMAKE_DL_LIBS})
+# The renderer's own source, built here as dcpgpu builds it (without -Wall's sign and unused checks).
+set_source_files_properties(gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp
+    PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-variable")
 
 # Focused Issue #84 regression tests (feedback-loop snapshot fallback, provoking pass breaks, pipeline key audit,
 # cache version invalidation, bounded Qualcomm diagnostics); not part of the default build.

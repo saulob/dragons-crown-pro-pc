@@ -2,6 +2,11 @@
 #include <cpuid.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/utsname.h>
+#endif
 
 enum { MAX_INSTRUCTION = 15 };
 enum { FLAG_CF = 1u << 0, FLAG_ZF = 1u << 6, FLAG_SF = 1u << 7, FLAG_OF = 1u << 11 };
@@ -208,4 +213,45 @@ void isa_host_name(char *out, size_t size) {
     const char *name = brand;
     while (*name == ' ') ++name;
     snprintf(out, size, "%s", *name ? name : "unknown processor");
+}
+
+#ifdef _WIN32
+static const char *pe_machine_name(unsigned machine) {
+    switch (machine) {
+    case 0x8664: return "x86-64";
+    case 0xaa64: return "ARM64";
+    case 0x14c: return "x86";
+    case 0x1c4: return "ARM";
+    default: return NULL;
+    }
+}
+#endif
+
+void isa_native_machine(char *out, size_t size) {
+    snprintf(out, size, "unknown");
+#ifdef _WIN32
+    /* IsWow64Process2 (Windows 10 1709+) is the only query that sees ARM64 from an emulated x86-64 process. */
+    typedef BOOL(WINAPI * QueryFn)(HANDLE, USHORT *, USHORT *);
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const QueryFn query = kernel ? (QueryFn)(void (*)(void))GetProcAddress(kernel, "IsWow64Process2") : NULL;
+    USHORT process = 0, native = 0;
+    if (query && query(GetCurrentProcess(), &process, &native)) {
+        const char *name = pe_machine_name(native);
+        if (name) snprintf(out, size, "%s", name);
+        else snprintf(out, size, "machine %#x", (unsigned)native);
+    }
+#else
+    struct utsname host;
+    if (uname(&host) == 0) {
+        const char *machine = host.machine;
+        if (strcmp(machine, "x86_64") == 0) machine = "x86-64";
+        else if (strcmp(machine, "aarch64") == 0 || strcmp(machine, "arm64") == 0) machine = "ARM64";
+        snprintf(out, size, "%s", machine);
+    }
+#endif
+}
+
+void isa_format_host_machine(const char *native, char *out, size_t size) {
+    const int emulated = strcmp(native, "x86-64") != 0 && strcmp(native, "unknown") != 0;
+    snprintf(out, size, "process x86-64, native %s%s", native, emulated ? " (x86-64 emulation)" : "");
 }

@@ -2,10 +2,12 @@
 // Bounded Issue #84 draw diagnostics: auto-enabled on Qualcomm (0x5143) or via DCP_ISSUE84_DIAG=1.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -13,6 +15,13 @@ namespace DcpIssue84Diag {
 
 inline constexpr std::uint32_t kQualcommVendorId = 0x5143;
 inline constexpr std::uint32_t kMaxEvents = 32;
+inline constexpr std::uint32_t kMaxPipelines = 512;
+inline constexpr std::uint32_t kMaxSummaries = 5;
+inline constexpr std::uint32_t kFirstSummaryFrame = 300;
+inline constexpr std::uint64_t kFirstSummaryDraws = 100000;
+inline constexpr std::uint32_t kNumPrimTypes = 24;
+inline constexpr std::uint32_t kRectList = 17;
+inline constexpr std::uint32_t kQuadList = 19;
 
 enum class Hazard : std::uint8_t { None, Color, Depth };
 
@@ -23,6 +32,7 @@ enum class Category : std::uint8_t {
     InterpFallbackGap,
     ProvokingLast,
     FlatBlendDraw,
+    TessEmulated,
 };
 
 struct DrawInfo {
@@ -50,6 +60,7 @@ struct DrawInfo {
     std::uint8_t interp_flags = 0; // bit0=mov_non_p0 bit1=mixed_param bit2=pull_model
     Hazard hazard = Hazard::None;
     bool indexed = false;
+    bool indirect = false;
     bool provoking_last = false;
     bool feedback_loop_supported = false;
     bool snapshot_used = false;
@@ -81,8 +92,14 @@ inline const char* CategoryName(Category c) {
         return "provoking-last";
     case Category::FlatBlendDraw:
         return "flat-blend-draw";
+    case Category::TessEmulated:
+        return "tess-rect-quad";
     }
     return "unknown";
+}
+
+inline bool IsTessEmulated(std::uint32_t prim_type) {
+    return prim_type == kRectList || prim_type == kQuadList;
 }
 
 inline const char* HazardName(Hazard h) {
@@ -180,6 +197,9 @@ inline std::optional<Event> Classify(const DrawInfo& draw) {
     if (draw.interp_flat > 0 && draw.blend_enable_mask != 0) {
         return Event{Category::FlatBlendDraw, draw};
     }
+    if (IsTessEmulated(draw.prim_type)) {
+        return Event{Category::TessEmulated, draw};
+    }
     return std::nullopt;
 }
 
@@ -219,7 +239,7 @@ inline std::string Format(const Event& e) {
         line, sizeof(line),
         "Issue84 diag [%s] f=%u d=%u vs=%016llx ps=%016llx pipe=%016llx topo=%s idx=%u verts=%u "
         "prov=%s rts=%u wmask=%#x blend=%#x(%u/%u/%u) ds=%#x fb_ext=%s hazard=%s t_lay=%s "
-        "s_lay=%s snap=%s interp=f%u/s%u/n%u/c%u flags=%s intfix=%u",
+        "s_lay=%s snap=%s interp=f%u/s%u/n%u/c%u flags=%s intfix=%u indirect=%u",
         CategoryName(e.category), d.frame, d.draw, static_cast<unsigned long long>(d.vs_hash),
         static_cast<unsigned long long>(d.ps_hash),
         static_cast<unsigned long long>(d.pipeline_hash), TopologyName(d.prim_type),
@@ -230,7 +250,89 @@ inline std::string Format(const Event& e) {
         d.feedback_loop_supported ? "yes" : "no", HazardName(d.hazard),
         LayoutName(d.target_layout), LayoutName(d.sample_layout), d.snapshot_used ? "yes" : "no",
         unsigned(d.interp_flat), unsigned(d.interp_smooth), unsigned(d.interp_nopersp),
-        unsigned(d.interp_centroid_or_sample), interp_flags_str, unsigned(d.interp_integer_fix));
+        unsigned(d.interp_centroid_or_sample), interp_flags_str, unsigned(d.interp_integer_fix),
+        d.indirect ? 1u : 0u);
+    return line;
+}
+
+struct Route {
+    const char* interpolation = "unknown";
+    bool static_pipeline_state = false;
+    bool dynamic_vertex_input = false;
+    bool feedback_loop = false;
+};
+
+struct Stats {
+    std::uint64_t draws = 0;
+    std::uint64_t indirect = 0;
+    std::uint64_t indexed = 0;
+    std::uint64_t classified = 0;
+    std::uint64_t blended = 0;
+    std::uint64_t tess = 0;
+    std::uint64_t snapshot = 0;
+    std::uint64_t hazard_color = 0;
+    std::uint64_t hazard_depth = 0;
+    std::uint64_t flat = 0;
+    std::uint64_t driver_interp = 0;
+    std::uint64_t centroid_or_sample = 0;
+    std::uint64_t interp_gap = 0;
+    std::uint64_t integer_fix = 0;
+    std::uint64_t provoking_last = 0;
+    std::array<std::uint64_t, kNumPrimTypes> prims{};
+    std::uint64_t prims_other = 0;
+    std::uint32_t pipelines = 0;
+    std::uint32_t tess_pipelines = 0;
+    bool pipelines_saturated = false;
+    std::uint32_t depth_format_fallback = 0;
+    std::uint32_t color_format_fallback = 0;
+    std::uint32_t color_format_unsupported = 0;
+};
+
+inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Route& r,
+                                 std::uint32_t events) {
+    std::string prims;
+    for (std::uint32_t i = 0; i < kNumPrimTypes; ++i) {
+        if (s.prims[i] == 0) {
+            continue;
+        }
+        char item[48];
+        const char* name = TopologyName(i);
+        if (std::strcmp(name, "Other") == 0) {
+            std::snprintf(item, sizeof(item), "%sP%u:%llu", prims.empty() ? "" : ",", unsigned(i),
+                          static_cast<unsigned long long>(s.prims[i]));
+        } else {
+            std::snprintf(item, sizeof(item), "%s%s:%llu", prims.empty() ? "" : ",", name,
+                          static_cast<unsigned long long>(s.prims[i]));
+        }
+        prims += item;
+    }
+    if (s.prims_other != 0) {
+        char item[48];
+        std::snprintf(item, sizeof(item), "%sother:%llu", prims.empty() ? "" : ",",
+                      static_cast<unsigned long long>(s.prims_other));
+        prims += item;
+    }
+    if (prims.empty()) {
+        prims = "none";
+    }
+    const auto u = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    char line[1024];
+    std::snprintf(
+        line, sizeof(line),
+        "Issue84 summary f=%u draws=%llu direct=%llu indirect=%llu indexed=%llu classified=%llu "
+        "unclassified=%llu events=%u prims=%s tess_draws=%llu tess_pipes=%u pipes=%u%s blend=%llu "
+        "snap=%llu hazard=c%llu/d%llu prov_last=%llu interp=flat%llu/driver%llu/aux%llu gap=%llu "
+        "intfix=%llu fmt_fallback_pipes=d%u/c%u/unsupported%u route=interp:%s,static_state:%s,"
+        "vertex_input:%s,feedback_loop:%s",
+        frame, u(s.draws), u(s.draws - s.indirect), u(s.indirect), u(s.indexed), u(s.classified),
+        u(s.draws - s.classified), unsigned(events), prims.c_str(), u(s.tess),
+        unsigned(s.tess_pipelines), unsigned(s.pipelines), s.pipelines_saturated ? "+" : "",
+        u(s.blended), u(s.snapshot),
+        u(s.hazard_color), u(s.hazard_depth), u(s.provoking_last), u(s.flat), u(s.driver_interp),
+        u(s.centroid_or_sample), u(s.interp_gap), u(s.integer_fix),
+        unsigned(s.depth_format_fallback), unsigned(s.color_format_fallback),
+        unsigned(s.color_format_unsupported), r.interpolation, r.static_pipeline_state ? "yes" : "no",
+        r.dynamic_vertex_input ? "dynamic" : "static", r.feedback_loop ? "yes" : "no");
     return line;
 }
 
@@ -242,6 +344,73 @@ public:
         emitted_ = 0;
         last_frame_ = 0;
         draw_in_frame_ = 0;
+        stats_ = {};
+        pipelines_ = {};
+        summaries_ = 0;
+        next_summary_frame_ = kFirstSummaryFrame;
+        next_summary_draws_ = kFirstSummaryDraws;
+    }
+
+    void SetRoute(const Route& route) noexcept {
+        route_ = route;
+    }
+
+    /// True the first time a pipeline is seen (bounded; later ones are counted as saturation).
+    bool NotePipeline(std::uint64_t hash, bool tess) {
+        if (hash == 0) {
+            hash = 1;
+        }
+        std::uint32_t slot = static_cast<std::uint32_t>(hash % kMaxPipelines);
+        for (std::uint32_t probe = 0; probe < kMaxPipelines; ++probe) {
+            auto& entry = pipelines_[(slot + probe) % kMaxPipelines];
+            if (entry == hash) {
+                return false;
+            }
+            if (entry == 0) {
+                entry = hash;
+                ++stats_.pipelines;
+                stats_.tess_pipelines += tess ? 1u : 0u;
+                return true;
+            }
+        }
+        stats_.pipelines_saturated = true;
+        return false;
+    }
+
+    void NoteFormats(bool depth_fallback, bool color_fallback, bool color_unsupported) noexcept {
+        stats_.depth_format_fallback += depth_fallback ? 1u : 0u;
+        stats_.color_format_fallback += color_fallback ? 1u : 0u;
+        stats_.color_format_unsupported += color_unsupported ? 1u : 0u;
+    }
+
+    /// Counts every draw, reports bounded unique events and periodic summaries.
+    template <typename Emit>
+    void Observe(const DrawInfo& draw, Emit&& emit) {
+        if (!active_) {
+            return;
+        }
+        Count(draw);
+        if (const auto event = Classify(draw)) {
+            ++stats_.classified;
+            Report(*event, emit);
+        }
+        // Draw count as well as frames, so a summary appears even if the frame counter stalls.
+        if (summaries_ < kMaxSummaries &&
+            (draw.frame >= next_summary_frame_ || stats_.draws >= next_summary_draws_)) {
+            ++summaries_;
+            next_summary_frame_ = std::max(draw.frame, kFirstSummaryFrame) * 4u;
+            next_summary_draws_ = std::max<std::uint64_t>(stats_.draws, kFirstSummaryDraws) * 4u;
+            const std::string line = FormatSummary(draw.frame, stats_, route_, emitted_);
+            emit(line.c_str());
+        }
+    }
+
+    const Stats& GetStats() const noexcept {
+        return stats_;
+    }
+
+    std::uint32_t Summaries() const noexcept {
+        return summaries_;
     }
 
     bool Active() const noexcept {
@@ -282,11 +451,40 @@ public:
     }
 
 private:
+    void Count(const DrawInfo& draw) noexcept {
+        auto& s = stats_;
+        ++s.draws;
+        s.indirect += draw.indirect ? 1u : 0u;
+        s.indexed += draw.indexed ? 1u : 0u;
+        s.blended += draw.blend_enable_mask != 0 ? 1u : 0u;
+        s.tess += IsTessEmulated(draw.prim_type) ? 1u : 0u;
+        s.snapshot += draw.snapshot_used ? 1u : 0u;
+        s.hazard_color += draw.hazard == Hazard::Color ? 1u : 0u;
+        s.hazard_depth += draw.hazard == Hazard::Depth ? 1u : 0u;
+        s.flat += draw.interp_flat != 0 ? 1u : 0u;
+        s.driver_interp += (draw.interp_smooth | draw.interp_nopersp) != 0 ? 1u : 0u;
+        s.centroid_or_sample += draw.interp_centroid_or_sample != 0 ? 1u : 0u;
+        s.interp_gap += draw.interp_flags != 0 ? 1u : 0u;
+        s.integer_fix += draw.interp_integer_fix != 0 ? 1u : 0u;
+        s.provoking_last += draw.provoking_last ? 1u : 0u;
+        if (draw.prim_type < kNumPrimTypes) {
+            ++s.prims[draw.prim_type];
+        } else {
+            ++s.prims_other;
+        }
+    }
+
     bool active_ = false;
     std::uint32_t emitted_ = 0;
     std::uint32_t last_frame_ = 0;
     std::uint32_t draw_in_frame_ = 0;
     std::array<std::uint64_t, kMaxEvents> seen_{};
+    Stats stats_{};
+    Route route_{};
+    std::array<std::uint64_t, kMaxPipelines> pipelines_{};
+    std::uint32_t summaries_ = 0;
+    std::uint32_t next_summary_frame_ = kFirstSummaryFrame;
+    std::uint64_t next_summary_draws_ = kFirstSummaryDraws;
 };
 
 } // namespace DcpIssue84Diag

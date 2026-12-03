@@ -173,12 +173,17 @@ struct QuadRectListEmitter : public Sirit::Module {
     void EmitPassthroughTES() {
         DefineEntry(spv::ExecutionModel::TessellationEvaluation);
 
-        // const int index = int(gl_TessCoord.y) * 2 + int(gl_TessCoord.x);
+        // dcp: const int index = (gl_TessCoord.y > 0.5 ? 2 : 0) + (gl_TessCoord.x > 0.5 ? 1 : 0);
+        // A tessellator may place a corner at 0.99999 instead of 1.0: truncating it picks the
+        // wrong control point and one of the quad's two triangles collapses.
         const Id input_float{TypePointer(spv::StorageClass::Input, float_id)};
-        const Id tess_coord_x{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(0)))};
-        const Id tess_coord_y{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(1)))};
-        const Id index{OpIAdd(int_id, OpIMul(int_id, OpConvertFToS(int_id, tess_coord_y), Int(2)),
-                              OpConvertFToS(int_id, tess_coord_x))};
+        const Id half{Constant(float_id, 0.5f)};
+        const auto corner = [&](int component) {
+            const Id coord{
+                OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(component)))};
+            return OpSelect(int_id, OpFOrdGreaterThan(bool_id, coord, half), Int(1), int_zero);
+        };
+        const Id index{OpIAdd(int_id, OpIMul(int_id, corner(1), Int(2)), corner(0))};
 
         // gl_Position = gl_in[index].gl_Position;
         const Id input_vec4{TypePointer(spv::StorageClass::Input, vec4_id)};

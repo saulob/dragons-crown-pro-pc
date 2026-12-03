@@ -85,12 +85,23 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     water_diag.Init(instance.GetVendorID());
     issue84_diag.Init(instance.GetVendorID());
     if (issue84_diag.Enabled()) {
+        const auto caps = instance.GetGpuCapabilities();
+        issue84_diag.SetRoute({
+            .interpolation =
+                GpuCompat::InterpolationName(GpuCompat::ChooseInterpolation(caps).interpolation),
+            .static_pipeline_state = !caps.dynamic_state3,
+            .dynamic_vertex_input = caps.vertex_input_dynamic_state,
+            .feedback_loop = caps.feedback_loop,
+        });
         std::printf("Issue84 diag: active vendor=%#06x feedback_layout_only=%s "
-                    "provoking_per_pipeline=%s depth_bounds=%s\n",
+                    "provoking_per_pipeline=%s depth_bounds=%s tessellation=%s geometry=%s "
+                    "rect_quad_lists=tessellation\n",
                     instance.GetVendorID(),
                     instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable() ? "yes" : "no",
                     instance.IsProvokingVertexModePerPipelineSupported() ? "yes" : "no",
-                    instance.IsDepthBoundsSupported() ? "yes" : "no");
+                    instance.IsDepthBoundsSupported() ? "yes" : "no",
+                    instance.IsTessellationSupported() ? "yes" : "no",
+                    instance.IsGeometryStageSupported() ? "yes" : "no");
     }
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
@@ -1072,8 +1083,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const vk::Pipeline handle = pipeline->Handle();
     const vk::Pipeline square = SquarePass(*pipeline);
     const u32 num_indices = regs.num_indices;
-    if (issue84_diag.Active()) {
-        ReportIssue84Diag(pipeline, is_indexed, num_indices);
+    if (issue84_diag.Enabled()) {
+        ReportIssue84Diag(pipeline, is_indexed, num_indices, false);
     }
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
@@ -1216,8 +1227,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     scheduler.BeginRendering(state);
     has_active_provoking_last = true;
     active_provoking_last = next_provoking_last;
-    if (issue84_diag.Active()) {
-        ReportIssue84Diag(pipeline, is_indexed, 0);
+    if (issue84_diag.Enabled()) {
+        ReportIssue84Diag(pipeline, is_indexed, 0, true);
     }
 
     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
@@ -2740,7 +2751,7 @@ void Rasterizer::ReportWaterDiag(const GraphicsPipeline* pipeline) {
 }
 
 void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed,
-                                   u32 vertex_count) {
+                                   u32 vertex_count, bool indirect) {
     const u32 frame = DcpWaterDiag::Frame();
     const u32 draw = issue84_diag.NextDraw(frame);
     const auto& key = pipeline->GetGraphicsKey();
@@ -2756,7 +2767,28 @@ void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_ind
     info.prim_type = static_cast<u32>(key.prim_type);
     info.vertex_count = vertex_count;
     info.indexed = is_indexed;
+    info.indirect = indirect;
     info.provoking_last = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
+    if (issue84_diag.NotePipeline(info.pipeline_hash,
+                                  DcpIssue84Diag::IsTessEmulated(info.prim_type))) {
+        const auto depth = LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format);
+        const bool depth_fallback =
+            depth != vk::Format::eUndefined &&
+            instance.GetSupportedFormat(depth, vk::FormatFeatureFlagBits2::eDepthStencilAttachment) !=
+                depth;
+        bool color_fallback = false;
+        bool color_unsupported = false;
+        for (u32 i = 0; i < key.num_color_attachments && i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+            const auto& cb = key.color_buffers[i];
+            const auto format = LiverpoolToVK::SurfaceFormat(cb.data_format, cb.num_format);
+            const auto chosen =
+                instance.GetSupportedFormat(format, vk::FormatFeatureFlagBits2::eColorAttachment);
+            color_fallback |= chosen != format;
+            color_unsupported |=
+                !instance.IsFormatSupported(chosen, vk::FormatFeatureFlagBits2::eColorAttachment);
+        }
+        issue84_diag.NoteFormats(depth_fallback, color_fallback, color_unsupported);
+    }
     info.num_render_targets = static_cast<u8>(key.num_color_attachments);
     info.feedback_loop_supported = instance.IsAttachmentFeedbackLoopLayoutSupported();
     info.snapshot_used = issue84_snapshot_used;
@@ -2813,12 +2845,10 @@ void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_ind
         info.interp_flags = ps->interp_summary.flags;
     }
 
-    if (const auto event = DcpIssue84Diag::Classify(info)) {
-        issue84_diag.Report(*event, [](const char* line) {
-            std::printf("%s\n", line);
-            std::fflush(stdout);
-        });
-    }
+    issue84_diag.Observe(info, [](const char* line) {
+        std::printf("%s\n", line);
+        std::fflush(stdout);
+    });
 }
 
 RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {

@@ -222,7 +222,8 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 7u,
         .pipeline_key_version = 5u,
     };
-    const StoreIdentity current{
+    // v1.5.0 to v1.6.1 stored aux tessellation shaders that truncate gl_TessCoord.
+    const StoreIdentity v161{
         .vendor_id = 0x5143,
         .device_id = 0x1234,
         .driver_id = 10,
@@ -230,10 +231,21 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 6u,
     };
+    const StoreIdentity current{
+        .vendor_id = 0x5143,
+        .device_id = 0x1234,
+        .driver_id = 10,
+        .shader_binary_version = 8u,
+        .shader_meta_version = 8u,
+        .pipeline_key_version = 7u,
+    };
     const auto old_blob = EncodeStoreIdentity(v141);
     const auto cur_blob = EncodeStoreIdentity(current);
     CHECK(CheckStore(old_blob, current) == StoreVerdict::Incompatible);
+    CHECK(CheckStore(EncodeStoreIdentity(v161), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(cur_blob, current) == StoreVerdict::Reuse);
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp"),
+                   "PipelineKeyVersion = 7u;"));
 }
 
 void TestDiagnostics() {
@@ -332,6 +344,110 @@ void TestDiagnostics() {
     CHECK(!mon.Active());
 }
 
+void TestTessEmulatedDraws() {
+    using namespace DcpIssue84Diag;
+    DrawInfo rect{};
+    rect.prim_type = kRectList;
+    rect.interp_smooth = 1;
+    CHECK(Classify(rect).has_value() && Classify(rect)->category == Category::TessEmulated);
+    DrawInfo quad = rect;
+    quad.prim_type = kQuadList;
+    CHECK(Classify(quad)->category == Category::TessEmulated);
+    CHECK(Contains(Format(*Classify(quad)), "Issue84 diag [tess-rect-quad]"));
+    CHECK(Contains(Format(*Classify(quad)), "topo=QuadList"));
+    DrawInfo fan = rect;
+    fan.prim_type = 5;
+    CHECK(!Classify(fan).has_value());
+
+    // The v1.5.0 log had no line at all: ordinary draws must still reach a summary.
+    Monitor mon;
+    mon.Init(kQualcommVendorId, "");
+    mon.SetRoute({.interpolation = "fallback",
+                  .static_pipeline_state = true,
+                  .dynamic_vertex_input = true,
+                  .feedback_loop = false});
+    std::vector<std::string> lines;
+    const auto sink = [&](const char* s) { lines.emplace_back(s); };
+    CHECK(mon.NotePipeline(0xabcull, false));
+    CHECK(!mon.NotePipeline(0xabcull, false));
+    CHECK(mon.NotePipeline(0xdefull, true));
+    mon.NoteFormats(true, false, false);
+    for (std::uint32_t frame = 1; frame < kFirstSummaryFrame; ++frame) {
+        fan.frame = frame;
+        mon.Observe(fan, sink);
+    }
+    CHECK(lines.empty());
+    quad.frame = kFirstSummaryFrame;
+    quad.indirect = true;
+    mon.Observe(quad, sink);
+    CHECK(lines.size() == 2);
+    CHECK(Contains(lines[0], "Issue84 diag [tess-rect-quad]"));
+    CHECK(Contains(lines[0], "indirect=1"));
+    const std::string& summary = lines[1];
+    CHECK(Contains(summary, "Issue84 summary f=300 draws=300 direct=299 indirect=1"));
+    CHECK(Contains(summary, "classified=1 unclassified=299 events=1"));
+    CHECK(Contains(summary, "prims=TriFan:299,QuadList:1"));
+    CHECK(Contains(summary, "tess_draws=1 tess_pipes=1 pipes=2 "));
+    CHECK(Contains(summary, "interp=flat0/driver300/aux0"));
+    CHECK(Contains(summary, "fmt_fallback_pipes=d1/c0/unsupported0"));
+    CHECK(Contains(summary, "route=interp:fallback,static_state:yes,vertex_input:dynamic,feedback_loop:no"));
+    CHECK(mon.GetStats().draws == 300);
+
+    // Counting continues after the event cap; summaries are bounded and spaced out.
+    for (std::uint32_t i = 0; i < kMaxEvents + 4; ++i) {
+        DrawInfo d = quad;
+        d.ps_hash = 0x9000 + i;
+        d.frame = kFirstSummaryFrame + 1;
+        mon.Observe(d, sink);
+    }
+    CHECK(mon.Emitted() == kMaxEvents);
+    CHECK(mon.GetStats().tess == kMaxEvents + 5);
+    std::uint32_t frame = kFirstSummaryFrame;
+    for (int i = 0; i < 12; ++i) {
+        frame *= 4;
+        fan.frame = frame;
+        mon.Observe(fan, sink);
+    }
+    CHECK(mon.Summaries() == kMaxSummaries);
+    std::uint32_t summaries = 0;
+    for (const auto& line : lines) {
+        summaries += Contains(line, "Issue84 summary") ? 1u : 0u;
+    }
+    CHECK(summaries == kMaxSummaries);
+
+    // A stalled frame counter still produces a summary from the draw count.
+    Monitor stalled;
+    stalled.Init(kQualcommVendorId, "");
+    std::vector<std::string> stalled_lines;
+    DrawInfo zero = fan;
+    zero.frame = 0;
+    for (std::uint64_t i = 0; i < kFirstSummaryDraws; ++i) {
+        stalled.Observe(zero, [&](const char* s) { stalled_lines.emplace_back(s); });
+    }
+    CHECK(stalled_lines.size() == 1 && Contains(stalled_lines[0], "Issue84 summary f=0 draws=100000"));
+
+    // Disabled elsewhere: nothing counted, nothing printed.
+    Monitor off;
+    off.Init(0x10de, "");
+    off.Observe(quad, sink);
+    CHECK(off.GetStats().draws == 0);
+}
+
+void TestTessellationCornerSelection() {
+    const std::string aux =
+        ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp");
+    CHECK(Contains(aux, "OpFOrdGreaterThan(bool_id, coord, half)"));
+    CHECK(!Contains(aux, "OpConvertFToS(int_id, tess_coord"));
+
+    const std::string raster =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
+    CHECK(Contains(raster, "if (issue84_diag.Enabled()) {\n        ReportIssue84Diag(pipeline, is_indexed, num_indices, false);"));
+    CHECK(Contains(raster, "if (issue84_diag.Enabled()) {\n        ReportIssue84Diag(pipeline, is_indexed, 0, true);"));
+    CHECK(Contains(raster, "issue84_diag.Observe(info,"));
+    CHECK(Contains(raster, "issue84_diag.NotePipeline(info.pipeline_hash,"));
+    CHECK(Contains(raster, "issue84_diag.SetRoute("));
+}
+
 } // namespace
 
 int main() {
@@ -341,6 +457,8 @@ int main() {
     TestRasterizerAndInstanceWiring();
     TestCacheVersionInvalidation();
     TestDiagnostics();
+    TestTessEmulatedDraws();
+    TestTessellationCornerSelection();
     if (g_failures) {
         std::printf("issue #84 tests: %d failure(s)\n", g_failures);
         return 1;

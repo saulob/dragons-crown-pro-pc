@@ -1,5 +1,6 @@
 // Headless Vulkan execution of the compatibility fallbacks on this machine's GPU (no window, no surface): each scenario
-// caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote.
+// caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote,
+// including rect and quad lists drawn through the renderer's generated tessellation shaders.
 // Validation layer errors fail a scenario when the layer is installed; no usable device reports SKIPPED.
 #include <cstdint>
 #include <cstdio>
@@ -11,8 +12,17 @@
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 
+#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+// The renderer's headers are built without -Wall; keep this file's own warnings on.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#include "shader_recompiler/runtime_info.h"
+#pragma GCC diagnostic pop
+
 #include "compat_fill_frag.h"
 #include "compat_fill_vert.h"
+#include "compat_patch_frag.h"
+#include "compat_patch_vert.h"
 #include "compat_store_comp.h"
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
@@ -329,6 +339,165 @@ void TestRendering(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& 
     gpu.Destroy(readback);
 }
 
+/// Rect and quad lists as the renderer draws them: patches completed by the generated tessellation shaders
+/// (Issue #84). Both triangles of the quad must be rasterized, with each corner keeping its own vertex.
+void TestRectQuadTessellation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    using Shader::Backend::SPIRV::AuxShaderType;
+    using Shader::Backend::SPIRV::EmitAuxilaryTessShader;
+    constexpr u32 kSpirv13 = 0x00010300;
+    const vk::Device device = gpu.device;
+    Shader::HwFragmentRuntimeInfo fs{};
+    fs.num_inputs = 1;
+    fs.inputs[0] = {.param_index = 0, .is_default = false, .is_flat = false, .default_value = 0};
+    const auto quad_tcs = EmitAuxilaryTessShader(AuxShaderType::QuadListTCS, fs, kSpirv13);
+    const auto rect_tcs = EmitAuxilaryTessShader(AuxShaderType::RectListTCS, fs, kSpirv13);
+    const auto tes = EmitAuxilaryTessShader(AuxShaderType::PassthroughTES, fs, kSpirv13);
+
+    Image color = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                                vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                                vk::ImageAspectFlagBits::eColor);
+    Buffer readback = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferDst);
+    const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eVertex, .size = 4};
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
+    const vk::ShaderModule vert = gpu.Module(COMPAT_PATCH_VERT);
+    const vk::ShaderModule frag = gpu.Module(COMPAT_PATCH_FRAG);
+    const vk::ShaderModule tes_module = gpu.Module(tes);
+    const vk::ShaderModule tcs_modules[2] = {gpu.Module(quad_tcs), gpu.Module(rect_tcs)};
+
+    for (u32 rect = 0; rect < 2; ++rect) {
+        const vk::PipelineShaderStageCreateInfo stages[] = {
+            {.stage = vk::ShaderStageFlagBits::eVertex, .module = vert, .pName = "main"},
+            {.stage = vk::ShaderStageFlagBits::eTessellationControl, .module = tcs_modules[rect], .pName = "main"},
+            {.stage = vk::ShaderStageFlagBits::eTessellationEvaluation, .module = tes_module, .pName = "main"},
+            {.stage = vk::ShaderStageFlagBits::eFragment, .module = frag, .pName = "main"},
+        };
+        const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+        const vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::ePatchList};
+        const vk::PipelineTessellationStateCreateInfo tessellation{.patchControlPoints = rect ? 3u : 4u};
+        const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
+        const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone,
+                                                              .lineWidth = 1.0f};
+        const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+        const vk::PipelineColorBlendAttachmentState blend{
+            .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                              vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+        const vk::PipelineColorBlendStateCreateInfo blending{.attachmentCount = 1, .pAttachments = &blend};
+        const vk::DynamicState dynamic_states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+        const vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = dynamic_states};
+        const vk::Format color_format = vk::Format::eR8G8B8A8Unorm;
+        const vk::PipelineRenderingCreateInfo rendering_ci{.colorAttachmentCount = 1,
+                                                           .pColorAttachmentFormats = &color_format};
+        const vk::GraphicsPipelineCreateInfo pipeline_ci{
+            .pNext = &rendering_ci,
+            .stageCount = 4,
+            .pStages = stages,
+            .pVertexInputState = &vertex_input,
+            .pInputAssemblyState = &assembly,
+            .pTessellationState = &tessellation,
+            .pViewportState = &viewport,
+            .pRasterizationState = &raster,
+            .pMultisampleState = &multisample,
+            .pColorBlendState = &blending,
+            .pDynamicState = &dynamic,
+            .layout = layout,
+        };
+        const auto [pipeline_result, pipeline] = device.createGraphicsPipeline({}, pipeline_ci);
+        CHECK(pipeline_result == vk::Result::eSuccess);
+
+        const vk::CommandBuffer cmd =
+            device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        Barrier(cmd, color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+                vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+                vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite);
+        const vk::RenderingAttachmentInfo color_attachment{
+            .imageView = color.view,
+            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .loadOp = vk::AttachmentLoadOp::eClear,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = {.color = {.float32 = std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}}},
+        };
+        cmd.beginRendering({.renderArea = {{0, 0}, {Gpu::kSize, Gpu::kSize}},
+                            .layerCount = 1,
+                            .colorAttachmentCount = 1,
+                            .pColorAttachments = &color_attachment});
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+        cmd.setViewport(0, vk::Viewport{0, 0, float(Gpu::kSize), float(Gpu::kSize), 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, {Gpu::kSize, Gpu::kSize}});
+        const s32 is_rect = s32(rect);
+        cmd.pushConstants(layout, vk::ShaderStageFlagBits::eVertex, 0, 4, &is_rect);
+        cmd.draw(rect ? 3 : 4, 1, 0, 0);
+        cmd.endRendering();
+        Barrier(cmd, color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+                vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+                vk::AccessFlagBits2::eTransferRead);
+        cmd.copyImageToBuffer(color.image, vk::ImageLayout::eTransferSrcOptimal, readback.buffer,
+                              vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                  .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                         .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+        const auto* pixels = static_cast<const u8*>(readback.mapped);
+        const auto at = [&](u32 x, u32 y) { return pixels + (y * Gpu::kSize + x) * 4; };
+        u32 uncovered = 0;
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                uncovered += at(x, y)[3] != 255 ? 1u : 0u;
+            }
+        }
+        const auto dominant = [&](u32 x, u32 y, bool r, bool g, bool b) {
+            const u8* p = at(x, y);
+            return (p[0] > 200) == r && (p[1] > 200) == g && (p[2] > 200) == b;
+        };
+        const u32 last = Gpu::kSize - 1;
+        std::printf("  %s list: %u of %u pixels uncovered\n", rect ? "rect" : "quad", uncovered,
+                    Gpu::kSize * Gpu::kSize);
+        CHECK(uncovered == 0);
+        if (rect) {
+            // Right angle at vertex 1 (green, top left); the generated fourth corner is red + blue - green.
+            CHECK(dominant(0, 0, false, true, false));
+            CHECK(dominant(last, 0, true, false, false));
+            CHECK(dominant(0, last, false, false, true));
+            CHECK(dominant(last, last, true, false, true));
+        } else {
+            CHECK(dominant(0, 0, true, false, false));
+            CHECK(dominant(last, 0, false, true, false));
+            CHECK(dominant(last, last, false, false, true));
+            CHECK(dominant(0, last, true, true, true));
+        }
+
+        device.freeCommandBuffers(pool, cmd);
+        device.destroyPipeline(pipeline);
+    }
+
+    device.destroyShaderModule(vert);
+    device.destroyShaderModule(frag);
+    device.destroyShaderModule(tes_module);
+    device.destroyShaderModule(tcs_modules[0]);
+    device.destroyShaderModule(tcs_modules[1]);
+    device.destroyPipelineLayout(layout);
+    gpu.Destroy(color);
+    gpu.Destroy(readback);
+}
+
 /// Push descriptor calls (emulated or native) on one command buffer recorded twice.
 void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
     const vk::Device device = gpu.device;
@@ -427,6 +596,7 @@ bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 fam
     const float priority = 1.0f;
     const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     vk::PhysicalDeviceFeatures2 base{};
+    base.features.tessellationShader = physical.getFeatures().tessellationShader;
     vk::PhysicalDeviceVulkan12Features v12{.separateDepthStencilLayouts = true, .timelineSemaphore = true};
     vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{.timelineSemaphore = true};
     vk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures layouts{.separateDepthStencilLayouts = true};
@@ -566,6 +736,11 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                     depth_format = vk::Format::eD16Unorm;
                 }
                 TestRendering(gpu, pool, timeline, tick, depth_format);
+                if (chosen.getFeatures().tessellationShader) {
+                    TestRectQuadTessellation(gpu, pool, timeline, tick);
+                } else {
+                    std::printf("  rect and quad lists: no tessellation shaders on this device\n");
+                }
                 TestDescriptors(gpu, pool, timeline, tick);
                 TestBufferRequirements(gpu);
                 CHECK(device.waitIdle() == vk::Result::eSuccess);

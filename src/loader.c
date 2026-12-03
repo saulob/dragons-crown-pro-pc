@@ -189,10 +189,13 @@ __asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
 #endif
 static ABI void guest_exit(void) { puts("Runtime: process finalizer callback reached"); }
 static void log_cpu(void) {
-    char name[64], sets[96];
+    char name[64], sets[96], native[32], machine[96];
     const IsaHostFeatures host=isa_host_features();
     isa_host_name(name,sizeof(name));
     printf("CPU: %s\n",name);
+    isa_native_machine(native,sizeof(native));
+    isa_format_host_machine(native,machine,sizeof(machine));
+    printf("Host: %s\n",machine);
     if (isa_missing_sets(host,1,sets,sizeof(sets))) printf("CPU: emulating %s\n",sets);
     if (isa_missing_sets(host,0,sets,sizeof(sets))) printf("CPU: missing %s, which cannot be emulated\n",sets);
 }

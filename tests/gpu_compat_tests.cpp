@@ -342,7 +342,7 @@ void TestShaderPaths() {
         ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
     CHECK(Contains(serialization, "ShaderBinaryVersion = 8u;"));
     CHECK(Contains(serialization, "ShaderMetaVersion = 8u;"));
-    CHECK(Contains(serialization, "PipelineKeyVersion = 6u;"));
+    CHECK(Contains(serialization, "PipelineKeyVersion = 7u;"));
 }
 
 } // namespace

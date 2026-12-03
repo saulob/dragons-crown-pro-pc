@@ -64,6 +64,33 @@ Vulkan level the Renderer setting names (with Renderer on OpenGL or Direct3D 11 
 forces those fallbacks on the 1.2 and 1.1 profiles even where the extension exists. `tests/vulkan_compat_gpu_tests.cpp`
 runs the fallbacks headless on the machine's GPU; `tools/test.ps1 -VulkanCompatibility` runs it with the other suites.
 
+### Rect and quad lists
+
+Vulkan has no rect or quad list, and the game uses both: an effect sprite drawn through an offscreen group first clears
+its rectangle with a quad list, and screen copies use rect lists. The renderer draws them as patches through generated
+tessellation shaders (`shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp`): the control shader completes a
+rectangle's fourth corner, and the evaluation shader gives each corner of the quad domain its control point. It picks
+that point by comparing `gl_TessCoord` with 0.5. The upstream code truncated it, so a tessellator that puts a corner at
+0.99999 instead of 1.0 selected the wrong point, and one of the quad's two triangles collapsed. A clear then covered half
+its rectangle, and the rest kept the previous effect. The generated shaders are stored in the pipeline cache, so the
+change raised the pipeline key version, and caches from earlier versions are rebuilt once. OpenGL and Direct3D 11
+complete these lists in a geometry or vertex stage and never use tessellation. `tests/vulkan_compat_gpu_tests.cpp`
+draws a quad list and a rect list through the generated shaders on the machine's GPU and checks every pixel and corner.
+On a GPU whose corners are exact, the comparison gives the same result as truncation. That this was the flashing
+triangles of Issue #84 (Qualcomm Adreno X2-45) is not yet confirmed on that hardware.
+
+### Qualcomm draw diagnostics
+
+On a Qualcomm GPU (vendor `0x5143`), or with `DCP_ISSUE84_DIAG=1`, the log starts with `Issue84 diag: active ...`
+(including tessellation and geometry support). It then has up to 32 unique `Issue84 diag [<category>]` draws (feedback
+loops, snapshots, interpolation gaps, provoking vertex, flat blending, rect and quad lists) and up to five
+`Issue84 summary` lines, at frames 300, 1200, 4800, 19200 and 76800 (or after 100000 draws if frames are not counted).
+A summary has the draws seen (direct, indirect, indexed, classified, unclassified), primitive types, tessellation draws
+and pipelines, unique pipelines, blending, snapshots, feedback hazards, interpolation use, pipelines whose depth or
+colour format fell back, and the route (interpolation, static pipeline state, vertex input, feedback loop). The
+startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
+from an x86-64 one; its `CPU:` line then names the translator's virtual processor.
+
 ## Presentation
 
 Every frame, on the GPU command thread: the game's display buffer, at the render resolution, goes through **SMAA 1x**

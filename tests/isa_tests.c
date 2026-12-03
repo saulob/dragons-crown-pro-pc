@@ -756,8 +756,22 @@ static void real_images(void) {
     }
 }
 
+static void host_machine(void) {
+    char line[96], native[32];
+    isa_format_host_machine("x86-64", line, sizeof line);
+    CHECK(strcmp(line, "process x86-64, native x86-64") == 0);
+    isa_format_host_machine("ARM64", line, sizeof line);
+    CHECK(strcmp(line, "process x86-64, native ARM64 (x86-64 emulation)") == 0);
+    isa_format_host_machine("unknown", line, sizeof line);
+    CHECK(strcmp(line, "process x86-64, native unknown") == 0);
+    isa_native_machine(native, sizeof native);
+    CHECK(native[0] != '\0');
+    printf("host machine: %s\n", native);
+}
+
 int main(void) {
     crash_site();
+    host_machine();
     load_widths();
     store_widths();
     addressing_forms();
