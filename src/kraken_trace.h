@@ -171,12 +171,6 @@ public:
         return ReadClass(memory, name);
     }
 
-    // The lowest HP a hit may leave a Kraken part with; 0 for every other target.
-    template <typename Memory>
-    int32_t HpFloor(const Memory& memory, uint64_t owner) const {
-        return Identify(memory, owner) != Part::None && CannotDie(memory, owner) ? 1 : 0;
-    }
-
     bool Tracking() const { return engaged_; }
 
     // A hit on a Kraken part, before the game lowers its HP. The hit check calls this too, with `lethal_check` set.

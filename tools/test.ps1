@@ -137,8 +137,8 @@
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
 .DESCRIPTION
-  The default run is the current focus, K8R3M (issue #86, Kraken Damage Multiplier): the cheat tests with the Kraken damage group
-  (dcp-cheats-tests), the Kraken null mast fix (dcp-kraken-fix-tests) and the hook locators (dcp-feature-sites-tests). Every other
+  The default run is the current focus: the launcher language checks, the supported-build parity contract and the cheat tests
+  with the Damage Multiplier groups of issue #97 (Chimera) and issue #86 (Kraken) (dcp-cheats-tests). Every other
   group stays under -Full.
 
   Needs the build configured once by tools\build.ps1. The dependencies in gpu\deps.txt are refreshed as in build.ps1 when
@@ -671,7 +671,7 @@ $tests = @(
 )
 
 $defaultFocusName = 'K9F4LX issue #89 launcher language isolation'
-$defaultFocusSuites = @('dcp-launcher-tests', 'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-options-menu-tests', 'dcp-build-parity-tests')
+$defaultFocusSuites = @('dcp-launcher-tests', 'dcp-inventory-editor-tests', 'dcp-save-editor-tests', 'dcp-options-menu-tests', 'dcp-build-parity-tests', 'dcp-cheats-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{
     'dcp-launcher-tests launcher-language' = @('GROUP|launcher-language|PASS')
@@ -905,6 +905,7 @@ if ($VoiceLanguage) {
         (Test-Step 'Appearance Editor colour names in the launcher language (dcp-save-editor-tests localization)' 'dcp-save-editor-tests' -Capture `
             -Key 'dcp-save-editor-tests localization' -Arguments @('localization'))
         ($tests | Where-Object { $_.Exe -eq 'dcp-options-menu-tests' })
+        ($tests | Where-Object { $_.Exe -eq 'dcp-cheats-tests' })
         (Test-Step 'launcher language production sources (object compile with the build flags, zero warnings, nothing linked)' -Script 'tests\touchscreen_compile_tests.ps1' -Capture `
             -Key 'launcher language production compile' -Arguments @('-BuildDir', $buildDir, '-Group', 'launcher-language') -Nominal 60)
         (Test-Step 'supported-build parity contract (dcp-build-parity-tests contract: every build-dependent feature of all eight builds on synthetic executables, no game files)' 'dcp-build-parity-tests' -Capture `

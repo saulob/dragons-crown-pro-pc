@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -4709,7 +4710,7 @@ void TestKrakenDamageMultiplier() {
             }
         }
 
-        // Ordinary enemies and other bosses keep the multiplier's rule.
+        // Other enemies and bosses: the multiplier's rule, and the same 1 HP hold whenever the game sets it (issue #97).
         for (FakeGame* other : {&fight->goblin, &fight->chimera}) {
             SetHp(*other, 100000);
             CHECK(fight->Hit(*other, 22).loss == 22 * multiplier);
@@ -4720,7 +4721,11 @@ void TestKrakenDamageMultiplier() {
             SetHp(*other, 100);
             GuestRegs regs = other->DamageRegs(99);
             HealthDamageHook(&regs);
-            CHECK(Hp(*other) == (multiplier == 1 ? 100 : 99));
+            CHECK(Hp(*other) == 100);
+            SetHp(*other, 100);
+            const KrakenFight::Outcome held = fight->Hit(*other, 22);
+            CHECK(Hp(*other) == std::max(1, 100 - 22 * multiplier) && !held.lethal && !held.death);
+            KrakenFight::CannotDie(*other, false);
         }
     }
 
@@ -4737,6 +4742,94 @@ void TestKrakenDamageMultiplier() {
     ConfigureKrakenTrace(0, 0, false, nullptr);
     ConfigureBossTrace(0, 0, nullptr);
     SetGuestFunctions({nullptr, nullptr});
+}
+
+// Issue #97: the Chimera is held alive while its parts stand and starts its next phase only at exactly 1 HP (update
+// 0x14fe50); a boss left stuck makes the game raise error 0x11, "Network error. Remaking stage." (0x2876a0).
+struct ChimeraPhases {
+    static constexpr int kHeldPhases = 3;
+    static constexpr int32_t kPhaseHp = 5000, kAttack = 137;
+    KrakenFight fight;
+    int phase = 0;
+
+    FakeGame& Chimera() { return fight.chimera; }
+
+    // Hits until the phase moves on; false when the hold was broken (HP 0 while held) or it never reached 1.
+    bool ClearHeldPhase(const std::function<void(int)>& between_hits = nullptr) {
+        KrakenFight::CannotDie(Chimera(), true);
+        SetHp(Chimera(), kPhaseHp);
+        for (int hits = 0; Hp(Chimera()) > 1 && hits < 1000; ++hits) {
+            if (between_hits) between_hits(hits);
+            const KrakenFight::Outcome outcome = fight.Hit(Chimera(), kAttack);
+            if (outcome.lethal || outcome.death || Hp(Chimera()) < 1) return false;
+        }
+        if (Hp(Chimera()) != 1) return false;
+        ++phase;
+        return true;
+    }
+
+    int FinalPhaseHits() {
+        KrakenFight::CannotDie(Chimera(), false);
+        SetHp(Chimera(), kPhaseHp);
+        int hits = 0;
+        KrakenFight::Outcome last;
+        while (Hp(Chimera()) > 0 && hits < 1000) {
+            last = fight.Hit(Chimera(), kAttack);
+            ++hits;
+        }
+        return Hp(Chimera()) == 0 && last.lethal && last.death ? hits : -1;
+    }
+};
+
+void TestChimeraDamageMultiplier() {
+    for (const bool infinite_health : {false, true}) {
+        for (const int multiplier : {1, 2, 5, 10, 100}) {
+            runtime_cheats_start(infinite_health ? Bit(Cheat::InfiniteHealth) : 0, 1, 1, 100, multiplier);
+            const auto chimera = std::make_unique<ChimeraPhases>();
+            for (int i = 0; i < ChimeraPhases::kHeldPhases; ++i) CHECK(chimera->ClearHeldPhase());
+            CHECK(chimera->phase == ChimeraPhases::kHeldPhases);
+            const int per_hit = ChimeraPhases::kAttack * multiplier;
+            CHECK(chimera->FinalPhaseHits() == (ChimeraPhases::kPhaseHp + per_hit - 1) / per_hit);
+        }
+    }
+
+    // The multiplier changed or turned Off between hits of a held phase.
+    runtime_cheats_start(0, 1, 1, 100, 100);
+    const auto changed = std::make_unique<ChimeraPhases>();
+    CHECK(changed->ClearHeldPhase([](int hit) { runtime_cheats_start(0, 1, 1, 100, hit % 2 ? 2 : 100); }));
+    runtime_cheats_start(0, 1, 1, 100, 10);
+    CHECK(changed->ClearHeldPhase([](int hit) {
+        if (hit == 1) runtime_cheats_start(0, 1, 1, 100, 1);
+    }));
+    CHECK(changed->phase == 2);
+
+    // A native hit already capped at HP - 1, at the int32 limits.
+    runtime_cheats_start(0, 1, 1, 100, 100);
+    const auto limits = std::make_unique<ChimeraPhases>();
+    for (const int32_t hp : {2, 3, 138, INT32_MAX}) {
+        KrakenFight::CannotDie(limits->Chimera(), true);
+        SetHp(limits->Chimera(), hp);
+        const KrakenFight::Outcome outcome = limits->fight.Hit(limits->Chimera(), INT32_MAX);
+        CHECK(Hp(limits->Chimera()) == 1 && !outcome.lethal && !outcome.death);
+    }
+
+    runtime_cheats_start(0, 1, 1, 100, 1);
+    ConfigureKrakenTrace(0, 0, false, nullptr);
+    ConfigureBossTrace(0, 0, nullptr);
+    SetGuestFunctions({nullptr, nullptr});
+}
+
+// The Chimera rules above and the stuck-boss path behind the reported Network error, in every local boot image.
+void CheckChimeraDamageImage(const std::vector<uint8_t>& image) {
+    const std::vector<int> phase_at_one = {0x41, 0x80, 0xbe, 0xd1, 0x38, 0x00, 0x00, 0x00, 0x0f, 0x85, -1,   -1,
+                                           -1,   -1,   0x83, 0xbb, 0xb0, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x85};
+    const std::vector<int> held_alive = {0x41, 0x8b, 0x46, 0x34, 0x4c, 0x8d, 0xbb, 0xe0, 0x38,
+                                         0x00, 0x00, 0x09, 0x83, 0xfc, 0x07, 0x00, 0x00};
+    const std::vector<int> stuck_boss = {0xc7, 0x83, 0x70, 0x38, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+                                         0x48, 0x8b, 0x7d, 0xd0, 0xbe, 0x11, 0x00, 0x00, 0x00};
+    const std::vector<int> remake = {0x41, 0x83, 0xfe, 0x11, 0x74, -1, 0x41, 0x83, 0xfe, 0x12};
+    CHECK(FindPattern(image, phase_at_one).size() == 1 && FindPattern(image, held_alive).size() == 1);
+    CHECK(FindPattern(image, stuck_boss).size() == 1 && FindPattern(image, remake).size() == 1);
 }
 
 // The game code the rules above stand on, in every local boot image.
@@ -4808,6 +4901,7 @@ void TestKrakenImages() {
         if (ReadBootImage(fs::path(DCP_SOURCE_DIR) / "build" / "image" / folder / "boot.bin", &image)) {
             CheckKrakenImage(folder, image);
             CheckKrakenDamageImage(image);
+            CheckChimeraDamageImage(image);
             ++checked;
         }
     }
@@ -4815,6 +4909,7 @@ void TestKrakenImages() {
     if (ReadBootImage(fs::path(DCP_SOURCE_DIR) / "build" / "research" / "image" / "CUSA10454-1.01" / "boot.bin", &update)) {
         CheckKrakenImage("CUSA10454-1.01", update);
         CheckKrakenDamageImage(update);
+        CheckChimeraDamageImage(update);
         ++checked;
     }
     std::printf("kraken trace: %d local boot images checked\n", checked);
@@ -4972,6 +5067,9 @@ int main(int argc, char** argv) {
     TestKrakenDamageMultiplier();
     TestKrakenImages();
     std::printf("GROUP|issue86-kraken-damage|%s\n", g_failures == failures_before ? "PASS" : "FAIL");
+    const int before_chimera = g_failures;
+    TestChimeraDamageMultiplier();
+    std::printf("GROUP|issue97-chimera-damage|%s\n", g_failures == before_chimera ? "PASS" : "FAIL");
     TestDurability();
     TestLocalMultiplayer();
     TestSeatOwnership();

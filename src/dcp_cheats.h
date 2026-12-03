@@ -517,6 +517,15 @@ constexpr int32_t MultipliedDamage(int multiplier, UnitKind kind, int32_t amount
     return amount * multiplier;
 }
 
+// While this owner bit is set the game caps every hit at HP - 1, and multi-phase bosses (Kraken arms, Chimera) advance
+// their phase only at exactly 1 HP; a part taken to 0 instead stays stuck until the game remakes the stage.
+inline constexpr uint32_t kOwnerStateOffset = 0x7fc;
+inline constexpr uint32_t kOwnerCannotDie = 0x2000;
+
+constexpr int32_t HeldHpFloor(uint32_t owner_state) {
+    return (owner_state & kOwnerCannotDie) != 0 ? 1 : 0;
+}
+
 // A multiplied hit on a target the game holds at `floor` HP goes no further than the floor; 0 is no floor.
 constexpr int32_t DamageAboveFloor(int32_t multiplied, int32_t amount, int32_t hp, int32_t floor) {
     if (floor <= 0 || multiplied <= hp - floor) {
