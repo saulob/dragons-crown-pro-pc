@@ -125,6 +125,14 @@
   build-profiles group of dcp-launcher-tests), the headless Online page and session integrity hello, the Editor's English and
   Portuguese sheets, a compile of the changed production sources and the online-instance build table. No game file is
   needed. No game, no window, no link of the game.
+.PARAMETER CookingCamp
+  Builds and runs only dcp-ai-cooking-tests (AI Companion Cooking: native semantics on keyframes of human capture 693,
+  profile assignment, the six flows against a camp model built from the verified contracts, hook sites, virtual pad and
+  capture) and the temporary
+  DEBUG_SAULO dcp-debug-cooking-camp-tests (the Cooking Camp debug entry: hotkeys, adventurer
+  generation, the solo reference session, the tutorial flag, the capture file, repeated sessions, refusals and failures on fake
+  game memory; hook sites, fingerprints and overlap in synthetic and local US 1.00 images) and prints how to enable the hotkeys.
+  No game, no window. Removed with the debug entry.
 .PARAMETER VoiceLanguage
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
@@ -177,7 +185,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$BuildParity, [switch]$VoiceLanguage, [switch]$CookingCamp, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
       [switch]$RecompLauncher, [string]$RecompLauncherBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -193,6 +201,32 @@ $buildDir = Join-Path $script:RepoRoot 'build\cmake\clang64'
 if ($WizardHoodStyle -and $WizardHoodBuildDir) { $buildDir = (Resolve-Path -LiteralPath $WizardHoodBuildDir).ProviderPath }
 if ($RecompLauncher -and $RecompLauncherBuildDir) { $buildDir = (Resolve-Path -LiteralPath $RecompLauncherBuildDir).ProviderPath }
 if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja'))) { Stop-Tool 'Run tools\build.ps1 first: it configures the build.' }
+
+if ($CookingCamp) { # DEBUG_SAULO
+    & (Join-Path $tc.Bin 'ninja.exe') -C $buildDir dcp-debug-cooking-camp-tests dcp-ai-cooking-tests
+    if ($LASTEXITCODE -ne 0) { Stop-Tool 'Cooking Camp test build failed' }
+    foreach ($suite in 'dcp-debug-cooking-camp-tests', 'dcp-ai-cooking-tests') {
+        $result = @(& (Join-Path $buildDir "bin\$suite.exe"))
+        $code = $LASTEXITCODE
+        $result | Where-Object { $_ -notmatch '^DEBUG_SAULO AI Cooking: ' } | Write-Host
+        if ($code -ne 0) { Stop-Tool "$suite failed" }
+    }
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if ($python -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\build\image\v1.03\boot.bin'))) {
+        & $python.Source -I (Join-Path $PSScriptRoot 'cooking_recipe_catalog.py') --check
+        if ($LASTEXITCODE -ne 0) { Stop-Tool 'Cooking recipe metadata differs from the local image' }
+    }
+    Write-Host ''
+    Write-Host 'DEBUG_SAULO cooking camp entry checked. To enable the debug hotkeys (US CUSA10454 1.00, offline only), set the variable in the shell that starts the game:' -ForegroundColor Cyan
+    Write-Host '  $env:DCP_DEBUG_SAULO_COOKING_CAMP = ''1'''
+    Write-Host 'Load your character, open the Inn menu and press Ctrl+F3 (camp A alone, reference capture, no AI), Ctrl+F4 (camp A), Ctrl+F5 (camp B) or Ctrl+F6 (camp C); repeat as often as wanted after returning to the Inn.'
+    Write-Host 'Each debug camp writes build\logs\dragons_crown_pro_<N>_cooking_capture[_<session>].jsonl next to the game log.'
+    Write-Host 'Optional: $env:DCP_DEBUG_SAULO_COOKING_TUTORIAL = ''1'' keeps the camp tutorial (skipped by default inside the session).'
+    Write-Host 'Optional: $env:DCP_DEBUG_SAULO_COOKING_BOSS = ''2'' picks the other boss ingredient route, ''0'' leaves the save''s own progress, ''none'' withholds every boss ingredient, ''only:0,5,7'' offers just those rounds (0-8).'
+    Write-Host 'Optional: $env:DCP_DEBUG_SAULO_AI_COOKING_SEED = ''0x36be4f78'' repeats the profile assignment and planning choices.'
+    Write-Host 'Remove-Item Env:\DCP_DEBUG_SAULO_COOKING_CAMP restores normal behaviour.'
+    exit 0
+}
 
 if ($WizardHoodStyle) {
     $suites = @('dcp-save-editor-tests', 'dcp-appearance-online-tests', 'dcp-character-integrity-tests', 'dcp-runtime-overlay-tests')
@@ -549,6 +583,7 @@ $tests = @(
     (Test-Step 'frame pacing tests (Frame rate setting, repeat cadence, limiter)' 'dcp-frame-pacing-tests' -Timing),
     (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity -Capture -Quiet),
     (Test-Step 'copy pool tests (epoch accounting, stale epoch report, callback order)' 'dcp-copy-pool-tests' -Timing),
+    (Test-Step 'IRQ controller tests (concurrent first use of every interrupt, handler order, shared instance)' 'dcp-irq-controller-tests'),
     (Test-Step 'Options menu tests (chord, close gate, live and restart settings, dcp.ini, Online Play lock)' 'dcp-options-menu-tests'),
     (Test-Step 'Comms Wheel UI tests (input glue, layout, key binding)' 'dcp-comms-wheel-ui-tests'),
     (Test-Step 'AMD water workaround tests (vendor defaults, no hotkey)' 'dcp-amd-water-tests'),
@@ -883,7 +918,7 @@ if ($tests.Exe -contains 'dcp-launcher-tests') {
     Remove-Item -LiteralPath (Join-Path $buildDir 'bin\dcp-launcher-tests.exe') -Force -ErrorAction SilentlyContinue
 }
 if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($GameInstall) { & ninja -C $buildDir dcp-game-install-tests dcp-executable-identity-tests launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
 }
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'Test build failed' }
 foreach ($test in $tests) {

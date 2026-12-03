@@ -249,6 +249,8 @@ constexpr char kBossBattleUnverifiedText[] = "Not available for this build yet: 
 constexpr char kEnableBossBattleHelp[] =
     "Adds Boss Battle to the Dragon's Haven Inn menu, after Report adventurers. Fights there never change campaign "
     "progress. Online, only the host needs this option; guests with a compatible version join automatically.";
+constexpr char kAiCompanionCookingHelp[] = "Allow AI-controlled companions to prepare and serve food during cooking camps.";
+constexpr char kAiCompanionCookingUnverifiedText[] = "Not available for this build yet: its cooking camp has not been checked.";
 constexpr char kShareBossBattleStatisticsHelp[] =
     "Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the "
     "community server, also without Online Play. No save, inventory or name is sent, and these statistics are never "
@@ -1711,6 +1713,11 @@ private:
         }
         ui.Toggle("Unlock Labyrinth of Chaos", kUnlockLabyrinthHelp, kUnlockLabyrinthKey, false, "Off", "On");
         ui.Toggle("Unlock Ultimate + Tower of Mirages", kUnlockUltimateTowerHelp, kUnlockUltimateTowerKey, false, "Off", "On");
+        if (AiCompanionCookingAvailable(build_)) {
+            ui.Toggle("AI Companion Cooking", kAiCompanionCookingHelp, kAiCompanionCookingKey, false, "Off", "On");
+        } else {
+            ui.Info("AI Companion Cooking", kAiCompanionCookingUnverifiedText);
+        }
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");
         }

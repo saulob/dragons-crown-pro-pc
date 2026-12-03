@@ -88,6 +88,24 @@ Swapchain recreation (a window resize, F11, a display mode or VSync change) wait
 lock, because the GPU command thread keeps submitting meanwhile. The overlay's redraw of the last frame takes that frame
 out of the free queue while it shows it, so the GPU thread can neither draw into it nor recreate it at a new window size.
 
+**Presentation frame pool corruption at the first guest draw (DCP-F83A26).** Logs 523, 594 and 698 (and 321 earlier) each ended with
+`CheckFreeQueueFrame`: the three presentation frames cycled correctly on the present thread, then the first
+`GetRenderFrame` from the GPU command thread popped `0` or `0x2` from the free queue. Every access to the queue is under
+`free_mutex` and every frame pushed in the recorded history was valid, so the queue was overwritten from outside. In all three
+the crash follows the first shader compile of the game (`Float32 denorm flushing is not supported`). The race that is
+verified in code: `Platform::IrqController` (`core/platform.h`) looked up and inserted its per-interrupt contexts in an
+`unordered_map` without a lock, from the guest threads (`RegisterOnce` in `sceVideoOutSubmitEopFlip`, `Register` and
+`Unregister` for event queues) and the GPU threads (`Signal` for GfxEop, GfxFlip, GpuIdle and every compute pipe), which meet
+for the first time when the first frame is drawn; its `Singleton` instance was also created on first use without
+synchronization. Concurrent first-time insertions corrupt the table and the heap behind it. A headless test with
+ThreadSanitizer reproduces the table's corruption (31 reported races, then a segmentation fault inside the hash table) and
+passes with the fix. That this race wrote the values found in the free queue is **not proven**; it is the only unsynchronized
+mutation of shared state on the first-draw path that was found, and the three logs match its timing. The controller now owns
+a fixed array of contexts built at construction (no thread ever inserts), its instance is a function-local static, and
+`Presenter::vo_buffers_addr`, appended by the guest while the GPU thread searches it, has its own mutex.
+`tests/irq_controller_tests.cpp` (`dcp-irq-controller-tests`) covers it. The free queue itself, its lock and its
+diagnostic are unchanged: if the same `Presenter diagnostic` line appears again, the cause is elsewhere.
+
 ## OpenGL renderer (experimental)
 
 Where this backend came from, and what it does not use, is in [opengl-renderer.md](opengl-renderer.md).

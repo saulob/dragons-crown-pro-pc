@@ -436,6 +436,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Graphics | Renderer, Render resolution (builds that support it), Texture filtering | saved now, applies at the next start |
 | Gameplay | Frame rate in title, Render resolution in title, Frame counter | at once |
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
+| Gameplay | AI Companion Cooking (CUSA10454 1.00 for now) | at once |
 | Gameplay | Share Boss Battle Statistics (launcher only) | the next game start |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
@@ -494,6 +495,7 @@ use the same defaults).
 | `story_skip_offer`, `tutorial_skip_offer` | 1, 0 | 0 | at game start |
 | `unlock_gallery` | 1, 0 | 0 | at game start |
 | `enable_boss_battle` | 1, 0 | 0 | at game start; F1 changes it the next time the Inn menu opens |
+| `ai_companion_cooking` | 1, 0 | 0 | at game start; F1 changes it at once |
 | `unlock_labyrinth`, `unlock_ultimate_tower` | 1, 0 | 0 | at game start |
 | `allow_overlay_programs` | 1, 0 | 0 | at Play (Windows only) |
 | `cheat_infinite_health`, `_ally_health`, `_mana`, `_ally_mana`, `_lives`, `_durability`, `_ally_durability`, `_arrows`, `_skill_points`, `_skill_uses`, `_gold` | 1, 0 | 0 | at game start (F10 changes the session only) |
@@ -911,6 +913,11 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   Online): a guest with a compatible version joins the host's Boss Battle room whatever its own setting, follows the
   host for that session and does not get the row afterwards. The F1 Options menu changes it the next time the
   Inn menu opens.
+- **AI Companion Cooking** (Gameplay page, after Unlock Ultimate + Tower of Mirages; CUSA10454 1.00 for now): Off by
+  default (`ai_companion_cooking`). On, AI companions at an offline cooking camp cook through their own cursors: they
+  pick ingredients, cook, stir, take dishes out and serve the party, and the game itself scores, feeds and buffs. Every
+  camp with companions has exactly one Gourmet Cook that goes for the best dishes the table offers (details in
+  `docs/AI_COOKING.md`). A camp where a companion served food counts as assisted for Combat Statistics and Boss Battle results.
 - **Unlock Labyrinth of Chaos** and **Unlock Ultimate + Tower of Mirages** (Gameplay page, after Enable Boss Battle):
   two independent options, Off by default (`unlock_labyrinth`, `unlock_ultimate_tower`; `DCP_UNLOCK_LABYRINTH` and
   `DCP_UNLOCK_ULTIMATE_TOWER` override them). Neither does anything until the character's own story has opened the

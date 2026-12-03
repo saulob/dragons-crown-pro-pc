@@ -169,7 +169,7 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/debug_cooking_camp.c src/cooking_capture.c src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
@@ -389,6 +389,21 @@ set_target_properties(dcp-kraken-fix-tests PROPERTIES CXX_STANDARD 20 CXX_STANDA
 target_include_directories(dcp-kraken-fix-tests PRIVATE src)
 target_compile_definitions(dcp-kraken-fix-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-kraken-fix-tests PRIVATE -Wall -Wextra)
+
+# DEBUG_SAULO: focused headless tests of the temporary Cooking Camp entry (tools/test.ps1 -CookingCamp); removed with it.
+add_executable(dcp-debug-cooking-camp-tests EXCLUDE_FROM_ALL tests/debug_cooking_camp_tests.cpp src/debug_cooking_camp.c src/cooking_capture.c src/guest_hook.c)
+set_target_properties(dcp-debug-cooking-camp-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-debug-cooking-camp-tests PRIVATE src)
+target_compile_definitions(dcp-debug-cooking-camp-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-debug-cooking-camp-tests PRIVATE -Wall -Wextra)
+
+# Focused tests of AI Companion Cooking: native semantics on capture 693 keyframes, the flows against a camp model built
+# from the verified contracts, and the camp hook sites (tools/test.ps1 -CookingCamp).
+add_executable(dcp-ai-cooking-tests EXCLUDE_FROM_ALL tests/ai_cooking_tests.cpp src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/cooking_capture.c src/guest_hook.c)
+set_target_properties(dcp-ai-cooking-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-ai-cooking-tests PRIVATE src)
+target_compile_definitions(dcp-ai-cooking-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-ai-cooking-tests PRIVATE -Wall -Wextra)
 
 # Focused tests of the native high refresh rate hooks: transform interpolation, the per-tick schedule, a simulated main
 # thread, render thread and workers over long runs, and the sites in synthetic and local boot images (tools/test.ps1).
@@ -695,6 +710,14 @@ set_target_properties(dcp-copy-pool-tests PROPERTIES CXX_STANDARD 20 CXX_STANDAR
 target_include_directories(dcp-copy-pool-tests PRIVATE gpu/shim gpu/shadps4)
 target_compile_options(dcp-copy-pool-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(dcp-copy-pool-tests PRIVATE Threads::Threads)
+
+# Focused tests of the shared IRQ controller (concurrent first use from guest and GPU threads); built with the real
+# gpu/shadps4/core/platform.h and stubbed logging (tools/test.ps1); not part of the default build.
+add_executable(dcp-irq-controller-tests EXCLUDE_FROM_ALL tests/irq_controller_tests.cpp)
+set_target_properties(dcp-irq-controller-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-irq-controller-tests PRIVATE tests/irq_stubs gpu/shadps4)
+target_compile_options(dcp-irq-controller-tests PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(dcp-irq-controller-tests PRIVATE Threads::Threads)
 
 # Focused tests of the Options menu (F1, L3 + R3): the chord, the close gate, which settings apply live or after a
 # restart, what is saved to dcp.ini and the Online Play lock on its Cheats page (tools/test.ps1); not part of the

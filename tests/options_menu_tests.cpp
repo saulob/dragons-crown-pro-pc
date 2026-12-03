@@ -609,6 +609,40 @@ void TestEnableBossBattle(const fs::path& folder) {
           "the loader seeds the runtime from the file");
 }
 
+void TestAiCompanionCooking(const fs::path& folder) {
+    using namespace DcpOptions;
+    size_t cooking = 0, ultimate = 0, position = 0;
+    for (const Setting& setting : kSettings) {
+        if (setting.page != Page::Gameplay) continue;
+        cooking = setting.id == Id::AiCompanionCooking ? position : cooking;
+        ultimate = setting.id == Id::UnlockUltimateTower ? position : ultimate;
+        ++position;
+    }
+    const Setting& setting = SettingOf(Id::AiCompanionCooking);
+    Check(cooking == ultimate + 1 && setting.apply == Apply::Live && setting.choices.size() == 2 &&
+              std::string(setting.key) == "ai_companion_cooking" && setting.feature == DcpSettings::AiCompanionCooking &&
+              std::string(setting.help) == "Allow AI-controlled companions to prepare and serve food during cooking camps.",
+          "AI Companion Cooking is one live Off/On Gameplay row, for builds with verified camp sites");
+    Check(Current(DcpSettings::Values{}, Id::AiCompanionCooking) == "0", "AI Companion Cooking is Off by default");
+    Check(Contains(Source("launcher/settings.cpp"), "{kAiCompanionCookingKey, \"0\"}"), "the launcher default is Off");
+
+    const fs::path file = folder / "ai_cooking.ini";
+    WriteFile(file, "ai_companion_cooking = 1\n");
+    DcpSettings::Load(file.string());
+    DcpSettings::Values& live = DcpSettings::Get();
+    Check(live.ai_companion_cooking, "the saved launcher value seeds F1");
+    Options options(live);
+    const Outcome outcome = options.Choose(Id::AiCompanionCooking, "0");
+    Check(outcome.changed && outcome.saved && !live.ai_companion_cooking && !options.Pending(Id::AiCompanionCooking),
+          "Off takes effect without a restart");
+    const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
+    const size_t change = menu.find("outcome.changed && id == DcpOptions::Id::AiCompanionCooking");
+    Check(change != std::string::npos && menu.find("ai_cooking_set_enabled(", change) < change + 160,
+          "F1 tells the game when AI Companion Cooking changes");
+    Check(Contains(Source("src/loader.c"), "ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));"),
+          "the loader seeds AI Companion Cooking from the file");
+}
+
 void TestTrophyNotifications(const fs::path& folder) {
     using namespace DcpOptions;
     namespace notice = dcp::trophies::notice;
@@ -1074,7 +1108,7 @@ void TestBuildFeatureRows() {
     none.features = 0;
     DcpSettings::Values all;
     const Id gated[] = {Id::AspectRatio,   Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage, Id::UnlockGallery,
-                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom};
+                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom,    Id::AiCompanionCooking};
     for (const Setting& setting : kSettings) {
         const bool is_gated = std::find(std::begin(gated), std::end(gated), setting.id) != std::end(gated);
         Check(Available(setting, all), "a build with every feature offers every row");
@@ -1090,7 +1124,8 @@ void TestBuildFeatureRows() {
     const std::string loader = Source("src/loader.c");
     for (const char* feature : {"DCP_GPU_FEATURE_RENDER_RESOLUTION", "DCP_GPU_FEATURE_TRUE_ULTRAWIDE",
                                 "DCP_GPU_FEATURE_VOICE_LANGUAGE", "DCP_GPU_FEATURE_UNLOCK_GALLERY",
-                                "DCP_GPU_FEATURE_BOSS_BATTLE", "DCP_GPU_FEATURE_ADVANCED_CAMERA"}) {
+                                "DCP_GPU_FEATURE_BOSS_BATTLE", "DCP_GPU_FEATURE_ADVANCED_CAMERA",
+                                "DCP_GPU_FEATURE_AI_COMPANION_COOKING"}) {
         Check(Contains(loader, feature) && Contains(Source("src/dcpgpu.h"), feature), "the loader reports every feature");
     }
     Check(Contains(loader, "dcp_voice_language_resources(app0,DCP_VOICE_ENGLISH) || dcp_voice_language_resources(app0,DCP_VOICE_JAPANESE)"),
@@ -1659,6 +1694,7 @@ int main() {
     TestExitGameHotkeyInfo(folder);
     TestMouseControls(folder);
     TestEnableBossBattle(folder);
+    TestAiCompanionCooking(folder);
     TestEndgameUnlocks(folder);
     TestLauncherParity();
     TestRendererRow(folder);

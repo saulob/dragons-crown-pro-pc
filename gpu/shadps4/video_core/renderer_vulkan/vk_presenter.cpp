@@ -204,6 +204,7 @@ Presenter::~Presenter() {
 }
 
 bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const {
+    std::scoped_lock lock{vo_buffers_mutex};
     return std::ranges::find(vo_buffers_addr, color_buffer.Address()) != vo_buffers_addr.cend();
 }
 

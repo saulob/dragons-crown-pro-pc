@@ -731,6 +731,9 @@ R1 + L3	R1 + L3
 Highlights your locally controlled character on this screen only: the chord on a controller outlines the player it drives, and again turns it off. Never shared online; every session starts with it off.	Destaca somente o personagem controlado localmente nesta tela: o atalho no controle contorna o jogador que ele controla, e de novo desliga. Nunca é compartilhado online; toda sessão começa desligada.
 Unlock Labyrinth of Chaos	Desbloquear Labirinto do Caos
 Unlock Ultimate + Tower of Mirages	Desbloquear Supremo + Torre das Miragens
+AI Companion Cooking	Culinária dos Companheiros
+Allow AI-controlled companions to prepare and serve food during cooking camps.	Permite que os companheiros controlados pela IA preparem e sirvam comida nos acampamentos de culinária.
+Not available for this build yet: its cooking camp has not been checked.	Ainda não disponível nesta versão: o acampamento de culinária dela ainda não foi verificado.
 Opens the Labyrinth of Chaos as soon as the Stables are available. Floors, rewards and progress stay the game's own.	Abre o Labirinto do Caos assim que os Estábulos estiverem disponíveis. Andares, recompensas e progresso continuam sendo os do próprio jogo.
 Lets the Temple change the difficulty to Ultimate as soon as the Stables are available. On Ultimate, the Stables lead to the Tower of Mirages. Nothing is marked as cleared. A character on Ultimate stays on it when this is turned Off: change back to Normal at the Temple first.	Permite que o Templo mude a dificuldade para Supremo assim que os Estábulos estiverem disponíveis. No Supremo, os Estábulos levam à Torre das Miragens. Nada é marcado como concluído. Um personagem no Supremo continua nele quando esta opção é desativada: volte para Normal no Templo antes.
 Return to tavern	Voltar à taverna

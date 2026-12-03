@@ -125,6 +125,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_controls = ParseBool(value, v.mouse_controls);
     } else if (key == "enable_boss_battle") {
         v.enable_boss_battle = ParseBool(value, v.enable_boss_battle);
+    } else if (key == "ai_companion_cooking") {
+        v.ai_companion_cooking = ParseBool(value, v.ai_companion_cooking);
     } else if (key == ADVANCED_CAMERA_MODE_KEY) {
         v.camera_mode = advanced_camera_mode_or_default(advanced_camera_mode_from_key(value.c_str()));
     } else if (key == ADVANCED_CAMERA_ZOOM_KEY) {

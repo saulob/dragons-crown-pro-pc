@@ -37,6 +37,9 @@
 #include "boss_battle_online.h"
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
+#include "debug_cooking_camp.h"
+#include "ai_cooking.h"
+#include "cooking_capture.h"
 #include "boss_battle_telemetry.h"
 #include "combat_hooks.h"
 #include "cyrillic_glyphs.h"
@@ -1166,7 +1169,11 @@ int main(int argc, char **argv) {
     const size_t combat_stub_area = known_build ? combat_hook_stub_bytes() : 0;
     const size_t camera_pointer_stub_offset = combat_stub_offset + combat_stub_area;
     const size_t camera_pointer_stub_area = advanced_camera_wanted ? advanced_camera_pointer_stub_bytes() : 0;
-    const size_t hook_bytes = round_page(camera_pointer_stub_offset + camera_pointer_stub_area);
+    const size_t debug_cooking_stub_offset = camera_pointer_stub_offset + camera_pointer_stub_area;
+    const size_t debug_cooking_stub_area = known_build ? debug_cooking_camp_stub_bytes(build_key) : 0; /* DEBUG_SAULO */
+    const size_t ai_cooking_stub_offset = debug_cooking_stub_offset + debug_cooking_stub_area;
+    const size_t ai_cooking_stub_area = known_build ? ai_cooking_stub_bytes(build_key) : 0;
+    const size_t hook_bytes = round_page(ai_cooking_stub_offset + ai_cooking_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1448,6 +1455,15 @@ int main(int argc, char **argv) {
                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes,
                             camera_pointer_located ? &camera_pointer_site : NULL,camera_pointer_failure,
                             image+round_page(size)+camera_pointer_stub_offset,camera_pointer_stub_area,gpu_enabled);
+    if (debug_cooking_stub_area) /* DEBUG_SAULO */
+        debug_cooking_camp_install(image,size,entry,build_key,online_play,image+round_page(size)+debug_cooking_stub_offset,debug_cooking_stub_area);
+    ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));
+    ai_cooking_set_assist_observer(cheat_used);
+    ai_cooking_set_debug_session(debug_cooking_camp_variant,debug_cooking_camp_solo,debug_cooking_camp_tutorial_kept);
+    cooking_capture_configure(image,size,runtime_log_session_path()); /* DEBUG_SAULO */
+    dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING,
+                       ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,online_play,
+                                                                  image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());
     if (app0) install_custom_appearance(paths.image_dir,app0,user_dir ? user_dir : "user",runtime_online_active(),image,size,entry,

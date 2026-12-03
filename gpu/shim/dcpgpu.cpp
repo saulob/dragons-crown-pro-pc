@@ -220,7 +220,9 @@ static_assert(DCP_GPU_FEATURE_RENDER_RESOLUTION == DcpSettings::RenderResolution
               DCP_GPU_FEATURE_TRUE_ULTRAWIDE == DcpSettings::TrueUltrawide &&
               DCP_GPU_FEATURE_VOICE_LANGUAGE == DcpSettings::VoiceLanguage &&
               DCP_GPU_FEATURE_UNLOCK_GALLERY == DcpSettings::UnlockGallery &&
-              DCP_GPU_FEATURE_BOSS_BATTLE == DcpSettings::BossBattle);
+              DCP_GPU_FEATURE_BOSS_BATTLE == DcpSettings::BossBattle &&
+              DCP_GPU_FEATURE_ADVANCED_CAMERA == DcpSettings::AdvancedCamera &&
+              DCP_GPU_FEATURE_AI_COMPANION_COOKING == DcpSettings::AiCompanionCooking);
 
 extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     DcpSettings::Load(config->settings_file);

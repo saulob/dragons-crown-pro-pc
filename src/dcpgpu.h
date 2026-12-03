@@ -21,6 +21,7 @@ typedef struct {
 #define DCP_GPU_FEATURE_UNLOCK_GALLERY (1u << 3)
 #define DCP_GPU_FEATURE_BOSS_BATTLE (1u << 4)
 #define DCP_GPU_FEATURE_ADVANCED_CAMERA (1u << 5)
+#define DCP_GPU_FEATURE_AI_COMPANION_COOKING (1u << 6)
 /* 1 when a video core is linked in, 0 for the stub. */
 int dcpgpu_available(void);
 /* Registers kernel event queues (needed with or without graphics). */

@@ -746,6 +746,7 @@ constexpr LauncherBuildUse kLauncherBuildUses[] = {
     {"CheatsAvailable(build_)", true},
     {"UnlockGalleryAvailable(build_)", true},
     {"BossBattleAvailable(build_)", true},
+    {"AiCompanionCookingAvailable(build_)", true},
     {"xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());", true},
     {"if (build_ && !xbox_available_) {"},
     {"const bool xbox_allowed = !build_ || xbox_available_;"},
@@ -836,6 +837,8 @@ struct Installer {
 };
 constexpr Installer kInstallers[] = {
     {"advanced_camera_pointer_install", "Advanced Camera"},
+    {"ai_cooking_install", nullptr},                 // CUSA10454 1.00 only until its camp sites are mapped
+    {"debug_cooking_camp_install", nullptr},         // DEBUG_SAULO
     {"appearance_hooks_install", "Appearance Editor hooks"},
     {"boss_battle_install", "Boss Battle"},
     {"character_override_hooks_install", "Character stat hooks"},
@@ -900,6 +903,8 @@ void CheckBuildTables() {
         if (Listed(build) && BuildKey(build) != "CUSA10454-1.01") records.insert(BuildKey(build));
     }
     const std::set<std::string> startup = {"CUSA07001-1.00", "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10487-1.03"};
+    const std::set<std::string> first_build = {"CUSA10454-1.00"};
+    const std::set<std::string> first_build_sources = {"ai_cooking_hooks.c", "debug_cooking_camp.c"};
     const std::regex key("\"(CUSA[0-9]{5})[- ]([0-9][.][0-9]{2})[^\"]*\"");
     for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(DCP_SOURCE_DIR) / "src")) {
         const std::string name = entry.path().filename().string(), extension = entry.path().extension().string();
@@ -908,7 +913,8 @@ void CheckBuildTables() {
         std::set<std::string> found;
         for (std::sregex_iterator it(text.begin(), text.end(), key), end; it != end; ++it) found.insert((*it)[1].str() + "-" + (*it)[2].str());
         if (found.empty()) continue;
-        const bool complete = found == all || found == tabled || found == records || (name == "startup_save_hook.c" && found == startup);
+        const bool complete = found == all || found == tabled || found == records || (name == "startup_save_hook.c" && found == startup) ||
+                              (first_build_sources.count(name) && found == first_build);
         Check(complete, name + " lists every build, or every build that has tables");
     }
 }

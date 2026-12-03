@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 #include "boss_battle.h"
+#include "debug_cooking_camp.h"
 #include "dcp_accent.h"
 #include "dcp_cheat_menu.h"
 #include "dcp_comms_wheel.h"
@@ -998,6 +999,17 @@ void SetChoiceInput(uint32_t (*buttons)()) {
     choice_input = buttons;
 }
 
+// DEBUG_SAULO: Ctrl+F3, Ctrl+F4, Ctrl+F5 and Ctrl+F6 of the temporary Cooking Camp entry.
+static_assert(DEBUG_COOKING_FIRST_SCANCODE == SDL_SCANCODE_F4 && SDL_SCANCODE_F6 == DEBUG_COOKING_FIRST_SCANCODE + 2);
+static_assert(DEBUG_COOKING_SOLO_SCANCODE == SDL_SCANCODE_F3);
+
+static bool DebugCookingKey(const SDL_Event& event) {
+    const int modifiers = ((event.key.mod & SDL_KMOD_CTRL) ? DEBUG_COOKING_MOD_CTRL : 0) |
+                          ((event.key.mod & (SDL_KMOD_ALT | SDL_KMOD_SHIFT | SDL_KMOD_GUI)) ? DEBUG_COOKING_MOD_OTHER : 0);
+    return debug_cooking_camp_key(static_cast<int>(event.key.scancode), event.key.repeat, modifiers,
+                                  MenuOpen() || text_entry_active || choice_active) != 0;
+}
+
 bool HandleEvent(const SDL_Event& event) {
     if (DcpCommsWheel::HandleEvent(event)) {
         return true;
@@ -1014,6 +1026,9 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         const bool down = event.type == SDL_EVENT_KEY_DOWN;
+        if (down && DebugCookingKey(event)) { /* DEBUG_SAULO */
+            return true;
+        }
         if (down && event.key.scancode == kBossBattleQuitKey &&
             boss_battle_quit_key(event.key.repeat, (event.key.mod & kBossBattleQuitModifiers) != 0,
                                  MenuOpen() || text_entry_active || choice_active)) {

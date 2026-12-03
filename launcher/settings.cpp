@@ -75,6 +75,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kTutorialSkipOfferKey, "0"},
     {kUnlockGalleryKey, "0"},
     {kEnableBossBattleKey, "0"},
+    {kAiCompanionCookingKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
@@ -603,6 +604,12 @@ extern "C" int dcp_enable_boss_battle(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kEnableBossBattleKey, false) ? 1 : 0;
+}
+
+extern "C" int dcp_ai_companion_cooking(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kAiCompanionCookingKey, false) ? 1 : 0;
 }
 
 extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {

@@ -16,6 +16,7 @@
 #include "dcp_trophy_overlay.h"
 #include "runtime_pad_rumble.h"
 #include "boss_battle.h"
+#include "ai_cooking.h"
 #include "imgui.h"
 
 namespace DcpOptionsUi {
@@ -235,6 +236,9 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
         }
         if (outcome.changed && id == DcpOptions::Id::EnableBossBattle) {
             boss_battle_set_enabled(DcpSettings::Get().enable_boss_battle ? 1 : 0);
+        }
+        if (outcome.changed && id == DcpOptions::Id::AiCompanionCooking) {
+            ai_cooking_set_enabled(DcpSettings::Get().ai_companion_cooking ? 1 : 0);
         }
         break;
     }

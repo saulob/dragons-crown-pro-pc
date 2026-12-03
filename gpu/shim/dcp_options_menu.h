@@ -224,6 +224,7 @@ enum class Id {
     EnableBossBattle,
     UnlockLabyrinth,
     UnlockUltimateTower,
+    AiCompanionCooking,
     TrophyNotifications,
     TrophyPosition,
     TrophyDuration,
@@ -326,6 +327,8 @@ inline constexpr Setting kSettings[] = {
      "lead to the Tower of Mirages. Nothing is marked as cleared. A character on Ultimate stays on it when this is "
      "turned Off: change back to Normal at the Temple first.",
      Apply::Restart, kOffOn},
+    {Id::AiCompanionCooking, Page::Gameplay, "ai_companion_cooking", "AI Companion Cooking",
+     "Allow AI-controlled companions to prepare and serve food during cooking camps.", Apply::Live, kOffOn, DcpSettings::AiCompanionCooking},
     {Id::TrophyNotifications, Page::Trophies, "trophy_notifications", "Trophy Notifications",
      "Shows a notification with the trophy's icon, name and grade when you earn one.", Apply::Live, kOffOn},
     {Id::TrophyPosition, Page::Trophies, "trophy_notification_position", "Notification Position",
@@ -403,6 +406,7 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     case Id::EnableBossBattle: return flag(v.enable_boss_battle);
     case Id::UnlockLabyrinth: return flag(v.unlock_labyrinth);
     case Id::UnlockUltimateTower: return flag(v.unlock_ultimate_tower);
+    case Id::AiCompanionCooking: return flag(v.ai_companion_cooking);
     case Id::TrophyNotifications: return flag(v.trophy_notifications);
     case Id::TrophyPosition:
         return std::string(dcp::trophies::notice::PositionKey(dcp::trophies::notice::Position(v.trophy_position.load())));
@@ -438,6 +442,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::MousePointerMode: v.mouse_pointer_mode = std::max(dcp_pointer_mode_from_name(std::string(value).c_str()), 0); break;
     case Id::MouseSensitivity: v.mouse_sensitivity = dcp_pointer_sensitivity_normalize(std::atoi(std::string(value).c_str())); break;
     case Id::EnableBossBattle: v.enable_boss_battle = on; break;
+    case Id::AiCompanionCooking: v.ai_companion_cooking = on; break;
     case Id::CameraMode:
         v.camera_mode = advanced_camera_mode_or_default(advanced_camera_mode_from_key(std::string(value).c_str()));
         break;

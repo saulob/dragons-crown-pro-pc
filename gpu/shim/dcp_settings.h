@@ -22,7 +22,8 @@ enum Feature : unsigned {
     UnlockGallery = 1u << 3,
     BossBattle = 1u << 4,
     AdvancedCamera = 1u << 5,
-    AllFeatures = (1u << 6) - 1,
+    AiCompanionCooking = 1u << 6,
+    AllFeatures = (1u << 7) - 1,
 };
 
 struct Values {
@@ -66,6 +67,8 @@ struct Values {
     std::atomic<int> mouse_pointer_mode{0}; // DcpPointerMode
     // Whether the Inn menu offers Boss Battle; read each time the Inn builds its menu.
     std::atomic<bool> enable_boss_battle{false};
+    // AI Companion Cooking; the game reads it every camp frame.
+    std::atomic<bool> ai_companion_cooking{false};
     // Advanced Camera (src/advanced_camera_settings.h); the game reads both every simulation tick.
     std::atomic<int> camera_mode{0}, camera_zoom{0};
     // What the running game build supports (Feature bits), set by the loader.

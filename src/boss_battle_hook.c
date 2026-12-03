@@ -4,6 +4,7 @@
 #include "early_story_online.h"
 #include "difficulty.h"
 #include "boss_battle_text.h"
+#include "debug_cooking_camp.h"
 #include "exit_game_text.h"
 #include "hydeland_town.h"
 #include "inn_layout.h"
@@ -2412,7 +2413,8 @@ void GUEST_HOOK_ABI boss_battle_scene_hook(GuestRegs *regs) {
     if (valid && (!active || scene_observer)) {
         const BossBattleScene state = scene_state(scene);
         const int end_kind = guest_i32(scene + SCENE_END_KIND);
-        if (scene_observer) scene_observer(state.act, state.round, end_kind, scene_server(scene));
+        if (scene_observer && !debug_cooking_camp_active()) /* DEBUG_SAULO: no Combat Statistics adventure */
+            scene_observer(state.act, state.round, end_kind, scene_server(scene));
         if (!active) boss_battle_telemetry_scene(state.act, state.round, end_kind);
     }
     if (!active || !valid) return;
@@ -4031,6 +4033,16 @@ static int holds_inn_departure(int row, uint64_t context) {
 
 /* At the Inn menu frame's read of the list result (r13 the Inn, rdi its list): the native switch sees native rows. A boss
  * chosen on the screen starts here, from the menu frame as before, under the held black. */
+/* DEBUG_SAULO: the temporary Cooking Camp entry runs from the Inn menu frame. */
+static int debug_camp_inn_frame(uint64_t inn, uint64_t context) {
+    const uint64_t scene = guest_u64(context + HYDELAND_MANAGER_SCENE);
+    const DebugCookingInn frame = {inn, context, scene, is_scene(scene) ? scene_server(scene) : 0,
+                                   seats_owned(context, SEAT_LOCAL), seats_owned(context, SEAT_REMOTE),
+                                   boss_battle_online_selected() || boss_battle_online_visitor(),
+                                   boss_battle_screen_shown() || boss_battle_screen_requested()};
+    return debug_cooking_camp_inn_frame(&frame);
+}
+
 void GUEST_HOOK_ABI boss_battle_inn_result_hook(GuestRegs *regs) {
     const uint64_t inn = regs->r13, list = regs->rdi, context = hydeland_town_manager(inn);
     boss_battle_campaign_use(context);
@@ -4050,6 +4062,10 @@ void GUEST_HOOK_ABI boss_battle_inn_result_hook(GuestRegs *regs) {
     }
     if (!boss_battle_screen_shown()) reopen_visitor_page(inn);
     rebuild_handoff_party(inn, context);
+    if (debug_camp_inn_frame(inn, context)) { /* DEBUG_SAULO */
+        no_choice(regs);
+        return;
+    }
     if (boss_battle_inn_frame() == BOSS_BATTLE_INN_HOLD || boss_battle_screen_waiting()) {
         no_choice(regs);
         return;
@@ -4241,6 +4257,7 @@ void GUEST_HOOK_ABI boss_battle_inn_flushed_hook(GuestRegs *regs) {
     }
     boss_battle_screen_reset();
     boss_battle_inn_arrived();
+    debug_cooking_camp_inn_arrived(); /* DEBUG_SAULO */
     if (!record || boss_battle_session_active()) return;
     session_record = 0;
     const BossBattleCharacterProgress restored = record_progress(record);
@@ -4285,6 +4302,7 @@ void GUEST_HOOK_ABI boss_battle_title_hook(GuestRegs *regs) {
     host_start_index = next_boss_index = follow_boss = -1;
     boss_battle_screen_reset();
     boss_battle_title_reached();
+    debug_cooking_camp_title_reached(); /* DEBUG_SAULO */
 }
 
 /* At the all-down check's game over request: in a session the defeat ends the fight instead of the game over. */
@@ -4315,7 +4333,7 @@ void GUEST_HOOK_ABI boss_battle_results_screen_hook(GuestRegs *regs) {
 /* At the stage-end act's Town00 request (rdx the stage, rcx the entry, r8 the stage name). */
 static void town_return(GuestRegs *regs, uint64_t scene) {
     if (!is_scene(scene)) return;
-    if (!boss_battle_town_return()) return;
+    if (!boss_battle_town_return() && !debug_cooking_camp_town_return()) return; /* DEBUG_SAULO */
     regs->rdx = (uint32_t)boss_battle_inn_entry.stage;
     regs->rcx = (uint32_t)boss_battle_inn_entry.entry;
     regs->r8 = (uint64_t)(uintptr_t)boss_battle_inn_entry.stage_name;

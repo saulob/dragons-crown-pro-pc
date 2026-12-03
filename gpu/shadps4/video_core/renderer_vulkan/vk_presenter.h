@@ -95,7 +95,10 @@ public:
 
     VideoCore::Image& RegisterVideoOutSurface(
         const Libraries::VideoOut::BufferAttributeGroup& attribute, VAddr cpu_address) {
-        vo_buffers_addr.emplace_back(cpu_address);
+        {
+            std::scoped_lock lock{vo_buffers_mutex};
+            vo_buffers_addr.emplace_back(cpu_address);
+        }
         auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
         const auto image_id = texture_cache.FindImage(desc);
         auto& image = texture_cache.GetImage(image_id);
@@ -180,6 +183,7 @@ private:
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
+    mutable std::mutex vo_buffers_mutex; ///< the guest registers buffers while the GPU thread looks them up
     std::vector<VAddr> vo_buffers_addr;
 };
 
