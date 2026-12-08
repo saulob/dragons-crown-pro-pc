@@ -1,6 +1,7 @@
 /* libSceFiber on Win32 fibers (adapted from HayatoG/gr2_pc) or, on Linux, on stacks from runtime_stack_acquire switched by
  * dcp_fiber_switch. Fibers share their thread's TEB / GS base, so the guest TCB stays per thread as on the PS4. */
 #include "runtime.h"
+#include "guest_cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,9 +26,13 @@ typedef void (ABI *FiberEntry)(uint64_t arg_on_initialize, uint64_t arg_on_run);
 typedef struct HostFiber {
 #ifdef _WIN32
     void *fiber;
-#else
+#elif defined(__x86_64__) || defined(_M_X64)
     void *stack, *sp; /* sp: saved stack pointer while the fiber is not running */
     size_t stack_size;
+#else
+    void *stack;
+    size_t stack_size;
+    GuestContext ctx;
 #endif
     void *guest;
     FiberEntry entry;
@@ -41,8 +46,10 @@ typedef struct { uint64_t magic; HostFiber *host; } GuestFiber;
 static __thread struct {
 #ifdef _WIN32
     void *thread_fiber;
-#else
+#elif defined(__x86_64__) || defined(_M_X64)
     void *thread_sp;
+#else
+    GuestContext thread_ctx;
 #endif
     HostFiber *current;
     uint64_t *thread_return_out;
@@ -54,8 +61,9 @@ static HostFiber *fiber_of(void *guest) {
     return g && g->magic == FIBER_MAGIC ? g->host : NULL;
 }
 static void fiber_returned(HostFiber *f) {
-    fprintf(stderr, "STOP: fiber %s returned from its entry function\n", f->name);
+    fprintf(stderr, "STOP: fiber %s returned from its entry function\n", f ? f->name : "?");
     fflush(NULL);
+    if (runtime_stop("fiber returned from its entry function", 22)) return;
     _exit(22);
 }
 
@@ -79,7 +87,7 @@ static int host_thread_prepare(void) {
 static void host_run_fiber(HostFiber *to) { SwitchToFiber(to->fiber); }
 static void host_switch_fiber(HostFiber *from, HostFiber *to) { (void)from; SwitchToFiber(to->fiber); }
 static void host_return_to_thread(HostFiber *from) { (void)from; SwitchToFiber(fiber_tls.thread_fiber); }
-#else
+#elif defined(__x86_64__) || defined(_M_X64)
 /* dcp_fiber_switch(&save, to): pushes the callee-saved registers and the SSE/x87 control words on the current stack,
  * stores its pointer in *save and continues on `to`, a stack prepared the same way. */
 void dcp_fiber_switch(void **save, void *to);
@@ -122,6 +130,46 @@ static int host_thread_prepare(void) { return 1; }
 static void host_run_fiber(HostFiber *to) { dcp_fiber_switch(&fiber_tls.thread_sp, to->sp); }
 static void host_switch_fiber(HostFiber *from, HostFiber *to) { dcp_fiber_switch(&from->sp, to->sp); }
 static void host_return_to_thread(HostFiber *from) { dcp_fiber_switch(&from->sp, fiber_tls.thread_sp); }
+#else
+static ABI void fiber_returned_trampoline(void) { fiber_returned(fiber_tls.current); }
+static int host_fiber_create(HostFiber *f, size_t size) {
+    f->stack_size = (size + 16383) & ~(size_t)16383;
+    f->stack = runtime_stack_acquire(f->stack_size);
+    if (!f->stack) return 0;
+    const uintptr_t stop_veneer = guest_host_function((const void *)fiber_returned_trampoline, "fiber_returned");
+    if (!stop_veneer) {
+        runtime_stack_release(f->stack, f->stack_size);
+        f->stack = NULL;
+        return 0;
+    }
+    memset(&f->ctx, 0, sizeof(f->ctx));
+    /* Leave 256 bytes below stack top so FEX HandleSyscall stack-arg reads stay mapped; RSP%16==8 on entry. */
+    uint64_t rsp = (((uint64_t)(uintptr_t)f->stack + f->stack_size - 256) & ~UINT64_C(15)) - 8;
+    memcpy((void *)(uintptr_t)rsp, &stop_veneer, 8);
+    f->ctx.gpr[GUEST_RSP] = rsp;
+    f->ctx.gpr[GUEST_RDI] = f->arg_on_initialize;
+    f->ctx.rip = (uintptr_t)f->entry;
+    f->ctx.mxcsr = 0x1f80;
+    f->ctx.fcw = 0x037f;
+    return 1;
+}
+static void host_fiber_destroy(HostFiber *f) { runtime_stack_release(f->stack, f->stack_size); }
+static int host_thread_prepare(void) { return 1; }
+static void host_run_fiber(HostFiber *to) {
+    guest_context_get(&fiber_tls.thread_ctx);
+    fiber_tls.thread_ctx.gpr[GUEST_RAX] = 0;
+    guest_context_set(&to->ctx);
+}
+static void host_switch_fiber(HostFiber *from, HostFiber *to) {
+    guest_context_get(&from->ctx);
+    from->ctx.gpr[GUEST_RAX] = 0;
+    guest_context_set(&to->ctx);
+}
+static void host_return_to_thread(HostFiber *from) {
+    guest_context_get(&from->ctx);
+    from->ctx.gpr[GUEST_RAX] = 0;
+    guest_context_set(&fiber_tls.thread_ctx);
+}
 #endif
 
 static ABI int32_t opt_param_initialize(uint32_t *param) {
@@ -158,6 +206,10 @@ static ABI int32_t fiber_finalize(void *guest) {
 }
 static void fiber_enter(HostFiber *f, uint64_t arg) {
     if (f->started && f->resume_out) *f->resume_out = arg;
+#if !defined(_WIN32) && !defined(__x86_64__) && !defined(_M_X64)
+    if (!f->started) f->ctx.gpr[GUEST_RSI] = arg;
+    else f->ctx.gpr[GUEST_RAX] = 0;
+#endif
     f->arg_to_deliver = arg;
     f->started = 1; f->running = 1;
     fiber_tls.current = f;
@@ -173,7 +225,9 @@ static ABI int32_t fiber_run(void *guest, uint64_t arg_on_run_to, uint64_t *arg_
     __atomic_add_fetch(&fiber_runs, 1, __ATOMIC_RELAXED);
     fiber_enter(f, arg_on_run_to);
     host_run_fiber(f);
+#if defined(_WIN32) || defined(__x86_64__) || defined(_M_X64)
     fiber_tls.current = NULL;
+#endif
     return 0;
 }
 static ABI int32_t fiber_switch(void *guest, uint64_t arg_on_run_to, uint64_t *arg_on_run) {

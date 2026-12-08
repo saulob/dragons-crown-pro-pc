@@ -498,6 +498,81 @@ function Invoke-CookingRecipeTables {
     @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
 }
 
+function Find-Javac {
+    $candidates = @()
+    if ($env:JAVA_HOME) { $candidates += Join-Path $env:JAVA_HOME 'bin\javac.exe' }
+    $onPath = Get-Command javac -ErrorAction SilentlyContinue
+    if ($onPath) { $candidates += $onPath.Source }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+        foreach ($pattern in @('Microsoft\jdk-*', 'Eclipse Adoptium\jdk-*', 'Java\jdk-*', 'Android\Android Studio\jbr')) {
+            $candidates += @(Get-ChildItem -Path (Join-Path $base $pattern) -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\javac.exe' })
+        }
+    }
+    $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
+
+# The Android launcher's pure Java parts on a desktop JDK, compiled into an isolated directory under the temp folder.
+function Invoke-AndroidDiagnosticsTests {
+    $javac = Find-Javac
+    if (-not $javac) { return Skipped 'no JDK (javac) is installed' }
+    $java = Join-Path (Split-Path $javac -Parent) 'java.exe'
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $work = Join-Path $temp ('dcp-android-tests-' + [guid]::NewGuid().ToString('N'))
+    $classes = Join-Path $work 'classes'
+    $scratch = Join-Path $work 'scratch'
+    New-Item -ItemType Directory -Path $classes, $scratch | Out-Null
+    try {
+        $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
+        $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
+            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'),
+            (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
+        if ($r.Code -eq 0) {
+            $r = Invoke-Native $java @('-cp', $classes, 'io.github.dragonscrownpropc.AndroidDiagnosticsTests', $scratch) $true $script:RepoRoot
+        }
+        @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+    } finally {
+        $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
+        if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-tests-?*') {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-AndroidLogsTests {
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $work = Join-Path $temp ('dcp-android-logs-tests-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        $shell = (Get-Process -Id $PID).Path
+        $r = Invoke-Native $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+            (Join-Path $script:RepoRoot 'tests\android\android_logs_tests.ps1'), $work) $true $script:RepoRoot
+        @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+    } finally {
+        $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
+        if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-logs-tests-?*') {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-AndroidPackageTests {
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $work = Join-Path $temp ('dcp-android-package-tests-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        $shell = (Get-Process -Id $PID).Path
+        $r = Invoke-Native $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+            (Join-Path $script:RepoRoot 'tests\android\android_package_tests.ps1'), $work) $true $script:RepoRoot
+        @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+    } finally {
+        $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
+        if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-package-tests-?*') {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-PtBrLocalizationChecks {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if (-not $py) { return Skipped 'python is not installed' }
@@ -558,6 +633,19 @@ $tests = @(
     (Test-Step 'True Ultrawide side area tests' 'dcp-ultrawide-sides-tests'),
     (Test-Step 'module history tests (crash report)' 'dcp-module-history-tests'),
     (Test-Step 'MOVBE, BMI1 and LZCNT tests' 'dcp-isa-tests' -Parity),
+    (Test-Step 'guest CPU self-tests (synthetic x86-64 routines through guest_cpu.h, native backend)' 'dcp-guest-cpu-tests' -Parity),
+    (Test-Step 'Android libSceVideoOut port state tests (handle lifecycle, output mode, buffer attribute)' 'dcp-videoout-tests' -Parity),
+    (Test-Step 'portable SRT walker program tests (pointer chains, integer ops, unreadable memory, malformed programs)' 'dcp-srt-program-tests' -Parity),
+    (Test-Step 'portable equeue and Android boot runtime tests (equeue user/timer/hrtimer/kqueue/cancel, thread names/counts, filesystem telemetry)' 'dcp-equeue-boot-tests' -Parity),
+    (Test-Step 'Android Vulkan smoke model tests (pattern, pixel readback reference, swapchain lifecycle decisions)' 'dcp-vulkan-smoke-model-tests' -Parity),
+    (Test-Step 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas)' 'dcp-android-host-model-tests' -Parity),
+    (Test-Step 'Android pad tests (guest pad handle, on-screen controller without a gamepad, taps, merge with a gamepad)' 'dcp-android-pad-tests' -Parity),
+    (Test-Step 'portable crypto tests (SHA-1, SHA-256, HMAC, AES engines, RSA without a system library)' 'dcp-crypto-portable-tests' -Parity),
+    (Test-Step 'Android game installation tests (stages, every build, invalid packages, cancellation, existing install kept)' 'dcp-android-install-tests' -Parity),
+    (Test-Step 'package unpacking tests (AES-XTS against the earlier algorithm, synthetic fake package, pipelined and sequential extraction, cancellation, failures)' 'dcp-pkg-extract-tests' -Parity),
+    (Test-Step 'Android diagnostics tests (numbered session logs, export, execution environment detection, install operations and sources, Turnip driver packages, touch controls)' -Block { Invoke-AndroidDiagnosticsTests } -Capture -Key 'Android diagnostics tests'),
+    (Test-Step 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' -Block { Invoke-AndroidLogsTests } -Capture -Key 'Android log collection tests'),
+    (Test-Step 'Android package validator tests (system libraries, packaged libraries, API 30 stubs)' -Block { Invoke-AndroidPackageTests } -Capture -Key 'Android package validator tests'),
     (Test-Step 'text tests (text dialog, system font set)' 'dcp-text-tests'),
     (Test-Step 'cursor visibility tests' 'dcp-cursor-tests'),
     (Test-Step 'mouse input tests (full mouse rebinding, Pointer Control Hold / Always On, Steam Deck trackpad behavior, touchscreen behavior, controller ownership, capture rules, settings, telemetry)' 'dcp-mouse-tests'),
@@ -579,6 +667,7 @@ $tests = @(
     (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set and rect/quad list tessellation fallbacks on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
     (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' 'dcp-issue84-tests'),
     (Test-Step 'water diagnostics tests (AMD only, deduplication, cap)' 'dcp-water-diag-tests'),
+    (Test-Step 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' 'dcp-pixel-diag-tests'),
     (Test-Step 'narrow water reader tests (16:10 skip, 16:9 and ultrawide untouched, signature)' 'dcp-narrow-water-reader-tests'),
     (Test-Step 'save-data tests (mounts, Japanese startup save hook, the campaign save cheat use marks, Boss Battle isolation)' 'dcp-savedata-tests' -Parity),
     (Test-Step 'runtime file overlay tests (borrowed patch data, read observer, swapped data, layered overlays)' 'dcp-runtime-overlay-tests' -Capture -Quiet),
@@ -924,7 +1013,7 @@ if ($AiCooking) {
     foreach ($suite in $aiCookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
 if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites } elseif ($GameInstall) { & ninja -C $buildDir dcp-game-install-tests dcp-executable-identity-tests launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-crypto-portable-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests
 }
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'Test build failed' }
 foreach ($test in $tests) {

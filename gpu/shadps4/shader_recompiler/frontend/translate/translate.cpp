@@ -4,6 +4,7 @@
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/info.h"
@@ -131,25 +132,29 @@ void Translator::EmitPrologue(IR::Block* first_block) {
                 ++dst_vreg;
             }
         } else {
+            const auto emit_step_instance = [&](u32 step_rate) -> IR::U32 {
+                if (!profile.supports_vertex_attribute_divisor) {
+                    const IR::U32 base_instance = ir.GetAttributeU32(IR::Attribute::BaseInstance);
+                    if (step_rate == 0) {
+                        return base_instance;
+                    }
+                    const IR::U32 rel_instance =
+                        ir.ISub(ir.GetAttributeU32(IR::Attribute::InstanceId), base_instance);
+                    return ir.IAdd(base_instance, ir.IDiv(rel_instance, ir.Imm32(step_rate)));
+                }
+                if (step_rate != 0) {
+                    return ir.IDiv(ir.GetAttributeU32(IR::Attribute::InstanceId),
+                                   ir.Imm32(step_rate));
+                }
+                return ir.Imm32(0);
+            };
             // v1: instance ID, step rate 0
             if (runtime_info.props.num_input_vgprs > 0) {
-                if (runtime_info.sw.vs.step_rate_0 != 0) {
-                    ir.SetVectorReg(dst_vreg++,
-                                    ir.IDiv(ir.GetAttributeU32(IR::Attribute::InstanceId),
-                                            ir.Imm32(runtime_info.sw.vs.step_rate_0)));
-                } else {
-                    ir.SetVectorReg(dst_vreg++, ir.Imm32(0));
-                }
+                ir.SetVectorReg(dst_vreg++, emit_step_instance(runtime_info.sw.vs.step_rate_0));
             }
             // v2: instance ID, step rate 1
             if (runtime_info.props.num_input_vgprs > 1) {
-                if (runtime_info.sw.vs.step_rate_1 != 0) {
-                    ir.SetVectorReg(dst_vreg++,
-                                    ir.IDiv(ir.GetAttributeU32(IR::Attribute::InstanceId),
-                                            ir.Imm32(runtime_info.sw.vs.step_rate_1)));
-                } else {
-                    ir.SetVectorReg(dst_vreg++, ir.Imm32(0));
-                }
+                ir.SetVectorReg(dst_vreg++, emit_step_instance(runtime_info.sw.vs.step_rate_1));
             }
         }
 
@@ -1161,6 +1166,47 @@ void Translator::EmitFetch(const GcnInst& inst) {
 
     fetch_data = ParseFetchShader(info);
     ASSERT(fetch_data.has_value());
+
+    // Without VK_EXT_vertex_attribute_divisor, divisors 0 and >1 fall back to translating the
+    // GCN fetch shader inline so buffer bounds, strides, offsets, and firstInstance stay exact.
+    if (!profile.supports_vertex_attribute_divisor) {
+        using InstanceIdType = VertexAttribute::InstanceIdType;
+        u32 emulated_divisor = 1;
+        bool needs_inline_fetch = false;
+        for (const auto& attrib : fetch_data->attributes) {
+            const auto step_rate = attrib.GetStepRate();
+            if (step_rate == InstanceIdType::OverStepRate0 &&
+                runtime_info.sw.vs.step_rate_0 != 1) {
+                needs_inline_fetch = true;
+                emulated_divisor = runtime_info.sw.vs.step_rate_0;
+                break;
+            }
+            if (step_rate == InstanceIdType::OverStepRate1 &&
+                runtime_info.sw.vs.step_rate_1 != 1) {
+                needs_inline_fetch = true;
+                emulated_divisor = runtime_info.sw.vs.step_rate_1;
+                break;
+            }
+        }
+        if (needs_inline_fetch) {
+            LOG_INFO(Render_Recompiler,
+                     "Emulating vertex attribute divisor {} via inline fetch shader for VS {:#x}",
+                     emulated_divisor, info.pgm_hash);
+            info.has_fetch_shader = false;
+            fetch_data.reset();
+            const auto* code = GetFetchShaderCode(info, code_sgpr_base);
+            GcnCodeSlice slice(code, code + std::numeric_limits<u32>::max());
+            GcnDecodeContext decoder;
+            while (!slice.atEnd()) {
+                const auto sub_inst = decoder.decodeInstruction(slice);
+                if (sub_inst.opcode == Opcode::S_SETPC_B64) {
+                    break;
+                }
+                TranslateInstruction(sub_inst);
+            }
+            return;
+        }
+    }
 
     if (EmulatorSettings.IsDumpShaders()) {
         using namespace Common::FS;

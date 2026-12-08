@@ -11,7 +11,11 @@
 extern "C" {
 #endif
 
+#if defined(__x86_64__) || defined(_M_X64)
 #define GUEST_HOOK_ABI __attribute__((sysv_abi))
+#else
+#define GUEST_HOOK_ABI
+#endif
 
 /* The guest's registers at the hook, in memory order. A handler may change them: the stub loads them back. rbp and
  * the other callee-saved ones are here too, because the hooked code keeps its locals behind them. */

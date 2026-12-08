@@ -1,6 +1,7 @@
 /* libSceFont / libSceFontFt on FreeType, adapted from gr2_pc's runtime_gr2_font.c.
  * Units: scales are pixels per em (FreeType char size at 72 dpi); metrics are float pixels. */
 #define _GNU_SOURCE
+#include "guest_cpu.h"
 #include "runtime.h"
 #include <math.h>
 #include <pthread.h>
@@ -194,10 +195,10 @@ static ABI int32_t font_memory_term(FontMemory *memory) {
     if (!memory) return ERR_INVALID_PARAMETER;
     if (memory->kind!=MEM_MAGIC) return ERR_INVALID_MEMORY;
     if (memory->destroy_callback) {
-        typedef void (ABI *Destroy)(FontMemory *, void *, void *);
-        Destroy destroy=(Destroy)memory->destroy_callback;
+        const uintptr_t destroy=(uintptr_t)memory->destroy_callback;
+        const uint64_t args[3]={(uintptr_t)memory,(uintptr_t)memory->mspace,(uintptr_t)memory->destroy_object};
         memory->kind=0;
-        destroy(memory,memory->mspace,memory->destroy_object);
+        guest_call(destroy,args,3);
         return FONT_OK;
     }
     memset(memory,0,sizeof(*memory));

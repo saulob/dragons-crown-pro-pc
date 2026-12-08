@@ -22,7 +22,8 @@ IR::Type BufferDataType(const IR::Inst& inst, const Profile& profile) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::LoadBufferU8:
     case IR::Opcode::StoreBufferU8:
-        return IR::Type::U8;
+        // Without storageBuffer8BitAccess the bytes go through the containing dword.
+        return profile.support_storage_buffer_8bit ? IR::Type::U8 : IR::Type::U32;
     case IR::Opcode::LoadBufferU16:
     case IR::Opcode::StoreBufferU16:
         return IR::Type::U16;
@@ -40,7 +41,8 @@ IR::Type BufferDataType(const IR::Inst& inst, const Profile& profile) {
     case IR::Opcode::LoadBufferFormatF32:
     case IR::Opcode::StoreBufferFormatF32:
         // Formatted buffer loads can use a variety of types.
-        return IR::Type::U32 | IR::Type::F32 | IR::Type::U16 | IR::Type::U8;
+        return IR::Type::U32 | IR::Type::F32 | IR::Type::U16 |
+               (profile.support_storage_buffer_8bit ? IR::Type::U8 : IR::Type::Void);
     default:
         return IR::Type::U32;
     }

@@ -8,6 +8,7 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
+#include "dcp_milestone.h"
 #include "dcp_present.h"
 #include "dcp_settings.h"
 #include "imgui/renderer/imgui_core.h"
@@ -38,8 +39,9 @@ static_assert(vk::PresentModeKHR(DcpPresent::Mode::Immediate) == vk::PresentMode
               vk::PresentModeKHR(DcpPresent::Mode::Fifo) == vk::PresentModeKHR::eFifo);
 
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
-    : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)},
-      gamescope{DcpPresent::GamescopeSession()} {
+    : instance{instance_}, window{window_}, gamescope{DcpPresent::GamescopeSession()} {
+    surface_generation = window.SurfaceGeneration();
+    surface = CreateSurface(instance.GetInstance(), window);
     FindPresentFormat();
     FindPresentMode();
 
@@ -48,15 +50,53 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
     std::printf("Swapchain: %s %s, %u images, %ux%u\n", vk::to_string(surface_format.format).c_str(),
                 vk::to_string(surface_format.colorSpace).c_str(), image_count, extent.width, extent.height);
     ImGui::Core::Initialize(instance, window, image_count, surface_format.format);
+    DCP_GPU_MILESTONE("Swapchain initialized");
 }
 
 Swapchain::~Swapchain() {
     Destroy();
     instance.GetInstance().destroySurfaceKHR(surface);
+    window.UnbindSurface();
+}
+
+bool Swapchain::SurfaceReplaced() const {
+    return surface && window.SurfaceGeneration() != surface_generation;
+}
+
+void Swapchain::ReleaseSurface() {
+    Destroy();
+    instance.GetInstance().destroySurfaceKHR(surface);
+    surface = nullptr;
+    window.UnbindSurface();
+    health.RequestRecreation();
+    PublishHealth();
+}
+
+bool Swapchain::BindSurface() {
+    if (SurfaceReplaced()) {
+        ReleaseSurface();
+    }
+    if (surface) {
+        return true;
+    }
+    surface_generation = window.SurfaceGeneration();
+    if (!window.GetWindowInfo().render_surface) {
+        return false;
+    }
+    surface = CreateSurface(instance.GetInstance(), window);
+    return bool(surface);
 }
 
 bool Swapchain::SurfaceHasArea() const {
+    if (!surface) {
+        return true; // Create binds one first
+    }
     const auto [result, capabilities] = instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+#ifdef __ANDROID__
+    if (result == vk::Result::eErrorSurfaceLostKHR) {
+        return false; // the activity is replacing it
+    }
+#endif
     if (result != vk::Result::eSuccess) {
         return true; // not a zero extent: the creation below reports the real error
     }
@@ -65,7 +105,7 @@ bool Swapchain::SurfaceHasArea() const {
 }
 
 bool Swapchain::Create(u32 width_, u32 height_) {
-    if (!SurfaceHasArea()) {
+    if (!BindSurface() || !SurfaceHasArea()) {
         health.RequestRecreation();
         PublishHealth();
         return false;
@@ -169,7 +209,22 @@ bool Swapchain::AcquireNextImage() {
                                    image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
 
     ReportResult(false, result);
-    const DcpPresent::SwapResult kind = AcquireResult(result);
+    DcpPresent::SwapResult kind = AcquireResult(result);
+#ifdef __ANDROID__
+    if (kind == DcpPresent::SwapResult::Suboptimal && surface) {
+        const auto [cap_res, caps] =
+            instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+        if (cap_res == vk::Result::eSuccess) {
+            const bool need = DcpPresent::SuboptimalNeedsRecreate(
+                caps.currentExtent.width, caps.currentExtent.height,
+                static_cast<u32>(caps.currentTransform),
+                {display_extent.width, display_extent.height}, static_cast<u32>(transform));
+            kind = need ? DcpPresent::SwapResult::OutOfDate : DcpPresent::SwapResult::Success;
+        } else {
+            kind = DcpPresent::SwapResult::Success;
+        }
+    }
+#endif
     if (kind == DcpPresent::SwapResult::Failure) {
         ReportFatalResult(result);
         LOG_CRITICAL(Render_Vulkan, "Swapchain acquire returned unknown result {}",
@@ -193,7 +248,22 @@ bool Swapchain::Present() {
 
     auto result = instance.GetPresentQueue().presentKHR(present_info);
     ReportResult(true, result);
-    const DcpPresent::SwapResult kind = PresentResult(result);
+    DcpPresent::SwapResult kind = PresentResult(result);
+#ifdef __ANDROID__
+    if (kind == DcpPresent::SwapResult::Suboptimal && surface) {
+        const auto [cap_res, caps] =
+            instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+        if (cap_res == vk::Result::eSuccess) {
+            const bool need = DcpPresent::SuboptimalNeedsRecreate(
+                caps.currentExtent.width, caps.currentExtent.height,
+                static_cast<u32>(caps.currentTransform),
+                {display_extent.width, display_extent.height}, static_cast<u32>(transform));
+            kind = need ? DcpPresent::SwapResult::OutOfDate : DcpPresent::SwapResult::Success;
+        } else {
+            kind = DcpPresent::SwapResult::Success;
+        }
+    }
+#endif
     if (kind == DcpPresent::SwapResult::Failure) {
         ReportFatalResult(result);
     }
@@ -366,7 +436,7 @@ void Swapchain::FindPresentMode() {
 }
 
 void Swapchain::UpdateVsync() {
-    if (DcpSettings::Get().vsync == vsync) {
+    if (!surface || DcpSettings::Get().vsync == vsync) {
         return;
     }
     WaitDeviceIdle(instance, "before a VSync change");
@@ -380,12 +450,12 @@ void Swapchain::SetSurfaceProperties() {
     ASSERT_MSG(capabilities_result == vk::Result::eSuccess,
                "Failed to query surface capabilities: {}", vk::to_string(capabilities_result));
 
-    extent = capabilities.currentExtent;
+    vk::Extent2D chosen_display = capabilities.currentExtent;
     if (capabilities.currentExtent.width == std::numeric_limits<u32>::max()) {
-        extent.width = std::max(capabilities.minImageExtent.width,
-                                std::min(capabilities.maxImageExtent.width, width));
-        extent.height = std::max(capabilities.minImageExtent.height,
-                                 std::min(capabilities.maxImageExtent.height, height));
+        chosen_display.width = std::max(capabilities.minImageExtent.width,
+                                        std::min(capabilities.maxImageExtent.width, width));
+        chosen_display.height = std::max(capabilities.minImageExtent.height,
+                                         std::min(capabilities.maxImageExtent.height, height));
     }
 
     surface_min_images = capabilities.minImageCount;
@@ -393,11 +463,23 @@ void Swapchain::SetSurfaceProperties() {
     requested_images = DcpPresent::ImageCount(surface_min_images, surface_max_images, gamescope);
     image_count = requested_images;
 
-    // Prefer identity transform if possible
-    transform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
-    if (!(capabilities.supportedTransforms & transform)) {
-        transform = capabilities.currentTransform;
-    }
+#ifdef __ANDROID__
+    constexpr bool prefer_pre_transform = true;
+#else
+    constexpr bool prefer_pre_transform = false;
+#endif
+    transform = static_cast<vk::SurfaceTransformFlagBitsKHR>(DcpPresent::ChoosePreTransform(
+        static_cast<u32>(capabilities.currentTransform),
+        static_cast<u32>(static_cast<VkSurfaceTransformFlagsKHR>(capabilities.supportedTransforms)),
+        prefer_pre_transform));
+
+    display_extent = chosen_display;
+    const DcpPresent::Size image_size = DcpPresent::SwapchainImageSize(
+        {display_extent.width, display_extent.height}, static_cast<u32>(transform));
+    extent.width = std::clamp(image_size.width, capabilities.minImageExtent.width,
+                              capabilities.maxImageExtent.width);
+    extent.height = std::clamp(image_size.height, capabilities.minImageExtent.height,
+                               capabilities.maxImageExtent.height);
 
     // Opaque is not supported everywhere.
     composite_alpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
@@ -418,6 +500,7 @@ void Swapchain::Destroy() {
 
     if (swapchain) {
         device.destroySwapchainKHR(swapchain);
+        swapchain = nullptr;
     }
 
     for (const auto& sem : image_acquired) {

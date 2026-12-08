@@ -28,6 +28,8 @@ int dcpgpu_available(void);
 void dcpgpu_register_kernel(void);
 /* Creates window, renderer and GPU command processor; 0 on success. */
 int dcpgpu_init(const DcpGpuConfig *config);
+/* Structured failure detail from the last failed dcpgpu_init call, or empty string. */
+const char *dcpgpu_last_error(void);
 /* Function for an imported NID ("NID#lib"), or 0 when the video core does not provide it. */
 uintptr_t dcpgpu_resolve(const char *scoped_nid);
 /* Called first by the loader's fault handler: 1 when a GPU page-tracking fault was handled. */
@@ -105,6 +107,18 @@ typedef struct {
     uint64_t frame_wait_ns; /* time the GPU thread waited for a free presentation frame */
 } DcpPresentCounts;
 void dcpgpu_present_counts(DcpPresentCounts *out);
+
+typedef struct {
+    uint64_t draw_calls;
+    uint64_t shaders_translated;
+    uint64_t pipelines_created;
+    uint64_t texture_uploads;
+    uint64_t bc_uploads;
+    uint64_t guest_non_black_samples;
+    uint64_t final_non_black_samples;
+} DcpGpuDiagCounters;
+void dcpgpu_set_diag_dir(const char *dir, const char *session_log_path);
+void dcpgpu_diag_counters(DcpGpuDiagCounters *out);
 #ifdef __cplusplus
 }
 #endif

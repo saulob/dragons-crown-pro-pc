@@ -17,7 +17,7 @@ union SDL_Event;
 
 namespace Frontend {
 
-enum class WindowSystemType : u8 { Headless, Windows, X11, Wayland, Metal };
+enum class WindowSystemType : u8 { Headless, Windows, X11, Wayland, Metal, Android };
 
 struct WindowSystemInfo {
     void* display_connection = nullptr;
@@ -51,7 +51,17 @@ public:
         return DcpPresent::WindowVisibility::Unpack(visibility_bits.load(std::memory_order_relaxed));
     }
     SDL_Window* GetSDLWindow() const { return window; }
+#ifdef __ANDROID__
+    /// The activity owns the surface and may replace or destroy it: GetWindowInfo binds the published one until
+    /// UnbindSurface, and SurfaceGeneration changes with every replacement.
+    WindowSystemInfo GetWindowInfo() const;
+    u32 SurfaceGeneration() const;
+    void UnbindSurface() const;
+#else
     WindowSystemInfo GetWindowInfo() const { return window_info; }
+    u32 SurfaceGeneration() const { return 0; }
+    void UnbindSurface() const {}
+#endif
     bool IsOpen() const { return is_open.load(std::memory_order_relaxed); }
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();

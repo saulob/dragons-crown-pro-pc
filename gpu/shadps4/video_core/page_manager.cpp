@@ -19,6 +19,9 @@
 #ifndef _WIN64
 #include <sys/mman.h>
 #include "common/adaptive_mutex.h"
+#ifndef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP // bionic has no adaptive mutex
+#include "common/spin_lock.h"
+#endif
 #else
 #include <windows.h>
 #endif

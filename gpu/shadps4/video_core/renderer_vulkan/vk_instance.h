@@ -4,6 +4,8 @@
 #pragma once
 
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 #include "video_core/renderer_vulkan/vk_compat_device.h"
@@ -21,6 +23,11 @@ struct WindowSystemInfo;
 VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace Vulkan {
+
+/// Structured initialization failure returned cleanly instead of aborting on unsupported GPUs.
+struct DeviceInitializationError : std::runtime_error {
+    explicit DeviceInitializationError(const std::string& message) : std::runtime_error{message} {}
+};
 
 /// The device can run the renderer with the requested compatibility profile (Auto: any profile).
 bool IsDeviceUsable(vk::PhysicalDevice physical, u32 loader_version, u32 instance_version,
@@ -130,6 +137,59 @@ public:
     /// Returns true if 8-bit ints are supported in shaders
     bool IsShaderInt8Supported() const {
         return vk12_features.shaderInt8;
+    }
+
+    bool IsStorageBuffer8BitSupported() const {
+        return vk12_features.storageBuffer8BitAccess;
+    }
+
+    bool IsStorageBuffer16BitSupported() const {
+        return storage_buffer_16bit_access;
+    }
+
+    bool IsExtendedDynamicStateSupported() const {
+        return compat.extended_dynamic_state;
+    }
+
+    bool IsExtendedDynamicState2Supported() const {
+        return compat.extended_dynamic_state2;
+    }
+
+    bool IsVertexAttributeDivisorSupported() const {
+        return compat.vertex_divisor == VulkanCompat::VertexDivisorPath::Native;
+    }
+
+    bool IsDrawIndirectCountSupported() const {
+        return compat.indirect_count != VulkanCompat::IndirectCountPath::CpuFallback;
+    }
+
+    bool IsMultiDrawIndirectSupported() const {
+        return features.multiDrawIndirect;
+    }
+
+    bool IsNullDescriptorSupported() const {
+        return compat.robustness == VulkanCompat::RobustnessPath::Robustness2;
+    }
+
+    bool IsRobustBufferAccessSupported() const {
+        return features.robustBufferAccess;
+    }
+
+    bool IsRobustImageAccessSupported() const {
+        return vk13_features.robustImageAccess ||
+               compat.robustness == VulkanCompat::RobustnessPath::Robustness2;
+    }
+
+    bool IsDemoteToHelperInvocationSupported() const {
+        return compat.demote != VulkanCompat::DemotePath::KillFallback;
+    }
+
+    u32 GetMaxViewports() const {
+        return std::max<u32>(1u, properties.limits.maxViewports);
+    }
+
+    u32 GetMaxStorageBufferRange() const {
+        return properties.limits.maxStorageBufferRange;
     }
 
     /// Returns true if VK_KHR_maintenance8 is supported
@@ -607,6 +667,7 @@ private:
     bool shader_clock{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
+    bool storage_buffer_16bit_access{};
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;
 };

@@ -5,9 +5,17 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 
+#ifdef __ANDROID__
+// stderr is a pipe the app drains on a thread: drain it before _Exit, or the reason is lost.
+extern "C" void dcp_log_block(const char* text);
+#endif
+
 void assert_fail_impl() {
     std::fflush(stdout);
     std::fputs("STOP: GPU library assertion failed (see GPU log above)\n", stderr);
+#ifdef __ANDROID__
+    dcp_log_block("");
+#endif
     std::_Exit(23);
 }
 

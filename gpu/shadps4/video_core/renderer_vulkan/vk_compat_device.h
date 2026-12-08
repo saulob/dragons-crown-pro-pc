@@ -62,7 +62,7 @@ public:
 
     /// Points the default dispatcher's core 1.2/1.3 entries at their extension equivalents or at
     /// the fallbacks. Call once, right after the dispatcher was initialised for the device.
-    void Install();
+    bool Install(std::string* error = nullptr);
 
     /// A render pass the given attachment formats are compatible with, when dynamic rendering is
     /// emulated (for code that creates pipelines outside the dispatcher, such as ImGui); else null.
@@ -73,6 +73,11 @@ public:
 private:
     std::unique_ptr<Impl> impl;
 };
+
+/// Checks that every Vulkan command required by the negotiated decision is populated in `d`.
+/// Returns an empty string when complete, or a message naming the missing entry points.
+std::string ValidateDispatch(const VulkanCompat::Decision& decision,
+                             const vk::detail::DispatchLoaderDynamic& d);
 
 /// The active device's runtime, or null on the Vulkan 1.3 profile.
 Runtime* Active();

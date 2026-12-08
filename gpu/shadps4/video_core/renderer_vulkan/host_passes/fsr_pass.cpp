@@ -159,7 +159,7 @@ vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     }
 
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
-        cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
+        BeginDebugLabel(cmdbuf, vk::DebugUtilsLabelEXT{
             .pLabelName = "Host/FSR",
         });
     }
@@ -382,7 +382,7 @@ vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     });
 
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
-        cmdbuf.endDebugUtilsLabelEXT();
+        EndDebugLabel(cmdbuf);
     }
 
     return img.output_image_view.get();

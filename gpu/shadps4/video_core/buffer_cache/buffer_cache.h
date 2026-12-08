@@ -11,6 +11,7 @@
 #include "common/interval_set.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/buffer_cache/committed_arenas.h"
 #include "video_core/buffer_cache/fault_manager.h"
 #include "video_core/buffer_cache/range_set.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
@@ -42,8 +43,11 @@ class BufferCache {
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
     static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
     static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
-    static constexpr u64 MAX_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - MIN_ARENA_PAGE_BITS);
     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
+    // Without sparse buffers an arena is allocated whole, so it is small and the total is bounded.
+    // Multi-page requests merge and retire replaced arenas after GPU completion.
+    static constexpr u64 COMMITTED_ARENA_PAGE_BITS = 26;
+    static constexpr u64 COMMITTED_BLOCK_SIZE = 64_KB;
 
 public:
     /// Read-only bindings up to this size are copied into a stream buffer (dcp: public for
@@ -97,6 +101,14 @@ public:
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
 
+    /// Changes when a request replaced an arena (never with sparse buffers). A command must then move
+    /// its earlier bindings with Relocate before pushing them.
+    [[nodiscard]] size_t ArenaEpoch() const noexcept {
+        return replaced_arenas.Epoch();
+    }
+    bool Relocate(vk::Buffer& handle, u64& offset) const;
+    bool Relocate(const Buffer*& buffer, u64& offset) const;
+
     /// Return true when a region is modified from the CPU
     [[nodiscard]] bool IsRegionCpuModified(VAddr addr, size_t size);
 
@@ -127,6 +139,14 @@ private:
     }
 
     const Buffer* GetArena(u64 first_block, u64 last_block);
+
+    const Buffer* NewArena(VAddr base, u64 size);
+
+    void ReclaimRetiredArenas();
+
+    void CarryArenaContents(const Buffer* arena, u64 first_block, u64 end_block);
+
+    void PublishAddresses(const Buffer* arena, u64 first_block, u64 end_block);
 
     void EnsureResident(const Buffer* arena, u64 first_block, u64 last_block);
 
@@ -167,11 +187,16 @@ private:
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;
 
-    std::array<const Buffer*, MAX_ARENA_PAGES> address_space{};
+    std::vector<const Buffer*> address_space;
+    bool committed_arenas{};
+    u64 committed_bytes{};
+    u64 committed_budget{};
+    ReplacedArenas<vk::Buffer> replaced_arenas;
     u64 arena_page_bits{MAX_ARENA_PAGE_BITS};
     u64 arena_page_size{u64{1} << MAX_ARENA_PAGE_BITS};
     u64 num_arena_pages{u64{1} << (ADDRESS_SPACE_BITS - MAX_ARENA_PAGE_BITS)};
-    std::deque<Buffer> arenas;
+    std::vector<std::unique_ptr<Buffer>> arenas;
+    std::vector<std::unique_ptr<Buffer>> retired_arenas;
     std::vector<ArenaBinds> pending_binds;
     Vulkan::Semaphore memory_semaphore;
 

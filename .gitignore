@@ -38,6 +38,7 @@ eboot.bin
 /third_party/trg-launcher/
 
 # Video core dependencies fetched by tools\build.ps1 (gpu\deps.txt); sirit, gcn, half and fonts are vendored
+/third_party/freetype/
 /gpu/third_party/imgui/
 /gpu/third_party/magic_enum/
 /gpu/third_party/miniz/
@@ -61,3 +62,10 @@ eboot.bin
 /.github/copilot-instructions.md
 /.agents/rules/general.md
 /.ai-instructions/
+
+# Android package (android/): Gradle state and local SDK paths
+/android/.gradle/
+/android/.idea/
+/android/local.properties
+/android/app/.cxx/
+*.iml

@@ -798,6 +798,13 @@ Value IREmitter::CompositeExtract(const Value& vector, size_t element) {
     }
 }
 
+U32 IREmitter::CompositeExtractPair(const Value& pair, size_t element) {
+    if (element >= 2) {
+        UNREACHABLE_MSG("Out of bounds element {}", element);
+    }
+    return Inst<U32>(Opcode::CompositeExtractU32x2, pair, Value{static_cast<u32>(element)});
+}
+
 Value IREmitter::CompositeInsert(const Value& vector, const Value& object, size_t element) {
     const auto insert{[&](Opcode opcode, size_t limit) {
         if (element >= limit) {

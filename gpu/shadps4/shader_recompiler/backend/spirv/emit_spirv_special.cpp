@@ -9,6 +9,11 @@
 namespace Shader::Backend::SPIRV {
 
 void EmitPrologue(EmitContext& ctx) {
+    if (ctx.EmulatesDemote()) {
+        ctx.demoted_var =
+            ctx.DefineVar<false>(ctx.U1[1], spv::StorageClass::Function, ctx.false_value);
+        ctx.Name(ctx.demoted_var, "dcp_demoted");
+    }
     if (ctx.hw_stage == HwStage::Fragment) {
         ctx.DefineAmdPerVertexAttribs();
     }
@@ -203,10 +208,19 @@ void EmitEpilogue(EmitContext& ctx) {
 }
 
 void EmitDiscard(EmitContext& ctx) {
+    if (ctx.EmulatesDemote()) {
+        ctx.OpStore(ctx.demoted_var, ctx.true_value);
+        return;
+    }
     ctx.OpDemoteToHelperInvocationEXT();
 }
 
 void EmitDiscardCond(EmitContext& ctx, Id condition) {
+    if (ctx.EmulatesDemote()) {
+        const Id prev = ctx.OpLoad(ctx.U1[1], ctx.demoted_var);
+        ctx.OpStore(ctx.demoted_var, ctx.OpLogicalOr(ctx.U1[1], prev, condition));
+        return;
+    }
     const Id kill_label{ctx.OpLabel()};
     const Id merge_label{ctx.OpLabel()};
     ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);

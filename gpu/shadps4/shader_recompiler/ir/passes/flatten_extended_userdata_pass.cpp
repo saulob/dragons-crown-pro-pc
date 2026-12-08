@@ -5,10 +5,21 @@
 #include <unordered_map>
 #include <boost/container/flat_map.hpp>
 #include <queue>
+#include "common/arch.h"
+#ifdef ARCH_X86_64
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
-#include "common/arch.h"
 #include "common/decoder.h"
+#else
+#include <atomic>
+#include <csetjmp>
+#include <csignal>
+#include <cstring>
+#include <deque>
+#include <pthread.h>
+#include <vector>
+#include "shader_recompiler/ir/passes/srt_program.h"
+#endif
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -46,8 +57,82 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
 
 } // namespace Shader
 
+#else
+
+// dcp: no x86 JIT here. The walker is a program for srt_program.h; an unreadable guest pointer reads
+// as zero, as the patched x86 walker does.
 namespace {
 
+std::mutex g_srt_program_mutex;
+std::deque<std::vector<u32>> g_srt_programs; // never freed: pipelines keep pointers into them
+thread_local sigjmp_buf g_srt_fault;
+thread_local volatile sig_atomic_t g_srt_reading = 0;
+
+bool SrtWalkerSignalHandler(void*, void*) {
+    if (!g_srt_reading) {
+        return false;
+    }
+    siglongjmp(g_srt_fault, 1);
+}
+
+bool GuardedRead(u64 address, void* destination, size_t size) {
+    if (sigsetjmp(g_srt_fault, 0) != 0) {
+        g_srt_reading = 0;
+        sigset_t faults;
+        sigemptyset(&faults);
+        sigaddset(&faults, SIGSEGV);
+        sigaddset(&faults, SIGBUS);
+        pthread_sigmask(SIG_UNBLOCK, &faults, nullptr);
+        return false;
+    }
+    g_srt_reading = 1;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    std::memcpy(destination, reinterpret_cast<const void*>(address), size);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    g_srt_reading = 0;
+    return true;
+}
+
+Shader::PFN_SrtWalker StoreWalker(std::vector<u32>&& program) {
+    std::scoped_lock lock{g_srt_program_mutex};
+    if (g_srt_programs.empty()) {
+        // Call after the memory invalidation handler
+        Core::Signals::Instance()->RegisterAccessViolationHandler(SrtWalkerSignalHandler, 1);
+    }
+    return Shader::PFN_SrtWalker{g_srt_programs.emplace_back(std::move(program)).data()};
+}
+
+} // namespace
+
+namespace Shader {
+
+void PFN_SrtWalker::operator()(const u32* user_data, u32* flat_dst) const {
+    const bool ran = Srt::Interpret(
+        program, program[0], reinterpret_cast<u64>(user_data),
+        [flat_dst](u32 index) { return flat_dst[index]; },
+        [flat_dst](u32 index, u32 value) { flat_dst[index] = value; }, GuardedRead);
+    ASSERT_MSG(ran, "Malformed SRT walker program");
+}
+
+PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
+    if (size < Srt::kHeaderWords * sizeof(u32) || size % sizeof(u32) != 0) {
+        return {};
+    }
+    std::vector<u32> program(size / sizeof(u32));
+    std::memcpy(program.data(), ptr, size);
+    if (!Srt::Validate(program.data(), program.size())) {
+        return {};
+    }
+    return StoreWalker(std::move(program));
+}
+
+} // namespace Shader
+
+#endif
+
+namespace {
+
+#ifdef ARCH_X86_64
 static void DumpSrtProgram(const Shader::Info& info, const u8* code, size_t codesize) {
     using namespace Common::FS;
 
@@ -124,6 +209,7 @@ static bool SrtWalkerSignalHandler(void* context, void* fault_address) {
 
     return true;
 }
+#endif
 
 using namespace Shader;
 
@@ -222,6 +308,7 @@ static inline void SetFlatbufOffset(IR::Inst* inst, u16 offset) {
     UNREACHABLE_MSG("Instruction not supported");
 }
 
+#ifdef ARCH_X86_64
 static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& pass_info,
                           const IR::Value& off_dw);
 
@@ -489,6 +576,7 @@ static bool EmitComputeOffsetBitFieldUExtract(Xbyak::CodeGenerator& c, Xbyak::Re
     }
     return true;
 }
+#endif
 
 static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
     switch (inst->GetOpcode()) {
@@ -513,6 +601,7 @@ static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
     }
 }
 
+#ifdef ARCH_X86_64
 static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& pass_info,
                           const IR::Value& off_dw) {
     ASSERT(reg != ecx && reg != edx);
@@ -676,6 +765,144 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
 
     info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
 }
+
+#else
+
+static void Put(std::vector<u32>& c, Srt::Op op) {
+    c.push_back(static_cast<u32>(op));
+}
+
+static void Put(std::vector<u32>& c, Srt::Op op, u32 operand) {
+    Put(c, op);
+    c.push_back(operand);
+}
+
+static bool ComputeOffset(std::vector<u32>& c, PassInfo& pass_info, const IR::Value& off_dw) {
+    if (off_dw.IsImmediate()) {
+        Put(c, Srt::Op::Imm, off_dw.U32());
+        return true;
+    }
+    IR::Inst* inst = off_dw.Inst();
+    Srt::Op op;
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::GetUserData:
+        Put(c, Srt::Op::Load, static_cast<u32>(inst->Arg(0).ScalarReg()));
+        return true;
+    case IR::Opcode::ReadConst:
+    case IR::Opcode::ReadConstBuffer:
+        if (u16 offset = GetFlatbufOffset(pass_info.DeduplicateInstruction(inst)); offset != 0) {
+            Put(c, Srt::Op::Load, offset);
+            return true;
+        }
+        return false;
+    case IR::Opcode::IAdd32:
+        op = Srt::Op::Add;
+        break;
+    case IR::Opcode::ISub32:
+        op = Srt::Op::Sub;
+        break;
+    case IR::Opcode::IMul32:
+        op = Srt::Op::Mul;
+        break;
+    case IR::Opcode::ShiftLeftLogical32:
+        op = Srt::Op::Shl;
+        break;
+    case IR::Opcode::ShiftRightLogical32:
+        op = Srt::Op::Shr;
+        break;
+    case IR::Opcode::BitwiseAnd32:
+        op = Srt::Op::And;
+        break;
+    case IR::Opcode::BitwiseOr32:
+        op = Srt::Op::Or;
+        break;
+    case IR::Opcode::BitwiseXor32:
+        op = Srt::Op::Xor;
+        break;
+    case IR::Opcode::BitwiseNot32:
+        op = Srt::Op::Not;
+        break;
+    case IR::Opcode::UMin32:
+        op = Srt::Op::UMin;
+        break;
+    case IR::Opcode::UMax32:
+        op = Srt::Op::UMax;
+        break;
+    case IR::Opcode::BitFieldUExtract:
+        op = Srt::Op::Extract;
+        break;
+    default:
+        LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, {}",
+                  magic_enum::enum_name(inst->GetOpcode()));
+        return false;
+    }
+    for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+        if (!ComputeOffset(c, pass_info, inst->Arg(arg))) {
+            return false;
+        }
+    }
+    Put(c, op);
+    return true;
+}
+
+static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& pass_info,
+                         std::vector<u32>& c) {
+    if (subtree->GetOpcode() == IR::Opcode::ReadConst && subtree->Flags<u16>() == 0 ||
+        subtree->GetOpcode() == IR::Opcode::ReadConstBuffer &&
+            subtree->Flags<IR::BufferInstInfo>().flatbuf_off_dw == 0) {
+        return;
+    }
+
+    const size_t before_pointer = c.size();
+    if (!ComputeOffset(c, pass_info, off_dw)) {
+        c.resize(before_pointer);
+        LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
+        return;
+    }
+    Put(c, Srt::Op::Enter);
+    PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
+    ASSERT(use_list);
+
+    // As the x86 walker: this level's data first, so it stays contiguous, then its children.
+    for (auto [src_off_dw, use] : *use_list) {
+        const size_t before_copy = c.size();
+        if (!ComputeOffset(c, pass_info, src_off_dw)) {
+            c.resize(before_copy);
+            LOG_ERROR(Render_Recompiler, "Failed to compute offset for SRT walker");
+            continue;
+        }
+        Put(c, Srt::Op::Copy, pass_info.dst_off_dw);
+        SetFlatbufOffset(use, pass_info.dst_off_dw);
+        pass_info.dst_off_dw++;
+    }
+    for (const auto [src_off_dw, use] : *use_list) {
+        if (pass_info.GetUsesAsPointer(use)) {
+            VisitPointer(src_off_dw, use, pass_info, c);
+        }
+    }
+    Put(c, Srt::Op::Leave);
+}
+
+static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
+    if (pass_info.srt_roots.empty()) {
+        return;
+    }
+    pass_info.dst_off_dw = NUM_USER_DATA_REGS;
+    ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
+
+    std::vector<u32> c(Srt::kHeaderWords);
+    for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+    }
+    c[0] = static_cast<u32>(c.size());
+    c[1] = pass_info.dst_off_dw;
+    ASSERT_MSG(Srt::Validate(c.data(), c.size()), "SRT walker program exceeds the interpreter");
+
+    info.srt_info.walker_func_size = c.size() * sizeof(u32);
+    info.srt_info.walker_func = StoreWalker(std::move(c));
+    info.srt_info.flattened_bufsize_dw = pass_info.dst_off_dw;
+}
+#endif
 
 static bool IsReadConstSource(const IR::Value base) {
     auto* inst = base.TryInst();
@@ -865,23 +1092,3 @@ void FlattenExtendedUserdataPass(IR::Program& program) {
 }
 
 } // namespace Shader::Optimization
-
-#else
-
-namespace Shader {
-
-PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
-    UNREACHABLE_MSG("RegisterWalkerCode unimplemented for target architecture.");
-}
-
-namespace Optimization {
-
-void FlattenExtendedUserdataPass(IR::Program& program) {
-    UNREACHABLE_MSG("FlattenExtendedUserdataPass unimplemented for target architecture.");
-}
-
-} // namespace Optimization
-
-} // namespace Shader
-
-#endif

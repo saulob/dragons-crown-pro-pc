@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "dcp_copy_pool.h"
+#include "dcp_milestone.h"
 #include "dcp_toggles.h"
 #include "common/alignment.h"
 #include "core/memory.h"
@@ -30,6 +31,7 @@ namespace VideoCore {
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
+static constexpr size_t COMMITTED_STREAM_BUFFER_SIZE = 32_MB;
 
 static constexpr auto ARENA_USAGE =
     vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst |
@@ -58,22 +60,41 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       staging_pool{runtime_.GetStagingPool()}, liverpool{liverpool_},
       memory{Core::Memory::Instance()}, texture_cache{texture_cache_},
       memory_tracker{std::make_unique<MemoryTracker>(tracker)},
-      stream_buffer{instance, scheduler, MemoryType::Stream, STREAM_BUFFER_SIZE},
+      stream_buffer{instance, scheduler, MemoryType::Stream,
+                    instance_.GetCompatDecision().committed_arenas ? COMMITTED_STREAM_BUFFER_SIZE
+                                                                   : STREAM_BUFFER_SIZE},
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
+    committed_arenas = instance.GetCompatDecision().committed_arenas;
+    if (committed_arenas) {
+        arena_page_bits = COMMITTED_ARENA_PAGE_BITS;
+        const auto memory_properties = instance.GetPhysicalDevice().getMemoryProperties();
+        u64 device_local_heap = 0;
+        for (u32 i = 0; i < memory_properties.memoryHeapCount; ++i) {
+            const auto& heap = memory_properties.memoryHeaps[i];
+            if (heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+                device_local_heap = std::max<u64>(device_local_heap, heap.size);
+            }
+        }
+        committed_budget = CommittedArenaBudget(device_local_heap);
+        LOG_WARNING(Render_Vulkan, "No sparse buffers: committed arenas, {} MiB budget (heap {} MiB)",
+                    committed_budget >> 20, device_local_heap >> 20);
+    }
     while (arena_page_bits > MIN_ARENA_PAGE_BITS &&
            (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
         --arena_page_bits;
     }
     arena_page_size = u64{1} << arena_page_bits;
     num_arena_pages = u64{1} << (ADDRESS_SPACE_BITS - arena_page_bits);
-    if (arena_page_bits != MAX_ARENA_PAGE_BITS) {
+    address_space.assign(num_arena_pages, nullptr);
+    if (!committed_arenas && arena_page_bits != MAX_ARENA_PAGE_BITS) {
         LOG_INFO(Render_Vulkan, "Buffer arenas of {} MiB (driver buffer limit {} MiB)",
                  arena_page_size >> 20, instance.GetMaxBufferSize() >> 20);
     }
     const vk::BufferCreateInfo probe_ci = {
-        .flags =
-            vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency,
+        .flags = committed_arenas ? vk::BufferCreateFlags{}
+                                  : vk::BufferCreateFlagBits::eSparseBinding |
+                                        vk::BufferCreateFlagBits::eSparseResidency,
         .size = arena_page_size,
         .usage = ARENA_USAGE,
         .sharingMode = vk::SharingMode::eExclusive,
@@ -83,7 +104,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     };
     const auto device = instance.GetDevice();
     const auto reqs = device.getBufferMemoryRequirements(req_info).memoryRequirements;
-    block_size = Common::AlignUp(std::max<u64>(reqs.alignment, MIN_BLOCK_SIZE), reqs.alignment);
+    const u64 min_block = committed_arenas ? COMMITTED_BLOCK_SIZE : MIN_BLOCK_SIZE;
+    block_size = Common::AlignUp(std::max<u64>(reqs.alignment, min_block), reqs.alignment);
     ASSERT_MSG(std::popcount(block_size) == 1, "Sparse block size {} is not a power of 2",
                block_size);
     block_shift = std::bit_width(block_size) - 1;
@@ -101,6 +123,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    DCP_GPU_MILESTONE("Buffer cache initialized");
 }
 
 BufferCache::~BufferCache() = default;
@@ -151,20 +174,49 @@ void BufferCache::ExtendWriteFault(VAddr device_addr) {
 }
 
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
+    if (size == 0) {
+        return;
+    }
     const auto flush_request = [this, device_addr, size, is_write] {
-        const u32 first_block = device_addr >> block_shift;
-        const u32 last_block = (device_addr + size - 1) >> block_shift;
-        const auto* arena = GetArena(first_block, last_block);
-
-        // GPU-modified ranges come as many small scattered islands,
-        // so the download is widened to a window around the request
+        const u64 first_block = device_addr >> block_shift;
+        const u64 last_block = (device_addr + size - 1) >> block_shift;
         constexpr u64 WindowSize = 512_KB;
-        const VAddr arena_end = arena->cpu_addr + arena->size_bytes;
-        const VAddr window_start =
-            std::max<VAddr>(Common::AlignDown(device_addr, WindowSize), arena->cpu_addr);
-        const VAddr window_end = std::min<VAddr>(
-            std::max<VAddr>(window_start + WindowSize, device_addr + size), arena_end);
-        DownloadMemory(arena, window_start, window_end - window_start);
+
+        if (committed_arenas) {
+            // Do not allocate or merge arenas merely to read back guest memory.
+            const u64 first_page = first_block >> blocks_per_arena_page_shift;
+            const u64 last_page = last_block >> blocks_per_arena_page_shift;
+            const Buffer* prev_arena = nullptr;
+            for (u64 page = first_page; page <= last_page; ++page) {
+                const Buffer* arena = address_space[page];
+                if (!arena || arena == prev_arena) {
+                    continue;
+                }
+                prev_arena = arena;
+                const VAddr arena_end = arena->cpu_addr + arena->size_bytes;
+                const VAddr req_start = std::max<VAddr>(device_addr, arena->cpu_addr);
+                const VAddr req_end = std::min<VAddr>(device_addr + size, arena_end);
+                if (req_start >= req_end) {
+                    continue;
+                }
+                const VAddr window_start =
+                    std::max<VAddr>(Common::AlignDown(req_start, WindowSize), arena->cpu_addr);
+                const VAddr window_end = std::min<VAddr>(
+                    std::max<VAddr>(window_start + WindowSize, req_end), arena_end);
+                DownloadMemory(arena, window_start, window_end - window_start);
+            }
+        } else {
+            const auto* arena = GetArena(first_block, last_block);
+
+            // GPU-modified ranges come as many small scattered islands,
+            // so the download is widened to a window around the request
+            const VAddr arena_end = arena->cpu_addr + arena->size_bytes;
+            const VAddr window_start =
+                std::max<VAddr>(Common::AlignDown(device_addr, WindowSize), arena->cpu_addr);
+            const VAddr window_end = std::min<VAddr>(
+                std::max<VAddr>(window_start + WindowSize, device_addr + size), arena_end);
+            DownloadMemory(arena, window_start, window_end - window_start);
+        }
         if (is_write) {
             memory_tracker->MarkRegionAsCpuModified(device_addr, size);
         }
@@ -204,6 +256,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     for (auto& copy : copies) {
         copy.dstOffset += download.offset;
     }
+    runtime.FlushBarriers();
     runtime.CopyBuffer(arena, download.buffer, copies);
     scheduler.Finish();
 
@@ -307,9 +360,168 @@ void BufferCache::SynchronizeDmaBuffers() {
     }
 }
 
+void BufferCache::ReclaimRetiredArenas() {
+    if (!committed_arenas || retired_arenas.empty()) {
+        return;
+    }
+    auto* sem = scheduler.GetWorkSemaphore();
+    sem->Refresh();
+    replaced_arenas.Collect(
+        [sem](u64 tick) { return sem->IsFree(tick); },
+        [this](vk::Buffer handle, u64 size) {
+            committed_bytes = committed_bytes >= size ? committed_bytes - size : 0;
+            const auto it = std::ranges::find_if(
+                retired_arenas, [handle](const std::unique_ptr<Buffer>& buf) {
+                    return buf && buf->Handle() == handle;
+                });
+            if (it != retired_arenas.end()) {
+                retired_arenas.erase(it);
+            }
+        });
+}
+
+const Buffer* BufferCache::NewArena(VAddr base, u64 size) {
+    if (committed_arenas) {
+        ReclaimRetiredArenas();
+        while (committed_bytes + size > committed_budget) {
+            const auto oldest = replaced_arenas.OldestRetiredTick();
+            if (!oldest) {
+                break;
+            }
+            scheduler.Wait(*oldest);
+            ReclaimRetiredArenas();
+        }
+        committed_bytes += size;
+        ASSERT_MSG(committed_bytes <= committed_budget,
+                   "Committed buffer arenas need {} MiB, more than the {} MiB budget",
+                   committed_bytes >> 20, committed_budget >> 20);
+    }
+    const auto type = committed_arenas ? MemoryType::DeviceLocal : MemoryType::Sparse;
+    arenas.push_back(std::make_unique<Buffer>(instance, base, size, type));
+    return arenas.back().get();
+}
+
+// Migrated sparse arenas share memory; committed ones are copied per source arena boundary.
+// Must run before address_space is repointed.
+void BufferCache::CarryArenaContents(const Buffer* arena, u64 first_block, u64 end_block) {
+    resident_ranges.ForEachInRange(first_block, end_block, [&](const Backing& backing) {
+        u64 cur = std::max(first_block, backing.start);
+        const u64 finish = std::min(end_block, backing.end);
+        while (cur < finish) {
+            const u64 page = cur >> blocks_per_arena_page_shift;
+            const Buffer* old = address_space[page];
+            u64 chunk_end = std::min(finish, (page + 1) << blocks_per_arena_page_shift);
+            while (chunk_end < finish &&
+                   address_space[chunk_end >> blocks_per_arena_page_shift] == old) {
+                const u64 next_page = (chunk_end >> blocks_per_arena_page_shift) + 1;
+                chunk_end = std::min(finish, next_page << blocks_per_arena_page_shift);
+            }
+            if (old && old != arena) {
+                const vk::BufferCopy copy{
+                    .srcOffset = (cur << block_shift) - old->cpu_addr,
+                    .dstOffset = (cur << block_shift) - arena->cpu_addr,
+                    .size = (chunk_end - cur) << block_shift,
+                };
+                runtime.CopyBuffer(old, arena, std::span{&copy, 1});
+            }
+            PublishAddresses(arena, cur, chunk_end);
+            cur = chunk_end;
+        }
+    });
+}
+
+void BufferCache::PublishAddresses(const Buffer* arena, u64 first_block, u64 end_block) {
+    const u64 bytes = (end_block - first_block) * sizeof(vk::DeviceAddress);
+    const auto staging = staging_pool.Request(bytes, MemoryType::HostUncached);
+    auto* addresses = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
+    for (u64 block = first_block; block < end_block; ++block) {
+        *(addresses++) = arena->BufferDeviceAddress() + (block << block_shift) - arena->cpu_addr;
+    }
+    staging.Flush();
+    const vk::BufferCopy copy{
+        .srcOffset = staging.offset,
+        .dstOffset = first_block * sizeof(vk::DeviceAddress),
+        .size = bytes,
+    };
+    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), std::span{&copy, 1});
+}
+
 const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
+
+    if (committed_arenas) {
+        const Buffer* uniform = address_space[first_page];
+        bool all_same = true;
+        for (u64 p = first_page + 1; p <= last_page; ++p) {
+            if (address_space[p] != uniform) {
+                all_same = false;
+                break;
+            }
+        }
+        if (all_same) {
+            if (!uniform) {
+                const u64 total_size = (last_page - first_page + 1) << arena_page_bits;
+                ASSERT_MSG(total_size <= instance.GetMaxBufferSize(),
+                           "Committed buffer arena {} MiB exceeds device maxBufferSize {} MiB",
+                           total_size >> 20, instance.GetMaxBufferSize() >> 20);
+                const Buffer* new_arena = NewArena(first_page << arena_page_bits, total_size);
+                for (u64 p = first_page; p <= last_page; ++p) {
+                    address_space[p] = new_arena;
+                }
+                return new_arena;
+            }
+            return uniform;
+        }
+
+        // Expand merge range to cover the full span of every touched existing arena.
+        u64 merge_first_page = first_page;
+        u64 merge_last_page = last_page;
+        boost::container::small_vector<const Buffer*, 8> old_arenas;
+        for (u64 p = first_page; p <= last_page; ++p) {
+            if (const Buffer* a = address_space[p]) {
+                const u64 a_first = a->cpu_addr >> arena_page_bits;
+                const u64 a_last = ((a->cpu_addr + a->size_bytes) >> arena_page_bits) - 1;
+                merge_first_page = std::min(merge_first_page, a_first);
+                merge_last_page = std::max(merge_last_page, a_last);
+                if (std::ranges::find(old_arenas, a) == old_arenas.end()) {
+                    old_arenas.push_back(a);
+                }
+            }
+        }
+
+        const u64 merge_addr = merge_first_page << arena_page_bits;
+        const u64 total_size = (merge_last_page - merge_first_page + 1) << arena_page_bits;
+        ASSERT_MSG(total_size <= instance.GetMaxBufferSize(),
+                   "Merged committed arena {} MiB exceeds device maxBufferSize {} MiB",
+                   total_size >> 20, instance.GetMaxBufferSize() >> 20);
+
+        LOG_WARNING(Render, "Migrating committed arena ({} MiB across {} pages)",
+                    total_size >> 20, merge_last_page - merge_first_page + 1);
+
+        const u64 base_block = merge_addr >> block_shift;
+        const u64 end_block = (merge_addr + total_size) >> block_shift;
+        const Buffer* new_arena = NewArena(merge_addr, total_size);
+        runtime.FlushBarriers();
+        CarryArenaContents(new_arena, base_block, end_block);
+        runtime.AccessBuffer(new_arena, 0, total_size, vk::PipelineStageFlagBits2::eTransfer,
+                             vk::AccessFlagBits2::eTransferWrite);
+        const u64 retire_tick = scheduler.CurrentTick();
+        for (const Buffer* old : old_arenas) {
+            replaced_arenas.Retire(old->Handle(), old->cpu_addr, old->size_bytes, retire_tick);
+            const auto it = std::ranges::find_if(
+                arenas, [old](const std::unique_ptr<Buffer>& buf) { return buf.get() == old; });
+            if (it != arenas.end()) {
+                retired_arenas.push_back(std::move(*it));
+                arenas.erase(it);
+            }
+        }
+        for (u64 p = merge_first_page; p <= merge_last_page; ++p) {
+            address_space[p] = new_arena;
+        }
+        return new_arena;
+    }
+
     ASSERT_MSG(last_page - first_page <= 1,
                "Buffer request cannot span more than two VA arena pages");
 
@@ -320,8 +532,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
             const u64 base_block = Common::AlignDownPow2<u64>(first_block, blocks_per_arena_page);
             const u64 num_pages = last_page - first_page + 1;
             const auto* new_arena =
-                &arenas.emplace_back(instance, base_block << block_shift,
-                                     num_pages << arena_page_bits, MemoryType::Sparse);
+                NewArena(base_block << block_shift, num_pages << arena_page_bits);
             address_space[first_page] = new_arena;
             address_space[last_page] = new_arena;
         }
@@ -337,7 +548,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 base_block = first_addr >> block_shift;
     const u64 total_size = first_size + last_size;
     const u64 end_block = (first_addr + total_size) >> block_shift;
-    auto* new_arena = &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse);
+    const auto* new_arena = NewArena(first_addr, total_size);
     auto* bind = BindsForArena(new_arena);
     resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
         const u64 start = std::max(base_block, backing.start);
@@ -361,6 +572,24 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     return new_arena;
 }
 
+bool BufferCache::Relocate(vk::Buffer& handle, u64& offset) const {
+    return replaced_arenas.Relocate(handle, offset, [this](u64 address) {
+        const Buffer* now = address_space[address >> arena_page_bits];
+        return std::pair<vk::Buffer, u64>{now->Handle(), now->cpu_addr};
+    });
+}
+
+bool BufferCache::Relocate(const Buffer*& buffer, u64& offset) const {
+    vk::Buffer handle = buffer->Handle();
+    u64 moved = offset;
+    if (!Relocate(handle, moved)) {
+        return false;
+    }
+    buffer = address_space[(buffer->cpu_addr + offset) >> arena_page_bits];
+    offset = moved;
+    return true;
+}
+
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
     u32 resident_blocks{};
     IntervalList bind_ranges;
@@ -373,6 +602,20 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         return;
     }
     DcpStats::Timer timer{DcpStats::t_resident};
+
+    if (committed_arenas) {
+        for (const auto& range : bind_ranges) {
+            Backing backing;
+            backing.start = range.start;
+            backing.end = range.end;
+            // No memory of its own; offset 0 never satisfies CanMergeWith across arenas.
+            backing.memory = nullptr;
+            backing.offset = 0;
+            resident_ranges.Add(backing);
+            PublishAddresses(arena, range.start, range.end);
+        }
+        return;
+    }
 
     const vk::MemoryAllocateInfo alloc_info = {
         .allocationSize = resident_blocks << block_shift,
@@ -596,6 +839,7 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
 }
 
 void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
+    ReclaimRetiredArenas();
     if (pending_binds.empty()) {
         return;
     }

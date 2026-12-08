@@ -767,9 +767,75 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
     return outcome;
 }
 
+void TestSyntheticDispatchValidation() {
+    auto dummy = [] {};
+    const auto fn = [&](auto& field) {
+        using Fn = std::remove_reference_t<decltype(field)>;
+        field = reinterpret_cast<Fn>(+dummy);
+    };
+    vk::detail::DispatchLoaderDynamic d{};
+    fn(d.vkCreateCommandPool);
+    fn(d.vkAllocateCommandBuffers);
+    fn(d.vkBeginCommandBuffer);
+    fn(d.vkEndCommandBuffer);
+    fn(d.vkCmdPipelineBarrier);
+    fn(d.vkCmdBeginRenderPass);
+    fn(d.vkCmdEndRenderPass);
+    fn(d.vkCreateFramebuffer);
+    fn(d.vkCreateDescriptorPool);
+    fn(d.vkAllocateDescriptorSets);
+    fn(d.vkUpdateDescriptorSets);
+    fn(d.vkCmdBindDescriptorSets);
+    fn(d.vkCreateGraphicsPipelines);
+    fn(d.vkCreateBuffer);
+    fn(d.vkGetBufferMemoryRequirements2);
+    fn(d.vkCreateImage);
+    fn(d.vkCreateImageView);
+    fn(d.vkQueueSubmit);
+    fn(d.vkCreateRenderPass2KHR);
+    fn(d.vkGetSemaphoreCounterValueKHR);
+    fn(d.vkWaitSemaphoresKHR);
+    fn(d.vkSignalSemaphoreKHR);
+    fn(d.vkGetBufferDeviceAddressKHR);
+
+    Decision mali{};
+    mali.supported = true;
+    mali.api_version = Api11;
+    mali.rendering = RenderingPath::RenderPass;
+    mali.sync = SyncPath::Legacy;
+    mali.descriptors = DescriptorPath::Sets;
+    mali.extended_dynamic_state = false;
+    mali.extended_dynamic_state2 = false;
+
+    // Optional debug-utils pointers remain null and must not fail validation.
+    CHECK(d.vkSetDebugUtilsObjectNameEXT == nullptr);
+    CHECK(d.vkCmdBeginDebugUtilsLabelEXT == nullptr);
+    CHECK(Vulkan::Compat::ValidateDispatch(mali, d).empty());
+
+    // Missing required Vulkan 1.1 KHR entry point fails cleanly with its name.
+    d.vkWaitSemaphoresKHR = nullptr;
+    const std::string missing_sem = Vulkan::Compat::ValidateDispatch(mali, d);
+    CHECK(missing_sem.find("vkWaitSemaphoresKHR") != std::string::npos);
+    fn(d.vkWaitSemaphoresKHR);
+
+    // Core Vulkan 1.3 requires core dynamic rendering and sync2 entry points.
+    Decision vk13{};
+    vk13.supported = true;
+    vk13.api_version = Api13;
+    vk13.rendering = RenderingPath::Core;
+    vk13.sync = SyncPath::Core;
+    vk13.descriptors = DescriptorPath::Push;
+    vk13.extended_dynamic_state = true;
+    vk13.extended_dynamic_state2 = true;
+    const std::string missing_13 = Vulkan::Compat::ValidateDispatch(vk13, d);
+    CHECK(missing_13.find("vkCmdBeginRendering") != std::string::npos);
+    CHECK(missing_13.find("vkCmdPipelineBarrier2") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
+    TestSyntheticDispatchValidation();
     vk::detail::DynamicLoader loader;
     if (!loader.success()) {
         std::printf("vulkan compat gpu tests: SKIPPED (no Vulkan loader)\n");

@@ -94,6 +94,19 @@ static PendingHook *pending; static size_t pending_count, pending_capacity;
 static size_t allocations, maps, flexible_maps, protects, queries;
 static uint64_t live_bytes, flexible_bytes;
 
+/* End of the guest range this host holds: USER_MAX unless the host address space is narrower (Linux only). */
+static uintptr_t user_top=USER_MAX;
+uint64_t runtime_user_top_search(uint64_t low, uint64_t high, uint64_t step, int (*fits)(uint64_t top, void *ctx), void *ctx) {
+    if (low>high || !step || !fits(low,ctx)) return 0;
+    if (fits(high,ctx)) return high;
+    uint64_t good=0, bad=(high-low+step-1)/step; /* in steps above low: good fits, bad does not */
+    while (bad-good>1) {
+        uint64_t mid=good+(bad-good)/2;
+        if (fits(low+mid*step,ctx)) good=mid; else bad=mid;
+    }
+    return low+good*step;
+}
+uint64_t runtime_memory_user_top(void) { return user_top; }
 static int valid_alignment(uint64_t a) { return a >= PAGE && a <= POOL_SIZE && !(a & (a-1)); }
 static uint64_t align_up(uint64_t n, uint64_t a) { return (n+a-1) & ~(a-1); }
 static int host_prot(int prot) {
@@ -290,22 +303,49 @@ static int pool(void) {
 }
 /* The whole PS4 user range is claimed up front, so a host allocation can never land inside it;
  * every later guest mapping replaces part of this reservation (MAP_FIXED stays inside it). */
+#define USER_MIN_SPAN (UINT64_C(64) << 30)
+static void *reserve_user(uint64_t top) {
+    return mmap((void *)USER_MIN,top-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+}
+static int user_reservable(uint64_t top, void *ctx) {
+    (void)ctx;
+    void *p=reserve_user(top);
+    if (p==MAP_FAILED) return 0;
+    munmap(p,top-USER_MIN);
+    return p==(void *)USER_MIN;
+}
 void runtime_memory_reserve(void) {
     static int reserved;
     if (reserved) return;
-    void *base=mmap((void *)USER_MIN,USER_MAX-USER_MIN,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+    uint64_t top=USER_MAX;
+    void *base=reserve_user(top);
+    int error=base==MAP_FAILED ? errno : 0;
+    /* ENOMEM: the range ends beyond this address space (39-bit ARM64 kernels end at 512 GiB). Guest placement is
+     * first-fit from USER_MIN, so the lower part is what the game uses; EEXIST (a host mapping inside) stays fatal. */
+    if (error==ENOMEM) {
+        top=runtime_user_top_search(USER_MIN+USER_MIN_SPAN,USER_MAX,UINT64_C(1)<<30,user_reservable,NULL);
+        if (top) { base=reserve_user(top); error=base==MAP_FAILED ? errno : 0; }
+    }
     if (base!=(void *)USER_MIN) {
         fprintf(stderr,"STOP: cannot reserve the PS4 address range %p-%p (%s)\n",(void *)USER_MIN,(void *)USER_MAX,
-                base==MAP_FAILED ? strerror(errno) : "the kernel placed it elsewhere");
+                base==MAP_FAILED ? strerror(error) : "the kernel placed it elsewhere");
         exit(21);
     }
+    if (top!=USER_MAX)
+        fprintf(stderr,"Runtime: this host's address space holds the PS4 user range only up to %p (%" PRIu64 " of %" PRIu64
+                " GiB); guest mappings above it fail\n",(void *)(uintptr_t)top,(top-USER_MIN)>>30,(USER_MAX-USER_MIN)>>30);
+    user_top=(uintptr_t)top;
     reserved=1;
 }
 static int in_user_range(uintptr_t address, uint64_t size) {
-    return address>=USER_MIN && address<USER_MAX && size<=USER_MAX-address;
+    return address>=USER_MIN && address<user_top && size<=user_top-address;
 }
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
-    if (!in_user_range(address,size)) return -1;
+    if (!in_user_range(address,size)) {
+        if (address<USER_MAX && address+size>user_top)
+            fprintf(stderr,"Runtime: guest mapping %p (+0x%" PRIx64 ") is above this host's limit %p\n",(void *)address,size,(void *)user_top);
+        return -1;
+    }
     void *mapped = !reserved
         ? mmap((void *)address,size,prot,MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)
         : mmap((void *)address,size,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED,-1,0);
@@ -329,9 +369,16 @@ int runtime_memory_prepare(void) {
     return 0;
 #endif
 }
+static GpuRange hook_code_invalidate;
+void runtime_memory_set_code_invalidate(void (*invalidate)(uintptr_t address, uint64_t size)) {
+    write_lock();
+    hook_code_invalidate = invalidate;
+    write_unlock();
+}
 static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     GpuRange hook = kind==HOOK_MAP ? hook_map : kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
-    if (!hook) return;
+    int need_code = hook_code_invalidate && (kind==HOOK_UNMAP || kind==HOOK_INVALIDATE);
+    if (!hook && !need_code) return;
     if (pending_count==pending_capacity) {
         size_t capacity=pending_capacity ? pending_capacity*2 : 64;
         PendingHook *grown=realloc(pending,capacity*sizeof(*grown));
@@ -340,7 +387,7 @@ static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     }
     pending[pending_count++]=(PendingHook){kind,address,size};
 }
-/* Runs queued GPU notifications; callers invoke it after dropping the lock. */
+/* Runs queued GPU and JIT-invalidation notifications; callers invoke it after dropping the lock. */
 static void flush_hooks(void) {
     for (;;) {
         write_lock();
@@ -348,8 +395,10 @@ static void flush_hooks(void) {
         PendingHook h=pending[0];
         memmove(pending,pending+1,--pending_count*sizeof(*pending));
         GpuRange hook = h.kind==HOOK_MAP ? hook_map : h.kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
+        GpuRange code = (h.kind==HOOK_UNMAP || h.kind==HOOK_INVALIDATE) ? hook_code_invalidate : NULL;
         write_unlock();
         if (hook) hook(h.address,h.size);
+        if (code) code(h.address,h.size);
     }
 }
 static int flex_test(uint64_t page) { return (int)((flex_bitmap[page/64]>>(page%64))&1); }
@@ -417,8 +466,9 @@ static int overlaps(uintptr_t start, uintptr_t end, int ignore_reserved) {
 }
 /* First-fit search in the PS4 user range, starting from the hint. */
 static uintptr_t find_free(uintptr_t hint, uint64_t size, uint64_t alignment) {
+    if (user_top!=USER_MAX && hint>=user_top && hint<USER_MAX) hint=USER_MIN; /* a hint this host cannot hold */
     uintptr_t at=align_up(hint<USER_MIN ? USER_MIN : hint, alignment);
-    for (size_t i=vma_index(at); at+size<=USER_MAX; ++i) {
+    for (size_t i=vma_index(at); at+size<=user_top; ++i) {
         if (i==vma_count || vmas[i].start>=at+size) return at;
         at=align_up(vmas[i].end,alignment);
     }

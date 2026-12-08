@@ -109,6 +109,14 @@ struct Image {
         return backing->image.size_bytes;
     }
 
+    vk::Format GetHostFormat() const noexcept {
+        return backing ? backing->image.image_ci.format : info.pixel_format;
+    }
+
+    bool IsBcDecompressed() const noexcept {
+        return info.props.is_block && backing && backing->image.image_ci.format != info.pixel_format;
+    }
+
     bool IsTracked() {
         return track_addr != 0 && track_addr_end != 0;
     }

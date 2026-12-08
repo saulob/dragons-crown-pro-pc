@@ -134,13 +134,17 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
-    cmdbuf.setViewportWithCount(viewport);
-
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
-    cmdbuf.setScissorWithCount(scissor);
+    if (instance.IsExtendedDynamicStateSupported()) {
+        cmdbuf.setViewportWithCount(viewport);
+        cmdbuf.setScissorWithCount(scissor);
+    } else {
+        cmdbuf.setViewport(0, 1, &viewport);
+        cmdbuf.setScissor(0, 1, &scissor);
+    }
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -235,13 +239,17 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
-    cmdbuf.setViewportWithCount(viewport);
-
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
-    cmdbuf.setScissorWithCount(scissor);
+    if (instance.IsExtendedDynamicStateSupported()) {
+        cmdbuf.setViewportWithCount(viewport);
+        cmdbuf.setScissorWithCount(scissor);
+    } else {
+        cmdbuf.setViewport(0, 1, &viewport);
+        cmdbuf.setScissor(0, 1, &scissor);
+    }
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -299,8 +307,11 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = true,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
-    const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
-                                       vk::DynamicState::eScissorWithCount};
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const std::array dynamic_states = {
+        eds1 ? vk::DynamicState::eViewportWithCount : vk::DynamicState::eViewport,
+        eds1 ? vk::DynamicState::eScissorWithCount : vk::DynamicState::eScissor,
+    };
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -326,7 +337,10 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
     };
 
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
-    const vk::PipelineViewportStateCreateInfo viewport_info{};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = eds1 ? 0u : 1u,
+        .scissorCount = eds1 ? 0u : 1u,
+    };
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
@@ -366,8 +380,11 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = false,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
-    const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
-                                       vk::DynamicState::eScissorWithCount};
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const std::array dynamic_states = {
+        eds1 ? vk::DynamicState::eViewportWithCount : vk::DynamicState::eViewport,
+        eds1 ? vk::DynamicState::eScissorWithCount : vk::DynamicState::eScissor,
+    };
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -404,7 +421,10 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .attachmentCount = 1u,
         .pAttachments = &attachment,
     };
-    const vk::PipelineViewportStateCreateInfo viewport_info{};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = eds1 ? 0u : 1u,
+        .scissorCount = eds1 ? 0u : 1u,
+    };
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 

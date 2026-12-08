@@ -35,6 +35,12 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile);
 void LowerBufferFormatToRaw(IR::Program& program);
 void LowerUserClipPlanes(IR::Program& program, const RuntimeInfo& runtime_info);
 void LowerFp64ToFp32(IR::Program& program);
+void LowerInt64ToInt32(IR::Program& program, const Profile& profile);
+/// After LowerInt64ToInt32 a Ballot keeps its U64 IR type but is emitted as a uvec2.
+inline bool IsBallotPair(const IR::Value& value) {
+    const IR::Inst* inst = value.TryInst();
+    return inst && inst->GetOpcode() == IR::Opcode::Ballot;
+}
 void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtime_info);
 void TessellationPreprocess(IR::Program& program, RuntimeInfo& runtime_info);
 void HullShaderTransform(IR::Program& program, const RuntimeInfo& runtime_info);

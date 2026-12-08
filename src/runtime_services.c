@@ -142,7 +142,7 @@ static ABI int32_t launch_browser(void) { note("SystemService: web browser reque
 #define LOAD_EXEC_EXIT 30
 /* The PS4 replaces the process with another executable of the package. Dragon's Crown Pro has only
  * the one, so the request ends the process with LOAD_EXEC_EXIT. */
-static ABI __attribute__((noreturn)) void load_exec(const char *path, char *const *argv) {
+static ABI void load_exec(const char *path, char *const *argv) {
     (void)argv;
     char host[4096]="";
     if (path) runtime_file_translate(path,host,sizeof(host));
@@ -151,6 +151,7 @@ static ABI __attribute__((noreturn)) void load_exec(const char *path, char *cons
     fflush(NULL);
     runtime_log_mark_clean_exit();
     runtime_log_finalize();
+    if (runtime_stop("guest requested sceSystemServiceLoadExec", LOAD_EXEC_EXIT)) return;
     _exit(LOAD_EXEC_EXIT); /* no destructors: GPU and guest threads are running */
 }
 

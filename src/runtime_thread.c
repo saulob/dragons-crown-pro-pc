@@ -7,6 +7,8 @@
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
+#include "guest_cpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +23,9 @@
 #else
 #include <sys/syscall.h>
 #include <sys/mman.h>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <asm/prctl.h>
+#endif
 #endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define ATTR_MAGIC UINT32_C(0x41545452)
@@ -46,7 +50,7 @@ typedef struct GuestThread {
     void *argument, *result;
     ThreadAttr attr;
     char name[32];
-    int detached, finished, joined, host_owned;
+    int detached, finished, joined, host_owned, exited_via_api;
 #ifdef _WIN32
     dcp_jmp_buf exit_jump; /* no SEH unwinding through guest frames */
 #else
@@ -67,6 +71,36 @@ static _Thread_local int32_t guest_errno;
 static const unsigned char *tls_template;
 static uint64_t tls_filesz, tls_memsz, tls_align=16;
 static size_t created, joined_count, exited;
+static RuntimeGuestFaultHandler fault_handler;
+void runtime_thread_set_fault_handler(RuntimeGuestFaultHandler handler) { fault_handler = handler; }
+void runtime_thread_counts(size_t *created_out, size_t *exited_out, size_t *active_out) {
+    pthread_mutex_lock(&lock);
+    if (created_out) *created_out = created;
+    if (exited_out) *exited_out = exited;
+    if (active_out) *active_out = created >= exited ? created - exited : 0;
+    pthread_mutex_unlock(&lock);
+}
+size_t runtime_thread_dump_summary(char *out, size_t size) {
+    if (!out || !size) return 0;
+    out[0] = 0;
+    pthread_mutex_lock(&lock);
+    size_t used = 0, listed = 0;
+    for (GuestThread *t = threads; t; t = t->next) {
+        if (t->finished) continue;
+        if (listed >= 24) {
+            int n = snprintf(out + used, size - used, ", ...");
+            if (n > 0 && (size_t)n < size - used) used += (size_t)n;
+            break;
+        }
+        const char *tname = t->name[0] ? t->name : "guest";
+        int n = snprintf(out + used, size - used, "%s%s(p=%d)", listed ? ", " : "", tname, t->attr.prio);
+        if (n <= 0) break;
+        used += (size_t)n >= size - used ? size - 1 - used : (size_t)n;
+        ++listed;
+    }
+    pthread_mutex_unlock(&lock);
+    return listed;
+}
 /* scePthreadCancel waits on this instead of polling. winpthreads condition variables accept
  * only CLOCK_REALTIME (pthread_condattr_setclock(CLOCK_MONOTONIC) fails with EINVAL), as in runtime_sema.c. */
 #ifdef _WIN32
@@ -126,11 +160,20 @@ static void set_gs(void *base) {
     if (!TlsSetValue(tls_slot,base)) { fprintf(stderr,"STOP: TlsSetValue failed (%lu)\n",GetLastError()); exit(21); }
 }
 #define tls_block_alloc(size) _aligned_malloc(size,64)
-#else
+#elif defined(__x86_64__) || defined(_M_X64)
 static void set_gs(void *base) {
     if (syscall(SYS_arch_prctl,ARCH_SET_GS,(unsigned long)base)) { perror("STOP: arch_prctl(ARCH_SET_GS)"); exit(21); }
 }
-#define tls_block_alloc(size) aligned_alloc(64,size)
+static void *tls_block_alloc(size_t size) {
+    void *p = NULL;
+    return posix_memalign(&p, 64, size) == 0 ? p : NULL;
+}
+#else
+static void set_gs(void *base) { guest_set_gs_base((uint64_t)(uintptr_t)base); }
+static void *tls_block_alloc(size_t size) {
+    void *p = NULL;
+    return posix_memalign(&p, 64, size) == 0 ? p : NULL;
+}
 #endif
 /* Build TCB/static TLS for the calling host thread and point GS at it. */
 static void attach(GuestThread *t) {
@@ -197,6 +240,7 @@ static ThreadAttr *find_attr(ThreadAttr **slot) {
 
 static ABI void *thread_self(void) { return runtime_thread_current(); }
 const char *runtime_thread_name(void *handle) {
+    if (!handle) return current ? current->name : NULL;
     GuestThread *t=find_thread(handle);
     return t ? t->name : NULL;
 }
@@ -251,7 +295,7 @@ static ABI int32_t attr_get_stack_full(ThreadAttr **slot,void **address,uint64_t
     GetCurrentThreadStackLimits(&low,&high);
     *address=(void *)low;
 #else
-    *address=NULL;
+    *address=(current && current->stack) ? current->stack : NULL;
 #endif
     *size=a->stack; return 0;
 }
@@ -318,8 +362,28 @@ static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
     set_host_name(t->name);
-    if (!exit_setjmp(t)) t->result=t->entry(t->argument);
-    runtime_thread_keys_cleanup();
+    if (guest_cpu_backend() != GUEST_CPU_NATIVE) {
+        uint64_t arg = (uint64_t)(uintptr_t)t->argument;
+#ifndef _WIN32
+        void *guest_top = t->stack ? (char *)t->stack + t->stack_size : NULL;
+#else
+        void *guest_top = NULL;
+#endif
+        uint64_t ret = guest_top ? guest_call_on_stack((uintptr_t)t->entry, &arg, 1, guest_top)
+                                 : guest_call((uintptr_t)t->entry, &arg, 1);
+        GuestFault fault;
+        GuestContext ctx;
+        if (guest_cpu_take_fault_context(&fault, &ctx) && fault_handler) {
+            fault_handler(t->name, fault.trap, fault.error, fault.rip, ctx.gpr[GUEST_RSP], ctx.gpr[GUEST_RBP],
+                          ctx.gpr[GUEST_RAX], ctx.gpr[GUEST_RDI]);
+        }
+        if (!t->exited_via_api) t->result = (void *)(uintptr_t)ret;
+        runtime_thread_keys_cleanup();
+        guest_cpu_thread_exit();
+    } else {
+        if (!exit_setjmp(t)) t->result=t->entry(t->argument);
+        runtime_thread_keys_cleanup();
+    }
     pthread_once(&finished_cond_once,finished_cond_init);
     pthread_mutex_lock(&lock); t->finished=1; ++exited;
 #ifndef _WIN32
@@ -351,7 +415,11 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     reap_detached();
     stack_bytes=(stack_bytes+16383)&~(size_t)16383;
     t->stack=runtime_stack_acquire(stack_bytes);
-    if (t->stack) { t->stack_size=stack_bytes; pthread_attr_setstack(&host,t->stack,stack_bytes); }
+    if (guest_cpu_backend() != GUEST_CPU_NATIVE) {
+        /* Emulated guest code runs on t->stack; the host pthread keeps its own stack for FEX JIT and HLE calls. */
+        t->stack_size=t->stack ? stack_bytes : 0;
+        pthread_attr_setstacksize(&host,4u << 20);
+    } else if (t->stack) { t->stack_size=stack_bytes; pthread_attr_setstack(&host,t->stack,stack_bytes); }
     else pthread_attr_setstacksize(&host,stack_bytes);
 #endif
     publish(t);
@@ -374,6 +442,17 @@ static ABI int32_t thread_join(GuestThread *t,void **result) {
     if (!find_thread(t) || t->host_owned) return ERR(3);
     if (t==current) return ERR(11);
     if (t->detached || t->joined) return ERR(22);
+#ifdef __ANDROID__
+    /* bionic has no timed join: wait for the finish flag first, so a stopped boot is not held here. */
+    pthread_once(&finished_cond_once,finished_cond_init);
+    pthread_mutex_lock(&lock);
+    while (!t->finished)
+        if (dcp_cond_wait(&finished_cond,&lock,NULL,WAIT_CLOCK,DCP_CANCELLED)==ECANCELED) {
+            pthread_mutex_unlock(&lock);
+            return ERR(85);
+        }
+    pthread_mutex_unlock(&lock);
+#endif
     t->joined=1;
     void *value=NULL;
     int e=pthread_join(t->host,&value);
@@ -410,14 +489,17 @@ static ABI int32_t thread_cancel(GuestThread *t) {
     pthread_once(&finished_cond_once,finished_cond_init);
     pthread_mutex_lock(&lock);
     if (t->finished) { pthread_mutex_unlock(&lock); return ERR(3); }
-    while (!t->finished) pthread_cond_wait(&finished_cond,&lock);
+    while (!t->finished)
+        if (dcp_cond_wait(&finished_cond,&lock,NULL,WAIT_CLOCK,DCP_CANCELLED)==ECANCELED) break;
     pthread_mutex_unlock(&lock);
     return 0;
 }
-static ABI __attribute__((noreturn)) void thread_exit(void *value) {
+static ABI void thread_exit(void *value) {
     GuestThread *t=runtime_thread_current();
     if (t->host_owned) { fputs("STOP: pthread_exit on host-owned/main thread\n",stderr); exit(21); }
     t->result=value;
+    t->exited_via_api=1;
+    if (guest_cpu_backend() != GUEST_CPU_NATIVE && guest_cpu_return_now((uint64_t)(uintptr_t)value)) return;
     /* No host unwinder: guest frames have no registered FDEs. */
     exit_longjmp(t);
 }
@@ -445,6 +527,12 @@ static ABI int32_t thread_rename(GuestThread *t,const char *name) {
     if (!name) return ERR(22);
     snprintf(t->name,sizeof(t->name),"%s",name);
     if (t==current) set_host_name(t->name);
+    return 0;
+}
+static ABI int32_t thread_get_name(GuestThread *t,char *name) {
+    if (!find_thread(t)) return ERR(3);
+    if (!name) return ERR(22);
+    snprintf(name,sizeof(t->name),"%s",t->name);
     return 0;
 }
 static ABI int32_t thread_equal(GuestThread *a,GuestThread *b) { return a==b; }
@@ -476,7 +564,7 @@ uintptr_t runtime_thread_resolve(const char *name) {
         {"4qGrR6eoP9Y#libkernel",thread_detach}, {"qBDmpCyGssE#libkernel",thread_cancel}, {"3kg7rT0NQIs#libkernel",thread_exit},
         {"T72hz6ffq08#libkernel",thread_yield}, {"1tKyG7RlMJo#libkernel",thread_get_prio},
         {"W0Hpm2X0uPE#libkernel",thread_set_prio}, {"bt3CTBKmGyI#libkernel",thread_set_affinity}, {"rcrVFJsQWRY#libkernel",thread_get_affinity},
-        {"GBUY7ywdULE#libkernel",thread_rename}, {"3PtV6p3QNX4#libkernel",thread_equal},
+        {"GBUY7ywdULE#libkernel",thread_rename}, {"How7B8Oet6k#libkernel",thread_get_name}, {"3PtV6p3QNX4#libkernel",thread_equal},
         {"wtkt-teR1so#libkernel",posix_attr_init}, {"zHchY8ft5pk#libkernel",posix_attr_destroy},
         {"E+tyo3lp5Lw#libkernel",posix_attr_set_detach}, {"2Q0z6rnBrTE#libkernel",posix_attr_set_stack},
         {"euKRgm0Vn2M#libkernel",posix_attr_set_param}, {"OxhIB8LB-PQ#libkernel",posix_create},

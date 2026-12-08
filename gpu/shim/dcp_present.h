@@ -856,4 +856,86 @@ std::string DescribeSession(bool gamescope, GetEnv get_env) {
     return text;
 }
 
+/// Vulkan VkSurfaceTransformFlagBitsKHR values for plain quarter-turn rotations.
+inline constexpr std::uint32_t kTransformIdentity = 0x1;
+inline constexpr std::uint32_t kTransformRotate90 = 0x2;
+inline constexpr std::uint32_t kTransformRotate180 = 0x4;
+inline constexpr std::uint32_t kTransformRotate270 = 0x8;
+
+inline constexpr bool IsPlainRotation(std::uint32_t transform) noexcept {
+    return transform == kTransformIdentity || transform == kTransformRotate90 ||
+           transform == kTransformRotate180 || transform == kTransformRotate270;
+}
+
+inline constexpr bool TransformSwapsAxes(std::uint32_t transform) noexcept {
+    return transform == kTransformRotate90 || transform == kTransformRotate270;
+}
+
+/// On Android, match currentTransform so SurfaceFlinger does not report VK_SUBOPTIMAL_KHR every
+/// frame; on desktop, prefer identity when supported.
+inline constexpr std::uint32_t ChoosePreTransform(std::uint32_t current, std::uint32_t supported,
+                                                  bool prefer_current_rotation) noexcept {
+    if (prefer_current_rotation && IsPlainRotation(current) && (supported & current) != 0) {
+        return current;
+    }
+    return (supported & kTransformIdentity) != 0 ? kTransformIdentity : current;
+}
+
+/// Swapchain image extent for a display-oriented surface extent and chosen preTransform.
+inline constexpr Size SwapchainImageSize(Size display_extent, std::uint32_t pre_transform) noexcept {
+    return TransformSwapsAxes(pre_transform) ? Size{display_extent.height, display_extent.width}
+                                             : display_extent;
+}
+
+/// Maps a display-oriented destination rectangle into a swapchain image pre-rotated by `pre_transform`.
+inline constexpr Region OrientRegion(Region r, Size display_extent,
+                                     std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.x, r.height, r.width};
+    case kTransformRotate180:
+        return {static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.width, r.height};
+    case kTransformRotate270:
+        return {r.y,
+                static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                r.height, r.width};
+    default:
+        return r;
+    }
+}
+
+/// Rotation mode index passed to the pre-rotated present shader (0=id, 1=90, 2=180, 3=270).
+inline constexpr std::uint32_t PreRotateMode(std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return 1u;
+    case kTransformRotate180:
+        return 2u;
+    case kTransformRotate270:
+        return 3u;
+    default:
+        return 0u;
+    }
+}
+
+/// On Android, VK_SUBOPTIMAL_KHR only requires recreation when the surface size or orientation changed.
+inline constexpr bool SuboptimalNeedsRecreate(std::uint32_t current_w, std::uint32_t current_h,
+                                              std::uint32_t current_transform,
+                                              Size display_extent,
+                                              std::uint32_t active_transform) noexcept {
+    const bool extent_changed =
+        current_w != UINT32_MAX &&
+        (current_w != display_extent.width || current_h != display_extent.height);
+    const bool transform_changed =
+        IsPlainRotation(current_transform) && current_transform != active_transform;
+    return extent_changed || transform_changed;
+}
+
 } // namespace DcpPresent

@@ -287,7 +287,8 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
     }
     const Id image = ctx.OpLoad(texture.image_type, image_ptr);
     const Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
-    ctx.OpImageWrite(image, coords, texel, operands.mask, operands.operands);
+    ctx.GuardDemotedSideEffect(
+        [&] { ctx.OpImageWrite(image, coords, texel, operands.mask, operands.operands); });
 }
 
 Id EmitCubeFaceIndex(EmitContext& ctx, IR::Inst* inst, Id cube_coords) {

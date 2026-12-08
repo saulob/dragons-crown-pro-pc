@@ -21,11 +21,11 @@
 #include <cstring>
 #include <memory>
 #include <thread>
-#include <x86intrin.h>
 
 #include "common/assert.h"
 #include "common/thread.h"
 #include "common/types.h"
+#include "dcp_cpu.h"
 
 namespace Vulkan {
 
@@ -110,15 +110,15 @@ public:
         ++drains;
         const u32 slot = reason < NumReasons ? reason : ReasonRasterizer;
         ++drains_by_reason[slot];
-        const u64 start = __rdtsc();
+        const u64 start = DcpCpuTicks();
         for (u32 spins = 0; consumed.load(std::memory_order_acquire) != head; ++spins) {
             if (spins < 4096) {
-                __builtin_ia32_pause();
+                DcpCpuPause();
             } else {
                 std::this_thread::yield();
             }
         }
-        const u64 waited = __rdtsc() - start;
+        const u64 waited = DcpCpuTicks() - start;
         drain_cycles += waited;
         cycles_by_reason[slot] += waited;
     }
@@ -153,7 +153,7 @@ private:
 
     void WaitForSpace(u64 at, u64 size) {
         while (at + size - consumed.load(std::memory_order_acquire) > Capacity) {
-            __builtin_ia32_pause();
+            DcpCpuPause();
         }
     }
 
@@ -175,7 +175,7 @@ private:
                     if (stop.stop_requested()) {
                         return;
                     }
-                    __builtin_ia32_pause();
+                    DcpCpuPause();
                     if (!(spins & 255) && std::chrono::steady_clock::now() >= spin_until) {
                         const u32 seen = wake.load(std::memory_order_seq_cst);
                         sleeping.store(true, std::memory_order_seq_cst);
@@ -194,12 +194,12 @@ private:
                 consumed.store(at, std::memory_order_release);
                 continue;
             }
-            const u64 start = __rdtsc();
+            const u64 start = DcpCpuTicks();
             DcpStartupWatch::SetGauge(DcpStartupWatch::StageBBusy, 1);
             handler(context, reinterpret_cast<const u8*>(header + 1), header->payload);
             DcpStartupWatch::SetGauge(DcpStartupWatch::StageBBusy, 0);
             DcpStartupWatch::Mark(DcpStartupWatch::StageBPacket);
-            busy_cycles.fetch_add(__rdtsc() - start, std::memory_order_relaxed);
+            busy_cycles.fetch_add(DcpCpuTicks() - start, std::memory_order_relaxed);
             at += header->size;
             consumed.store(at, std::memory_order_release);
         }

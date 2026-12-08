@@ -2,6 +2,15 @@
 // called by one thread; Play only queues samples and never waits.
 #pragma once
 
+// The Android package has no audio output yet and does not link SDL3.
+#ifndef DCP_TROPHY_AUDIO
+#ifdef __ANDROID__
+#define DCP_TROPHY_AUDIO 0
+#else
+#define DCP_TROPHY_AUDIO 1
+#endif
+#endif
+
 #include <SDL3/SDL.h>
 
 #include <cstdint>
@@ -33,6 +42,8 @@ inline Sound BuiltInSound() {
     std::memcpy(sound.data.data(), samples.data(), sound.data.size());
     return sound;
 }
+
+#if DCP_TROPHY_AUDIO
 
 // A WAV the user placed as `path`: at most kMaxCustomSoundBytes and 10 seconds. False when missing or unusable.
 inline bool LoadCustomSound(const std::string& path_utf8, Sound& out) {
@@ -128,5 +139,17 @@ private:
     Sound sound_;
     SDL_AudioStream* stream_ = nullptr;
 };
+
+#else
+
+class SoundPlayer {
+public:
+    explicit SoundPlayer(bool) {}
+    void SetCustomFile(const std::string&) {}
+    bool Play(float) { return false; }
+    void Close() {}
+};
+
+#endif
 
 } // namespace dcp::trophies::notice

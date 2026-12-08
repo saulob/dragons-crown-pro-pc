@@ -190,6 +190,9 @@ public:
     [[nodiscard]] Value CompositeConstruct(std::span<const Value> values);
 
     [[nodiscard]] Value CompositeExtract(const Value& vector, size_t element);
+    /// Reads a 32-bit half of a value held as a 32-bit pair whatever its IR type (dcp: a Ballot
+    /// stays U64-typed after LowerInt64ToInt32 but is emitted as uvec2).
+    [[nodiscard]] U32 CompositeExtractPair(const Value& pair, size_t element);
     [[nodiscard]] Value CompositeInsert(const Value& vector, const Value& object, size_t element);
 
     [[nodiscard]] Value CompositeShuffle(const Value& vector1, const Value& vector2, size_t comp0,

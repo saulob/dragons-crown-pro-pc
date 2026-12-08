@@ -115,12 +115,20 @@ Id EmitContext::Def(const IR::Value& value) {
 }
 
 void EmitContext::DefineArithmeticTypes() {
+    const bool need_int8 = info.uses_int8 || info.uses_storage_buffer_8bit;
+    const bool need_int16 = info.uses_int16 || info.uses_storage_buffer_16bit;
+    const bool need_int64 = info.uses_int64 || info.uses_dma || VertexMotion();
+
     void_id = Name(TypeVoid(), "void_id");
     U1[1] = Name(TypeBool(), "bool_id");
-    U8 = Name(TypeUInt(8), "u8_id");
-    S8 = Name(TypeSInt(8), "i8_id");
-    U16 = Name(TypeUInt(16), "u16_id");
-    S16 = Name(TypeSInt(16), "i16_id");
+    if (need_int8) {
+        U8 = Name(TypeUInt(8), "u8_id");
+        S8 = Name(TypeSInt(8), "i8_id");
+    }
+    if (need_int16) {
+        U16 = Name(TypeUInt(16), "u16_id");
+        S16 = Name(TypeSInt(16), "i16_id");
+    }
     if (info.uses_fp16) {
         F16[1] = Name(TypeFloat(16), "f16_id");
     }
@@ -130,7 +138,9 @@ void EmitContext::DefineArithmeticTypes() {
     F32[1] = Name(TypeFloat(32), "f32_id");
     S32[1] = Name(TypeSInt(32), "i32_id");
     U32[1] = Name(TypeUInt(32), "u32_id");
-    U64 = Name(TypeUInt(64), "u64_id");
+    if (need_int64) {
+        U64 = Name(TypeUInt(64), "u64_id");
+    }
 
     for (u32 i = 2; i <= 4; i++) {
         if (info.uses_fp16) {
@@ -147,14 +157,20 @@ void EmitContext::DefineArithmeticTypes() {
 
     true_value = ConstantTrue(U1[1]);
     false_value = ConstantFalse(U1[1]);
-    u8_one_value = Constant(U8, 1U);
-    u8_zero_value = Constant(U8, 0U);
-    u16_zero_value = Constant(U16, 0U);
+    if (need_int8) {
+        u8_one_value = Constant(U8, 1U);
+        u8_zero_value = Constant(U8, 0U);
+    }
+    if (need_int16) {
+        u16_zero_value = Constant(U16, 0U);
+    }
     u32_one_value = ConstU32(1U);
     u32_zero_value = ConstU32(0U);
     f32_zero_value = ConstF32(0.0f);
-    u64_one_value = Constant(U64, 1ULL);
-    u64_zero_value = Constant(U64, 0ULL);
+    if (need_int64) {
+        u64_one_value = Constant(U64, 1ULL);
+        u64_zero_value = Constant(U64, 0ULL);
+    }
 
     pi_x2 = ConstF32(2.0f * float{std::numbers::pi});
 

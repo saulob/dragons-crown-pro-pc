@@ -1,0 +1,10 @@
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}
+
+// Gradle output stays under the repository's ignored build/ folder; each ABI other than arm64-v8a has its own.
+def abiList = (findProperty('dcp.abis') ?: 'arm64-v8a').toString().split(',').collect { it.trim() }.findAll { it }
+def outputSuffix = abiList == ['arm64-v8a'] ? '' : "-${abiList.join('-')}"
+allprojects {
+    layout.buildDirectory = new File(rootDir.parentFile, "build/android/gradle${outputSuffix}/${project.name}")
+}

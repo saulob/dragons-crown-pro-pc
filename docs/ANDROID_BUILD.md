@@ -1,0 +1,411 @@
+# Android build
+
+Status: **FEXCore builds on Windows; no APK has been produced yet.** Phase 02 added the Gradle project (`android/`),
+the native library (`android/native/`, `libdcp_android.so`) and the build script `tools/build-android.ps1`. Confirmed by
+the owner's build log (`build_593.log`): NDK r30 (30.0.16248370, clang 21) installed itself, the C++20 probes passed,
+the FEXCore headers compiled, all 184 FEXCore steps succeeded in `build/android/fex/build-arm64-<hash>`, and Gradle
+configured and compiled the Java sources. Native compilation of `libdcp_android.so` then stopped on the FEX
+integration (the syscall handler lacked `LookupExecutableFileSection`, below); that and the compiler warnings of the
+log are corrected, and the native library and the APK have still not been built. Compilation success is not runtime
+validation: nothing here has run on a device. The desktop build (`tools/build.ps1`, `tools/build.sh`) is unchanged apart from one new test target (see
+[ANDROID_TESTING.md](ANDROID_TESTING.md)).
+
+## Principles
+
+1. **One CMake tree.** Gradle's `externalNativeBuild` configures the top-level `CMakeLists.txt`; when CMake runs with
+   the NDK toolchain (`ANDROID`), it enters `android/native/CMakeLists.txt` and returns before any desktop target.
+   The desktop configuration does not see that branch.
+2. **A thin Gradle module** (`android/app`): Java shell, manifest, one string resource; no AndroidX or other Maven
+   dependencies, so the only download is the Android Gradle Plugin itself (already cached on the development host).
+3. **Pinned dependencies.** FEXCore is fetched at a pinned commit with pinned patches by the build script
+   (`android/fex/README.md`). Nothing is downloaded at runtime.
+4. **arm64-v8a is the target.** `x86_64` exists only as an Android Studio Emulator development ABI.
+
+## Toolchain (implemented)
+
+AGP, Gradle, JDK, CMake and the SDK are the versions installed and verified on the development host on 2026-12-06,
+used together by a local reference project. They differ from the phase 01 proposal (AGP 9.5, Gradle 9.6, SDK 36),
+which remains the upgrade path. The NDK is the exception: r28c, which was installed, cannot compile the pinned
+FEXCore (its libc++ has no `std::atomic_ref`), so the project uses NDK r30 (see
+[NDK and C++ library requirements](#ndk-and-c-library-requirements)).
+
+| Component | Version | Where it is set |
+|---|---|---|
+| Android Gradle Plugin | 8.7.3 | `android/build.gradle` |
+| Gradle | 8.9 | `android/gradle/wrapper/gradle-wrapper.properties`; the script uses an installed Gradle 8.9 |
+| JDK | 17 or newer (21 on the host) | `JAVA_HOME` or `PATH`; the script sets `JAVA_HOME` for its own process only |
+| NDK | 30.0.16248370 (r30) | `dcp.ndkVersion` in `android/gradle.properties`, read by `android/app/build.gradle` and `tools/build-android.ps1`, which installs it when missing |
+| CMake | 3.30.5 (SDK package, with its Ninja) | `externalNativeBuild.cmake.version` |
+| compileSdk / targetSdk | 35 / 35 | `android/app/build.gradle` |
+| minSdk | 30 | `memfd_create` and stable scoped storage from API 30 |
+| build-tools | 35.0.0 | `zipalign`, `apksigner` in the verification step |
+| Package version | the project `VERSION` in `CMakeLists.txt` (currently 1.7.0), name suffix `-android-dev` | parsed by `android/app/build.gradle`; the v2.0.0 number is set only at release |
+| Application id | `io.github.dragonscrownpropc.dev` (development id) | `android/app/build.gradle` |
+
+No `gradle-wrapper.jar` is committed. `tools/build-android.ps1` runs an installed Gradle 8.9 (on `PATH`, or the
+distribution an earlier wrapper cached under the user's Gradle home); Android Studio can open `android/` directly.
+
+## Directory structure
+
+```
+android/
+  build.gradle, settings.gradle, gradle.properties     Gradle root (output under build/android/gradle)
+  gradle/wrapper/gradle-wrapper.properties
+  app/build.gradle                                     version from CMakeLists.txt, ABIs, CMake arguments
+  app/src/main/AndroidManifest.xml
+  app/src/main/java/io/github/dragonscrownpropc/
+    DevLauncherActivity.java   development launcher (diagnostics, self-tests, game install, export)
+    VulkanSmokeActivity.java   manual Vulkan smoke test (landscape)
+    GameImporter.java          game install in the worker: PKG descriptor, folder copy, cancel
+    InstallProgress.java       install stages and progress text (plain Java, tested on a desktop JDK)
+    InstallSource.java         folder import rules: names, space, game and prepared-build lookup (plain Java)
+    NativeBridge.java          JNI declarations
+  native/CMakeLists.txt        libdcp_android.so
+  native/*.c, *.cpp            log, device probe, Vulkan probe and smoke test, game check, JNI bridge
+  fex/README.md, fex/patches/  FEX pin and patches
+  THIRD_PARTY_NOTICES.md
+src/guest_cpu.h, guest_cpu_native.c, guest_cpu_fex.cpp, guest_cpu_none.c, guest_selftest.c/.h   shared
+tools/build-android.ps1
+```
+
+`libdcp_android.so` also compiles shared desktop sources: `src/guest_selftest.c`, `src/net/crypto.cpp` (SHA-256),
+`launcher/game_profile.cpp` and its localization tables (the supported-build list).
+
+The guest CPU backend is chosen at configure time: `guest_cpu_fex.cpp` for arm64-v8a when a FEXCore build is given,
+`guest_cpu_native.c` for the x86-64 development package (`-Abi x86_64`), otherwise `guest_cpu_none.c`, which reports at runtime that the
+package was built without FEXCore.
+
+## Build commands
+
+Status: the first ARM64 package (`-Fex`, debug) was built on Windows with this script and installed on BlueStacks
+(AND-03). The x86-64 development package has not been built yet.
+
+One command does everything, including installing missing Android SDK components (no SDK Manager command, environment
+variable or SDK path to set):
+
+```powershell
+.\tools\build-android.ps1 -Fex
+```
+
+Read-only check (reads the SDK, JDK and Gradle installation and runs the compiler probes; installs and builds nothing,
+and lists what a build would install):
+
+```powershell
+.\tools\build-android.ps1 -Check
+```
+
+The default build is a debug APK, arm64-v8a, with FEXCore (`-Fex`).
+
+Every build fetches FreeType at the commit pinned in `android/deps.txt` into `third_party/freetype` (git and, the first
+time, network access) and ships its license and the Noto font license in the APK.
+
+`-Gpu` (optional, experimental, arm64-v8a only) also builds the video core and links it into `libdcp_android.so`. It
+copies the needed headers from the MSYS2 CLANG64 installation into `build\android\gpu-deps` and uses its `glslang`
+(neither is version-pinned), and packages the video core's license texts under `assets/licenses/gpu`. Package
+validation requires the video core in a `-Gpu` APK and rejects it in any other. The native library of the `-Gpu`
+configuration compiles and links; its APK has not been packaged yet.
+
+```powershell
+.\tools\build-android.ps1 -Fex -Gpu
+```
+
+The x86-64 development package (for x86-64 Android systems such as BlueStacks or the Android Emulator; no FEXCore, no
+native bridge):
+
+```powershell
+.\tools\build-android.ps1 -Abi x86_64
+```
+
+Other forms: `-Configuration Release` (release preparation: unsigned APK) and `-Clean` (deletes the selected ABI's
+Gradle and CMake output only, after checking the paths are inside `build\android`). Without `-Fex` the arm64 package
+builds and runs its diagnostics, but every guest CPU check reports that FEXCore is not built in. `-Fex` with
+`-Abi x86_64` is refused.
+
+| | arm64-v8a (`-Fex`) | x86_64 (`-Abi x86_64`) |
+|---|---|---|
+| Purpose | the Android port | development and diagnostics on x86-64 Android |
+| Guest CPU backend | FEXCore JIT (`src/guest_cpu_fex.cpp`) | native x86-64 (`src/guest_cpu_native.c`) |
+| Application ID | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc.dev.x86_64` |
+| Launcher label | Dragon's Crown Pro PC (Android dev) | Dragon's Crown Pro PC (Android dev x86-64) |
+| Gradle output | `build\android\gradle` | `build\android\gradle-x86_64` |
+| CMake output | `build\android\cxx` | `build\android\cxx-x86_64` |
+| FEX checkout and build | `build\android\fex` | not used |
+
+Both packages are signed with the same local debug keystore and can be installed side by side; switching ABIs never
+rebuilds or deletes the other ABI's output.
+
+The script:
+
+- discovers the Android SDK (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, then `%LOCALAPPDATA%\Android\Sdk`; the variables are
+  only read, never set), its SDK Manager (`cmdline-tools\latest`, any other `cmdline-tools` version, `tools\bin`, `PATH`),
+  a JDK 17 or newer (`JAVA_HOME`, `PATH`, the usual install folders, Android Studio's runtime) and Gradle 8.9;
+- reads every Android component version from `android/gradle.properties` (`dcp.ndkVersion`, `dcp.cmakeVersion`,
+  `dcp.compileSdk`, `dcp.buildToolsVersion`), which Gradle uses too, so the script and the build cannot disagree;
+- installs only the SDK components that are missing (NDK, CMake, platform, build-tools, platform-tools) in one
+  `sdkmanager --install` call, inside the numbered log, without administrator rights and without touching `PATH`,
+  `JAVA_HOME` or any persistent setting; `JAVA_HOME` is set for that one process only. Large downloads print progress
+  every 10%. Installed components are reused and nothing is downloaded when all are present;
+- never accepts a license for you: when the SDK licenses are not accepted it runs `sdkmanager --licenses` so you read and
+  answer its prompts yourself; in a session that cannot ask (no console input) it stops and prints the command. A license
+  change reported during an install is handled the same way once;
+- stops with a specific message for a missing SDK or SDK Manager (Android Studio, or the command-line tools zip extracted
+  into `cmdline-tools\latest`; the script does not download the command-line tools itself), for network failures (check
+  network, proxy or firewall; rerunning installs only what is still missing) and for other installation failures
+  (the SDK folder must be writable without administrator rights); JDK, Gradle, git and Python are not installed by the
+  script, which prints the `winget` or download command;
+- with `-Fex`, compiles the toolchain probes first (below), clones FEX into `build\android\fex\src` at the pinned
+  commit, fetches the nine submodules, applies each patch of `android\fex\patches` not yet applied (recorded with its
+  SHA-256), configures FEX with the NDK toolchain in a build directory named by the toolchain fingerprint, builds
+  `FEXCore Common CommonTools JemallocLibs rpmalloc` with 4 jobs, and copies every license file it finds to
+  `build\android\notices\fex`;
+- runs Gradle with `--max-workers=4` (`org.gradle.workers.max=4` too); CMake Ninja job pools hold the native build at
+  4 compile jobs;
+- writes `build\logs\build\build_NNN.log` (the numbering shared with `tools\build.ps1`).
+
+The reference builds FEX on Linux. The first Windows-host FEX build got through configuration and the first 99 build
+steps and then failed on `gzip` (a man page FEX compresses); patch `fex-0005` removes that step for embedded builds and
+makes the FEX generators use the Python interpreter CMake found, because a Windows Python install normally has no
+`python3` (details and the message-by-message review in `android/fex/README.md`). The next attempt compiled and stopped on `std::atomic_ref`, which NDK r28c's libc++ lacks;
+the project moved to NDK r30. NDK r30 then built all of FEXCore on Windows in one run (184 steps, no failure). The script applies a new patch to
+the existing FEX checkout without refetching it. If the build fails again on Windows, the fallback is to build FEXCore
+in the existing WSL Ubuntu environment with the same CMake flags (listed in `android/fex/README.md`) and pass the
+directories to Gradle with `-Pdcp.fexSourceDir`, `-Pdcp.fexBuildDir` and `-Pdcp.fexCommit` (`-Pdcp.fexFingerprint` is
+optional and skips the fingerprint check).
+
+### Desktop code in the Android library (AND-06)
+
+Besides the Android sources, `libdcp_android.so` builds these shared files unchanged: `src/boot_tables.c` (the
+`boot.bin` parser the desktop loader uses), `src/runtime_imports.c` (the import-name table and lookups),
+`src/runtime_memory.c` (the guest memory manager) and `src/runtime_memory_selftest.c`, with
+`android/native/runtime_android.c` providing the one runtime function they need that has no ARM64 port yet. The
+build commands, the FEX pin and patches, fingerprints, signing, 16 KiB alignment and the version are unchanged; the
+link uses `--no-undefined`, so a missing symbol fails the build rather than the app. These additions have been
+checked with `-fsyntax-only` only.
+
+### The desktop installer in the Android library (AND-07)
+
+`libdcp_android.so` also builds the desktop installer and what it links: `launcher/game_install.cpp`,
+`pkg_extract.cpp`, `game_files.cpp`, `boot_image.cpp`, `executable_identity.cpp`, `install_lock.cpp`,
+`text_languages.cpp`, `build_diagnostics.cpp`, `build_scan.cpp`, `build_scan_sites.cpp`, `feature_sites.cpp`,
+`atlas_signatures.cpp`, `cpk_patch.cpp`, `resolution.c`, `resolution_probe.c`, and `src/skip_intro.c`,
+`gallery_unlock.c`, `menu_buttons.c`, `guest_hook.c` (the executable checks the installer runs), with
+`android/native/install_session.cpp` reporting its phases as the seven stages. Their only external libraries are libc
+and zlib: `libz.so` is an Android system library at API 30 (the NDK's API 30 stub is linked), so the APK does not bundle
+it. `tools/_android_package.ps1` allows the system libraries listed there and checks that each has an API 30 stub. The hashes and ciphers come from `launcher/crypto_portable.cpp`, which needs no
+system library; no new external dependency is built or bundled, and `-Fex` still builds FEXCore only when its
+fingerprint changes. Checked with `-fsyntax-only` for arm64-v8a and x86_64 only.
+
+The Gradle Debug build compiles at `-O0`. The installer closure above (and `crypto_portable.cpp`, `net/crypto.cpp`,
+`game_import.cpp`, `install_session.cpp`) is the exception: `android/native/CMakeLists.txt` adds `-O2` to those sources
+only, through `DCP_ANDROID_INSTALLER_OPT` (`-DDCP_ANDROID_INSTALLER_OPT=` restores the build type's flags). CMake prints
+the value at configure time and the install log records it. The manifest declares the `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK` and `POST_NOTIFICATIONS` permissions and `foregroundServiceType="dataSync"`
+on `NativeWorkerService`, used only while a game install runs (`docs/ANDROID_STORAGE.md`).
+
+## NDK and C++ library requirements
+
+FEXCore at the pinned commit needs, from the NDK's libc++ and clang: `std::atomic_ref` (spin-wait lock, write-priority
+mutex, statistics and the guest atomic fault emulation), `<ranges>`, `<span>`, `<bit>`, `std::erase_if`,
+`<memory_resource>`, `<filesystem>`, concepts, `consteval`, defaulted `operator<=>` and the `preserve_all` calling
+convention. libc++ completed `atomic_ref` in release 19, but NDK r28c ships an earlier LLVM 19 snapshot
+(`clang-r530567e`) whose `<version>` has the feature test macro commented out, which is why the first FEXCore compile
+stopped; this is a missing library implementation, not a flag. r29 (`clang-r563880c`) and r30 (`clang-r574158c`) are
+newer snapshots; r30 is the NDK the reference project builds this FEX commit with, and the project uses it. r29 is
+expected to work but has not been tried here.
+
+`.\tools\build-android.ps1 -Check -Fex` compiles `android\fex\toolchain_probe.cpp` (these capabilities, the Armv8.0
+baseline and the inline assembly FEXCore uses) and, once FEX is fetched, the real FEXCore headers, with the NDK's clang
+and the FEXCore flags. It reports each missing capability before any dependency is built; a build runs the same probes
+right after the NDK is installed. The NDK is installed by the build itself (`ndk;30.0.16248370`), after you have accepted
+the SDK licenses; nothing has to be installed by hand.
+
+Gradle (`ndkVersion`), the Android CMake build of `libdcp_android.so`, the FEXCore build and the packaged
+`libc++_shared.so` all use the one NDK named by `dcp.ndkVersion`; changing it there changes all of them. Android Studio
+and the SDK Manager may offer other NDK versions; they are not used. minSdk stays 30.
+
+**FEXCore build directory.** It is named `build\android\fex\build-arm64-<12 hex>` after a hash of the NDK revision,
+clang version, ABI, API level, C++ runtime, CPU baseline, CMake options, FEX commit and the CMake include. A different
+NDK or option therefore configures a new directory and never reuses objects built by another toolchain; the FEX
+checkout is shared and not fetched again. The finished directory records a fingerprint (the same inputs plus the
+patch hashes) in `dcp-fex-build.txt`, Gradle passes the expected value to CMake, and the configuration of
+`libdcp_android.so` stops when they differ. A directory called `build-arm64` from an earlier script version is not
+used and can be deleted by hand.
+
+**CPU baseline.** FEXCore is compiled for generic Armv8.0-A (`-march=armv8-a`, no `-mcpu`); see
+[ANDROID_ARM64.md](ANDROID_ARM64.md#cpu-baseline). **Host paths.** FEX's global data directory is set to an inert
+`/nonexistent/fex-emu`, and the build maps the source, build and NDK directories out of `__FILE__` strings and debug
+info, so no Windows installation or developer path is embedded.
+
+## APK path
+
+```
+build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-debug.apk
+build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-release-unsigned.apk   (-Configuration Release)
+build\android\apk\dragons-crown-pro-pc-android-x86_64-debug.apk                 (-Abi x86_64)
+```
+
+Gradle's own output stays in `build\android\gradle\app\outputs\apk\` (arm64-v8a) and
+`build\android\gradle-x86_64\app\outputs\apk\` (x86_64).
+
+## Build fingerprint and stale outputs
+
+Every build gets a fingerprint, `<UTC yyyyMMdd-HHmmss>-<commit>[+local]` (`+local` when tracked files differ from the
+commit, `nocommit` without git). The script writes it to `build\android\generated\<ABI>\dcp_build_fingerprint.h`,
+included only by `jni_bridge.cpp` (a fixed include path, so the CMake configuration and the incremental build of the
+other sources are unchanged), and passes it to Gradle as `-Pdcp.buildFingerprint` for `BuildConfig.DCP_BUILD_FINGERPRINT`.
+The version is unchanged. At run time the launcher's facts show `build: <fingerprint>`, the native library logs it at
+start-up, the worker compares the Java and native values ("Java code and native library are from the same build" or
+`MISMATCH`), the install log's `install environment:` line carries it, and `.\tools\android-logs.ps1` puts the logged
+build, the installed APK's SHA-256 and the comparison with the local build record in its summary.
+
+Before Gradle runs, the script removes the previous APK, its unverified copy and its `.build.txt` record from
+`build\android\apk` (only files directly in that folder). Gradle's APK is copied under a `-unverified.apk` name, and
+only after alignment, signing and the package validation below, and after the fingerprint is found in both
+`libdcp_android.so` and a `classes*.dex` of the APK, is it renamed to the final name. The script then writes
+`<apk>.build.txt` (fingerprint, SHA-256, ABI, configuration, application id) and prints the fingerprint and the APK's
+SHA-256. A failed build therefore leaves no APK under the final name, never an older one that looks new. This was the
+cause of an earlier device test that ran an outdated APK: the native library had been rebuilt but the Java sources did
+not compile, and the previous APK stayed in place.
+
+## Packaging and 16 KiB alignment
+
+- `libdcp_android.so` links with `-Wl,-z,max-page-size=16384` (also the NDK default since r28) and `--no-undefined`.
+- Native libraries are stored uncompressed, except in `-Gpu` arm64 packages: libadrenotools needs its hooks extracted
+  to `nativeLibraryDir`, so those use legacy packaging (`useLegacyPackaging true`).
+- After every build the script checks `zipalign -c -P 16 -v 4` on the APK and every `LOAD` segment of every
+  `lib/*/*.so` in it with the NDK's `llvm-readelf` (alignment at least 0x4000), and stops on failure.
+- 16 KiB APK alignment and FEX execution are separate questions: the package installs and starts on a 16 KiB-page
+  kernel, where the device report lists FEXCore's 4 KiB-page requirement as a blocker.
+
+## Package validation
+
+After `zipalign` and `apksigner`, the script inspects the finished APK and stops on the first failure:
+
+- the file exists and is not empty, and holds native libraries for the selected ABI only, including
+  `libdcp_android.so` and `libc++_shared.so`;
+- every packaged `.so` has the ELF machine of that ABI (`AArch64` or `Advanced Micro Devices X86-64`, read with
+  `llvm-readelf -h`), not only the right directory name;
+- `libdcp_android.so` exports the `NativeBridge` JNI symbols and every library it needs is a system library
+  (`android`, `log`, `dl`, `m`, `c`) or is packaged;
+- with `-Fex`, the library contains the FEXCore backend and the pinned FEX commit;
+- for x86_64, the library contains the native x86-64 backend and no FEXCore backend, and the package holds no FEX
+  notices or FEX libraries;
+- `assets/licenses/` holds the project license, `THIRD_PARTY_NOTICES.md` and, with `-Fex`, the FEX, SoftFloat-3e and
+  cephes notices (Gradle task `dcpLicenses`; see `android/THIRD_PARTY_NOTICES.md`);
+- no entry name looks like game data (`.self`, `.elf`, `.pkg`, `.cpk`, `.sprx`, `.sfo`, `eboot`, title ids).
+
+The APK path is printed only after these checks (`validated APK: ...`). They check the package, not its behaviour.
+
+## Linking FEXCore
+
+`libdcp_android.so` links the twelve FEX archives in one `--start-group` (FEXCore, Common, CommonTools,
+JemallocLibs, cpp-optparse, tiny-json, FEXCore_Base, fmt, xxHash, cephes, SoftFloat-3e, rpmalloc), then `atomic`,
+`android`, `log`, `dl`, `m`, with `--no-undefined`, `max-page-size=16384` and `--exclude-libs,ALL` (FEX symbols are not
+exported; JNI symbols live in the project's own objects). Inspected with the NDK's `llvm-nm` and `llvm-readelf` on the
+archives built by `build_593`: all archives are AArch64 ELF64 with no absolute relocation in any `.text` section (PIC); the symbols
+left undefined after resolving the archives against each other are bionic and fortify functions, libc++ (`std::__ndk1`,
+so the `c++_shared` runtime that Gradle selects), `libclang_rt.builtins` (outline atomics, 128-bit helpers, `__clear_cache`),
+libunwind (`_Unwind_Resume`) and `libatomic` (a stub in NDK r30). Four SoftFloat symbols
+(`softfloat_commonNaNToF16UI`, `softfloat_mulAddF128`, `softfloat_roundPackToF16`, `softfloat_roundToUI32`) are undefined
+in the archive, but only inside `f128_to_f16`, `f128_mulAdd` and `f128_to_ui32`, which nothing references, so the
+linker never pulls those objects. This is static inspection; the link itself has not run.
+
+The FEX header directories are `SYSTEM` include directories of the target (`android/native/fex_includes.cmake`), so FEX's
+own warnings are hidden while the project's `-Wall -Wextra` still applies to its sources.
+
+## libadrenotools and Turnip
+
+`.\tools\build-android.ps1 -Fex -Gpu` is the whole procedure: no WSL, no Mesa build and no manual download. With
+`-Gpu` on arm64-v8a, the script:
+- fetches libadrenotools at `8fae8ce2` with linkernsbypass at `aa397589` into `build/android/adrenotools/src`,
+  verifying both commits;
+- builds the `adrenotools`, `hook_impl` and `main_hook` targets with the NDK (API 30, `c++_static`,
+  `max-page-size=16384`, 4 jobs) in a build directory named by its inputs, which the next build reuses;
+- hands the build directory to CMake (`DCP_ADRENOTOOLS_*`, linked into `libdcp_android.so`) and the two hooks to
+  Gradle as `jniLibs`;
+- downloads the Turnip package of `android/turnip-driver.txt` into `cache/deps/turnip/` unless a copy with the pinned
+  SHA-256 is already there, verifies it and bundles it under `assets/turnip/`.
+
+The hooks use the static C++ runtime because they load in a linker namespace that cannot see the APK's
+`libc++_shared.so`. Package validation fails when the library lacks libadrenotools, a hook is missing, the bundled
+driver or its license is missing or differs from the pin, or a build without `-Gpu` still carries any of them. FEXCore
+is not rebuilt for this. The driver itself is described in [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers).
+
+## SDK tooling messages
+
+Two messages in the log are not errors and are left as they are:
+
+- `The SDK Manager CLI tool (sdkmanager) is deprecated. Use Android CLI instead.` The command-line tools 22.0 ship
+  `android.exe` with `android sdk list|install|update|remove`. Its documentation does not describe license acceptance,
+  exit codes or NDK package ids, and its first run unpacks its own files under `~\.android` and shows data-collection
+  terms (`--no-metrics` disables the collection). The script therefore keeps `sdkmanager`, whose license and error
+  handling is implemented and tested here, and does not run `android.exe`. Revisit it when those points are documented.
+- `This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered.` Printed by
+  Android Gradle Plugin 8.7.3 while reading the SDK's `package.xml` files, which already contain version 4 elements
+  (`repository2/04`) for packages installed by Android Studio and by cmdline-tools 22.0. The build continues after it.
+  The remedy is a newer AGP, which is a project-wide upgrade not made for a warning.
+
+## Signing
+
+Debug builds are signed with the SDK's local debug keystore (`apksigner verify` runs after the build). Release builds
+are unsigned. No production key exists, none is created by the script, and no APK is published.
+
+## Install, logs and emulator
+
+```powershell
+adb devices
+adb install -r build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-debug.apk
+adb shell am start -n io.github.dragonscrownpropc.dev/io.github.dragonscrownpropc.DevLauncherActivity
+adb install -r build\android\apk\dragons-crown-pro-pc-android-x86_64-debug.apk
+adb shell am start -n io.github.dragonscrownpropc.dev.x86_64/io.github.dragonscrownpropc.DevLauncherActivity
+adb logcat -s DCP:V AndroidRuntime:E DEBUG:V libc:F
+adb exec-out run-as io.github.dragonscrownpropc.dev ls files/logs
+adb exec-out run-as io.github.dragonscrownpropc.dev cat files/logs/dcp_android_001.log > dcp_android_001.log
+```
+
+The launcher and the native worker process (`<application id>:native`) write to the same numbered session log. Over
+USB, one command collects every session log, the app's logcat, crash entries and recorded exits into a new numbered
+folder under `build\logs\android` (see
+[ANDROID_TESTING.md](ANDROID_TESTING.md#collecting-logs-over-usb-and-05)):
+
+```powershell
+.\tools\android-logs.ps1
+```
+
+On the phone itself, the in-app "Export diagnostic log" button writes the same session log with its header (see
+[ANDROID_TESTING.md](ANDROID_TESTING.md#diagnostic-log-and-export)).
+
+`run-as` works on debug builds only. The emulator setup and what it can and cannot validate are in
+[ANDROID_TESTING.md](ANDROID_TESTING.md).
+
+## Native dependencies of later phases (proposed)
+
+The runtime, video core and launcher are not built for Android yet. When they are, Android has none of the desktop's
+system packages except zlib and the Vulkan loader:
+
+| Dependency | Android approach |
+|---|---|
+| zlib (`libz.so`, a system library at API 30; not bundled), Vulkan loader (`libvulkan.so`), `liblog`, `libandroid` | From the NDK sysroot |
+| Vulkan headers | Pinned to the version the video core expects (the NDK r28 copy was header version 275; check the selected NDK's) |
+| SDL3, Freetype, PNG, fmt, tsl-robin-map, Zydis, xxhash, Boost headers | Built from source at pinned versions into an Android prefix |
+| OpenSSL | Not needed by the installer (`launcher/crypto_portable.cpp`); for online TLS, built from source for Android or replaced by the platform trust store plus a compatible TLS library |
+| Xbyak | Not used on ARM64 |
+| Mesa Turnip | Pinned prebuilt package bundled by `-Gpu` arm64 builds; see [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) |
+
+**License note.** OpenSSL 3 is Apache-2.0, compatible with GPL-3.0 but not GPL-2.0-only. This project is
+GPL-2.0-or-later and the Linux AppImage already bundles OpenSSL; the Android package would be in the same position,
+to be confirmed rather than assumed.
+
+Remaining CMake work for those phases: Android branches for the runtime (no non-PIE link, no `mallopt`), excluding
+`src/isa_emulate.c` and `src/lzcnt_compat.c` on ARM64, and replacing the Xbyak shader-resource-table path.
+
+## Distribution
+
+| | Sideloaded APK (GitHub releases) | Google Play |
+|---|---|---|
+| targetSdk | Free | 35 now, 36 required for new apps from 2026-08-31 |
+| Broad storage permission | Possible | Restricted |
+| Bundled GPU drivers | Possible | Must be bundled, not downloaded |
+
+The design avoids the broad storage permission. The channel is an open decision; nothing is distributed during
+development.

@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "dcp_copy_pool.h"
+#include "dcp_milestone.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "dcp_toggles.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
@@ -22,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "dcp_present.h"
+#include "dcp_cpu.h"
 #include "dcp_threads.h"
 
 namespace Vulkan {
@@ -41,6 +43,7 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     AllocateWorkerCommandBuffers();
     priority_pending_ops_thread =
         std::jthread([this](std::stop_token stop) { PriorityPendingOpsThread(stop); });
+    DCP_GPU_MILESTONE("Command pools and schedulers initialized");
 }
 
 Scheduler::~Scheduler() {
@@ -281,7 +284,7 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
             DcpThreads::Available() >= 12 ? 200 : 20);
         const auto spin_until = std::chrono::steady_clock::now() + spin_time;
         for (u32 spins = 1; queued_chunks.load(std::memory_order_acquire) == 0; ++spins) {
-            __builtin_ia32_pause();
+            DcpCpuPause();
             // The clock is read every 256 pauses, not per iteration.
             if (!(spins & 255) &&
                 (stoken.stop_requested() || std::chrono::steady_clock::now() >= spin_until)) {
@@ -505,7 +508,9 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
 void DynamicState::Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf) {
     // A null command buffer only updates the dirty flags, exactly as recording would.
     CommitWith(instance.IsDepthBoundsSupported(), instance.IsDynamicColorWriteMaskSupported(),
-               instance.IsAttachmentFeedbackLoopLayoutSupported(), [&](auto&& command) {
+               instance.IsAttachmentFeedbackLoopLayoutSupported(),
+               instance.IsExtendedDynamicStateSupported(),
+               instance.IsExtendedDynamicState2Supported(), [&](auto&& command) {
                    if (cmdbuf) {
                        command(cmdbuf);
                    }

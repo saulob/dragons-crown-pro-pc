@@ -1,0 +1,73 @@
+Subject: [PATCH] dcp-android: FEXCore-only builds skip the compressed man page and run the
+ generators with the Python interpreter found at configure time
+
+The man page (FEX.1.gz) needs gzip, a Linux-host tool, and is never installed by an embedded
+FEXCore-only build. The generators were started as "python3", a name Windows installs of Python
+do not provide; the interpreter that find_package(Python) selected is used instead. Builds
+without BUILD_FEXCORE_ONLY are unchanged.
+---
+ FEXCore/Source/CMakeLists.txt | 22 +++++++++++++++-------
+ 1 file changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index 850a96e..f33c4b8 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -145,7 +145,7 @@ add_custom_command(
+   OUTPUT "${OUTPUT_NAME}" "${OUTPUT_DISPATCHER_NAME}"
+   DEPENDS "${INPUT_NAME}"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_generator.py"
+-  COMMAND "python3" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_generator.py"
++  COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_generator.py"
+     "${INPUT_NAME}" "${OUTPUT_NAME}" "${OUTPUT_DISPATCHER_NAME}")
+ 
+ set_source_files_properties(${OUTPUT_NAME} PROPERTIES GENERATED TRUE)
+@@ -157,7 +157,7 @@ add_custom_command(
+   OUTPUT "${OUTPUT_IR_DOC}"
+   DEPENDS "${INPUT_NAME}"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_doc_generator.py"
+-  COMMAND "python3" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_doc_generator.py"
++  COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/json_ir_doc_generator.py"
+     "${INPUT_NAME}" "${OUTPUT_IR_DOC}")
+ 
+ set_source_files_properties(${OUTPUT_IR_NAME} PROPERTIES GENERATED TRUE)
+@@ -183,13 +183,15 @@ add_custom_command(
+   OUTPUT "${OUTPUT_MAN_NAME}"
+   DEPENDS "${INPUT_CONFIG_NAME}"
+   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/config_generator.py"
+-  COMMAND "python3" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/config_generator.py" "${INPUT_CONFIG_NAME}" "${OUTPUT_CONFIG_NAME}" "${OUTPUT_MAN_NAME}"
++  COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../Scripts/config_generator.py" "${INPUT_CONFIG_NAME}" "${OUTPUT_CONFIG_NAME}" "${OUTPUT_MAN_NAME}"
+   "${OUTPUT_CONFIG_OPTION_NAME}")
+ 
+-add_custom_command(
+-  OUTPUT "${OUTPUT_MAN_NAME_COMPRESS}"
+-  DEPENDS "${OUTPUT_MAN_NAME}"
+-  COMMAND "gzip" "-kf9n" "${OUTPUT_MAN_NAME}")
++if (NOT BUILD_FEXCORE_ONLY)
++  add_custom_command(
++    OUTPUT "${OUTPUT_MAN_NAME_COMPRESS}"
++    DEPENDS "${OUTPUT_MAN_NAME}"
++    COMMAND "gzip" "-kf9n" "${OUTPUT_MAN_NAME}")
++endif()
+ 
+ set_source_files_properties(${OUTPUT_CONFIG_NAME} PROPERTIES
+   GENERATED TRUE)
+@@ -205,10 +207,13 @@ set_source_files_properties(${OUTPUT_MAN_NAME_COMPRESS} PROPERTIES
+ add_custom_target(CONFIG_INC
+   DEPENDS "${OUTPUT_CONFIG_NAME}"
+   DEPENDS "${OUTPUT_CONFIG_OPTION_NAME}"
+-  DEPENDS "${OUTPUT_MAN_NAME}"
+-  DEPENDS "${OUTPUT_MAN_NAME_COMPRESS}")
++  DEPENDS "${OUTPUT_MAN_NAME}")
++if (NOT BUILD_FEXCORE_ONLY)
++  add_custom_target(CONFIG_MAN_GZ DEPENDS "${OUTPUT_MAN_NAME_COMPRESS}")
++  add_dependencies(CONFIG_INC CONFIG_MAN_GZ)
++endif()
+ 
+-if (NOT BUILD_STEAM_SUPPORT)
++if (NOT BUILD_STEAM_SUPPORT AND NOT BUILD_FEXCORE_ONLY)
+   # Install the compressed man page
+   install(FILES ${OUTPUT_MAN_NAME_COMPRESS} COMPONENT Runtime DESTINATION ${MAN_DIR}/man1)
+ endif()
+-- 
+2.43.0

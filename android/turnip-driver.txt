@@ -1,0 +1,22 @@
+# The Turnip package that tools/build-android.ps1 -Gpu downloads, verifies and bundles in the arm64 APK.
+# Unmodified upstream Mesa (MIT, android/licenses/Mesa-Turnip-LICENSE.txt); "key value" lines.
+version         26.3.1
+mesa-commit     fec8830e9c94b1d67f3d8469467d5529fb2978cd
+source          https://github.com/v3kt0r-87/Mesa-Turnip-Builder
+tag             29_nov_2026
+package         Turnip-26.3.1-EMULATOR.zip
+url             https://github.com/v3kt0r-87/Mesa-Turnip-Builder/releases/download/29_nov_2026/Turnip-26.3.1-EMULATOR.zip
+sha256          a5f5b7b3e053eae38a5609d7ea2f8d98a89eec62fa2c0997e9084f4ebf696601
+library         vulkan.turnip.so
+library-sha256  1598dca8e9c1078927a366c48e58abd6994ac552bbf2e3726c3144740cfb0cd8
+min-api         34
+# Adreno generations Auto uses it for.
+generations     6 7
+needs           libhardware.so
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libz.so
+needs           libdl.so
+needs           libc.so

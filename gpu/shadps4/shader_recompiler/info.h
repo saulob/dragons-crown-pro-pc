@@ -153,6 +153,11 @@ struct Info : InfoPersistent {
     bool uses_group_shuffle{};
     bool uses_group_ballot{};
     IR::Type shared_types{};
+    bool uses_int8{};
+    bool uses_int16{};
+    bool uses_int64{};
+    bool uses_storage_buffer_8bit{};
+    bool uses_storage_buffer_16bit{};
     bool uses_fp16{};
     bool uses_fp64{};
     bool uses_pack_10_11_11{};

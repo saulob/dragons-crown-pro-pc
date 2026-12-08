@@ -13,6 +13,7 @@
 
 namespace Vulkan {
 struct Runtime;
+struct StagingBufferRef;
 }
 
 namespace VideoCore {
@@ -52,7 +53,9 @@ public:
                    const VideoCore::Buffer* out_buffer, u64 out_offset);
 
     std::pair<const Buffer*, u64> DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
-                                              const ImageInfo& info);
+                                              const ImageInfo& info,
+                                              MemoryType dst_memory = MemoryType::DeviceLocal,
+                                              Vulkan::StagingBufferRef* out_staging = nullptr);
 
 private:
     void RecordTilingDispatch(vk::Pipeline pipeline, const vk::DescriptorBufferInfo& tiled,

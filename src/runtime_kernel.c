@@ -3,6 +3,7 @@
  * use FreeBSD numbering; host errno values never reach the guest directly. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "guest_cpu.h"
 #include "startup_phase.h"
 #include "runtime_log.h"
 #include <stdio.h>
@@ -14,7 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/time.h>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
+#endif
 #ifndef _WIN32
 #include <sys/random.h>
 #include <sys/resource.h>
@@ -87,20 +90,37 @@ static ABI uint64_t process_time_counter(void) {
     return (uint64_t)(t.tv_sec-process_start.tv_sec)*1000000000+(uint64_t)(t.tv_nsec-process_start.tv_nsec);
 }
 static ABI uint64_t process_time_frequency(void) { return 1000000000; }
-static ABI uint64_t read_tsc(void) { return __rdtsc(); }
+static uint64_t read_host_tsc(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    return __rdtsc();
+#elif defined(__aarch64__)
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#else
+    return process_time_counter();
+#endif
+}
+static ABI uint64_t read_tsc(void) { return read_host_tsc(); }
 static uint64_t tsc_hz;
 static ABI uint64_t tsc_frequency(void) {
     if (!tsc_hz) {
+#if defined(__aarch64__)
+        uint64_t freq = 0;
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+        tsc_hz = freq ? freq : 1000000000u;
+#else
         struct timespec a,b,nap={0,20000000};
-        clock_gettime(CLOCK_MONOTONIC,&a); uint64_t t0=__rdtsc();
+        clock_gettime(CLOCK_MONOTONIC,&a); uint64_t t0=read_host_tsc();
 #ifdef _WIN32
         (void)nap; compat_sleep_ns(20000000);
 #else
         nanosleep(&nap,NULL);
 #endif
-        clock_gettime(CLOCK_MONOTONIC,&b); uint64_t t1=__rdtsc();
+        clock_gettime(CLOCK_MONOTONIC,&b); uint64_t t1=read_host_tsc();
         uint64_t ns=(uint64_t)(b.tv_sec-a.tv_sec)*1000000000+(uint64_t)(b.tv_nsec-a.tv_nsec);
         tsc_hz=(t1-t0)*1000000000/(ns ? ns : 1);
+#endif
     }
     return tsc_hz;
 }
@@ -112,8 +132,17 @@ static int sleep_ns(uint64_t ns) {
 #ifdef _WIN32
     compat_sleep_ns(ns);
 #else
-    struct timespec t={.tv_sec=(time_t)(ns/1000000000),.tv_nsec=(long)(ns%1000000000)};
-    while (nanosleep(&t,&t)) if (errno!=EINTR) return errno;
+    const uint64_t slice = 50000000u; /* 50 ms cooperative cancel granularity when a stop flag is active */
+    while (ns > 0) {
+        if (runtime_is_cancelled()) return EINTR;
+        uint64_t chunk = ns > slice ? slice : ns;
+        struct timespec t={.tv_sec=(time_t)(chunk/1000000000),.tv_nsec=(long)(chunk%1000000000)};
+        while (nanosleep(&t,&t)) {
+            if (errno!=EINTR) return errno;
+            if (runtime_is_cancelled()) return EINTR;
+        }
+        ns -= chunk;
+    }
 #endif
     return 0;
 }
@@ -158,19 +187,21 @@ static ABI int64_t posix_time(int64_t *out) { int64_t t=(int64_t)time(NULL); if 
 static ABI int32_t get_pagesize(void) { return PAGE; }
 static ABI int32_t get_pid(void) { return 1000; }
 static ABI int32_t yield(void) { sched_yield(); return 0; }
-static ABI __attribute__((noreturn)) void hard_exit(int status) {
+static ABI void hard_exit(int status) {
     dcp_startup_phase("guest exit requested");
     printf("Runtime: guest requested _exit(%d)\n",status);
     runtime_report();
     fflush(stdout);
     if (status == 0) runtime_log_mark_clean_exit();
     runtime_log_finalize();
+    if (runtime_stop("guest requested _exit", status)) return;
     _exit(status);
 }
-static ABI __attribute__((noreturn)) void raise_exception(uint32_t code,uint64_t argument) {
+static ABI void raise_exception(uint32_t code,uint64_t argument) {
     fprintf(stderr,"STOP: guest raised debug exception code=0x%x argument=0x%llx\n",code,(unsigned long long)argument);
     runtime_report();
     runtime_log_flush();
+    if (runtime_stop("guest raised debug exception", 23)) return;
     _exit(23); /* GPU and guest threads are running: exit() would run destructors under them */
 }
 /* The process was started without arguments other than its own name. */
@@ -195,10 +226,11 @@ static ABI int32_t kernel_mlock(const void *address,uint64_t size) { (void)addre
 static ABI int32_t elf_phdr_match_addr(void *info,uint64_t address) { (void)info; (void)address; return 0; }
 static ABI int32_t is_signal_return(uint64_t pc) { (void)pc; return 0; }
 static ABI void pthread_cxa_finalize(void *dso) { (void)dso; }
-static ABI __attribute__((noreturn)) void unwind_resume(void) {
+static ABI void unwind_resume(void) {
     fputs("STOP: guest C++ exception unwinding (sigreturn/__Ux86_64_setcontext) is not supported\n",stderr);
     runtime_report();
     runtime_log_flush();
+    if (runtime_stop("guest C++ exception unwinding is not supported", 23)) return;
     _exit(23); /* GPU and guest threads are running: exit() would run destructors under them */
 }
 static ABI int32_t print_backtrace(void) {
@@ -275,7 +307,7 @@ static ABI int32_t thread_once(int32_t *once,void (ABI *routine)(void)) {
         int32_t state=__atomic_load_n(once,__ATOMIC_ACQUIRE);
         if (state==1) return 0;
         if (state==0 && __atomic_compare_exchange_n(once,&state,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
-            routine();
+            guest_call((uintptr_t)routine, NULL, 0);
             __atomic_store_n(once,1,__ATOMIC_RELEASE);
             return 0;
         }
@@ -319,7 +351,8 @@ void runtime_thread_keys_cleanup(void) {
             void *value=key_values[i];
             if (!value || !keys[i].used || !keys[i].destructor) continue;
             key_values[i]=NULL; any=1;
-            keys[i].destructor(value);
+            uint64_t arg = (uint64_t)(uintptr_t)value;
+            guest_call((uintptr_t)keys[i].destructor, &arg, 1);
         }
         if (!any) break;
     }
@@ -335,7 +368,7 @@ static const RuntimeExport exports[]={
     {"sceKernelGetProcessTimeCounterFrequency",process_time_frequency},
     {"sceKernelReadTsc",read_tsc}, {"sceKernelGetTscFrequency",tsc_frequency},
     {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
-    {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
+    {"nanosleep",posix_nanosleep}, {"_nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
     {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},

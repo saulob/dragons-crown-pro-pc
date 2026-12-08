@@ -141,6 +141,23 @@ constexpr bool NeedsMixedSamplesInfo(const PipelineStateRoute& route,
     return false;
 }
 
+constexpr std::uint64_t ClampStorageBufferRange(std::uint64_t requested, std::uint64_t buffer_size,
+                                                std::uint64_t offset_aligned,
+                                                std::uint64_t max_storage_buffer_range) noexcept {
+    if (buffer_size <= offset_aligned || requested == 0) {
+        return 0;
+    }
+    const std::uint64_t avail = buffer_size - offset_aligned;
+    const std::uint64_t limit = max_storage_buffer_range >= 4 ? max_storage_buffer_range : 4;
+    const std::uint64_t capped = avail < limit ? avail : limit;
+    return requested < capped ? requested : capped;
+}
+
+constexpr std::uint32_t ResolveIndirectDrawCount(std::uint32_t raw_count,
+                                                 std::uint32_t max_count) noexcept {
+    return raw_count < max_count ? raw_count : max_count;
+}
+
 constexpr const char* InterpolationName(Interpolation interpolation) {
     switch (interpolation) {
     case Interpolation::AmdExplicit:

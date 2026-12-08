@@ -13,7 +13,9 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#ifndef DCP_NO_SDL
 #include <SDL3/SDL.h>
+#endif
 
 #define PORTS 25
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
@@ -32,7 +34,11 @@
 typedef struct {
     int used, type, channels, is_float, frames, sample_bytes, std_layout, downmix;
     int32_t volume[8];
+#ifndef DCP_NO_SDL
     SDL_AudioStream *stream;
+#else
+    void *stream;
+#endif
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
@@ -62,9 +68,14 @@ static void sleep_until(uint64_t deadline) {
 }
 static int sdl_audio(void) {
     if (sdl_ready<0) {
+#ifdef DCP_NO_SDL
+        sdl_ready = 0;
+        puts("Runtime: audio backend timer (silent)");
+#else
         const char *mode=getenv("DCP_AUDIO");
         sdl_ready = (!mode || strcmp(mode,"none")) && SDL_InitSubSystem(SDL_INIT_AUDIO);
         printf("Runtime: audio backend %s\n", sdl_ready ? SDL_GetCurrentAudioDriver() : "timer (silent)");
+#endif
     }
     return sdl_ready;
 }
@@ -136,6 +147,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
     if (sdl_audio()) {
+#ifndef DCP_NO_SDL
         SDL_AudioSpec device; int device_frames;
         p->downmix=p->channels==8 && SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&device,&device_frames)
                    && device.channels==2;
@@ -143,6 +155,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         p->stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
         if (p->stream) SDL_ResumeAudioStreamDevice(p->stream);
         else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
+#endif
     }
     p->stats=getenv("DCP_AUDIO_STATS")!=NULL;
     const char *dump=getenv("DCP_AUDIO_DUMP");
@@ -163,7 +176,9 @@ static ABI int32_t audio_close(int32_t handle) {
     Port *p=port_of(handle,&error);
     if (p) {
         pthread_mutex_lock(&p->lock);
+#ifndef DCP_NO_SDL
         if (p->stream) SDL_DestroyAudioStream(p->stream);
+#endif
         if (p->dump) fclose(p->dump);
         p->dump=NULL;
         p->stream=NULL; p->used=0;
@@ -200,11 +215,13 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
             p->stat_last_ns=now; ++p->stat_buffers;
+#ifndef DCP_NO_SDL
             if (p->stream) {
                 int queued=SDL_GetAudioStreamQueued(p->stream);
                 if (queued<p->stat_min_queued) p->stat_min_queued=queued;
                 if (queued==0) ++p->stat_starved;
             }
+#endif
             if (now-p->stat_start_ns>=5000000000u) {
                 printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u\n",
                        (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
@@ -219,6 +236,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             p->next_deadline_ns+=period;
         }
         if (p->stream) {
+#ifndef DCP_NO_SDL
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level
                is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
             int low=2*(int)bytes, queued=SDL_GetAudioStreamQueued(p->stream);
@@ -234,6 +252,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             }
             p->next_deadline_ns+=(uint64_t)p->adjust_ns;
             SDL_PutAudioStreamData(p->stream,converted,(int)bytes);
+#endif
         }
         ++buffers_out;
     }

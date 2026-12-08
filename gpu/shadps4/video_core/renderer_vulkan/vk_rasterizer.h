@@ -312,6 +312,9 @@ private:
     void EmitIndexBuffer();
 
     void ResetBindings(bool is_compute);
+    /// Moves bindings of arenas a later request of this command replaced (no sparse buffers).
+    void RelocateBindings();
+    size_t bind_arena_epoch = 0;
     bool pipeline_is_compute = false; ///< the pipeline of the current BindResources
 
     bool IsComputeMetaClear(const Pipeline* pipeline);

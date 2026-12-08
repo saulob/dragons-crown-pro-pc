@@ -332,16 +332,30 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+#ifdef __ANDROID__
+        else {
+            static unsigned fail_logged = 0;
+            if (fail_logged < 32) { ++fail_logged; printf("Runtime: open(%s, flags=%#x) failed (errno=%d)\n",guest,flags,e); }
+        }
+#endif
         return -e;
     }
     struct stat s;
     Listing *dir=NULL;
     if (!fstat(host,&s) && S_ISDIR(s.st_mode)) dir=list_directory(path);
 #endif
-    /* DCP_FILE_TRACE=1: every file the game opens. */
+    /* DCP_FILE_TRACE=1: every file the game opens; Android logs the first 32 opens bounded. */
     static int file_trace=-1;
     if (file_trace<0) { const char *t=getenv("DCP_FILE_TRACE"); file_trace=t && t[0]=='1'; }
+#ifdef __ANDROID__
+    static unsigned android_open_logged = 0;
+    if (file_trace || android_open_logged < 32) {
+        ++android_open_logged;
+        printf("Runtime: open(%s)%s\n",guest,dir ? " [directory]" : "");
+    }
+#else
     if (file_trace) printf("Runtime: open(%s)%s\n",guest,dir ? " [directory]" : "");
+#endif
     pthread_mutex_lock(&lock);
     int fd=-1;
     for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
@@ -678,6 +692,12 @@ int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,s); }
 int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
+void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out) {
+    if (opens_out) *opens_out = __atomic_load_n(&opens, __ATOMIC_RELAXED);
+    if (reads_out) *reads_out = __atomic_load_n(&reads, __ATOMIC_RELAXED);
+    if (bytes_read_out) *bytes_read_out = __atomic_load_n(&bytes_read, __ATOMIC_RELAXED);
+    if (missing_out) *missing_out = __atomic_load_n(&missing, __ATOMIC_RELAXED);
+}
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);

@@ -190,6 +190,47 @@ public:
         return OpLoad(U32[1], ptr);
     }
 
+    bool EmulatesDemote() const noexcept {
+        return sw_stage == SwStage::Fragment && info.has_discard &&
+               !profile.supports_demote_to_helper_invocation;
+    }
+
+    template <typename EmitFn>
+    void GuardDemotedSideEffect(EmitFn&& emit_fn) {
+        if (!EmulatesDemote() || !Sirit::ValidId(demoted_var)) {
+            emit_fn();
+            return;
+        }
+        const Id active = OpLogicalNot(U1[1], OpLoad(U1[1], demoted_var));
+        const Id body_label = OpLabel();
+        const Id merge_label = OpLabel();
+        OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+        OpBranchConditional(active, body_label, merge_label);
+        AddLabel(body_label);
+        emit_fn();
+        OpBranch(merge_label);
+        AddLabel(merge_label);
+    }
+
+    template <typename EmitFn>
+    Id GuardDemotedSideEffectResult(Id result_type, Id zero_val, EmitFn&& emit_fn) {
+        if (!EmulatesDemote() || !Sirit::ValidId(demoted_var)) {
+            return emit_fn();
+        }
+        const Id entry_label = last_label;
+        const Id active = OpLogicalNot(U1[1], OpLoad(U1[1], demoted_var));
+        const Id body_label = OpLabel();
+        const Id merge_label = OpLabel();
+        OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+        OpBranchConditional(active, body_label, merge_label);
+        AddLabel(body_label);
+        const Id res = emit_fn();
+        const Id body_end_label = last_label;
+        OpBranch(merge_label);
+        AddLabel(merge_label);
+        return OpPhi(result_type, res, body_end_label, zero_val, entry_label);
+    }
+
     Info& info;
     const RuntimeInfo& runtime_info;
     const Profile& profile;
@@ -197,6 +238,7 @@ public:
     SwStage sw_stage{};
 
     Id last_label{};
+    Id demoted_var{};
 
     Id void_id{};
     Id U8{};

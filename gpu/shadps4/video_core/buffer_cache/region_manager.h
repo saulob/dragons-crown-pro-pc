@@ -17,6 +17,9 @@
 #else
 #include "common/spin_lock.h"
 #endif
+#ifndef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP // bionic has no adaptive mutex
+#include "common/spin_lock.h"
+#endif
 #include "common/debug.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/region_definitions.h"

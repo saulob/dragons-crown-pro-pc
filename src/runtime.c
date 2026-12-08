@@ -1,6 +1,7 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
 #define _CRT_RAND_S
 #include "runtime.h"
+#include "guest_cpu.h"
 #include "startup_phase.h"
 #include "runtime_online.h"
 #include "dcpgpu.h"
@@ -23,6 +24,26 @@ static uint64_t capabilities;
 static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
+static RuntimeStopHandler stop_handler;
+static const volatile int *cancel_flag;
+#ifdef __ANDROID__
+typedef struct {
+    uint64_t stack_canary;
+    int32_t need_libc_internal;
+    int32_t pad;
+    const char *progname;
+    char progname_buf[32];
+} LowRuntimeData;
+static LowRuntimeData *low_data;
+#endif
+void runtime_set_stop_handler(RuntimeStopHandler handler) { stop_handler = handler; }
+int runtime_stop(const char *reason, int code) {
+    if (!stop_handler) return 0;
+    stop_handler(reason ? reason : "runtime stop", code);
+    return guest_cpu_return_now(0);
+}
+void runtime_set_cancel_flag(const volatile int *flag) { cancel_flag = flag; }
+int runtime_is_cancelled(void) { return cancel_flag && *cancel_flag != 0; }
 /* Dynamic TLS of linked modules: module IDs 2..7 (1 is the eboot's static TLS). */
 #define TLS_MODULES 8
 static struct { const void *data; uint64_t filesz, memsz; } tls_modules[TLS_MODULES];
@@ -69,6 +90,18 @@ void runtime_start(uint64_t flags) {
     fclose(random);
 #endif
     stack_canary &= ~UINT64_C(255);
+#ifdef __ANDROID__
+    if (!low_data && runtime_memory_user_top()) {
+        low_data = runtime_low_map(4096, 1 | 2); /* PROT_READ | PROT_WRITE, < 1 TiB */
+        if (low_data) {
+            memset(low_data, 0, sizeof(*low_data));
+            low_data->need_libc_internal = 1;
+            memcpy(low_data->progname_buf, "eboot.bin", sizeof("eboot.bin"));
+            low_data->progname = low_data->progname_buf;
+        }
+    }
+    if (low_data) low_data->stack_canary = stack_canary;
+#endif
 }
 void runtime_report(void) {
     printf("Runtime: _init_env=%zu, atexit=%zu, __cxa_atexit=%zu, registered handlers=%zu\n",
@@ -125,8 +158,12 @@ void runtime_finalize(void *dso) {
         if (!i) { pthread_mutex_unlock(&handler_lock); return; }
         ExitHandler handler = handlers[i-1]; handlers[i-1].active = 0;
         pthread_mutex_unlock(&handler_lock);
-        if (handler.with_arg) handler.callback.with_arg(handler.argument);
-        else handler.callback.plain();
+        if (handler.with_arg) {
+            uint64_t arg = (uint64_t)(uintptr_t)handler.argument;
+            guest_call((uintptr_t)handler.callback.with_arg, &arg, 1);
+        } else {
+            guest_call((uintptr_t)handler.callback.plain, NULL, 0);
+        }
     }
 }
 static ABI void guest_finalize(void *dso) { runtime_finalize(dso); }
@@ -159,8 +196,9 @@ static ABI void guard_release(uint64_t *guard) {
 static ABI void guard_abort(uint64_t *guard) {
     atomic_fetch_and_explicit((_Atomic uint64_t *)guard, UINT64_C(0xffffffff), memory_order_release);
 }
-static ABI __attribute__((noreturn)) void stack_fail(void) {
+static ABI void stack_fail(void) {
     fputs("STOP: guest stack protector detected corruption\n", stderr);
+    if (runtime_stop("guest stack protector detected corruption", 22)) return;
     exit(22);
 }
 static ABI void *guest_memset(void *dst, int value, size_t size) {
@@ -176,31 +214,32 @@ static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcmp(a, b, size);
 }
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
-static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
+static ABI void guest_libc_exit(int status) {
     dcp_startup_phase("guest exit requested");
     printf("Runtime: guest requested exit(%d)\n", status);
     runtime_finalize(NULL);
     runtime_report();
     if (status == 0) runtime_log_mark_clean_exit();
+    if (runtime_stop("guest requested exit", status)) return;
     exit(status);
-}
-/* Imports are spelled NID#library by the boot image builder, the same for every game. libScePosix
- * exports libkernel's symbols with the same contracts, so both share the libkernel key. */
-static const char *canonical_name(const char *name, char out[128]) {
-    const char *posix=strstr(name,"#libScePosix");
-    if (!posix || posix[12] || posix-name>100) return name;
-    snprintf(out,128,"%.*s#libkernel",(int)(posix-name),name);
-    return out;
 }
 uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!(capabilities & 1)) return 0;
     char canonical[128];
-    name=canonical_name(name,canonical);
+    name=runtime_import_canonical(name,canonical);
     if (is_data) {
         static int32_t need_libc_internal = 1; /* SDK marker variable referenced by Fios2 */
+        static const char *progname = "eboot.bin";
+#ifdef __ANDROID__
+        if (low_data) {
+            if (!strcmp(name, "f7uOxY9mM1U#libkernel")) return (uintptr_t)&low_data->stack_canary;
+            if (!strcmp(name, "ZT4ODD2Ts9o#libSceLibcInternal")) return (uintptr_t)&low_data->need_libc_internal;
+            if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&low_data->progname;
+            return 0;
+        }
+#endif
         if (!strcmp(name, "f7uOxY9mM1U#libkernel")) return (uintptr_t)&stack_canary;
         if (!strcmp(name, "ZT4ODD2Ts9o#libSceLibcInternal")) return (uintptr_t)&need_libc_internal;
-        static const char *progname = "eboot.bin";
         if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&progname;
         return 0;
     }
@@ -261,27 +300,7 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (eventflag) return eventflag;
     uintptr_t title = runtime_dcp_resolve(name);
     if (title) return title;
-    return dcpgpu_resolve(name);
-}
-static const struct { const char *nid, *symbol; } import_names[]={
-#include "import_names.inc"
-};
-/* Symbol name for a scoped NID, or NULL when this eboot/libc never imports it. */
-const char *runtime_symbol(const char *nid) {
-    for (size_t i=0;i<sizeof(import_names)/sizeof(*import_names);++i)
-        if (!strcmp(nid,import_names[i].nid)) return import_names[i].symbol;
-    return NULL;
-}
-/* Same symbol name means same contract whether imported from libkernel or
- * libScePosix, so newer modules resolve by name through runtime_symbol. */
-uintptr_t runtime_lookup(const RuntimeExport *table,size_t count,const char *nid) {
-    const char *symbol=runtime_symbol(nid);
-    if (!symbol) return 0;
-    for (size_t i=0;i<count;++i) if (!strcmp(symbol,table[i].name)) return (uintptr_t)table[i].function;
-    return 0;
-}
-const char *runtime_import_name(const char *name) {
-    char canonical[128];
-    const char *symbol=runtime_symbol(canonical_name(name,canonical));
-    return symbol ? symbol : "name not resolved; see src/import_names.inc";
+    uintptr_t gpu = dcpgpu_resolve(name);
+    if (gpu) return gpu;
+    return runtime_equeue_resolve(name);
 }

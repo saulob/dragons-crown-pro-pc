@@ -40,7 +40,8 @@ struct Frame : VideoCore::PresentFrame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
-
+    int diag_sample_index{-1};
+    double diag_elapsed_sec{0.0};
 };
 
 enum SchedulerType {
@@ -141,6 +142,11 @@ private:
     void LogLifecycle(const DcpPresent::PresentGate::Step& step);
     void ReportPresentGeometry(const Frame* frame, vk::Extent2D extent, const vk::ImageBlit& blit, bool stretch,
                                bool repeated);
+    bool EnsurePreRotatePass(vk::Format color_format);
+    void DestroyPreRotatePass();
+    void DrawPreRotatedFrame(vk::CommandBuffer cmdbuf, const Frame* frame, vk::ImageView dst_view,
+                             vk::Extent2D swap_extent, DcpPresent::Region dst_rect,
+                             u32 pre_transform);
 
     // free_queue validation; the Note/Check helpers require free_mutex.
     bool IsPresentationFrame(const Frame* frame) const;
@@ -185,6 +191,17 @@ private:
     std::condition_variable_any frame_cv;
     mutable std::mutex vo_buffers_mutex; ///< the guest registers buffers while the GPU thread looks them up
     std::vector<VAddr> vo_buffers_addr;
+
+    struct PreRotatePass {
+        vk::Format format{vk::Format::eUndefined};
+        vk::Sampler sampler{};
+        vk::DescriptorSetLayout set_layout{};
+        vk::PipelineLayout pipeline_layout{};
+        vk::ShaderModule vert_module{};
+        vk::ShaderModule frag_module{};
+        vk::Pipeline pipeline{};
+    };
+    PreRotatePass pre_rotate{};
 };
 
 } // namespace Vulkan

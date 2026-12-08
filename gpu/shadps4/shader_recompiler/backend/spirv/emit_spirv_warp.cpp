@@ -44,18 +44,24 @@ Id EmitWriteLane(EmitContext& ctx, Id value, Id write_value, u32 lane) {
 
 Id EmitBallot(EmitContext& ctx, Id bit) {
     const Id ballot{ctx.OpGroupNonUniformBallot(ctx.U32[4], SubgroupScope(ctx), bit)};
-    return ctx.OpBitcast(ctx.U64, ctx.OpVectorShuffle(ctx.U32[2], ballot, ballot, 0, 1));
+    const Id pair{ctx.OpVectorShuffle(ctx.U32[2], ballot, ballot, 0, 1)};
+    if (!ctx.profile.support_int64) {
+        return pair;
+    }
+    return ctx.OpBitcast(ctx.U64, pair);
 }
 
 Id EmitBallotFindLsb(EmitContext& ctx, Id mask) {
-    const Id value{ctx.OpCompositeConstruct(ctx.U32[4], ctx.OpBitcast(ctx.U32[2], mask),
-                                            ctx.u32_zero_value, ctx.u32_zero_value)};
+    const Id pair{ctx.profile.support_int64 ? ctx.OpBitcast(ctx.U32[2], mask) : mask};
+    const Id value{
+        ctx.OpCompositeConstruct(ctx.U32[4], pair, ctx.u32_zero_value, ctx.u32_zero_value)};
     return ctx.OpGroupNonUniformBallotFindLSB(ctx.U32[1], SubgroupScope(ctx), value);
 }
 
 Id EmitInverseBallot(EmitContext& ctx, Id mask) {
-    const Id value{ctx.OpCompositeConstruct(ctx.U32[4], ctx.OpBitcast(ctx.U32[2], mask),
-                                            ctx.u32_zero_value, ctx.u32_zero_value)};
+    const Id pair{ctx.profile.support_int64 ? ctx.OpBitcast(ctx.U32[2], mask) : mask};
+    const Id value{
+        ctx.OpCompositeConstruct(ctx.U32[4], pair, ctx.u32_zero_value, ctx.u32_zero_value)};
     return ctx.OpGroupNonUniformInverseBallot(ctx.U1[1], SubgroupScope(ctx), value);
 }
 

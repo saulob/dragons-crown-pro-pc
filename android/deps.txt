@@ -1,0 +1,4 @@
+# Third-party sources fetched by tools\build-android.ps1 (git-ignored), paths relative to gpu\ (as gpu\deps.txt).
+# path                     url                                          commit
+# FreeType 2.13.3 (FreeType License or GPLv2)
+../third_party/freetype    https://github.com/freetype/freetype.git     42608f77f20749dd6ddc9e0536788eaad70ea4b5

@@ -4,6 +4,19 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
+# ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
+function Get-AndroidSdk {
+    $markers = @('cmdline-tools', 'platform-tools', 'platforms', 'ndk', 'build-tools')
+    $defaults = @()
+    if ($env:LOCALAPPDATA) { $defaults += Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+    if ($env:HOME) { $defaults += Join-Path (Join-Path $env:HOME 'Android') 'Sdk' }
+    foreach ($candidate in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) + $defaults) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
+        if (@($markers | Where-Object { Test-Path -LiteralPath (Join-Path $candidate $_) }).Count) { return $candidate }
+    }
+    return $null
+}
+
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 function Write-Ok([string]$Text)   { Write-Host "  [ok]   $Text" -ForegroundColor Green }
 function Write-Warn([string]$Text) { Write-Host "  [warn] $Text" -ForegroundColor Yellow }
@@ -210,24 +223,28 @@ function Test-AngleRuntimeCurrent($Pin, [string]$Runtime) {
     return $true
 }
 
-function Get-AngleArchive($Pin, [string]$Dir) {
-    $archive = Join-Path $Dir $Pin.package
-    if (Test-Sha256 $archive $Pin.sha256) { return $archive }
-    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
-    Write-Step "Fetching ANGLE $($Pin.version)"
-    $part = "$archive.part"
+# A file matching its pinned SHA-256 is the whole answer; anything else is replaced only by a download that matches.
+function Get-PinnedDownload([string]$Url, [string]$Sha256, [string]$Path, [string]$Label) {
+    if (Test-Sha256 $Path $Sha256) { return $Path }
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Write-Step "Fetching $Label"
+    $part = "$Path.part"
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $client = New-Object System.Net.WebClient
-    try { $client.DownloadFile($Pin.url, $part) }
-    catch { throw "ANGLE could not be downloaded from $($Pin.url): $($_.Exception.Message)" }
+    try { $client.DownloadFile($Url, $part) }
+    catch { throw "$Label could not be downloaded from ${Url}: $($_.Exception.Message)" }
     finally { $client.Dispose() }
-    if (-not (Test-Sha256 $part $Pin.sha256)) {
+    if (-not (Test-Sha256 $part $Sha256)) {
         $actual = Get-FileSha256 $part
         Remove-Item -LiteralPath $part -Force
-        throw "$($Pin.package) does not match its pinned SHA-256: expected $($Pin.sha256), got $actual"
+        throw "$(Split-Path $Path -Leaf) does not match its pinned SHA-256: expected $Sha256, got $actual"
     }
-    Move-Item -LiteralPath $part $archive
-    return $archive
+    Move-Item -LiteralPath $part $Path
+    return $Path
+}
+
+function Get-AngleArchive($Pin, [string]$Dir) {
+    return Get-PinnedDownload $Pin.url $Pin.sha256 (Join-Path $Dir $Pin.package) "ANGLE $($Pin.version)"
 }
 
 function Expand-AngleArchive($Pin, [string]$Archive, [string]$Dir, [string]$Runtime, [string]$CMake) {
@@ -340,13 +357,13 @@ function Get-PatchFingerprint($files) {
     }
 }
 
-# Fetches the pinned sources in gpu\deps.txt that are missing, at another commit or with a different patch set, then
+# Fetches the pinned sources in a deps.txt (default gpu\deps.txt; paths are relative to gpu\) that are missing, at another commit or with a different patch set, then
 # applies gpu\patches. The stamp holds the commit and, when the dependency is patched, its patch fingerprint.
-function Sync-GpuDependencies {
+function Sync-GpuDependencies([string]$Descriptor = (Join-Path $script:RepoRoot 'gpu\deps.txt')) {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { Stop-Tool 'git is needed to fetch the video core dependencies (gpu\deps.txt).' }
     $gpu = Join-Path $script:RepoRoot 'gpu'
-    foreach ($line in Get-Content -LiteralPath (Join-Path $gpu 'deps.txt')) {
+    foreach ($line in Get-Content -LiteralPath $Descriptor) {
         if ($line -match '^\s*(#|$)') { continue }
         $path, $url, $commit = -split $line
         $dir = Join-Path $gpu $path

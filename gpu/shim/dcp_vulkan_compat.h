@@ -40,6 +40,7 @@ inline constexpr std::string_view Swapchain = "VK_KHR_swapchain";
 inline constexpr std::string_view PushDescriptor = "VK_KHR_push_descriptor";
 inline constexpr std::string_view VertexAttributeDivisor = "VK_EXT_vertex_attribute_divisor";
 inline constexpr std::string_view Robustness2 = "VK_EXT_robustness2";
+inline constexpr std::string_view ImageRobustness = "VK_EXT_image_robustness";
 inline constexpr std::string_view DynamicRendering = "VK_KHR_dynamic_rendering";
 inline constexpr std::string_view DepthStencilResolve = "VK_KHR_depth_stencil_resolve";
 inline constexpr std::string_view CreateRenderPass2 = "VK_KHR_create_renderpass2";
@@ -116,7 +117,12 @@ inline uint32_t InstanceApiFor(Profile profile, uint32_t loader_version) {
 enum class RenderingPath { Core, Khr, RenderPass };
 enum class SyncPath { Core, Khr, Legacy };
 enum class DescriptorPath { Push, Sets };
-enum class DynamicStatePath { Core, Ext };
+enum class DynamicStatePath { Core, Ext, Static };
+enum class VertexDivisorPath { Native, Fallback };
+enum class IndirectCountPath { Core, Khr, CpuFallback };
+enum class RobustnessPath { Robustness2, Fallback };
+enum class DemotePath { Core, Ext, KillFallback };
+enum class Int64Path { Native, Lowered32 };
 
 inline std::string_view RenderingPathName(RenderingPath path) {
     switch (path) {
@@ -144,13 +150,64 @@ inline std::string_view DescriptorPathName(DescriptorPath path) {
     return path == DescriptorPath::Push ? "push descriptors" : "descriptor sets";
 }
 
+inline std::string_view DynamicStatePathName(DynamicStatePath path) {
+    switch (path) {
+    case DynamicStatePath::Core:
+        return "dynamic state (core)";
+    case DynamicStatePath::Ext:
+        return "dynamic state (ext)";
+    default:
+        return "static pipeline state";
+    }
+}
+
+inline std::string_view VertexDivisorPathName(VertexDivisorPath path) {
+    return path == VertexDivisorPath::Native ? "native" : "fallback";
+}
+
+inline std::string_view IndirectCountPathName(IndirectCountPath path) {
+    switch (path) {
+    case IndirectCountPath::Core:
+        return "core";
+    case IndirectCountPath::Khr:
+        return "VK_KHR_draw_indirect_count";
+    default:
+        return "cpu fallback";
+    }
+}
+
+inline std::string_view RobustnessPathName(RobustnessPath path) {
+    return path == RobustnessPath::Robustness2 ? "robustness2" : "dummy descriptors + core robustness";
+}
+
+inline std::string_view DemotePathName(DemotePath path) {
+    switch (path) {
+    case DemotePath::Core:
+        return "core";
+    case DemotePath::Ext:
+        return "VK_EXT_shader_demote_to_helper_invocation";
+    default:
+        return "deferred kill fallback";
+    }
+}
+
+inline std::string_view Int64PathName(Int64Path path) {
+    return path == Int64Path::Native ? "native" : "lowered 32-bit pairs";
+}
+
 /// Feature bits as reported by the structure that suits the device's effective version: the core
 /// aggregate (VkPhysicalDeviceVulkan1xFeatures) when it may be queried, else the extension's own.
 struct Features {
     bool sparse_binding = false;
     bool sparse_residency_buffer = false;
+    bool robust_buffer_access = false;
+    bool robust_image_access = false;
     bool shader_int16 = false;
     bool shader_int64 = false;
+    bool shader_float64 = false;
+    bool shader_clip_distance = false;
+    bool geometry_shader = false;
+    bool tessellation_shader = false;
     bool shader_storage_image_read_without_format = false;
     bool storage_buffer_16bit_access = false;
     bool shader_draw_parameters = false;
@@ -186,7 +243,12 @@ struct DeviceInfo {
     Features features;
     bool graphics_queue = true;
     bool graphics_queue_sparse = true;
+    /// Set by hosts whose buffer cache can run without sparse buffers (Android).
+    bool allow_committed_arenas = false;
 
+    bool SparseBuffers() const {
+        return features.sparse_binding && features.sparse_residency_buffer && graphics_queue_sparse;
+    }
     bool Has(std::string_view extension) const {
         return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
     }
@@ -248,12 +310,20 @@ struct Decision {
     SyncPath sync = SyncPath::Core;
     DescriptorPath descriptors = DescriptorPath::Push;
     DynamicStatePath dynamic_state = DynamicStatePath::Core;
+    bool extended_dynamic_state = true;
+    bool extended_dynamic_state2 = true;
+    VertexDivisorPath vertex_divisor = VertexDivisorPath::Native;
+    IndirectCountPath indirect_count = IndirectCountPath::Core;
+    RobustnessPath robustness = RobustnessPath::Robustness2;
+    DemotePath demote = DemotePath::Core;
+    Int64Path int64 = Int64Path::Native;
     uint32_t spirv_version = Spirv16;
     /// The extensions this profile adds to the device besides the ones every profile enables.
     std::vector<std::string> extensions;
     std::vector<std::string> missing;
     std::vector<std::string> warnings;
     bool forced = false;
+    bool committed_arenas = false;
 
     bool Modern() const {
         return profile == Profile::Vulkan13;
@@ -324,11 +394,36 @@ private:
 };
 
 inline void CommonRequirements(const DeviceInfo& device, Check& check) {
-    const Features& f = device.features;
     if (!device.graphics_queue) {
         check.Missing("graphics queue");
     }
     check.Extension(Ext::Swapchain);
+}
+
+/// Assumed by code every profile shares: reported, never used to reject a device the 1.3
+/// profile accepted before profiles existed.
+inline void SharedAssumptions(const DeviceInfo& device, const Decision& decision, Check& check) {
+    const Features& f = device.features;
+    if (!device.SparseBuffers()) {
+        check.Warn(device.allow_committed_arenas
+                       ? "no sparse buffers: the buffer cache commits whole arenas up to a budget from device memory"
+                       : "sparse buffers (sparseBinding, sparseResidencyBuffer, sparse graphics queue) are used by "
+                         "the buffer cache");
+    }
+    if (decision.int64 == Int64Path::Lowered32) {
+        check.Warn("shaderInt64 unavailable: 64-bit integer shader ops lowered to 32-bit pairs (DMA/int64 atomics unsupported)");
+    }
+    if (!f.shader_int8 || !f.storage_buffer_8bit_access || !f.shader_int16 || !f.storage_buffer_16bit_access) {
+        check.Warn("optional 8-bit/16-bit shader capabilities will be emitted only when required and supported");
+    }
+    if (!f.scalar_block_layout) {
+        check.Warn("96-bit texture tiling needs scalarBlockLayout");
+    }
+}
+
+inline void ModernRequirements(const DeviceInfo& device, Check& check) {
+    const Features& f = device.features;
+    check.Extension(Ext::PushDescriptor);
     check.Extension(Ext::VertexAttributeDivisor);
     if (device.Has(Ext::VertexAttributeDivisor)) {
         check.Feature(f.vertex_attribute_instance_rate_divisor, "vertexAttributeInstanceRateDivisor");
@@ -341,37 +436,17 @@ inline void CommonRequirements(const DeviceInfo& device, Check& check) {
     }
 }
 
-/// Assumed by code every profile shares: reported, never used to reject a device the 1.3
-/// profile accepted before profiles existed.
-inline void SharedAssumptions(const DeviceInfo& device, Check& check) {
-    const Features& f = device.features;
-    if (!f.sparse_binding || !f.sparse_residency_buffer || !device.graphics_queue_sparse) {
-        check.Warn("sparse buffers (sparseBinding, sparseResidencyBuffer, sparse graphics queue) are used by the "
-                   "buffer cache");
-    }
-    if (!f.shader_int16 || !f.shader_int64 || !f.shader_int8 || !f.storage_buffer_8bit_access ||
-        !f.storage_buffer_16bit_access) {
-        check.Warn("shaders declare Int8, Int16, Int64, StorageBuffer8BitAccess and StorageBuffer16BitAccess");
-    }
-    if (!f.scalar_block_layout) {
-        check.Warn("96-bit texture tiling needs scalarBlockLayout");
-    }
-}
-
-inline void ModernRequirements(const DeviceInfo& device, Check& check) {
-    check.Extension(Ext::PushDescriptor);
-    (void)device;
-}
-
 inline void CompatRequirements(const DeviceInfo& device, const Overrides& overrides, Decision& decision,
                                Check& check) {
     const Features& f = device.features;
     const uint32_t api = decision.api_version;
 
-    check.Feature(f.sparse_binding, "sparseBinding");
-    check.Feature(f.sparse_residency_buffer, "sparseResidencyBuffer");
-    if (!device.graphics_queue_sparse) {
-        check.Missing("sparse binding on the graphics queue");
+    if (!device.allow_committed_arenas) {
+        check.Feature(f.sparse_binding, "sparseBinding");
+        check.Feature(f.sparse_residency_buffer, "sparseResidencyBuffer");
+        if (!device.graphics_queue_sparse) {
+            check.Missing("sparse binding on the graphics queue");
+        }
     }
     check.Feature(f.shader_draw_parameters, "shaderDrawParameters");
 
@@ -389,23 +464,57 @@ inline void CompatRequirements(const DeviceInfo& device, const Overrides& overri
                           "uniformBufferStandardLayout");
     if (api >= Api12) {
         check.Feature(f.sampler_mirror_clamp_to_edge, "samplerMirrorClampToEdge");
-        check.Feature(f.draw_indirect_count, "drawIndirectCount");
+        decision.indirect_count = f.draw_indirect_count ? IndirectCountPath::Core : IndirectCountPath::CpuFallback;
     } else {
         check.Extension(Ext::SamplerMirrorClampToEdge);
         check.Enable(Api12, Ext::SamplerMirrorClampToEdge);
-        check.Extension(Ext::DrawIndirectCount);
-        check.Enable(Api12, Ext::DrawIndirectCount);
+        if (device.Has(Ext::DrawIndirectCount)) {
+            decision.indirect_count = IndirectCountPath::Khr;
+            check.Enable(Api12, Ext::DrawIndirectCount);
+        } else {
+            decision.indirect_count = IndirectCountPath::CpuFallback;
+        }
         check.Extension(Ext::ShaderFloatControls);
         check.Enable(Api12, Ext::ShaderFloatControls);
         check.Extension(Ext::Spirv14);
         check.Enable(Api12, Ext::Spirv14);
     }
 
-    check.RequirePromoted(Api13, Ext::ExtendedDynamicState, f.extended_dynamic_state, "extendedDynamicState");
-    check.RequirePromoted(Api13, Ext::ExtendedDynamicState2, f.extended_dynamic_state2, "extendedDynamicState2");
-    check.RequirePromoted(Api13, Ext::DemoteToHelperInvocation, f.shader_demote_to_helper_invocation,
-                          "shaderDemoteToHelperInvocation");
-    decision.dynamic_state = DynamicStatePath::Ext;
+    if (device.Has(Ext::VertexAttributeDivisor) && f.vertex_attribute_instance_rate_divisor) {
+        decision.vertex_divisor = VertexDivisorPath::Native;
+        check.Enable(Api13, Ext::VertexAttributeDivisor);
+    } else {
+        decision.vertex_divisor = VertexDivisorPath::Fallback;
+    }
+
+    if (device.Has(Ext::Robustness2) && f.robust_buffer_access2 && f.robust_image_access2 && f.null_descriptor) {
+        decision.robustness = RobustnessPath::Robustness2;
+        check.Enable(Api13, Ext::Robustness2);
+    } else {
+        decision.robustness = RobustnessPath::Fallback;
+        if (device.Has(Ext::ImageRobustness) && f.robust_image_access) {
+            check.Enable(Api13, Ext::ImageRobustness);
+        }
+    }
+
+    decision.extended_dynamic_state = check.Promoted(Api13, Ext::ExtendedDynamicState, f.extended_dynamic_state);
+    if (decision.extended_dynamic_state) {
+        check.Enable(Api13, Ext::ExtendedDynamicState);
+    }
+    decision.extended_dynamic_state2 = check.Promoted(Api13, Ext::ExtendedDynamicState2, f.extended_dynamic_state2);
+    if (decision.extended_dynamic_state2) {
+        check.Enable(Api13, Ext::ExtendedDynamicState2);
+    }
+    decision.dynamic_state = (decision.extended_dynamic_state && decision.extended_dynamic_state2)
+                                 ? DynamicStatePath::Ext
+                                 : DynamicStatePath::Static;
+
+    if (check.Promoted(Api13, Ext::DemoteToHelperInvocation, f.shader_demote_to_helper_invocation)) {
+        decision.demote = DemotePath::Ext;
+        check.Enable(Api13, Ext::DemoteToHelperInvocation);
+    } else {
+        decision.demote = DemotePath::KillFallback;
+    }
 
     // VK_KHR_dynamic_rendering needs VK_KHR_depth_stencil_resolve below Vulkan 1.2.
     const bool dynamic_rendering_deps = api >= Api12 || device.Has(Ext::DepthStencilResolve);
@@ -475,11 +584,18 @@ inline Decision Evaluate(const DeviceInfo& device, Profile profile, const Overri
                       std::to_string(ApiMajor(effective)) + "." + std::to_string(ApiMinor(effective)) + ")");
     }
     Detail::CommonRequirements(device, check);
+    decision.int64 = device.features.shader_int64 ? Int64Path::Native : Int64Path::Lowered32;
     if (decision.Modern()) {
         decision.rendering = RenderingPath::Core;
         decision.sync = SyncPath::Core;
         decision.descriptors = DescriptorPath::Push;
         decision.dynamic_state = DynamicStatePath::Core;
+        decision.extended_dynamic_state = true;
+        decision.extended_dynamic_state2 = true;
+        decision.vertex_divisor = VertexDivisorPath::Native;
+        decision.indirect_count = IndirectCountPath::Core;
+        decision.robustness = RobustnessPath::Robustness2;
+        decision.demote = DemotePath::Core;
         decision.spirv_version = Spirv16;
         Detail::ModernRequirements(device, check);
         if (overrides.Any()) {
@@ -489,7 +605,8 @@ inline Decision Evaluate(const DeviceInfo& device, Profile profile, const Overri
         Detail::CompatRequirements(device, overrides, decision, check);
         decision.forced = overrides.Any();
     }
-    Detail::SharedAssumptions(device, check);
+    Detail::SharedAssumptions(device, decision, check);
+    decision.committed_arenas = device.allow_committed_arenas && !device.SparseBuffers();
     decision.supported = decision.missing.empty();
     return decision;
 }
@@ -535,6 +652,22 @@ inline std::string Summary(const Decision& decision) {
     text += " rendering=" + std::string(RenderingPathName(decision.rendering));
     text += " sync=" + std::string(SyncPathName(decision.sync));
     text += " descriptors=" + std::string(DescriptorPathName(decision.descriptors));
+    text += " dynamic_state=" + std::string(DynamicStatePathName(decision.dynamic_state));
+    if (decision.vertex_divisor != VertexDivisorPath::Native) {
+        text += " vertex_divisor=fallback";
+    }
+    if (decision.indirect_count == IndirectCountPath::CpuFallback) {
+        text += " indirect_count=cpu";
+    }
+    if (decision.robustness == RobustnessPath::Fallback) {
+        text += " robustness=fallback";
+    }
+    if (decision.demote == DemotePath::KillFallback) {
+        text += " demote=kill_fallback";
+    }
+    if (decision.int64 == Int64Path::Lowered32) {
+        text += " int64=lowered32";
+    }
     text += " spirv=1." + std::to_string((decision.spirv_version >> 8) & 0xff);
     if (!decision.extensions.empty()) {
         text += " compat_extensions=[" + Join(decision.extensions) + "]";
@@ -542,7 +675,84 @@ inline std::string Summary(const Decision& decision) {
     if (decision.forced) {
         text += " forced_fallbacks";
     }
+    if (decision.committed_arenas) {
+        text += " committed_arenas";
+    }
     return text;
+}
+
+inline std::vector<std::string> EnabledFallbacks(const Decision& decision) {
+    std::vector<std::string> fallbacks;
+    if (decision.rendering == RenderingPath::RenderPass) {
+        fallbacks.emplace_back("render_passes");
+    }
+    if (decision.sync == SyncPath::Legacy) {
+        fallbacks.emplace_back("legacy_barriers");
+    }
+    if (decision.descriptors == DescriptorPath::Sets) {
+        fallbacks.emplace_back("descriptor_sets");
+    }
+    if (!decision.extended_dynamic_state) {
+        fallbacks.emplace_back("static_extended_dynamic_state");
+    }
+    if (!decision.extended_dynamic_state2) {
+        fallbacks.emplace_back("static_extended_dynamic_state2");
+    }
+    if (decision.vertex_divisor == VertexDivisorPath::Fallback) {
+        fallbacks.emplace_back("vertex_divisor_fallback");
+    }
+    if (decision.indirect_count == IndirectCountPath::CpuFallback) {
+        fallbacks.emplace_back("indirect_draw_count_cpu");
+    }
+    if (decision.robustness == RobustnessPath::Fallback) {
+        fallbacks.emplace_back("robustness_dummy_descriptors");
+    }
+    if (decision.demote == DemotePath::KillFallback) {
+        fallbacks.emplace_back("shader_demote_deferred_kill");
+    }
+    if (decision.int64 == Int64Path::Lowered32) {
+        fallbacks.emplace_back("shader_int64_lowered32");
+    }
+    if (decision.committed_arenas) {
+        fallbacks.emplace_back("committed_arenas");
+    }
+    return fallbacks;
+}
+
+inline std::string FormatInitFailure(const DeviceInfo& device, const Decision& decision,
+                                     std::string_view reason = {}) {
+    const auto ver = [](uint32_t v) {
+        return std::to_string(ApiMajor(v)) + "." + std::to_string(ApiMinor(v)) + "." + std::to_string(v & 0xfffu);
+    };
+    const Features& f = device.features;
+    std::vector<std::string> native;
+    if (f.timeline_semaphore) native.emplace_back("timelineSemaphore");
+    if (f.buffer_device_address) native.emplace_back("bufferDeviceAddress");
+    if (f.robust_buffer_access) native.emplace_back("robustBufferAccess");
+    if (f.robust_image_access) native.emplace_back("robustImageAccess");
+    if (f.shader_int16) native.emplace_back("shaderInt16");
+    if (f.shader_int64) native.emplace_back("shaderInt64");
+    if (f.shader_float64) native.emplace_back("shaderFloat64");
+    if (f.shader_clip_distance) native.emplace_back("shaderClipDistance");
+    if (f.geometry_shader) native.emplace_back("geometryShader");
+    if (f.tessellation_shader) native.emplace_back("tessellationShader");
+    if (device.SparseBuffers()) native.emplace_back("sparseBuffers");
+    const std::vector<std::string> fallbacks = EnabledFallbacks(decision);
+    std::string out = "Vulkan initialization failed\n";
+    if (!reason.empty()) {
+        out += "  reason: " + std::string(reason) + "\n";
+    }
+    out += "  physical device: " + (device.name.empty() ? std::string("none") : device.name) + "\n";
+    out += "  physical device API: " + ver(device.device_version) + " (loader " + ver(device.loader_version) +
+           ", effective " + std::to_string(ApiMajor(device.EffectiveVersion())) + "." +
+           std::to_string(ApiMinor(device.EffectiveVersion())) + ")\n";
+    out += "  selected profile: " + std::string(ProfileName(decision.profile)) + " (requested " +
+           std::string(ProfileName(decision.requested)) + ")\n";
+    out += "  available native capabilities: " + (native.empty() ? std::string("none") : Join(native)) + "\n";
+    out += "  enabled fallback paths: " + (fallbacks.empty() ? std::string("none") : Join(fallbacks)) + "\n";
+    out += "  remaining blockers: " +
+           (decision.missing.empty() ? std::string("none") : Join(decision.missing)) + "\n";
+    return out;
 }
 
 /// The folder suffix keeping a profile's shader and pipeline caches apart (their SPIR-V targets

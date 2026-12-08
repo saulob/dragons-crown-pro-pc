@@ -208,8 +208,13 @@ Id EmitGetAttributeU1(EmitContext& ctx, IR::Attribute attr, u32 comp) {
     switch (attr) {
     case IR::Attribute::IsFrontFace:
         return ctx.OpLoad(ctx.U1[1], ctx.front_facing);
-    case IR::Attribute::IsHelperInvocation:
-        return ctx.OpLoad(ctx.U1[1], ctx.helper_invocation);
+    case IR::Attribute::IsHelperInvocation: {
+        const Id hw_helper = ctx.OpLoad(ctx.U1[1], ctx.helper_invocation);
+        if (ctx.EmulatesDemote() && Sirit::ValidId(ctx.demoted_var)) {
+            return ctx.OpLogicalOr(ctx.U1[1], hw_helper, ctx.OpLoad(ctx.U1[1], ctx.demoted_var));
+        }
+        return hw_helper;
+    }
     default:
         UNREACHABLE_MSG("Unsupported U1 attribute {}", attr);
     }
@@ -418,10 +423,23 @@ static Id EmitLoadBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, Id a
     return result;
 }
 
+static Id ByteShift(EmitContext& ctx, Id byte_address) {
+    const Id lane{ctx.OpBitwiseAnd(ctx.U32[1], byte_address, ctx.ConstU32(3U))};
+    return ctx.OpShiftLeftLogical(ctx.U32[1], lane, ctx.ConstU32(3U));
+}
+
 Id EmitLoadBufferU8(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
     const auto& spv_buffer = ctx.buffers[handle];
     if (const Id offset = spv_buffer.Offset(PointerSize::B8); Sirit::ValidId(offset)) {
         address = ctx.OpIAdd(ctx.U32[1], address, offset);
+    }
+    if (!ctx.profile.support_storage_buffer_8bit) {
+        const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U32);
+        const Id word_index{ctx.OpShiftRightLogical(ctx.U32[1], address, ctx.ConstU32(2U))};
+        const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, word_index)};
+        const Id word{ctx.OpLoad(ctx.U32[1], ptr)};
+        const Id byte{ctx.OpShiftRightLogical(ctx.U32[1], word, ByteShift(ctx, address))};
+        return ctx.OpUConvert(ctx.U8, byte);
     }
     const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U8);
     const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
@@ -462,7 +480,7 @@ Id EmitLoadBufferU64(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
         address = ctx.OpIAdd(ctx.U32[1], address, offset);
     }
     const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U64);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u64_zero_value, address)};
+    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
     const Id result{ctx.OpLoad(ctx.U64, ptr)};
     return result;
 }
@@ -497,12 +515,14 @@ static void EmitStoreBufferB32xN(EmitContext& ctx, IR::Inst* inst, u32 handle, I
     const auto& data_types = alias == PointerType::U32 ? ctx.U32 : ctx.F32;
     const auto [id, pointer_type] = spv_buffer.Alias(alias);
 
-    for (u32 i = 0; i < N; i++) {
-        const Id index_i = i == 0 ? address : ctx.OpIAdd(ctx.U32[1], address, ctx.ConstU32(i));
-        const Id ptr_i = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index_i);
-        const Id value_i = N == 1 ? value : ctx.OpCompositeExtract(data_types[1], value, i);
-        ctx.OpStore(ptr_i, value_i);
-    }
+    ctx.GuardDemotedSideEffect([&] {
+        for (u32 i = 0; i < N; i++) {
+            const Id index_i = i == 0 ? address : ctx.OpIAdd(ctx.U32[1], address, ctx.ConstU32(i));
+            const Id ptr_i = ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index_i);
+            const Id value_i = N == 1 ? value : ctx.OpCompositeExtract(data_types[1], value, i);
+            ctx.OpStore(ptr_i, value_i);
+        }
+    });
 }
 
 void EmitStoreBufferU8(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id value) {
@@ -510,9 +530,27 @@ void EmitStoreBufferU8(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id v
     if (const Id offset = spv_buffer.Offset(PointerSize::B8); Sirit::ValidId(offset)) {
         address = ctx.OpIAdd(ctx.U32[1], address, offset);
     }
+    if (!ctx.profile.support_storage_buffer_8bit) {
+        // Atomic and/or keeps concurrent writes to the other bytes of the dword intact.
+        const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U32);
+        const Id word_index{ctx.OpShiftRightLogical(ctx.U32[1], address, ctx.ConstU32(2U))};
+        const Id shift{ByteShift(ctx, address)};
+        const Id keep{ctx.OpNot(ctx.U32[1],
+                                ctx.OpShiftLeftLogical(ctx.U32[1], ctx.ConstU32(0xffU), shift))};
+        const Id bits{ctx.OpShiftLeftLogical(ctx.U32[1], ctx.OpUConvert(ctx.U32[1], value), shift)};
+        const Id scope{ctx.ConstU32(static_cast<u32>(spv::Scope::Device))};
+        ctx.GuardDemotedSideEffect([&] {
+            const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, word_index)};
+            ctx.OpAtomicAnd(ctx.U32[1], ptr, scope, ctx.u32_zero_value, keep);
+            ctx.OpAtomicOr(ctx.U32[1], ptr, scope, ctx.u32_zero_value, bits);
+        });
+        return;
+    }
     const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U8);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    ctx.GuardDemotedSideEffect([&] {
+        const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
+        ctx.OpStore(ptr, value);
+    });
 }
 
 void EmitStoreBufferU16(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id value) {
@@ -521,8 +559,10 @@ void EmitStoreBufferU16(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id 
         address = ctx.OpIAdd(ctx.U32[1], address, offset);
     }
     const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U16);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    ctx.GuardDemotedSideEffect([&] {
+        const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
+        ctx.OpStore(ptr, value);
+    });
 }
 
 void EmitStoreBufferU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value) {
@@ -547,8 +587,10 @@ void EmitStoreBufferU64(EmitContext& ctx, IR::Inst*, u32 handle, Id address, Id 
         address = ctx.OpIAdd(ctx.U32[1], address, offset);
     }
     const auto [id, pointer_type] = spv_buffer.Alias(PointerType::U64);
-    const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u64_zero_value, address)};
-    ctx.OpStore(ptr, value);
+    ctx.GuardDemotedSideEffect([&] {
+        const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, address)};
+        ctx.OpStore(ptr, value);
+    });
 }
 
 void EmitStoreBufferF32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value) {

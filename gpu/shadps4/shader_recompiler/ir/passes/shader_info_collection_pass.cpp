@@ -2,14 +2,38 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/emulator_settings.h"
+#include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 
 namespace Shader::Optimization {
 
-void Visit(Info& info, const IR::Inst& inst) {
-    switch (inst.GetOpcode()) {
+void Visit(Info& info, const IR::Inst& inst, const Profile& profile) {
+    const auto mark_type = [&](IR::Type type) {
+        if (type == IR::Type::U8) {
+            info.uses_int8 = true;
+        } else if (type == IR::Type::U16) {
+            info.uses_int16 = true;
+        } else if (type == IR::Type::U64) {
+            info.uses_int64 = true;
+        }
+    };
+    const auto op = inst.GetOpcode();
+    const bool warp_ballot_op = op == IR::Opcode::Ballot || op == IR::Opcode::InverseBallot ||
+                                op == IR::Opcode::BallotFindLsb;
+    if (!warp_ballot_op || profile.support_int64) {
+        mark_type(inst.Type());
+        const size_t num_args = inst.NumArgs();
+        for (size_t i = 0; i < num_args; ++i) {
+            const IR::Value arg = inst.Arg(i);
+            if (!profile.support_int64 && IsBallotPair(arg)) {
+                continue;
+            }
+            mark_type(arg.Type());
+        }
+    }
+    switch (op) {
     case IR::Opcode::GetAttribute:
     case IR::Opcode::GetAttributeU1:
     case IR::Opcode::GetAttributeU32:
@@ -37,8 +61,19 @@ void Visit(Info& info, const IR::Inst& inst) {
         info.uses_patches |= 1U << IR::GenericPatchIndex(patch);
         break;
     }
+    case IR::Opcode::LoadBufferU8:
+    case IR::Opcode::StoreBufferU8:
+        info.uses_int8 = true;
+        info.uses_storage_buffer_8bit |= profile.support_storage_buffer_8bit;
+        break;
+    case IR::Opcode::LoadBufferU16:
+    case IR::Opcode::StoreBufferU16:
+        info.uses_int16 = true;
+        info.uses_storage_buffer_16bit = true;
+        break;
     case IR::Opcode::LoadSharedU16:
     case IR::Opcode::WriteSharedU16:
+        info.uses_int16 = true;
         info.shared_types |= IR::Type::U16;
         break;
     case IR::Opcode::LoadSharedU32:
@@ -172,7 +207,7 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
     Info& info = program.info;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
-            Visit(info, inst);
+            Visit(info, inst, profile);
         }
     }
 
@@ -182,6 +217,18 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
     }
 
     if (info.uses_dma) {
+        if (!profile.support_int64) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires DMA physical storage buffer addressing without "
+                      "shaderInt64; disabling DMA fallback to avoid invalid Int64 SPIR-V",
+                      info.pgm_hash);
+            info.uses_dma = false;
+            info.readconst_types = Info::ReadConstType::None;
+        }
+    }
+
+    if (info.uses_dma) {
+        info.uses_int64 = true;
         info.buffers.push_back({
             .used_types = IR::Type::U64,
             .buffer_type = BufferType::BdaPagetable,
@@ -193,6 +240,26 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
             .is_written = true,
         });
         LOG_ERROR(Render, "Enabling DMA for shader {:#x}", info.pgm_hash);
+    }
+
+    for (const auto& buf : info.buffers) {
+        if (True(buf.used_types & IR::Type::U8)) {
+            info.uses_int8 = true;
+            info.uses_storage_buffer_8bit = true;
+        }
+        if (True(buf.used_types & IR::Type::U16)) {
+            info.uses_int16 = true;
+            info.uses_storage_buffer_16bit = true;
+        }
+        if (True(buf.used_types & IR::Type::U64)) {
+            info.uses_int64 = true;
+        }
+    }
+    if (True(info.shared_types & IR::Type::U16)) {
+        info.uses_int16 = true;
+    }
+    if (True(info.shared_types & IR::Type::U64)) {
+        info.uses_int64 = true;
     }
 }
 

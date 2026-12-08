@@ -2,6 +2,7 @@
  * through the PS4 kernel entry points, and libSceFiber's stack switching. No game files, no window. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_memory_selftest.h"
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,6 +28,7 @@ static int checks, failures;
 #define CHECK(condition) do { __atomic_add_fetch(&checks, 1, __ATOMIC_RELAXED); if (!(condition)) { __atomic_add_fetch(&failures, 1, __ATOMIC_RELAXED); printf("FAIL line %d: %s\n", __LINE__, #condition); } } while (0)
 
 void runtime_thread_keys_cleanup(void) {}
+int runtime_stop(const char *reason, int code) { (void)reason; (void)code; return 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     for (size_t i = 0; i < count; ++i) if (!strcmp(table[i].name, name)) return (uintptr_t)table[i].function;
     return 0;
@@ -65,6 +68,53 @@ static void test_reservation_failure(void) {
     int status = 0;
     waitpid(child, &status, 0);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 21);
+}
+
+static int below_limit(uint64_t top, void *limit) { return top <= *(const uint64_t *)limit; }
+
+static void test_user_top_search(void) {
+    const uint64_t gib = UINT64_C(1) << 30, low = USER_MIN + 64 * gib;
+    uint64_t limit = USER_MAX;
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == USER_MAX);
+    limit = UINT64_C(0x8000000000) - 16 * gib; /* the Realme 10: 39-bit, 16 GiB of host mappings at the top */
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == limit);
+    limit = UINT64_C(0x7c12345000);
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == UINT64_C(0x7c00000000));
+    limit = USER_MAX - 1;
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == USER_MAX - gib);
+    limit = low;
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == low);
+    limit = low - 1;
+    CHECK(runtime_user_top_search(low, USER_MAX, gib, below_limit, &limit) == 0);
+    CHECK(runtime_user_top_search(low, USER_MAX, 0, below_limit, &limit) == 0);
+}
+
+/* An address space too small for the whole range (RLIMIT_AS stands in for a 39-bit kernel: both fail with
+ * ENOMEM) gets a lower part of it; the part above stays unreserved. */
+static void test_narrow_address_space(void) {
+    pid_t child = fork();
+    if (child == 0) {
+        freopen("/dev/null", "w", stderr);
+        unsigned long pages = 0;
+        FILE *statm = fopen("/proc/self/statm", "r");
+        if (!statm || fscanf(statm, "%lu", &pages) != 1) _exit(98);
+        fclose(statm);
+        const uint64_t limit = (uint64_t)pages * (uint64_t)sysconf(_SC_PAGESIZE) + (UINT64_C(200) << 30);
+        struct rlimit rl = {limit, limit};
+        if (setrlimit(RLIMIT_AS, &rl)) _exit(99);
+        runtime_memory_reserve();
+        char perms[8];
+        permissions_at(USER_MIN, perms);
+        if (strcmp(perms, "---p")) _exit(1);
+        permissions_at(USER_MIN + (UINT64_C(64) << 30) - 4096, perms);
+        if (strcmp(perms, "---p")) _exit(2);
+        permissions_at(USER_MIN + (UINT64_C(200) << 30), perms);
+        if (!strcmp(perms, "---p")) _exit(3);
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 static void test_reservation(void) {
@@ -471,13 +521,32 @@ static void test_thread_cancel(void) {
     wait_for_workers(2);
 }
 
+/* The device self-test (Android "Run guest memory self-test") on this host, guest code on the native backend.
+ * This binary's runtime_lookup matches names, so the one NID the stub cannot map is translated here. */
+static uintptr_t selftest_resolve(const char *name) {
+    if (!strcmp(name, "mL8NDH86iQI#libkernel")) return runtime_memory_resolve("sceKernelMapNamedFlexibleMemory");
+    return runtime_memory_resolve(name);
+}
+
+static void test_memory_selftest(void) {
+    static char report[16384];
+    MemorySelfTestSummary summary;
+    const int failed = runtime_memory_selftest_run(report, sizeof(report), &summary, selftest_resolve, NULL, 1);
+    if (failed) fputs(report, stdout);
+    CHECK(failed == 0 && summary.failed == 0);
+    CHECK(summary.passed >= 18 && summary.skipped == 0);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_reservation_failure();
+    test_user_top_search();
+    test_narrow_address_space();
     test_reservation();
     test_mapping();
     test_direct_aliasing();
     test_flexible_split();
+    test_memory_selftest();
     test_fibers();
     test_thread_stacks();
     test_thread_cancel();

@@ -16,6 +16,7 @@
 #include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
 #include "dcp_overlay.h"
+#include "dcp_milestone.h"
 #include "dcp_renderer.h"
 #include "dcp_png.h"
 #include "dcp_settings.h"
@@ -32,6 +33,7 @@
 #include "core/memory.h"
 #include "core/signals.h"
 #include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 extern "C" {
@@ -188,20 +190,42 @@ std::thread g_window_thread;
 std::mutex g_window_mutex;
 std::condition_variable g_window_cv;
 bool g_window_ready;
+std::mutex g_last_error_mutex;
+std::string g_last_error;
 } // namespace
 
+extern "C" const char* dcpgpu_last_error(void) {
+    std::scoped_lock lock{g_last_error_mutex};
+    return g_last_error.c_str();
+}
+
+// Stable capability identity verified in the packaged native library by tools/build-android.ps1.
+static const char kVideoCoreCapabilityIdentity[] = "DCP_CAPABILITY:VIDEO_CORE=vulkan-shadps4-v1";
+static volatile const char* g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
+
+extern "C" const char* dcpgpu_video_core_identity(void) {
+    return const_cast<const char*>(g_video_core_identity_anchor);
+}
+
 extern "C" int dcpgpu_available(void) {
-    return 1;
+    return g_video_core_identity_anchor != nullptr ? 1 : 0;
 }
 
 // Each renderer needs its own kind of window, so Auto asks whether Vulkan can run before there is one.
 static void SelectRenderer() {
+#ifdef __ANDROID__
+    // Vulkan is the only renderer built: it starts and reports what the device lacks.
+    const auto choice = DcpRenderer::Auto;
+    const char* cause = "";
+    const bool vulkan_usable = true;
+#else
     const auto choice = DcpRenderer::Choice(DcpSettings::Get().renderer.load());
     char cause[320] = "", advice[320] = "";
     // A Vulkan level forced by DCP_VULKAN_PROFILE keeps Vulkan: the renderer then reports what it lacks.
     const bool vulkan_usable = choice != DcpRenderer::Auto ||
                                dcp_check_vulkan(cause, sizeof(cause), advice, sizeof(advice)) ||
                                dcp_vulkan_profile_blocks();
+#endif
     const auto resolution = DcpRenderer::Resolve(choice, vulkan_usable, cause);
     DcpRenderer::SetActive(resolution.backend);
     std::printf("Renderer: selected %s, active %s\n",
@@ -225,6 +249,11 @@ static_assert(DCP_GPU_FEATURE_RENDER_RESOLUTION == DcpSettings::RenderResolution
               DCP_GPU_FEATURE_AI_COMPANION_COOKING == DcpSettings::AiCompanionCooking);
 
 extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
+    g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
+    {
+        std::scoped_lock lock{g_last_error_mutex};
+        g_last_error.clear();
+    }
     DcpSettings::Load(config->settings_file);
     DcpSettings::Get().features = config->features;
     SelectRenderer();
@@ -262,8 +291,19 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     }
     Core::Loader::SymbolsResolver resolver;
     // GnmDriver creates the presenter that the VideoOut present thread uses.
-    Libraries::GnmDriver::RegisterLib(&resolver);
-    Libraries::VideoOut::RegisterLib(&resolver);
+    try {
+        Libraries::GnmDriver::RegisterLib(&resolver);
+        Libraries::VideoOut::RegisterLib(&resolver);
+    } catch (const std::exception& error) {
+        {
+            std::scoped_lock lock{g_last_error_mutex};
+            g_last_error = error.what();
+        }
+        std::printf("GPU: initialization failed cleanly: %s\n", error.what());
+        std::fflush(stdout);
+        return -1;
+    }
+    DCP_GPU_MILESTONE("Complete GPU runtime initialized");
     return 0;
 }
 
@@ -445,4 +485,20 @@ extern "C" int dcpgpu_text_input_poll(char* out, uint64_t size) {
         out[n] = 0;
     }
     return state;
+}
+
+extern "C" void dcpgpu_set_diag_dir(const char* dir, const char* session_log_path) {
+    Vulkan::PixelDiag::SetOutputDirectory(dir, session_log_path);
+}
+
+extern "C" void dcpgpu_diag_counters(DcpGpuDiagCounters* out) {
+    if (!out) return;
+    const auto c = Vulkan::PixelDiag::GetCounters();
+    out->draw_calls = c.draw_calls;
+    out->shaders_translated = c.shaders_translated;
+    out->pipelines_created = c.pipelines_created;
+    out->texture_uploads = c.texture_uploads;
+    out->bc_uploads = c.bc_uploads;
+    out->guest_non_black_samples = c.guest_non_black_samples;
+    out->final_non_black_samples = c.final_non_black_samples;
 }

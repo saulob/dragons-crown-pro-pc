@@ -106,6 +106,9 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
     info.instance_version = instance_version;
     info.device_version = properties.apiVersion;
     info.extensions = ExtensionNames(physical);
+#ifdef __ANDROID__
+    info.allow_committed_arenas = true;
+#endif
     if (const auto family = GraphicsFamily(physical)) {
         info.graphics_queue_sparse = bool(family->queueFlags & vk::QueueFlagBits::eSparseBinding);
     } else {
@@ -138,6 +141,7 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
     vk::PhysicalDeviceShaderDemoteToHelperInvocationFeatures demote{};
     vk::PhysicalDeviceSubgroupSizeControlFeatures subgroup_size{};
     vk::PhysicalDeviceRobustness2FeaturesEXT robustness2{};
+    vk::PhysicalDeviceImageRobustnessFeatures image_robustness{};
     vk::PhysicalDeviceVertexAttributeDivisorFeatures divisor{};
 
     Chain chain{base};
@@ -197,6 +201,9 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
     if (info.Has(Ext::Robustness2)) {
         chain.Add(robustness2);
     }
+    if (effective < Api13 && info.Has(Ext::ImageRobustness)) {
+        chain.Add(image_robustness);
+    }
     if (info.Has(Ext::VertexAttributeDivisor)) {
         chain.Add(divisor);
     }
@@ -206,8 +213,13 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
     const vk::PhysicalDeviceFeatures& core = base.features;
     f.sparse_binding = core.sparseBinding;
     f.sparse_residency_buffer = core.sparseResidencyBuffer;
+    f.robust_buffer_access = core.robustBufferAccess;
     f.shader_int16 = core.shaderInt16;
     f.shader_int64 = core.shaderInt64;
+    f.shader_float64 = core.shaderFloat64;
+    f.shader_clip_distance = core.shaderClipDistance;
+    f.geometry_shader = core.geometryShader;
+    f.tessellation_shader = core.tessellationShader;
     f.shader_storage_image_read_without_format = core.shaderStorageImageReadWithoutFormat;
     if (effective >= Api12) {
         f.storage_buffer_16bit_access = v11.storageBuffer16BitAccess;
@@ -239,6 +251,7 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
         f.dynamic_rendering = v13.dynamicRendering;
         f.synchronization2 = v13.synchronization2;
         f.maintenance4 = v13.maintenance4;
+        f.robust_image_access = v13.robustImageAccess;
         // Core in 1.3 as dynamic states, not as feature bits.
         f.extended_dynamic_state = true;
         f.extended_dynamic_state2 = true;
@@ -248,6 +261,7 @@ DeviceInfo QueryDeviceInfo(vk::PhysicalDevice physical, u32 loader_version, u32 
         f.dynamic_rendering = rendering.dynamicRendering;
         f.synchronization2 = sync2.synchronization2;
         f.maintenance4 = maintenance4.maintenance4;
+        f.robust_image_access = image_robustness.robustImageAccess;
         f.extended_dynamic_state = dynamic_state.extendedDynamicState;
         f.extended_dynamic_state2 = dynamic_state2.extendedDynamicState2;
         f.shader_demote_to_helper_invocation = demote.shaderDemoteToHelperInvocation;
@@ -1079,10 +1093,113 @@ vk::RenderPass Runtime::CompatibleRenderPass(std::span<const vk::Format> colors,
     return impl->Pass(RenderPass::DescribePipeline(rendering, VK_SAMPLE_COUNT_1_BIT, nullptr));
 }
 
-void Runtime::Install() {
+std::string ValidateDispatch(const Decision& decision,
+                             const vk::detail::DispatchLoaderDynamic& d) {
+    std::vector<const char*> missing;
+    const auto req = [&](auto fn, const char* name) {
+        if (!fn) {
+            missing.push_back(name);
+        }
+    };
+    req(d.vkCreateCommandPool, "vkCreateCommandPool");
+    req(d.vkAllocateCommandBuffers, "vkAllocateCommandBuffers");
+    req(d.vkBeginCommandBuffer, "vkBeginCommandBuffer");
+    req(d.vkEndCommandBuffer, "vkEndCommandBuffer");
+    req(d.vkCmdPipelineBarrier, "vkCmdPipelineBarrier");
+    req(d.vkCmdBeginRenderPass, "vkCmdBeginRenderPass");
+    req(d.vkCmdEndRenderPass, "vkCmdEndRenderPass");
+    req(d.vkCreateFramebuffer, "vkCreateFramebuffer");
+    req(d.vkCreateDescriptorPool, "vkCreateDescriptorPool");
+    req(d.vkAllocateDescriptorSets, "vkAllocateDescriptorSets");
+    req(d.vkUpdateDescriptorSets, "vkUpdateDescriptorSets");
+    req(d.vkCmdBindDescriptorSets, "vkCmdBindDescriptorSets");
+    req(d.vkCreateGraphicsPipelines, "vkCreateGraphicsPipelines");
+    req(d.vkCreateBuffer, "vkCreateBuffer");
+    req(d.vkGetBufferMemoryRequirements2, "vkGetBufferMemoryRequirements2");
+    req(d.vkCreateImage, "vkCreateImage");
+    req(d.vkCreateImageView, "vkCreateImageView");
+    req(d.vkQueueSubmit, "vkQueueSubmit");
+
+    if (decision.rendering == RenderingPath::Core) {
+        req(d.vkCmdBeginRendering, "vkCmdBeginRendering");
+        req(d.vkCmdEndRendering, "vkCmdEndRendering");
+    } else if (decision.rendering == RenderingPath::Khr) {
+        req(d.vkCmdBeginRenderingKHR, "vkCmdBeginRenderingKHR");
+        req(d.vkCmdEndRenderingKHR, "vkCmdEndRenderingKHR");
+    } else {
+        if (decision.api_version >= Api12) {
+            req(d.vkCreateRenderPass2, "vkCreateRenderPass2");
+        } else {
+            req(d.vkCreateRenderPass2KHR, "vkCreateRenderPass2KHR");
+        }
+    }
+
+    if (decision.sync == SyncPath::Core) {
+        req(d.vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2");
+    } else if (decision.sync == SyncPath::Khr) {
+        req(d.vkCmdPipelineBarrier2KHR, "vkCmdPipelineBarrier2KHR");
+    }
+
+    if (decision.descriptors == DescriptorPath::Push) {
+        req(d.vkCmdPushDescriptorSetKHR, "vkCmdPushDescriptorSetKHR");
+    }
+
+    if (decision.api_version < Api12) {
+        req(d.vkGetSemaphoreCounterValueKHR, "vkGetSemaphoreCounterValueKHR");
+        req(d.vkWaitSemaphoresKHR, "vkWaitSemaphoresKHR");
+        req(d.vkSignalSemaphoreKHR, "vkSignalSemaphoreKHR");
+        req(d.vkGetBufferDeviceAddressKHR, "vkGetBufferDeviceAddressKHR");
+        req(d.vkCreateRenderPass2KHR, "vkCreateRenderPass2KHR");
+    } else {
+        req(d.vkGetSemaphoreCounterValue, "vkGetSemaphoreCounterValue");
+        req(d.vkWaitSemaphores, "vkWaitSemaphores");
+        req(d.vkSignalSemaphore, "vkSignalSemaphore");
+        req(d.vkGetBufferDeviceAddress, "vkGetBufferDeviceAddress");
+        req(d.vkCreateRenderPass2, "vkCreateRenderPass2");
+    }
+
+    if (decision.extended_dynamic_state) {
+        if (decision.api_version >= Api13) {
+            req(d.vkCmdSetViewportWithCount, "vkCmdSetViewportWithCount");
+            req(d.vkCmdSetScissorWithCount, "vkCmdSetScissorWithCount");
+        } else {
+            req(d.vkCmdSetViewportWithCountEXT, "vkCmdSetViewportWithCountEXT");
+            req(d.vkCmdSetScissorWithCountEXT, "vkCmdSetScissorWithCountEXT");
+        }
+    }
+    if (decision.extended_dynamic_state2) {
+        if (decision.api_version >= Api13) {
+            req(d.vkCmdSetRasterizerDiscardEnable, "vkCmdSetRasterizerDiscardEnable");
+            req(d.vkCmdSetDepthBiasEnable, "vkCmdSetDepthBiasEnable");
+            req(d.vkCmdSetPrimitiveRestartEnable, "vkCmdSetPrimitiveRestartEnable");
+        } else {
+            req(d.vkCmdSetRasterizerDiscardEnableEXT, "vkCmdSetRasterizerDiscardEnableEXT");
+            req(d.vkCmdSetDepthBiasEnableEXT, "vkCmdSetDepthBiasEnableEXT");
+            req(d.vkCmdSetPrimitiveRestartEnableEXT, "vkCmdSetPrimitiveRestartEnableEXT");
+        }
+    }
+
+    if (missing.empty()) {
+        return {};
+    }
+    std::string result = "Missing required Vulkan dispatch entry points:";
+    for (const char* name : missing) {
+        result += ' ';
+        result += name;
+    }
+    return result;
+}
+
+bool Runtime::Install(std::string* error) {
     auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
     auto& r = impl->real;
     const Decision& decision = impl->decision;
+    if (const std::string dispatch_error = ValidateDispatch(decision, d); !dispatch_error.empty()) {
+        if (error) {
+            *error = dispatch_error;
+        }
+        return false;
+    }
     r.cmd_pipeline_barrier = d.vkCmdPipelineBarrier;
     r.cmd_write_timestamp = d.vkCmdWriteTimestamp;
     r.create_render_pass2 = decision.api_version >= Api12 ? d.vkCreateRenderPass2 : d.vkCreateRenderPass2KHR;
@@ -1140,21 +1257,23 @@ void Runtime::Install() {
     d.vkCmdResetEvent2 = khr_sync ? d.vkCmdResetEvent2KHR : nullptr;
     d.vkCmdWaitEvents2 = khr_sync ? d.vkCmdWaitEvents2KHR : nullptr;
 
-    d.vkCmdSetCullMode = d.vkCmdSetCullModeEXT;
-    d.vkCmdSetFrontFace = d.vkCmdSetFrontFaceEXT;
-    d.vkCmdSetPrimitiveTopology = d.vkCmdSetPrimitiveTopologyEXT;
-    d.vkCmdSetViewportWithCount = d.vkCmdSetViewportWithCountEXT;
-    d.vkCmdSetScissorWithCount = d.vkCmdSetScissorWithCountEXT;
-    d.vkCmdBindVertexBuffers2 = d.vkCmdBindVertexBuffers2EXT;
-    d.vkCmdSetDepthTestEnable = d.vkCmdSetDepthTestEnableEXT;
-    d.vkCmdSetDepthWriteEnable = d.vkCmdSetDepthWriteEnableEXT;
-    d.vkCmdSetDepthCompareOp = d.vkCmdSetDepthCompareOpEXT;
-    d.vkCmdSetDepthBoundsTestEnable = d.vkCmdSetDepthBoundsTestEnableEXT;
-    d.vkCmdSetStencilTestEnable = d.vkCmdSetStencilTestEnableEXT;
-    d.vkCmdSetStencilOp = d.vkCmdSetStencilOpEXT;
-    d.vkCmdSetRasterizerDiscardEnable = d.vkCmdSetRasterizerDiscardEnableEXT;
-    d.vkCmdSetDepthBiasEnable = d.vkCmdSetDepthBiasEnableEXT;
-    d.vkCmdSetPrimitiveRestartEnable = d.vkCmdSetPrimitiveRestartEnableEXT;
+    const bool eds1 = decision.extended_dynamic_state;
+    d.vkCmdSetCullMode = eds1 ? d.vkCmdSetCullModeEXT : nullptr;
+    d.vkCmdSetFrontFace = eds1 ? d.vkCmdSetFrontFaceEXT : nullptr;
+    d.vkCmdSetPrimitiveTopology = eds1 ? d.vkCmdSetPrimitiveTopologyEXT : nullptr;
+    d.vkCmdSetViewportWithCount = eds1 ? d.vkCmdSetViewportWithCountEXT : nullptr;
+    d.vkCmdSetScissorWithCount = eds1 ? d.vkCmdSetScissorWithCountEXT : nullptr;
+    d.vkCmdBindVertexBuffers2 = eds1 ? d.vkCmdBindVertexBuffers2EXT : nullptr;
+    d.vkCmdSetDepthTestEnable = eds1 ? d.vkCmdSetDepthTestEnableEXT : nullptr;
+    d.vkCmdSetDepthWriteEnable = eds1 ? d.vkCmdSetDepthWriteEnableEXT : nullptr;
+    d.vkCmdSetDepthCompareOp = eds1 ? d.vkCmdSetDepthCompareOpEXT : nullptr;
+    d.vkCmdSetDepthBoundsTestEnable = eds1 ? d.vkCmdSetDepthBoundsTestEnableEXT : nullptr;
+    d.vkCmdSetStencilTestEnable = eds1 ? d.vkCmdSetStencilTestEnableEXT : nullptr;
+    d.vkCmdSetStencilOp = eds1 ? d.vkCmdSetStencilOpEXT : nullptr;
+    const bool eds2 = decision.extended_dynamic_state2;
+    d.vkCmdSetRasterizerDiscardEnable = eds2 ? d.vkCmdSetRasterizerDiscardEnableEXT : nullptr;
+    d.vkCmdSetDepthBiasEnable = eds2 ? d.vkCmdSetDepthBiasEnableEXT : nullptr;
+    d.vkCmdSetPrimitiveRestartEnable = eds2 ? d.vkCmdSetPrimitiveRestartEnableEXT : nullptr;
 
     const bool maintenance4 = decision.UsesExtension(Ext::Maintenance4);
     d.vkGetDeviceBufferMemoryRequirements =
@@ -1182,8 +1301,9 @@ void Runtime::Install() {
     }
 
     if (decision.api_version < Api12) {
-        d.vkCmdDrawIndirectCount = d.vkCmdDrawIndirectCountKHR;
-        d.vkCmdDrawIndexedIndirectCount = d.vkCmdDrawIndexedIndirectCountKHR;
+        const bool khr_indirect_count = decision.indirect_count == IndirectCountPath::Khr;
+        d.vkCmdDrawIndirectCount = khr_indirect_count ? d.vkCmdDrawIndirectCountKHR : nullptr;
+        d.vkCmdDrawIndexedIndirectCount = khr_indirect_count ? d.vkCmdDrawIndexedIndirectCountKHR : nullptr;
         d.vkCreateRenderPass2 = d.vkCreateRenderPass2KHR;
         d.vkCmdBeginRenderPass2 = d.vkCmdBeginRenderPass2KHR;
         d.vkCmdNextSubpass2 = d.vkCmdNextSubpass2KHR;
@@ -1196,6 +1316,7 @@ void Runtime::Install() {
         d.vkGetBufferOpaqueCaptureAddress = d.vkGetBufferOpaqueCaptureAddressKHR;
         d.vkGetDeviceMemoryOpaqueCaptureAddress = d.vkGetDeviceMemoryOpaqueCaptureAddressKHR;
     }
+    return true;
 }
 
 } // namespace Vulkan::Compat

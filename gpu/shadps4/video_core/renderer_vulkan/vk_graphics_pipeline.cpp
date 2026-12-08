@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_blend_rewrite.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/elf_info.h"
@@ -109,13 +110,17 @@ GraphicsPipeline::GraphicsPipeline(
         }
     }
 
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const bool eds2 = instance.IsExtendedDynamicState2Supported();
+    const bool divisor_ext = instance.IsVertexAttributeDivisorSupported();
+
     const vk::PipelineVertexInputDivisorStateCreateInfo divisor_state = {
         .vertexBindingDivisorCount = static_cast<u32>(sdata.divisors.size()),
         .pVertexBindingDivisors = sdata.divisors.data(),
     };
 
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info = {
-        .pNext = sdata.divisors.empty() ? nullptr : &divisor_state,
+        .pNext = (!divisor_ext || sdata.divisors.empty()) ? nullptr : &divisor_state,
         .vertexBindingDescriptionCount = static_cast<u32>(sdata.vertex_bindings.size()),
         .pVertexBindingDescriptions = sdata.vertex_bindings.data(),
         .vertexAttributeDescriptionCount = static_cast<u32>(sdata.vertex_attributes.size()),
@@ -125,6 +130,7 @@ GraphicsPipeline::GraphicsPipeline(
     const auto topology = LiverpoolToVK::PrimitiveType(key.prim_type);
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = topology,
+        .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
 
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
@@ -137,8 +143,12 @@ GraphicsPipeline::GraphicsPipeline(
         vk::PipelineRasterizationStateCreateInfo{
             .depthClampEnable = key.depth_clamp_enable &&
                                 (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
-            .rasterizerDiscardEnable = false,
+            .rasterizerDiscardEnable = !eds2 && bool(key.static_state.rasterizer_discard_enable),
             .polygonMode = LiverpoolToVK::PolygonMode(key.polygon_mode),
+            .cullMode = eds1 ? vk::CullModeFlags{} : vk::CullModeFlags{key.static_state.cull_mode},
+            .frontFace = eds1 ? vk::FrontFace::eCounterClockwise
+                              : static_cast<vk::FrontFace>(key.static_state.front_face),
+            .depthBiasEnable = !eds2 && bool(key.static_state.depth_bias_enable),
             .lineWidth = 1.0f,
         },
         vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT{
@@ -172,24 +182,42 @@ GraphicsPipeline::GraphicsPipeline(
         .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
     };
 
+    const u32 static_vp_count = eds1 ? 0u : std::max<u32>(1u, key.static_state.viewport_count);
     const vk::PipelineViewportStateCreateInfo viewport_info = {
         .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
+        .viewportCount = static_vp_count,
+        .scissorCount = static_vp_count,
     };
 
     boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
-        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
-        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
-        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
-        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
-        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
-        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
-        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
-        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthBias,
+        vk::DynamicState::eStencilReference,   vk::DynamicState::eStencilCompareMask,
+        vk::DynamicState::eStencilWriteMask,   vk::DynamicState::eLineWidth,
     };
+    if (eds1) {
+        dynamic_states.push_back(vk::DynamicState::eViewportWithCount);
+        dynamic_states.push_back(vk::DynamicState::eScissorWithCount);
+        dynamic_states.push_back(vk::DynamicState::eDepthTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthWriteEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthCompareOp);
+        dynamic_states.push_back(vk::DynamicState::eStencilTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eStencilOp);
+        dynamic_states.push_back(vk::DynamicState::eCullMode);
+        dynamic_states.push_back(vk::DynamicState::eFrontFace);
+    } else {
+        dynamic_states.push_back(vk::DynamicState::eViewport);
+        dynamic_states.push_back(vk::DynamicState::eScissor);
+    }
+    if (eds2) {
+        dynamic_states.push_back(vk::DynamicState::eDepthBiasEnable);
+        dynamic_states.push_back(vk::DynamicState::eRasterizerDiscardEnable);
+        dynamic_states.push_back(vk::DynamicState::ePrimitiveRestartEnable);
+    }
 
     if (state_route.dynamic_depth_bounds) {
-        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        if (eds1) {
+            dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        }
         dynamic_states.push_back(vk::DynamicState::eDepthBounds);
     }
     if (state_route.dynamic_color_write_mask) {
@@ -197,7 +225,7 @@ GraphicsPipeline::GraphicsPipeline(
     }
     if (state_route.dynamic_vertex_input) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (!sdata.vertex_bindings.empty()) {
+    } else if (eds1 && !sdata.vertex_bindings.empty()) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
     }
 
@@ -275,7 +303,8 @@ GraphicsPipeline::GraphicsPipeline(
         if (!preloading) {
             const auto& vs = runtime_infos[static_cast<u32>(Shader::SwStage::Vertex)].hw.vs;
 
-            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs, AuxSpirvVersion(profile));
+            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(
+                vs.outputs, AuxSpirvVersion(profile), instance.IsDemoteToHelperInvocationSupported());
         }
         mask_fragment_module = CompileSPV(sdata.fragment, instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -448,9 +477,26 @@ GraphicsPipeline::GraphicsPipeline(
         .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
     };
 
-    // Required by spec unless VK_EXT_extended_dynamic_state3 is supported.
-    // In practice, we use dynamic state for all of it.
-    constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+    const auto make_stencil_op = [](const GraphicsPipelineKey::StaticStencilOps& s) {
+        return vk::StencilOpState{
+            .failOp = static_cast<vk::StencilOp>(s.fail_op),
+            .passOp = static_cast<vk::StencilOp>(s.pass_op),
+            .depthFailOp = static_cast<vk::StencilOp>(s.depth_fail_op),
+            .compareOp = static_cast<vk::CompareOp>(s.compare_op),
+        };
+    };
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil_info =
+        eds1 ? vk::PipelineDepthStencilStateCreateInfo{}
+             : vk::PipelineDepthStencilStateCreateInfo{
+                   .depthTestEnable = bool(key.static_state.depth_test_enable),
+                   .depthWriteEnable = bool(key.static_state.depth_write_enable),
+                   .depthCompareOp = static_cast<vk::CompareOp>(key.static_state.depth_compare_op),
+                   .depthBoundsTestEnable = state_route.dynamic_depth_bounds &&
+                                            bool(key.static_state.depth_bounds_test_enable),
+                   .stencilTestEnable = bool(key.static_state.stencil_test_enable),
+                   .front = make_stencil_op(key.static_state.front_stencil),
+                   .back = make_stencil_op(key.static_state.back_stencil),
+               };
 
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
         .pNext = &pipeline_rendering_ci,
@@ -462,7 +508,8 @@ GraphicsPipeline::GraphicsPipeline(
         .pViewportState = &viewport_info,
         .pRasterizationState = &raster_chain.get(),
         .pMultisampleState = &sdata.multisampling,
-        .pDepthStencilState = state_route.static_depth_stencil_state ? &depth_stencil_info : nullptr,
+        .pDepthStencilState =
+            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr,
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *pipeline_layout,
@@ -513,6 +560,7 @@ GraphicsPipeline::GraphicsPipeline(
     const u64 total_ns = NsSince(started);
     g_dcp_pipeline_total_ns += total_ns;
     ++g_dcp_pipelines_built;
+    PixelDiag::CountPipelineCreated();
     DcpPresent::RecordPipelineStall("pipeline_create", static_cast<std::int64_t>(total_ns / 1000000),
                                     static_cast<std::int64_t>(driver_ns / 1000000),
                                     attach_mixed_samples, preloading);
@@ -555,10 +603,20 @@ void GraphicsPipeline::GetVertexInputs(
         if constexpr (std::is_same_v<Binding, vk::VertexInputBindingDescription2EXT>) {
             bindings.back().divisor = divisor;
         } else if (step_rate != InstanceIdType::None) {
-            divisors.push_back(vk::VertexInputBindingDivisorDescriptionEXT{
-                .binding = attrib.semantic,
-                .divisor = divisor,
-            });
+            if (instance.IsVertexAttributeDivisorSupported()) {
+                divisors.push_back(vk::VertexInputBindingDivisorDescriptionEXT{
+                    .binding = attrib.semantic,
+                    .divisor = divisor,
+                });
+            } else if (divisor == 0) {
+                // Core Vulkan 1.0 eInstance reads element 0 for all instances when stride is 0.
+                bindings.back().stride = 0;
+            } else if (divisor != 1) {
+                LOG_ERROR(Render_Vulkan,
+                          "Vertex attribute divisor {} reached static vertex input without "
+                          "VK_EXT_vertex_attribute_divisor",
+                          divisor);
+            }
         }
         guest_buffers.emplace_back(buffer);
     }
@@ -593,12 +651,16 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
     const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
 
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const bool eds2 = instance.IsExtendedDynamicState2Supported();
+    const bool divisor_ext = instance.IsVertexAttributeDivisorSupported();
+
     const vk::PipelineVertexInputDivisorStateCreateInfo divisor_state = {
         .vertexBindingDivisorCount = static_cast<u32>(mask_vertex_divisors.size()),
         .pVertexBindingDivisors = mask_vertex_divisors.data(),
     };
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info = {
-        .pNext = mask_vertex_divisors.empty() ? nullptr : &divisor_state,
+        .pNext = (!divisor_ext || mask_vertex_divisors.empty()) ? nullptr : &divisor_state,
         .vertexBindingDescriptionCount = static_cast<u32>(mask_vertex_bindings.size()),
         .pVertexBindingDescriptions = mask_vertex_bindings.data(),
         .vertexAttributeDescriptionCount = static_cast<u32>(mask_vertex_attributes.size()),
@@ -606,6 +668,7 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     };
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = LiverpoolToVK::PrimitiveType(key.prim_type),
+        .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
@@ -615,8 +678,12 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         vk::PipelineRasterizationStateCreateInfo{
             .depthClampEnable = key.depth_clamp_enable &&
                                 (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
-            .rasterizerDiscardEnable = false,
+            .rasterizerDiscardEnable = !eds2 && bool(key.static_state.rasterizer_discard_enable),
             .polygonMode = LiverpoolToVK::PolygonMode(key.polygon_mode),
+            .cullMode = eds1 ? vk::CullModeFlags{} : vk::CullModeFlags{key.static_state.cull_mode},
+            .frontFace = eds1 ? vk::FrontFace::eCounterClockwise
+                              : static_cast<vk::FrontFace>(key.static_state.front_face),
+            .depthBiasEnable = !eds2 && bool(key.static_state.depth_bias_enable),
             .lineWidth = 1.0f,
         },
         vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT{
@@ -638,23 +705,41 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     const vk::PipelineViewportDepthClipControlCreateInfoEXT clip_control = {
         .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
     };
+    const u32 static_vp_count = eds1 ? 0u : std::max<u32>(1u, key.static_state.viewport_count);
     const vk::PipelineViewportStateCreateInfo viewport_info = {
         .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
+        .viewportCount = static_vp_count,
+        .scissorCount = static_vp_count,
     };
 
     boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
-        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
-        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
-        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
-        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
-        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
-        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
-        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
-        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthBias,
+        vk::DynamicState::eStencilReference,   vk::DynamicState::eStencilCompareMask,
+        vk::DynamicState::eStencilWriteMask,   vk::DynamicState::eLineWidth,
     };
+    if (eds1) {
+        dynamic_states.push_back(vk::DynamicState::eViewportWithCount);
+        dynamic_states.push_back(vk::DynamicState::eScissorWithCount);
+        dynamic_states.push_back(vk::DynamicState::eDepthTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthWriteEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthCompareOp);
+        dynamic_states.push_back(vk::DynamicState::eStencilTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eStencilOp);
+        dynamic_states.push_back(vk::DynamicState::eCullMode);
+        dynamic_states.push_back(vk::DynamicState::eFrontFace);
+    } else {
+        dynamic_states.push_back(vk::DynamicState::eViewport);
+        dynamic_states.push_back(vk::DynamicState::eScissor);
+    }
+    if (eds2) {
+        dynamic_states.push_back(vk::DynamicState::eDepthBiasEnable);
+        dynamic_states.push_back(vk::DynamicState::eRasterizerDiscardEnable);
+        dynamic_states.push_back(vk::DynamicState::ePrimitiveRestartEnable);
+    }
     if (state_route.dynamic_depth_bounds) {
-        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        if (eds1) {
+            dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        }
         dynamic_states.push_back(vk::DynamicState::eDepthBounds);
     }
     if (state_route.dynamic_color_write_mask) {
@@ -662,7 +747,7 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     }
     if (state_route.dynamic_vertex_input) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (mask_has_vertex_bindings) {
+    } else if (eds1 && mask_has_vertex_bindings) {
         dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
     }
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
@@ -732,7 +817,17 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         .attachmentCount = 1,
         .pAttachments = &attachment,
     };
-    constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil_info =
+        eds1 ? vk::PipelineDepthStencilStateCreateInfo{}
+             : vk::PipelineDepthStencilStateCreateInfo{
+                   .depthTestEnable = HighlightMaskUsesDepth() &&
+                                      bool(key.static_state.depth_test_enable),
+                   .depthWriteEnable = false,
+                   .depthCompareOp = static_cast<vk::CompareOp>(key.static_state.depth_compare_op),
+                   .depthBoundsTestEnable = state_route.dynamic_depth_bounds &&
+                                            bool(key.static_state.depth_bounds_test_enable),
+                   .stencilTestEnable = false,
+               };
     const vk::PipelineMultisampleStateCreateInfo multisampling = {
         .rasterizationSamples = vk::SampleCountFlagBits::e1,
     };
@@ -746,7 +841,8 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         .pViewportState = &viewport_info,
         .pRasterizationState = &raster_chain.get(),
         .pMultisampleState = &multisampling,
-        .pDepthStencilState = state_route.static_depth_stencil_state ? &depth_stencil_info : nullptr,
+        .pDepthStencilState =
+            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr,
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = GetLayout(),

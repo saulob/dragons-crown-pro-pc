@@ -1,0 +1,30 @@
+Turnip, Mesa's Vulkan driver for Qualcomm Adreno GPUs, as bundled in assets/turnip
+
+Source: https://gitlab.freedesktop.org/mesa/mesa, tag mesa-26.3.1 (commit fec8830e9c94b1d67f3d8469467d5529fb2978cd),
+without modifications. Binary built by https://github.com/v3kt0r-87/Mesa-Turnip-Builder, release 29_nov_2026
+(build script at commit 589d55c553170c1b7bc3fa7d6256b2ced3fb37f9).
+
+Mesa is licensed mostly under the MIT license; individual source files carry their own SPDX identifiers and
+copyright notices (see the licenses/ directory and the file headers of the source tree above).
+
+MIT License
+
+Copyright (c) the Mesa authors and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

@@ -116,9 +116,16 @@ void WatchLoop() {
 } // namespace
 
 void Mark(Stage stage) {
-    if (counts[stage].fetch_add(1, std::memory_order_relaxed) == 0 && DcpPresent::GamescopeSession()) {
+    if (counts[stage].fetch_add(1, std::memory_order_relaxed) != 0) {
+        return;
+    }
+#ifdef __ANDROID__
+    std::printf("GPU milestone: first %s\n", kStageNames[stage]);
+#else
+    if (DcpPresent::GamescopeSession()) {
         std::printf("Presenter diagnostic: first %s\n", kStageNames[stage]);
     }
+#endif
 }
 
 void SetGauge(Gauge gauge, std::int64_t value) {

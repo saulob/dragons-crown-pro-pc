@@ -9,6 +9,7 @@
 #include <time.h>
 #include <inttypes.h>
 #include "dcp_sdl_compat.h"
+#include "boot_tables.h"
 #include "dcp_build_id.h"
 #include "dcp_video_backend.h"
 #include "runtime.h"
@@ -84,8 +85,8 @@
 #include <sys/uio.h>
 #endif
 
-typedef struct { uint64_t address, size, flags; } Segment;
-typedef struct { uint64_t target, kind, value, addend; } Reloc;
+typedef BootSegment Segment;
+typedef BootReloc Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
@@ -93,8 +94,8 @@ static const DcpResolution *render_resolution=&dcp_resolutions[0];
 static const DcpAspectRatio *aspect_ratio=&dcp_aspect_ratios[0];
 static DcpResolution render_target;
 static size_t page_size;
-typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
-static LinkedModule modules[16];
+typedef BootModule LinkedModule;
+static LinkedModule modules[BOOT_TABLES_MAX_MODULES];
 static uint64_t module_count;
 static int entered_game;
 static int gpu_enabled;
@@ -128,13 +129,6 @@ static void cheat_benefit(int benefit, uint64_t unit_or_owner) {
 }
 /* For failures after the GPU threads started: exit() would run destructors under them. */
 static void fail_running(const char *message) { fprintf(stderr, "ERROR: %s\n", message); runtime_log_flush(); _exit(1); }
-static uint64_t read64(FILE *f) {
-    unsigned char b[8];
-    if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
-    uint64_t n = 0;
-    for (int i = 7; i >= 0; --i) n = (n << 8) | b[i];
-    return n;
-}
 static size_t round_page(size_t size) { return (size + page_size - 1) & ~(page_size - 1); }
 static void *allocate(size_t size) {
     void *low=runtime_low_map(size,PROT_READ|PROT_WRITE);
@@ -497,10 +491,7 @@ static int sfo_value(const char *path, const char *key, char *text, size_t text_
     return 0;
 }
 static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t bytes) {
-    for (uint64_t i = 0; i < count; ++i)
-        if (address >= segments[i].address && bytes <= segments[i].size &&
-            address - segments[i].address <= segments[i].size - bytes) return 1;
-    return 0;
+    return boot_tables_mapped(segments, count, address, bytes);
 }
 /* Widens the scene pass projections when every condition holds, then installs the guest hooks; logs one line either
  * way and returns 1 when it applied. A site that does not match leaves the image as it was. */
@@ -1048,89 +1039,23 @@ int main(int argc, char **argv) {
 #endif
     FILE *f = fopen(boot, "rb");
     if (!f) fail("cannot open boot file; install the game from the launcher first");
-    char magic[8];
-    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "DCPBOOT1", 8)) fail("bad boot file signature");
-    uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
-    import_count = read64(f);
-    uint64_t capabilities = read64(f);
-    if (capabilities & ~UINT64_C(1)) fail("unknown runtime capabilities");
+    static BootTables boot_tables;
+    const char *boot_error = boot_tables_read_header(f, &boot_tables);
+    if (boot_error) fail(boot_error);
     dcp_startup_phase("runtime initialization");
-    runtime_start(strict_imports ? 0 : capabilities);
-    if (!size || size > 512*1024*1024 || entry >= size || !ns || ns > 64 || nr > 1000000 || import_count > 100000)
-        fail("boot file limits exceeded");
-    int native_libc=!strict_imports && (capabilities&1);
-    uint64_t main_tls[4]={0};
-    uint64_t nb=0,procparam=0;
-    uint64_t *bindings=calloc(import_count ? import_count : 1,sizeof(*bindings));
-    uint64_t *binding_kinds=calloc(import_count ? import_count : 1,sizeof(*binding_kinds));
-    if (!bindings || !binding_kinds) fail("allocation failed");
-    procparam=read64(f);
-    for (int i=0;i<4;++i) main_tls[i]=read64(f);
-    module_count=read64(f);
-    if (!module_count || module_count>sizeof(modules)/sizeof(*modules)) fail("invalid module count");
-    for (uint64_t m=0;m<module_count;++m) {
-        LinkedModule *x=&modules[m];
-        x->base=read64(f); x->size=read64(f); x->init=read64(f); x->tls_address=read64(f);
-        x->tls_memsz=read64(f); x->tls_filesz=read64(f); x->tls_module=read64(f);
-    }
-    nb=read64(f);
-    if (main_tls[1]>main_tls[2] || main_tls[2]>1024*1024 || main_tls[0]>size ||
-        main_tls[1]>size-main_tls[0] || (main_tls[3] & (main_tls[3]-1)) || main_tls[3]>4096)
-        fail("invalid eboot TLS metadata");
-    for (uint64_t m=0;m<module_count;++m) {
-        LinkedModule *x=&modules[m];
-        if (x->base>=size || !x->size || x->size>size-x->base || x->init<x->base || x->init-x->base>=x->size ||
-            (x->tls_module && (x->tls_address>=size || x->tls_memsz>size-x->tls_address || x->tls_memsz>1024*1024 ||
-                               x->tls_filesz>x->tls_memsz || x->tls_module<2 || x->tls_module>7)))
-            fail("invalid linked module metadata");
-    }
-    if (nb>import_count) fail("invalid binding count");
-    for (uint64_t i=0;i<nb;++i) {
-        uint64_t index=read64(f),address=read64(f),kind=read64(f);
-        int inside=0;
-        for (uint64_t m=0;m<module_count;++m)
-            if (address>=modules[m].base && address-modules[m].base<modules[m].size) inside=1;
-        if (index>=import_count || !inside || (kind!=1 && kind!=2) || bindings[index]) fail("invalid native binding");
-        bindings[index]=address; binding_kinds[index]=kind;
-    }
-    Segment *segments = calloc(ns, sizeof(*segments));
-    Reloc *relocs = calloc(nr ? nr : 1, sizeof(*relocs));
-    names = calloc(import_count ? import_count : 1, sizeof(*names));
-    if (!segments || !relocs || !names) fail("allocation failed");
-    for (uint64_t i = 0; i < ns; ++i) {
-        segments[i].address = read64(f);
-        segments[i].size = read64(f);
-        segments[i].flags = read64(f);
-        if (segments[i].address > size || segments[i].size > size - segments[i].address ||
-            segments[i].address % page_size || segments[i].flags > 7) fail("bad segment");
-    }
-    if (fread(names, 128, import_count, f) != import_count) fail("truncated import names");
-    for (uint64_t i = 0; i < import_count; ++i)
-        if (!memchr(names[i], 0, 128)) fail("unterminated import name");
-    for (uint64_t i = 0; i < nr; ++i) {
-        relocs[i].target = read64(f);
-        relocs[i].kind = read64(f);
-        relocs[i].value = read64(f);
-        relocs[i].addend = read64(f);
-        if (!mapped(segments, ns, relocs[i].target, 8) || relocs[i].kind > 2 ||
-            (relocs[i].kind && relocs[i].value >= import_count) ||
-            (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) fail("bad relocation");
-    }
-    for (uint64_t m=0;m<module_count;++m)
-        if (!mapped(segments,ns,modules[m].init,1) || (modules[m].tls_module && !mapped(segments,ns,modules[m].tls_address,modules[m].tls_memsz)))
-            fail("unmapped module metadata");
-    if (module_count && !mapped(segments,ns,procparam,64)) fail("unmapped procparam");
-    for (uint64_t i=0;i<import_count;++i) {
-        if (!bindings[i]) continue;
-        if (!mapped(segments,ns,bindings[i],1)) fail("unmapped native export");
-        if (binding_kinds[i]==1) {
-            int executable=0;
-            for (uint64_t s=0;s<ns;++s)
-                if ((segments[s].flags&1) && bindings[i]>=segments[s].address &&
-                    bindings[i]-segments[s].address<segments[s].size) executable=1;
-            if (!executable) fail("native function is not executable");
-        }
-    }
+    runtime_start(strict_imports ? 0 : boot_tables.capabilities);
+    if ((boot_error = boot_tables_read_tables(f, page_size, &boot_tables))) fail(boot_error);
+    const uint64_t size = boot_tables.size, entry = boot_tables.entry, ns = boot_tables.segment_count;
+    const uint64_t nr = boot_tables.reloc_count, nb = boot_tables.binding_count, procparam = boot_tables.procparam;
+    import_count = boot_tables.import_count;
+    const int native_libc = !strict_imports && (boot_tables.capabilities & 1);
+    const uint64_t *main_tls = boot_tables.main_tls;
+    uint64_t *bindings = boot_tables.bindings, *binding_kinds = boot_tables.binding_kinds;
+    Segment *segments = boot_tables.segments;
+    Reloc *relocs = boot_tables.relocs;
+    names = boot_tables.names;
+    module_count = boot_tables.module_count;
+    memcpy(modules, boot_tables.modules, sizeof(modules));
     const int ultrawide_wanted=true_ultrawide_requested && dcp_true_ultrawide_applies(aspect_ratio) &&
                                known_build && game_build.true_ultrawide;
     /* Advanced Camera uses True Ultrawide's camera view and frame commit sites, verified wherever those are. */

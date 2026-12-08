@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Headless tests of the Android launcher's pure Java parts (DiagnosticLog, ExecutionEnvironment, DriverPackage, the
+// on-screen controller) on a desktop JDK.
+// Run by tools/test.ps1 and tools/build.sh: javac -d <tmp> these sources, then java -cp <tmp> with a scratch directory.
+package io.github.dragonscrownpropc;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+public final class AndroidDiagnosticsTests {
+    private static int failures;
+    private static int checks;
+
+    static void check(boolean ok, String what) {
+        ++checks;
+        if (!ok) {
+            ++failures;
+            System.out.println("FAIL " + what);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length != 1) throw new IllegalArgumentException("usage: AndroidDiagnosticsTests <empty scratch directory>");
+        Thread watchdog = new Thread(() -> {
+            try {
+                Thread.sleep(30_000);
+                System.out.println("FAIL timeout: the tests did not finish within 30 s");
+                System.exit(2);
+            } catch (InterruptedException ignored) {
+                // main finished first
+            }
+        }, "watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+        File scratch = new File(args[0]).getCanonicalFile();
+        String[] existing = scratch.list();
+        if (!scratch.isDirectory() || existing == null || existing.length != 0) {
+            throw new IllegalArgumentException(scratch + " must be an existing empty directory");
+        }
+        names();
+        rotation(new File(scratch, "rotation"));
+        appendAndExport(new File(scratch, "export"));
+        exportWithoutSession(new File(scratch, "missing"));
+        environment(scratch);
+        operationDeadlines();
+        operationLifecycle();
+        operationRecovery();
+        milestones();
+        installOperations();
+        benchmarkOperations();
+        installProgress();
+        installRate();
+        installResults();
+        installSource(new File(scratch, "install"));
+        driverPackages(new File(scratch, "drivers"));
+        TouchControlsTests.run(new File(scratch, "touch"));
+        System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
+        System.exit(failures == 0 ? 0 : 1);
+    }
+
+    private static byte[] elf(int machine) {
+        byte[] head = new byte[4096];
+        head[0] = 0x7f;
+        head[1] = 'E';
+        head[2] = 'L';
+        head[3] = 'F';
+        head[4] = 2;
+        head[5] = 1;
+        head[16] = 3;
+        head[18] = (byte) machine;
+        head[32] = 64; // one PT_LOAD program header, 16 KiB-aligned
+        head[54] = 56;
+        head[56] = 1;
+        head[64] = 1;
+        head[64 + 49] = 0x40;
+        byte[] tag = "turnip Mesa driver".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(tag, 0, head, 200, tag.length);
+        return head;
+    }
+
+    private static byte[] zip(Object... nameAndBytes) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream out = new ZipOutputStream(bytes)) {
+            for (int i = 0; i < nameAndBytes.length; i += 2) {
+                out.putNextEntry(new ZipEntry((String) nameAndBytes[i]));
+                Object data = nameAndBytes[i + 1];
+                out.write(data instanceof String ? ((String) data).getBytes(StandardCharsets.UTF_8) : (byte[]) data);
+                out.closeEntry();
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static DriverPackage.Failure rejected(byte[] zip, File packages, int api) {
+        try {
+            DriverPackage.install(new java.io.ByteArrayInputStream(zip), packages, api, 4096);
+            return null;
+        } catch (DriverPackage.Rejected e) {
+            return e.failure;
+        }
+    }
+
+    private static String hex(byte[] bytes) throws Exception {
+        StringBuilder out = new StringBuilder();
+        for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(bytes)) out.append(String.format("%02x", b & 0xff));
+        return out.toString();
+    }
+
+    private static DriverPackage.Pin pin(String archiveSha, String librarySha, int minApi) throws DriverPackage.Rejected {
+        return DriverPackage.Pin.parse("# comment\nversion 26.3.1\npackage Turnip.zip\nsha256 " + archiveSha
+                + "\nlibrary vulkan.turnip.so\nlibrary-sha256 " + librarySha + "\nmin-api " + minApi
+                + "\ngenerations 6 7\nneeds libc.so\nneeds libm.so\n");
+    }
+
+    private static DriverPackage.Failure pinRejected(DriverPackage.Source source, File dir, DriverPackage.Pin pin, int api) {
+        try {
+            DriverPackage.installPinned(source, dir, pin, api, 4096);
+            return null;
+        } catch (DriverPackage.Rejected e) {
+            return e.failure;
+        }
+    }
+
+    private static void pinnedDriver(File dir) throws Exception {
+        String meta = "{\"schemaVersion\": 1, \"name\": \"Turnip 26.3.1\", \"vendor\": \"Mesa3D\", \"minApi\": 34, "
+                + "\"libraryName\": \"vulkan.turnip.so\"}";
+        byte[] library = elf(183);
+        byte[] archive = zip("meta.json", meta, "vulkan.turnip.so", library);
+        DriverPackage.Pin pin = pin(hex(archive), hex(library), 34);
+        check(pin.generations.equals("67") && pin.minApi == 34, "bundled driver: the descriptor parses");
+        DriverPackage.Source asset = () -> new java.io.ByteArrayInputStream(archive);
+        int[] opened = {0};
+        DriverPackage.Source counted = () -> {
+            opened[0]++;
+            return asset.open();
+        };
+
+        check(pinRejected(counted, dir, pin, 33) == DriverPackage.Failure.API && opened[0] == 0,
+                "bundled driver: an older Android is refused before anything is read");
+        DriverPackage.Installed first = DriverPackage.installPinned(counted, dir, pin, 34, 4096);
+        check(first.library.equals("vulkan.turnip.so") && first.sha256.equals(pin.librarySha256) && opened[0] == 1,
+                "bundled driver: installed automatically from the asset");
+        DriverPackage.Installed cached = DriverPackage.installPinned(counted, dir, pin, 34, 4096);
+        check(cached.id().equals(first.id()) && opened[0] == 1, "bundled driver: an intact installation is reused");
+
+        check(pinRejected(asset, dir, pin(hex(new byte[1]), hex(new byte[2]), 34), 34) == DriverPackage.Failure.HASH,
+                "bundled driver: a wrong archive hash is rejected");
+        check(pinRejected(asset, dir, pin(hex(archive), hex(new byte[2]), 34), 34) == DriverPackage.Failure.HASH,
+                "bundled driver: a wrong library hash is rejected");
+        check(DriverPackage.integrityError(first) == null, "bundled driver: a rejected update keeps the installed one");
+        File fresh = new File(dir.getParentFile(), "fresh");
+        check(pinRejected(asset, fresh, pin(hex(new byte[1]), hex(library), 34), 34) == DriverPackage.Failure.HASH
+                && fresh.list().length == 0, "bundled driver: a rejected archive leaves nothing behind");
+
+        File installedLibrary = new File(first.dir, first.library);
+        Files.write(installedLibrary.toPath(), new byte[] {1, 2, 3});
+        check(DriverPackage.integrityError(first) != null, "bundled driver: a changed library is detected before loading");
+        DriverPackage.Installed repaired = DriverPackage.installPinned(counted, dir, pin, 34, 4096);
+        check(DriverPackage.integrityError(repaired) == null && opened[0] == 2, "bundled driver: a damaged installation is replaced");
+
+        byte[] newer = elf(183);
+        newer[300] = 7;
+        byte[] newerArchive = zip("meta.json", meta, "vulkan.turnip.so", newer);
+        DriverPackage.Installed updated = DriverPackage.installPinned(() -> new java.io.ByteArrayInputStream(newerArchive), dir,
+                pin(hex(newerArchive), hex(newer), 34), 34, 4096);
+        check(updated.sha256.equals(hex(newer)) && dir.list().length == 1, "bundled driver: an update replaces the old version");
+    }
+
+    private static void driverPackages(File dir) throws Exception {
+        File packages = new File(dir, "packages");
+        String meta = "{\"schemaVersion\": 1, \"name\": \"Turnip v26.2.5\", \"description\": \"x\", "
+                + "\"vendor\": \"Mesa\", \"driverVersion\": \"Vulkan 1.4\", \"minApi\": 27, "
+                + "\"libraryName\": \"libvulkan_freedreno.so\", \"extra\": {\"a\": [1, 2]}}";
+        DriverPackage.Installed pkg = DriverPackage.install(new java.io.ByteArrayInputStream(
+                zip("meta.json", meta, "libvulkan_freedreno.so", elf(183))), packages, 30, 4096);
+        check(pkg.name.equals("Turnip v26.2.5") && pkg.version.equals("Vulkan 1.4") && pkg.library.equals("libvulkan_freedreno.so"),
+                "driver package: a Turnip package installs with its meta.json");
+        check(pkg.sha256.length() == 64 && pkg.dir.getParentFile().getCanonicalFile().equals(packages.getCanonicalFile()),
+                "driver package: installed under the packages directory with its SHA-256");
+        DriverPackage.Installed again = DriverPackage.read(pkg.dir);
+        check(again != null && again.library.equals(pkg.library) && again.sha256.equals(pkg.sha256), "driver package: reads back");
+        check(DriverPackage.install(new java.io.ByteArrayInputStream(zip("meta.json", meta, "libvulkan_freedreno.so", elf(183))),
+                packages, 30, 4096).id().equals(pkg.id()), "driver package: the same package re-imports in place");
+
+        check(rejected("not a zip".getBytes(StandardCharsets.UTF_8), packages, 30) == DriverPackage.Failure.BAD_ZIP,
+                "driver package: not a zip is rejected");
+        check(rejected(zip("../evil.so", elf(183), "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: a path traversal entry is rejected");
+        check(rejected(zip("sub/libvulkan_freedreno.so", elf(183), "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: nested entries are rejected");
+        check(rejected(zip("/abs.so", elf(183)), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: an absolute entry is rejected");
+        check(rejected(zip("libvulkan_freedreno.so", elf(183)), packages, 30) == DriverPackage.Failure.MISSING_META,
+                "driver package: no meta.json is rejected");
+        check(rejected(zip("meta.json", "{\"libraryName\": ", "libvulkan_freedreno.so", elf(183)), packages, 30) == DriverPackage.Failure.BAD_META,
+                "driver package: malformed meta.json is rejected");
+        check(rejected(zip("meta.json", meta.replace("libvulkan_freedreno.so", "../x.so"), "libvulkan_freedreno.so", elf(183)), packages, 30)
+                == DriverPackage.Failure.BAD_META, "driver package: an unsafe libraryName is rejected");
+        check(rejected(zip("meta.json", meta), packages, 30) == DriverPackage.Failure.NO_LIBRARY,
+                "driver package: a missing library is rejected");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", elf(62)), packages, 30) == DriverPackage.Failure.BAD_LIBRARY,
+                "driver package: a library for another architecture is rejected");
+        byte[] vendorLib = elf(183);
+        java.util.Arrays.fill(vendorLib, 200, 230, (byte) 0);
+        String vendorMeta = meta.replace("libvulkan_freedreno.so", "libvulkan_adreno.so").replace("Mesa", "Qualcomm");
+        check(rejected(zip("meta.json", vendorMeta, "libvulkan_adreno.so", vendorLib), packages, 30) == DriverPackage.Failure.NOT_TURNIP,
+                "driver package: a non-Turnip driver is rejected");
+        check(rejected(zip("meta.json", meta.replace("\"minApi\": 27", "\"minApi\": 99"), "libvulkan_freedreno.so", elf(183)), packages, 30)
+                == DriverPackage.Failure.API, "driver package: a package for a newer Android is rejected");
+        String[] left = packages.list();
+        check(left != null && left.length == 1, "driver package: rejected imports leave nothing behind");
+
+        Map<String, String> parsed = DriverPackage.parseFlatJson("{\"a\": \"x\\u0041\", \"b\": 3, \"c\": true}".getBytes(StandardCharsets.UTF_8));
+        check("xA".equals(parsed.get("a")) && "3".equals(parsed.get("b")) && "true".equals(parsed.get("c")), "driver package: JSON members");
+
+        byte[] small = elf(183);
+        small[64 + 49] = 0x10;
+        byte[] smallZip = zip("meta.json", meta, "libvulkan_freedreno.so", small);
+        File aligned = new File(dir, "aligned");
+        check(rejected(smallZip, aligned, 30) == null, "driver package: 4 KiB segments are accepted on 4 KiB pages");
+        DriverPackage.Failure large = null;
+        try {
+            DriverPackage.install(new java.io.ByteArrayInputStream(smallZip), aligned, 30, 16384);
+        } catch (DriverPackage.Rejected e) {
+            large = e.failure;
+        }
+        check(large == DriverPackage.Failure.BAD_LIBRARY, "driver package: 4 KiB segments are rejected on 16 KiB pages");
+        pinnedDriver(new File(dir, "default"));
+
+        boolean refused = false;
+        try {
+            DriverPackage.removeTree(dir, packages);
+        } catch (IOException e) {
+            refused = true;
+        }
+        check(refused && dir.isDirectory(), "driver package: removal outside the packages directory is refused");
+    }
+
+    private static void installOperations() {
+        for (String op : new String[] {NativeOperation.OP_IMPORT_PKG, NativeOperation.OP_REINSTALL_PKG,
+                NativeOperation.OP_IMPORT_FOLDER, NativeOperation.OP_IMPORT_PREPARED}) {
+            check(NativeOperation.isInstall(op), op + " is an install");
+            check(NativeOperation.deadlineMs(op) == NativeOperation.NO_DEADLINE, op + " has no deadline");
+            check(!NativeOperation.freshWorkerAfter(op), op + " keeps its worker process");
+        }
+        check(!NativeOperation.isInstall(NativeOperation.OP_GAME_INFO), "game information is not an install");
+        check(NativeOperation.deadlineMs(NativeOperation.OP_GAME_INFO) > 0, "game information has a deadline");
+
+        NativeOperation op = new NativeOperation();
+        check(op.start(NativeOperation.OP_IMPORT_PKG, 0), "install starts");
+        check(!op.expired(24L * 3600 * 1000), "an install never expires");
+        check(op.status(61_000).startsWith("Running: Import PKG, 61 s elapsed (no time limit)"), "install status: " + op.status(61_000));
+        check(!op.start(NativeOperation.OP_IMPORT_FOLDER, 1), "a second install is refused while one runs");
+        check(!op.start(NativeOperation.OP_GAME_LOAD_CHECK, 1), "a loader check is refused while an install runs");
+        check(op.requestCancel(), "first cancel asks the installer to stop");
+        check(!op.requestCancel(), "second cancel is not a new request");
+        check(op.status(2000).startsWith("Cancelling"), "status shows the cancel: " + op.status(2000));
+        check(op.end(NativeOperation.Outcome.COMPLETED), "the installer's cancelled result ends it");
+        check(op.start(NativeOperation.OP_GAME_CHECK, 3000) && !op.cancelRequested(), "a new operation starts without the cancel");
+    }
+
+    private static void benchmarkOperations() {
+        for (String op : new String[] {NativeOperation.OP_STORAGE_BENCHMARK, NativeOperation.OP_PKG_BENCHMARK}) {
+            check(NativeOperation.isBenchmark(op), op + " is a benchmark");
+            check(!NativeOperation.isInstall(op), op + " is not an install");
+            check(NativeOperation.supportsCooperativeCancel(op), op + " supports cooperative cancel");
+            check(NativeOperation.deadlineMs(op) > 0 && NativeOperation.deadlineMs(op) <= 180_000,
+                    op + " has a short bounded deadline");
+            check(!NativeOperation.freshWorkerAfter(op), op + " keeps its worker process");
+        }
+    }
+
+    private static void installProgress() {
+        InstallProgress p = new InstallProgress();
+        check(p.shouldSend(0), "the first report is sent");
+        check(!p.shouldSend(100), "reports are throttled");
+        check(p.shouldSend(100 + InstallProgress.SEND_INTERVAL_MS), "a report is sent after the interval");
+        p.stage(3, "");
+        check(p.shouldSend(InstallProgress.SEND_INTERVAL_MS + 101), "a stage change is sent at once");
+        check(p.stageText().equals("Extracting or importing files"), "default stage name");
+        p.stage(1, "Reading game metadata");
+        check(p.stage() == 3, "stages never go back");
+        p.stage(8, "x");
+        p.stage(0, "x");
+        check(p.stage() == 3, "out-of-range stages are ignored");
+        p.source("Dragon's Crown Pro, CUSA10454, USA, version 1.00");
+        p.file("Image0/data.cpk");
+        long big = 5L << 30;
+        p.progress(big / 2, big);
+        check(InstallProgress.percent(big / 2, big) == 50, "percent beyond 4 GiB");
+        check(InstallProgress.percent(1, 0) == 0 && InstallProgress.percent(9, 3) == 100, "percent bounds");
+        check(InstallProgress.bytes(big).equals("5.00 GiB"), "GiB formatting: " + InstallProgress.bytes(big));
+        String text = p.text("Import PKG", 125_000);
+        check(text.contains("Stage 3 of 7: Extracting or importing files\n"), "stage line: " + text);
+        check(text.contains("Game: Dragon's Crown Pro, CUSA10454, USA, version 1.00\n"), "source line");
+        check(text.contains("File: Image0/data.cpk\n"), "file line");
+        check(text.contains("Processed: 2.50 GiB of 5.00 GiB (50%)\n"), "bytes line: " + text);
+        check(text.endsWith("Elapsed: 2:05"), "elapsed line: " + text);
+        p.stage(4, "Preparing executable");
+        check(p.done() == 0 && p.total() == 0 && p.file().isEmpty(), "a new stage resets bytes and file");
+        check(new InstallProgress().text("Import PKG", 0).contains("Starting"), "before the first stage");
+        check(InstallProgress.STAGE_NAMES.length == InstallProgress.STAGES, "seven stage names");
+    }
+
+    private static void installRate() {
+        InstallProgress p = new InstallProgress();
+        p.stage(3, "");
+        long mib = 1L << 20;
+        p.progress(0, 100 * mib, 0);
+        check(p.bytesPerSecond() == 0 && p.etaSeconds() < 0, "no speed before a second of progress");
+        check(p.text("Import PKG", 0).contains("Speed: Calculating, ETA: Calculating\n"), "initial calculating text");
+        p.progress(5 * mib, 100 * mib, 500);
+        check(p.bytesPerSecond() == 0, "samples under a second are batched");
+        p.progress(10 * mib, 100 * mib, 1000);
+        check(Math.abs(p.bytesPerSecond() - 10 * mib) < 1, "the first sample is the plain rate: " + p.bytesPerSecond());
+        check(p.etaSeconds() < 0, "eta stays Calculating during the initial measurement window");
+        check(p.text("Import PKG", 1000).contains("Speed: 10.0 MiB/s, ETA: Calculating\n"), "initial eta calculating text");
+        p.progress(30 * mib, 100 * mib, 3000);
+        check(p.etaReady() && p.etaSeconds() > 0, "eta becomes available after representative time and data");
+        String text = p.text("Import PKG", 3000);
+        check(text.contains("Speed: 10.0 MiB/s, about 7 s left\n"), "representative speed and eta: " + text);
+        p.progress(30 * mib, 100 * mib, 4000);
+        double smoothed = 10 * mib * Math.exp(-1.0 / InstallProgress.RATE_TIME_CONSTANT_S);
+        check(Math.abs(p.bytesPerSecond() - smoothed) < 1, "a stall lowers the speed gradually: " + p.bytesPerSecond());
+        p.progress(100 * mib, 100 * mib, 5000);
+        check(p.etaSeconds() < 0, "no eta once everything is processed");
+        p.stage(4, "");
+        check(p.bytesPerSecond() == 0 && !p.text("Import PKG", 0).contains("Speed"), "a new stage forgets the speed");
+        check(InstallProgress.duration(45).equals("45 s") && InstallProgress.duration(90).equals("2 min")
+                && InstallProgress.duration(3700).equals("1 h 1 min"), "duration formatting");
+
+        // Genuinely slow throughput is never hidden once MAX_CALCULATING_MS has elapsed.
+        InstallProgress slow = new InstallProgress();
+        slow.stage(3, "");
+        slow.progress(0, 5000 * mib, 0);
+        slow.progress(5 * mib, 5000 * mib, InstallProgress.MAX_CALCULATING_MS);
+        check(slow.etaReady() && slow.etaSeconds() > 3600, "slow throughput reports its real long eta after 10 s");
+    }
+
+    private static void installResults() {
+        NativeOperation.Outcome done = NativeOperation.Outcome.COMPLETED;
+        String already = "already installed\nsource: package selected package\n"
+                + "installed: CUSA10454 1.00 USA (already installed)\n"
+                + "Android runtime: the bring-up target build; the loader check loads it up to the entry point\n";
+        check(NativeOperation.installHeadline(done, already).equals("Already installed"), "already installed headline");
+        check(NativeOperation.alreadyInstalledBuild(already).equals("CUSA10454 1.00 USA"),
+                "the already installed build: " + NativeOperation.alreadyInstalledBuild(already));
+        check(NativeOperation.alreadyInstalledBuild("already installed\ninstalled: CUSA10209 1.00 Asia/Hong Kong, region"
+                + " Asia/Hong Kong (already installed)\n").equals("CUSA10209 1.00 Asia/Hong Kong"), "a build named with details");
+        check(NativeOperation.alreadyInstalledBuild("installed\ninstalled: CUSA10454 1.00 USA\n").isEmpty(),
+                "a new installation offers no reinstall");
+        check(NativeOperation.installHeadline(done, "installed\nfiles: 9").equals("Installed"), "installed headline");
+        check(NativeOperation.installHeadline(done, "cancelled\ninstall cancelled").startsWith("Cancelled"), "cancelled headline");
+        check(NativeOperation.installHeadline(done, "failed\nreason: x").startsWith("Failed"), "failed headline");
+        check(NativeOperation.installHeadline(NativeOperation.Outcome.CANCELLED, "").startsWith("Cancelled"),
+                "a stopped installer reads as cancelled");
+        check(NativeOperation.installHeadline(NativeOperation.Outcome.WORKER_ENDED, "").startsWith("Failed: the worker"),
+                "a crashed worker reads as failed");
+        String finished = InstallProgress.finished("Import PKG", "Already installed", 1500);
+        check(finished.equals("Import PKG\nResult: Already installed\nTime: 0:01"), "the ended panel: " + finished);
+        check(!finished.contains("Stage"), "the ended panel shows no stage");
+    }
+
+    private static InstallSource.Node folder(String name, String... files) {
+        InstallSource.Node dir = new InstallSource.Node(name, name, true, 0);
+        for (String file : files) dir.children.add(new InstallSource.Node(name + "/" + file, file, false, 10));
+        return dir;
+    }
+
+    private static InstallSource.Node game(String name, boolean marker) {
+        InstallSource.Node dir = marker ? folder(name, "eboot.bin", InstallSource.PREPARED_MARKER) : folder(name, "eboot.bin");
+        dir.children.add(folder("sce_sys", "param.sfo"));
+        return dir;
+    }
+
+    private static void installSource(File dir) throws IOException {
+        for (String bad : new String[] {"", ".", "..", "a/b", "a\\b", "nul\u0000", "tab\t", null}) {
+            check(!InstallSource.validName(bad), "name rejected: " + bad);
+        }
+        for (String good : new String[] {"eboot.bin", "sce_sys", ".dcp_view.json", "Image0", "...x"}) {
+            check(InstallSource.validName(good), "name accepted: " + good);
+        }
+        check(!InstallSource.validName("x".repeat(256)), "overlong name rejected");
+
+        long big = 6L << 30;
+        check(InstallSource.requiredBytes(big) == big + InstallSource.MARGIN_BYTES, "space includes the margin");
+        check(!InstallSource.enoughSpace(big, big), "exactly the payload is not enough");
+        check(InstallSource.enoughSpace(big, big + InstallSource.MARGIN_BYTES), "payload plus margin is enough");
+
+        InstallSource.Node root = game("", false);
+        check(InstallSource.findGameFolder(root) == root, "the selection is the game folder");
+        InstallSource.Node parent = folder("");
+        InstallSource.Node inner = game("CUSA10454", false);
+        parent.children.add(inner);
+        check(InstallSource.findGameFolder(parent) == inner, "the only game folder inside the selection");
+        parent.children.add(game("CUSA07001", false));
+        check(InstallSource.findGameFolder(parent) == null, "two game folders are ambiguous");
+        InstallSource.Node noSfo = folder("", "eboot.bin");
+        noSfo.children.add(folder("sce_sys"));
+        check(InstallSource.findGameFolder(noSfo) == null, "param.sfo is required");
+        check(root.fileCount() == 2 && root.totalBytes() == 20, "file count and bytes");
+
+        InstallSource.Node desktop = folder("");
+        InstallSource.Node prepared = folder("prepared");
+        desktop.children.add(prepared);
+        InstallSource.Node us = game("v1.03", true);
+        prepared.children.add(us);
+        prepared.children.add(game("unfinished", false));
+        List<String> candidates = new java.util.ArrayList<>();
+        check(InstallSource.findPreparedBuild(desktop, candidates) == us, "the one prepared build with a marker");
+        prepared.children.add(game("CUSA07001-1.03", true));
+        check(InstallSource.findPreparedBuild(desktop, candidates) == null, "two prepared builds are ambiguous");
+        check(candidates.size() == 2 && candidates.get(0).equals("CUSA07001-1.03"), "candidates listed: " + candidates);
+        InstallSource.Node build = game("", true);
+        check(InstallSource.findPreparedBuild(build, new java.util.ArrayList<>()) == build, "a build folder selected directly");
+
+        File gameDir = new File(dir, "game");
+        check(!InstallSource.hasInstalledBuild(gameDir), "no installation in an empty folder");
+        File app0 = new File(gameDir, "prepared/v1.03");
+        File image = new File(gameDir, "image/v1.03");
+        check(app0.mkdirs() && image.mkdirs(), "layout created");
+        Files.write(new File(app0, InstallSource.PREPARED_MARKER).toPath(), new byte[] {'{', '}'});
+        check(!InstallSource.hasInstalledBuild(gameDir), "a marker without boot.bin is not installed");
+        Files.write(new File(image, "boot.bin").toPath(), new byte[] {1});
+        check(InstallSource.hasInstalledBuild(gameDir), "marker and boot.bin are installed");
+    }
+
+    private static void names() {
+        check(DiagnosticLog.number("dcp_android_001.log") == 1, "number of dcp_android_001.log");
+        check(DiagnosticLog.number("dcp_android_12345.log") == 12345, "five-digit number");
+        check(DiagnosticLog.number("dcp_android_123456.log") == -1, "six digits rejected");
+        check(DiagnosticLog.number("dcp_android_.log") == -1, "empty number rejected");
+        check(DiagnosticLog.number("dcp_android_01a.log") == -1, "non-digit rejected");
+        check(DiagnosticLog.number("dcp_android_001.txt") == -1, "other suffix rejected");
+        check(DiagnosticLog.number("other_001.log") == -1, "other prefix rejected");
+        check(DiagnosticLog.number(null) == -1, "null rejected");
+    }
+
+    private static void rotation(File dir) throws IOException {
+        File first = DiagnosticLog.openSession(dir);
+        check(first.getName().equals("dcp_android_001.log") && first.length() == 0, "first session is 001 and empty");
+        File unrelated = new File(dir, "keep-me.txt");
+        Files.write(unrelated.toPath(), new byte[] {1});
+        File last = first;
+        for (int i = 0; i < 14; ++i) last = DiagnosticLog.openSession(dir);
+        check(last.getName().equals("dcp_android_015.log"), "numbering continues to 015");
+        List<File> sessions = DiagnosticLog.sessions(dir);
+        check(sessions.size() == DiagnosticLog.KEEP, "only the newest " + DiagnosticLog.KEEP + " sessions remain");
+        check(sessions.get(0).equals(last), "sessions are newest first");
+        check(sessions.get(sessions.size() - 1).getName().equals("dcp_android_006.log"), "oldest kept is 006");
+        check(unrelated.isFile(), "files of other names are never deleted");
+        File nested = new File(dir, "nested");
+        check(nested.mkdir(), "nested directory created");
+        check(DiagnosticLog.number(nested.getName()) == -1 && nested.isDirectory(), "directories are untouched");
+    }
+
+    private static void appendAndExport(File dir) throws IOException {
+        File previous = DiagnosticLog.openSession(dir);
+        DiagnosticLog.append(previous, "worker 42", "BEGIN CPU backend initialization");
+        File current = DiagnosticLog.openSession(dir);
+        DiagnosticLog.append(current, "launcher", "launcher started\nsecond line\n");
+        // A native line written by another process with O_APPEND lands after the launcher's lines.
+        try (OutputStream out = new FileOutputStream(current, true)) {
+            out.write("12:00:00.000 [native] guest CPU init: begin\n".getBytes(StandardCharsets.UTF_8));
+        }
+        String text = new String(Files.readAllBytes(current.toPath()), StandardCharsets.UTF_8);
+        String[] lines = text.split("\n");
+        check(lines.length == 3, "two launcher lines and one native line: " + lines.length);
+        check(lines[0].matches("\\d\\d:\\d\\d:\\d\\d\\.\\d{3} \\[launcher] launcher started"), "line format: " + lines[0]);
+        check(lines[1].endsWith("[launcher] second line"), "every line is stamped");
+        check(lines[2].contains("[native] guest CPU init: begin"), "appended native line kept");
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long written = DiagnosticLog.export(dir, current, "== header ==", 3, out);
+        String exported = out.toString("UTF-8");
+        check(written == out.size() && written > 0, "export returns the bytes written");
+        check(exported.startsWith("== header ==\n"), "header first");
+        int currentAt = exported.indexOf("== current session " + current.getName());
+        int previousAt = exported.indexOf("== previous session " + previous.getName());
+        check(currentAt > 0 && previousAt > currentAt, "current session, then the previous (crashed) one");
+        check(exported.contains("BEGIN CPU backend initialization"), "previous session content exported");
+        check(exported.contains("guest CPU init: begin"), "native lines exported");
+    }
+
+    private static void exportWithoutSession(File dir) throws IOException {
+        check(dir.mkdir(), "empty log directory created");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long written = DiagnosticLog.export(dir, null, "header", 3, out);
+        String exported = out.toString("UTF-8");
+        check(written > 0 && exported.contains("not created"), "a missing session log is reported, never an empty file");
+        check(exported.contains("no previous session logs"), "no previous logs reported");
+    }
+
+    private static void environment(File scratch) throws IOException {
+        final String arm = "arm64-v8a", x64 = "x86_64";
+        check(ExecutionEnvironment.classify(arm, "aarch64", ExecutionEnvironment.EM_AARCH64)
+                == ExecutionEnvironment.Kind.ARM64_NATIVE, "physical ARM64 device");
+        check(ExecutionEnvironment.classify(arm, "aarch64", -1) == ExecutionEnvironment.Kind.ARM64_NATIVE,
+                "ARM64 device with unreadable /proc/self/exe");
+        check(ExecutionEnvironment.classify(arm, "x86_64", ExecutionEnvironment.EM_X86_64)
+                == ExecutionEnvironment.Kind.ARM64_TRANSLATED, "ARM64 package through a native bridge (BlueStacks)");
+        check(ExecutionEnvironment.classify(arm, "i686", ExecutionEnvironment.EM_386)
+                == ExecutionEnvironment.Kind.ARM64_TRANSLATED, "ARM64 package on 32-bit x86");
+        check(ExecutionEnvironment.classify(x64, "x86_64", ExecutionEnvironment.EM_X86_64)
+                == ExecutionEnvironment.Kind.X86_64_NATIVE, "x86-64 development package");
+        check(ExecutionEnvironment.classify(x64, "aarch64", ExecutionEnvironment.EM_AARCH64)
+                == ExecutionEnvironment.Kind.UNKNOWN, "x86-64 package on ARM is unknown");
+        check(ExecutionEnvironment.classify(arm, "x86_64", ExecutionEnvironment.EM_AARCH64)
+                == ExecutionEnvironment.Kind.UNKNOWN, "conflicting evidence is unknown, never translated");
+        check(ExecutionEnvironment.classify(arm, null, -1) == ExecutionEnvironment.Kind.UNKNOWN, "no evidence");
+        check(ExecutionEnvironment.classify(arm, "mips", -1) == ExecutionEnvironment.Kind.UNKNOWN, "other arch");
+        check(ExecutionEnvironment.report(arm, "x86_64", ExecutionEnvironment.EM_X86_64).contains("-Abi x86_64"),
+                "translated report recommends the x86-64 package");
+        check(!ExecutionEnvironment.report(arm, "aarch64", ExecutionEnvironment.EM_AARCH64).contains("WARNING"),
+                "no warning on a physical ARM64 device");
+
+        File elf = new File(scratch, "elf");
+        byte[] header = new byte[64];
+        header[0] = 0x7f; header[1] = 'E'; header[2] = 'L'; header[3] = 'F'; header[4] = 2; header[5] = 1;
+        header[18] = (byte) ExecutionEnvironment.EM_AARCH64;
+        Files.write(elf.toPath(), header);
+        check(ExecutionEnvironment.elfMachine(elf) == ExecutionEnvironment.EM_AARCH64, "ELF machine read");
+        header[5] = 2;
+        Files.write(elf.toPath(), header);
+        check(ExecutionEnvironment.elfMachine(elf) == -1, "big-endian ELF rejected");
+        Files.write(elf.toPath(), new byte[] {0x7f, 'E'});
+        check(ExecutionEnvironment.elfMachine(elf) == -1, "truncated file rejected");
+        check(ExecutionEnvironment.elfMachine(new File(scratch, "absent")) == -1, "missing file rejected");
+    }
+
+    private static void operationDeadlines() {
+        String[] synthetic = {NativeOperation.OP_DEVICE, NativeOperation.OP_CPU_INIT, NativeOperation.OP_SELF_TEST,
+                NativeOperation.OP_MEMORY_SELF_TEST, NativeOperation.OP_VULKAN};
+        for (String op : synthetic) check(NativeOperation.deadlineMs(op) <= 60_000, op + " has a short deadline");
+        check(NativeOperation.deadlineMs(NativeOperation.OP_GAME_CHECK) > NativeOperation.deadlineMs(NativeOperation.OP_SELF_TEST),
+                "hashing the imported game gets longer than a synthetic test");
+        check(NativeOperation.deadlineMs(NativeOperation.OP_GAME_LOAD_CHECK) >= 120_000, "loader check gets a long deadline");
+        check(NativeOperation.deadlineMs(NativeOperation.OP_GAME_BOOT) >= 120_000, "game boot gets a long deadline");
+        check(NativeOperation.supportsCooperativeCancel(NativeOperation.OP_GAME_BOOT), "game boot supports cooperative cancel");
+        check(NativeOperation.deadlineMs("something new") > 0, "unknown operations still get a deadline");
+        check(NativeOperation.freshWorkerAfter(NativeOperation.OP_MEMORY_SELF_TEST), "memory self-test retires its worker");
+        check(NativeOperation.freshWorkerAfter(NativeOperation.OP_GAME_LOAD_CHECK), "loader check retires its worker");
+        check(NativeOperation.freshWorkerAfter(NativeOperation.OP_GAME_BOOT), "game boot retires its worker");
+        check(!NativeOperation.freshWorkerAfter(NativeOperation.OP_SELF_TEST), "CPU self-test keeps its worker");
+    }
+
+    private static void operationLifecycle() {
+        NativeOperation op = new NativeOperation();
+        check(!op.busy() && op.status(0).isEmpty(), "idle at start");
+        check(op.start(NativeOperation.OP_MEMORY_SELF_TEST, 1_000), "first operation starts");
+        check(op.busy() && op.running(), "busy while running");
+        check(!op.start(NativeOperation.OP_SELF_TEST, 1_500), "a second operation is refused while one runs");
+        check(op.status(6_000).contains("5 s of 60 s"), "status shows elapsed time and deadline: " + op.status(6_000));
+        check(!op.expired(60_999), "not expired before the deadline");
+        check(op.expired(61_000), "expired at the deadline");
+        check(op.end(NativeOperation.Outcome.TIMED_OUT), "timeout ends the operation");
+        check(!op.end(NativeOperation.Outcome.COMPLETED), "a late result after a timeout is ignored");
+        check(op.outcome() == NativeOperation.Outcome.TIMED_OUT, "the first ending wins");
+        check(!op.busy() && !op.expired(999_999), "busy state is reset after the timeout");
+        String text = op.describe(70_000, "12:00:01.000 [native] memory self-test: BEGIN guest access");
+        check(text.contains("timed out after 60 s") && text.contains("BEGIN guest access"),
+                "timeout report names the deadline and the last milestone");
+
+        check(op.start(NativeOperation.OP_DEVICE, 80_000), "another operation runs after a timeout");
+        check(op.end(NativeOperation.Outcome.CANCELLED) && !op.busy(), "cancel resets the busy state");
+        check(!op.end(NativeOperation.Outcome.WORKER_ENDED), "a disconnect after cancel is ignored");
+        check(op.describe(81_000, "").contains("cancelled"), "cancel is reported as cancel");
+        check(op.start(NativeOperation.OP_SELF_TEST, 90_000), "another operation runs after a cancel");
+        check(op.end(NativeOperation.Outcome.WORKER_ENDED), "worker crash ends the operation");
+        check(op.describe(91_000, "").contains("worker process ended"), "a crash is reported as a crash");
+        check(op.start(NativeOperation.OP_SELF_TEST, 92_000) && op.end(NativeOperation.Outcome.COMPLETED),
+                "another operation completes after a crash");
+    }
+
+    private static void operationRecovery() {
+        NativeOperation op = new NativeOperation();
+        check(op.start(NativeOperation.OP_GAME_LOAD_CHECK, 0) && op.end(NativeOperation.Outcome.CANCELLED), "cancelled");
+        op.beginRecovery();
+        check(op.busy() && op.recovering() && !op.running(), "busy while the worker is replaced");
+        check(!op.start(NativeOperation.OP_DEVICE, 10), "nothing starts while the worker is replaced");
+        check(op.status(10).startsWith("Replacing the native worker"), "status names the replacement");
+        op.endRecovery();
+        check(!op.busy() && op.start(NativeOperation.OP_DEVICE, 20), "operations start again after the replacement");
+    }
+
+    private static void milestones() {
+        String tail = "12:00:00.000 [native] memory self-test: BEGIN guest code\n"
+                + "12:00:00.001 [native] memory self-test: BEGIN guest access: rip 0x1000000000\r\n"
+                + "12:00:05.000 [launcher] cancel requested\n";
+        check(NativeOperation.lastMilestone(tail).endsWith("BEGIN guest access: rip 0x1000000000"),
+                "last milestone is the worker's newest line: " + NativeOperation.lastMilestone(tail));
+        check(NativeOperation.lastMilestone("12:00:00.000 [worker 1234] BEGIN Loader check\n").contains("[worker 1234]"),
+                "worker lines count as milestones");
+        check(NativeOperation.lastMilestone("12:00:00.000 [launcher] only\n").isEmpty(), "launcher lines are not milestones");
+        check(NativeOperation.lastMilestone(null).isEmpty() && NativeOperation.lastMilestone("").isEmpty(), "empty tail");
+    }
+}

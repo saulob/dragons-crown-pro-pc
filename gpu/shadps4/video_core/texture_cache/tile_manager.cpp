@@ -227,7 +227,9 @@ void TileManager::RecordTilingDispatch(vk::Pipeline pipeline, const vk::Descript
 }
 
 std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* in_buffer,
-                                                       u64 in_offset, const ImageInfo& info) {
+                                                       u64 in_offset, const ImageInfo& info,
+                                                       MemoryType dst_memory,
+                                                       Vulkan::StagingBufferRef* out_staging) {
     if (!info.props.is_tiled) {
         return {in_buffer, in_offset};
     }
@@ -251,7 +253,10 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
         .range = sizeof(params),
     };
 
-    const auto staging = runtime.GetStagingPool().Request(info.guest_size, MemoryType::DeviceLocal);
+    const auto staging = runtime.GetStagingPool().Request(info.guest_size, dst_memory);
+    if (out_staging) {
+        *out_staging = staging;
+    }
 
     scheduler.EndRendering();
     runtime.FlushBarriers();

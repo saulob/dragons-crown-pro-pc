@@ -1,0 +1,159 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootDir.parentFile
+
+// The package version is the project VERSION in the top-level CMakeLists.txt.
+def projectVersion = {
+    def match = (new File(repoRoot, 'CMakeLists.txt').text =~ /project\(\s*dragons_crown_pro_pc\s+VERSION\s+(\d+)\.(\d+)\.(\d+)/)
+    if (!match.find()) throw new GradleException('CMakeLists.txt: project VERSION not found')
+    [name: "${match.group(1)}.${match.group(2)}.${match.group(3)}",
+     code: match.group(1).toInteger() * 10000 + match.group(2).toInteger() * 100 + match.group(3).toInteger()]
+}()
+
+def prop = { String name, String fallback -> project.hasProperty(name) ? project.property(name).toString() : fallback }
+['dcp.ndkVersion', 'dcp.cmakeVersion', 'dcp.compileSdk', 'dcp.buildToolsVersion'].each {
+    if (!prop(it, '')) throw new GradleException("${it} is not set in android/gradle.properties")
+}
+def abis = prop('dcp.abis', 'arm64-v8a').split(',').collect { it.trim() }.findAll { it }
+// The x86-64 development package installs beside the ARM64 one (a separate application ID) and never links FEXCore.
+def x86Development = abis == ['x86_64']
+if (x86Development && prop('dcp.fexBuildDir', '')) throw new GradleException('FEXCore is ARM64-only; the x86_64 package uses the native guest CPU backend')
+def outputSuffix = abis == ['arm64-v8a'] ? '' : "-${abis.join('-')}"
+// Ninja job pools keep the native build at 4 compile jobs: AGP runs Ninja without a -j limit.
+def cmakeArguments = ['-DANDROID_STL=c++_shared', '-DCMAKE_JOB_POOLS=compile=4;link=2',
+                      '-DCMAKE_JOB_POOL_COMPILE=compile', '-DCMAKE_JOB_POOL_LINK=link']
+['fexSourceDir': 'DCP_FEX_SOURCE_DIR', 'fexBuildDir': 'DCP_FEX_BUILD_DIR', 'fexCommit': 'DCP_FEX_COMMIT',
+ 'fexFingerprint': 'DCP_FEX_FINGERPRINT'].each { key, define ->
+    def value = prop("dcp.${key}", '')
+    if (value) cmakeArguments << "-D${define}=${value}"
+}
+
+// tools/build-android.ps1 -Gpu.
+if (prop('dcp.gpuHeaders', '')) {
+    cmakeArguments += ['-DDCP_ANDROID_GPU=ON', "-DDCP_ANDROID_GPU_HEADERS=${prop('dcp.gpuHeaders', '')}",
+                       "-DDCP_GLSLANG=${prop('dcp.glslang', '')}"]
+}
+
+// tools/build-android.ps1 -Gpu on arm64: libadrenotools linked into libdcp_android.so, its hooks packaged beside it.
+def adrenotoolsHooks = prop('dcp.adrenotoolsHooks', '')
+// The pinned Turnip package and its descriptor (android/turnip-driver.txt), staged by the same script.
+def turnipAssets = prop('dcp.turnipAssets', '')
+if (prop('dcp.adrenotoolsBuildDir', '')) {
+    if (x86Development) throw new GradleException('libadrenotools is ARM64-only')
+    cmakeArguments += ["-DDCP_ADRENOTOOLS_SOURCE_DIR=${prop('dcp.adrenotoolsSourceDir', '')}",
+                       "-DDCP_ADRENOTOOLS_BUILD_DIR=${prop('dcp.adrenotoolsBuildDir', '')}"]
+}
+
+def generatedRes = layout.buildDirectory.dir('generated/dcp-res')
+def iconTask = tasks.register('dcpIcon', Copy) {
+    from(new File(repoRoot, 'packaging/icons/app-icon-256.png'))
+    into(generatedRes.map { it.dir('drawable-nodpi') })
+    rename { 'app_icon.png' }
+}
+
+// License texts ship inside the package: the project license, the Android notices and, when FEXCore is linked, the
+// license files that tools/build-android.ps1 -Fex collected from the FEX checkout.
+def generatedAssets = layout.buildDirectory.dir('generated/dcp-assets')
+def fexNotices = new File(repoRoot, 'build/android/notices/fex')
+def licensesTask = tasks.register('dcpLicenses', Sync) {
+    into(generatedAssets.map { it.dir('licenses') })
+    from(new File(repoRoot, 'LICENSE')) { rename { 'PROJECT-LICENSE.txt' } }
+    from(new File(rootDir, 'THIRD_PARTY_NOTICES.md'))
+    from(new File(repoRoot, 'third_party/fonts')) { include 'LICENSE-*.txt'; into 'fonts' }
+    from(new File(repoRoot, 'build/android/notices/freetype')) { into 'freetype' }
+    if (prop('dcp.gpuHeaders', '')) {
+        from(new File(repoRoot, 'build/android/notices/gpu')) { into 'gpu' }
+    }
+    if (adrenotoolsHooks) {
+        from(new File(repoRoot, 'build/android/notices/adrenotools')) { into 'adrenotools' }
+    }
+    if (turnipAssets) {
+        from(new File(rootDir, 'licenses/Mesa-Turnip-LICENSE.txt')) { into 'turnip' }
+    }
+    if (prop('dcp.fexBuildDir', '')) {
+        from(fexNotices) { into 'fex' }
+        doFirst {
+            if (!fexNotices.isDirectory() || !fexNotices.list()) throw new GradleException("FEX license notices are missing: ${fexNotices} (run tools/build-android.ps1 -Fex)")
+        }
+    }
+}
+
+android {
+    namespace 'io.github.dragonscrownpropc'
+    compileSdk prop('dcp.compileSdk', '').toInteger()
+    buildToolsVersion prop('dcp.buildToolsVersion', '')
+    ndkVersion prop('dcp.ndkVersion', '')
+
+    defaultConfig {
+        applicationId x86Development ? 'io.github.dragonscrownpropc.dev.x86_64' : 'io.github.dragonscrownpropc.dev'
+        manifestPlaceholders = [dcpAppLabel: x86Development ? "Dragon's Crown Pro PC (Android dev x86-64)" : "Dragon's Crown Pro PC (Android dev)"]
+        buildConfigField 'String', 'DCP_NATIVE_ABI', "\"${abis.join(',')}\""
+        // The same value tools/build-android.ps1 writes into libdcp_android.so (dcp_build_fingerprint.h).
+        def fingerprint = prop('dcp.buildFingerprint', 'unknown')
+        if (!(fingerprint ==~ /[A-Za-z0-9._+-]+/)) throw new GradleException("dcp.buildFingerprint has unexpected characters: ${fingerprint}")
+        buildConfigField 'String', 'DCP_BUILD_FINGERPRINT', "\"${fingerprint}\""
+        buildConfigField 'boolean', 'DCP_ANDROID_GPU', prop('dcp.gpuHeaders', '') ? 'true' : 'false'
+        minSdk 30
+        targetSdk 35
+        versionCode projectVersion.code
+        versionName "${projectVersion.name}-android-dev"
+        ndk {
+            abiFilters(*abis)
+        }
+        externalNativeBuild {
+            cmake {
+                arguments(*cmakeArguments)
+                targets 'dcp_android'
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            res.srcDirs += [generatedRes.get().asFile]
+            assets.srcDirs += [generatedAssets.get().asFile]
+            if (adrenotoolsHooks) jniLibs.srcDirs += [adrenotoolsHooks]
+            if (turnipAssets) assets.srcDirs += [turnipAssets]
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Signed with the SDK's local debug keystore; never distributed.
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            // Release preparation only: no signing config, so the output is an unsigned APK.
+            minifyEnabled false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('../../CMakeLists.txt')
+            version prop('dcp.cmakeVersion', '')
+            buildStagingDirectory new File(repoRoot, "build/android/cxx${outputSuffix}")
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // libadrenotools needs its hooks extracted to nativeLibraryDir; otherwise libraries stay in the APK.
+            useLegacyPackaging(adrenotoolsHooks ? true : false)
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild') { dependsOn iconTask, licensesTask }

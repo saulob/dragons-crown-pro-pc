@@ -2,7 +2,12 @@
 // fallback selection, synchronization2 conversion, render pass emulation, the launcher probe's profile checks and the
 // renderer's use of them. No Vulkan device is used.
 #include <cstdint>
+#include <array>
+#include <bit>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include "video_core/texture_cache/bc_decoder.h"
 #include <fstream>
 #include <functional>
 #include <filesystem>
@@ -13,11 +18,13 @@
 #include <vector>
 
 #include "dcp_gpu_probe.h"
+#include "dcp_present.h"
 #include "dcp_vulkan_compat.h"
 #include "dcp_vulkan_probe.h"
 #include "graphics_cards.h"
 #include "video_core/renderer_vulkan/vk_compat_render_pass.h"
 #include "video_core/renderer_vulkan/vk_compat_sync.h"
+#include "video_core/renderer_vulkan/vk_gpu_compat.h"
 
 namespace {
 
@@ -293,33 +300,77 @@ void TestUnsupported() {
     // A Vulkan 1.0 device.
     const Decision old = Negotiate(Device(Api10), Profile::Auto);
     CHECK(!old.supported && Contains(Join(old.missing), "Vulkan 1.1 (the device offers 1.0)"));
-    // Requirements every profile keeps.
-    for (const std::string_view extension : {Ext::Robustness2, Ext::VertexAttributeDivisor, Ext::Swapchain}) {
+    // Swapchain is mandatory on every profile.
+    {
         DeviceInfo info = Compat12();
-        Remove(info, extension);
+        Remove(info, Ext::Swapchain);
         for (const Profile profile : {Profile::Vulkan13, Profile::Vulkan12, Profile::Vulkan11}) {
-            CHECK(Has(Evaluate(info, profile).missing, extension));
+            CHECK(Has(Evaluate(info, profile).missing, Ext::Swapchain));
         }
         CHECK(!Negotiate(info, Profile::Auto).supported);
     }
+    // Vulkan 1.3 keeps strict requirements for Robustness2 and VertexAttributeDivisor.
+    for (const std::string_view extension : {Ext::Robustness2, Ext::VertexAttributeDivisor}) {
+        DeviceInfo info = Modern13();
+        Remove(info, extension);
+        CHECK(Has(Evaluate(info, Profile::Vulkan13).missing, extension));
+        const Decision fallback = Negotiate(info, Profile::Auto);
+        CHECK(fallback.supported && fallback.profile == Profile::Vulkan12);
+        CHECK(!fallback.UsesExtension(extension));
+    }
+    // On Vulkan 1.2/1.1, missing robustness2, vertex divisor, EDS1/EDS2, demote, or indirect count
+    // activate capability-driven fallbacks without requesting unsupported extensions.
     DeviceInfo info = Compat12();
     info.features.null_descriptor = false;
-    CHECK(Has(Negotiate(info, Profile::Auto).missing, "nullDescriptor"));
+    {
+        const Decision d = Evaluate(info, Profile::Vulkan12);
+        CHECK(d.supported && d.robustness == RobustnessPath::Fallback);
+        CHECK(!d.UsesExtension(Ext::Robustness2));
+    }
     info = Compat12();
     info.features.vertex_attribute_instance_rate_divisor = false;
-    CHECK(Has(Negotiate(info, Profile::Auto).missing, "vertexAttributeInstanceRateDivisor"));
+    {
+        const Decision d = Evaluate(info, Profile::Vulkan12);
+        CHECK(d.supported && d.vertex_divisor == VertexDivisorPath::Fallback);
+        CHECK(!d.UsesExtension(Ext::VertexAttributeDivisor));
+    }
     info = Compat12();
     info.features.extended_dynamic_state = false;
-    CHECK(Has(Negotiate(info, Profile::Vulkan12).missing, "VK_EXT_extended_dynamic_state (extendedDynamicState)"));
+    {
+        const Decision d = Evaluate(info, Profile::Vulkan12);
+        CHECK(d.supported && !d.extended_dynamic_state && d.dynamic_state == DynamicStatePath::Static);
+        CHECK(!d.UsesExtension(Ext::ExtendedDynamicState));
+    }
     info = Compat12();
     Remove(info, Ext::ExtendedDynamicState2);
-    CHECK(Has(Negotiate(info, Profile::Vulkan12).missing, Ext::ExtendedDynamicState2));
+    {
+        const Decision d = Evaluate(info, Profile::Vulkan12);
+        CHECK(d.supported && !d.extended_dynamic_state2 && d.dynamic_state == DynamicStatePath::Static);
+        CHECK(!d.UsesExtension(Ext::ExtendedDynamicState2));
+    }
     info = Compat12();
     Remove(info, Ext::DemoteToHelperInvocation);
-    CHECK(Has(Negotiate(info, Profile::Vulkan12).missing, Ext::DemoteToHelperInvocation));
+    {
+        const Decision d = Evaluate(info, Profile::Vulkan12);
+        CHECK(d.supported && d.demote == DemotePath::KillFallback);
+        CHECK(!d.UsesExtension(Ext::DemoteToHelperInvocation));
+    }
     info = Compat12();
     info.graphics_queue_sparse = false;
     CHECK(Has(Negotiate(info, Profile::Vulkan12).missing, "sparse binding on the graphics queue"));
+    // A host with committed arenas accepts a device without sparse buffers and says so.
+    info = Compat12();
+    info.features.sparse_binding = info.features.sparse_residency_buffer = false;
+    info.graphics_queue_sparse = false;
+    CHECK(!Negotiate(info, Profile::Vulkan12).supported);
+    CHECK(!Negotiate(info, Profile::Vulkan12).committed_arenas);
+    info.allow_committed_arenas = true;
+    const Decision committed = Negotiate(info, Profile::Vulkan12);
+    CHECK(committed.supported && committed.committed_arenas && !committed.warnings.empty());
+    CHECK(Contains(Summary(committed), "committed_arenas"));
+    info = Compat12();
+    info.allow_committed_arenas = true;
+    CHECK(!Negotiate(info, Profile::Vulkan12).committed_arenas);
     info = Compat12();
     info.features.uniform_buffer_standard_layout = false;
     CHECK(Has(Negotiate(info, Profile::Vulkan12).missing, "uniformBufferStandardLayout"));
@@ -331,10 +382,158 @@ void TestUnsupported() {
     CHECK(warned.supported && warned.warnings.size() >= 2);
     // Nothing fits: Auto reports what the least profile lacks.
     info = Compat12();
-    Remove(info, Ext::Robustness2);
+    Remove(info, Ext::Swapchain);
     const Decision none = Negotiate(info, Profile::Auto);
     CHECK(none.profile == Profile::Vulkan11 && none.requested == Profile::Auto && !none.supported);
     CHECK(Contains(Summary(none), "unsupported missing=["));
+    const std::string failure = FormatInitFailure(info, none, "device unsupported");
+    CHECK(Contains(failure, "physical device: Synthetic GPU") && Contains(failure, "remaining blockers:") &&
+          Contains(failure, "VK_KHR_swapchain"));
+}
+
+DeviceInfo MaliG57RealmeFixture() {
+    DeviceInfo info;
+    info.name = "Mali-G57 MC2";
+    info.loader_version = Api13;
+    info.instance_version = Api13;
+    info.device_version = Api11 | 177u;
+    info.allow_committed_arenas = true;
+    info.graphics_queue_sparse = false;
+    info.extensions = {
+        std::string(Ext::Swapchain),
+        std::string(Ext::TimelineSemaphore),
+        std::string(Ext::BufferDeviceAddress),
+        std::string(Ext::CreateRenderPass2),
+        std::string(Ext::SeparateDepthStencilLayouts),
+        std::string(Ext::SamplerMirrorClampToEdge),
+        std::string(Ext::ShaderFloatControls),
+        std::string(Ext::Spirv14),
+        std::string(Ext::UniformBufferStandardLayout),
+        std::string(Ext::ImageRobustness),
+    };
+    Features f{};
+    f.robust_buffer_access = true;
+    f.robust_image_access = true;
+    f.shader_int16 = true;
+    f.shader_int64 = false;
+    f.shader_float64 = false;
+    f.shader_clip_distance = false;
+    f.geometry_shader = true;
+    f.tessellation_shader = true;
+    f.shader_storage_image_read_without_format = true;
+    f.storage_buffer_16bit_access = true;
+    f.shader_draw_parameters = true;
+    f.timeline_semaphore = true;
+    f.buffer_device_address = true;
+    f.separate_depth_stencil_layouts = true;
+    f.sampler_mirror_clamp_to_edge = true;
+    f.uniform_buffer_standard_layout = true;
+    f.scalar_block_layout = true;
+    info.features = f;
+    return info;
+}
+
+// Turnip exposes the 1.3 feature set on Adreno 6xx and newer: Android must pick the modern path, with committed arenas only
+// when the driver lacks sparse buffers, and none of the Mali fallbacks.
+void TestTurnipAndroidProfile() {
+    DeviceInfo turnip = Modern13();
+    turnip.name = "Turnip Adreno (TM) 740";
+    turnip.allow_committed_arenas = true;
+    const Decision sparse = Negotiate(turnip, Profile::Auto);
+    CHECK(sparse.supported && sparse.Modern() && sparse.api_version == Api13 && sparse.sync == SyncPath::Core);
+    CHECK(!sparse.committed_arenas && EnabledFallbacks(sparse).empty());
+    turnip.features.sparse_binding = turnip.features.sparse_residency_buffer = false;
+    turnip.graphics_queue_sparse = false;
+    const Decision committed = Negotiate(turnip, Profile::Auto);
+    CHECK(committed.supported && committed.Modern() && committed.committed_arenas);
+    const std::vector<std::string> fb = EnabledFallbacks(committed);
+    CHECK(fb.size() == 1 && Has(fb, "committed_arenas"));
+    CHECK(committed.rendering != RenderingPath::RenderPass && committed.dynamic_state != DynamicStatePath::Static);
+    CHECK(committed.int64 != Int64Path::Lowered32 && committed.demote == DemotePath::Core);
+
+    // Mesa 26.3.1 on the A635 family (Adreno 642L): Vulkan 1.3, no 8-bit storage.
+    DeviceInfo a635 = turnip;
+    a635.name = "Turnip Adreno (TM) 642L";
+    a635.features.storage_buffer_8bit_access = false;
+    const Decision six = Negotiate(a635, Profile::Auto);
+    CHECK(six.supported && six.Modern() && six.missing.empty() && six.descriptors == DescriptorPath::Push);
+
+    // One driver per process: the renderer and the probe take vkGetInstanceProcAddr from the driver selection.
+    const std::string platform = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_platform.cpp");
+    CHECK(Contains(platform, "#ifdef __ANDROID__") && Contains(platform, "dcp_vulkan_driver_gipa(driver_error"));
+    const std::string loader = ReadSource("android/native/vulkan_loader.cpp");
+    CHECK(Contains(loader, "dcp_vulkan_driver_gipa(") && !Contains(loader, "dlopen("));
+    CHECK(Contains(ReadSource("android/native/game_boot.c"), "STOP: Vulkan driver: %s"));
+    CHECK(Contains(ReadSource("android/native/runtime_pad_android.c"), "dcpgpu_choice_set_input(list_buttons);"));
+}
+
+void TestMaliG57Profile() {
+    const DeviceInfo mali = MaliG57RealmeFixture();
+    const Decision d = Negotiate(mali, Profile::Auto);
+    CHECK(d.supported && d.profile == Profile::Vulkan11 && d.api_version == Api11 && d.spirv_version == Spirv14);
+    CHECK(d.missing.empty());
+    CHECK(d.rendering == RenderingPath::RenderPass);
+    CHECK(d.sync == SyncPath::Legacy);
+    CHECK(d.descriptors == DescriptorPath::Sets);
+    CHECK(d.dynamic_state == DynamicStatePath::Static && !d.extended_dynamic_state && !d.extended_dynamic_state2);
+    CHECK(d.vertex_divisor == VertexDivisorPath::Fallback);
+    CHECK(d.indirect_count == IndirectCountPath::CpuFallback);
+    CHECK(d.robustness == RobustnessPath::Fallback);
+    CHECK(d.demote == DemotePath::KillFallback);
+    CHECK(d.int64 == Int64Path::Lowered32);
+    CHECK(d.committed_arenas);
+    CHECK(d.UsesExtension(Ext::ImageRobustness));
+    // None of the six missing extensions may ever be requested on the Mali-G57 feature chain.
+    for (const std::string_view absent :
+         {Ext::VertexAttributeDivisor, Ext::Robustness2, Ext::DrawIndirectCount, Ext::ExtendedDynamicState,
+          Ext::ExtendedDynamicState2, Ext::DemoteToHelperInvocation, Ext::PushDescriptor}) {
+        CHECK(!d.UsesExtension(absent));
+    }
+    const std::vector<std::string> fb = EnabledFallbacks(d);
+    CHECK(Has(fb, "static_extended_dynamic_state") && Has(fb, "static_extended_dynamic_state2") &&
+          Has(fb, "vertex_divisor_fallback") && Has(fb, "indirect_draw_count_cpu") &&
+          Has(fb, "robustness_dummy_descriptors") && Has(fb, "shader_demote_deferred_kill") &&
+          Has(fb, "shader_int64_lowered32") && Has(fb, "committed_arenas"));
+
+    // Without allow_committed_arenas (desktop without sparse), Mali is still rejected for missing sparse.
+    DeviceInfo desktop_like = mali;
+    desktop_like.allow_committed_arenas = false;
+    const Decision no_sparse = Negotiate(desktop_like, Profile::Auto);
+    CHECK(!no_sparse.supported && Has(no_sparse.missing, "sparseBinding"));
+
+    // Storage buffer range clamping respects Mali-G57's 256 MiB maxStorageBufferRange and buffer bounds.
+    constexpr uint64_t MaliMaxSsbo = 268435456ull;
+    CHECK(Vulkan::GpuCompat::ClampStorageBufferRange(512ull << 20, 512ull << 20, 0, MaliMaxSsbo) == MaliMaxSsbo);
+    CHECK(Vulkan::GpuCompat::ClampStorageBufferRange(1024, 512, 256, MaliMaxSsbo) == 256);
+    CHECK(Vulkan::GpuCompat::ClampStorageBufferRange(1024, 256, 256, MaliMaxSsbo) == 0);
+    CHECK(Vulkan::GpuCompat::ClampStorageBufferRange(0, 4096, 0, MaliMaxSsbo) == 0);
+
+    // Indirect draw count clamping.
+    CHECK(Vulkan::GpuCompat::ResolveIndirectDrawCount(0, 16) == 0);
+    CHECK(Vulkan::GpuCompat::ResolveIndirectDrawCount(5, 16) == 5);
+    CHECK(Vulkan::GpuCompat::ResolveIndirectDrawCount(99, 16) == 16);
+
+    // Android pre-rotation transform, image extent, region orientation, and suboptimal policy.
+    using namespace DcpPresent;
+    const uint32_t supported_rots =
+        kTransformIdentity | kTransformRotate90 | kTransformRotate180 | kTransformRotate270;
+    CHECK(ChoosePreTransform(kTransformRotate90, supported_rots, true) == kTransformRotate90);
+    CHECK(ChoosePreTransform(kTransformRotate90, supported_rots, false) == kTransformIdentity);
+    const Size realme_display{2161, 1080};
+    const Size rot90_extent = SwapchainImageSize(realme_display, kTransformRotate90);
+    CHECK(rot90_extent.width == 1080 && rot90_extent.height == 2161);
+    const Size id_extent = SwapchainImageSize(realme_display, kTransformIdentity);
+    CHECK(id_extent.width == 2161 && id_extent.height == 1080);
+    const Region letterbox{120, 0, 1920, 1080};
+    const Region r90 = OrientRegion(letterbox, realme_display, kTransformRotate90);
+    CHECK(r90.x == 0 && r90.y == 120 && r90.width == 1080 && r90.height == 1920);
+    const Region r270 = OrientRegion(letterbox, realme_display, kTransformRotate270);
+    CHECK(r270.x == 0 && r270.y == 121 && r270.width == 1080 && r270.height == 1920);
+    CHECK(PreRotateMode(kTransformIdentity) == 0u && PreRotateMode(kTransformRotate90) == 1u &&
+          PreRotateMode(kTransformRotate180) == 2u && PreRotateMode(kTransformRotate270) == 3u);
+    CHECK(!SuboptimalNeedsRecreate(2161, 1080, kTransformRotate90, realme_display, kTransformRotate90));
+    CHECK(SuboptimalNeedsRecreate(1080, 2161, kTransformRotate90, realme_display, kTransformRotate90));
+    CHECK(SuboptimalNeedsRecreate(2161, 1080, kTransformRotate270, realme_display, kTransformRotate90));
 }
 
 void TestForcedFallbacks() {
@@ -748,7 +947,7 @@ void TestLauncherRow() {
 void TestRendererUsesProfiles() {
     const std::string instance = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
     CHECK(Contains(instance, "compat = VulkanCompat::Negotiate(device_info, request.profile, request.overrides);"));
-    CHECK(Contains(instance, "ASSERT_MSG(compat.supported, \"Vulkan Compatibility {}: {} cannot run the renderer; missing: {}\""));
+    CHECK(Contains(instance, "throw DeviceInitializationError(VulkanCompat::FormatInitFailure("));
     CHECK(Contains(instance, "Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat));"));
     CHECK(Contains(instance, "SetHostShaderTarget(!compat.Modern());"));
     CHECK(Contains(instance, ".vulkanApiVersion = compat.Modern() ? TargetVulkanApiVersion : compat.api_version,"));
@@ -764,16 +963,33 @@ void TestRendererUsesProfiles() {
     CHECK(Contains(device, "d.vkCmdPipelineBarrier2 = khr_sync ? d.vkCmdPipelineBarrier2KHR : &PipelineBarrier2;"));
     CHECK(Contains(device, "d.vkCmdPushDescriptorSetKHR = &PushDescriptorSet;"));
     CHECK(Contains(device, "d.vkWaitSemaphores = d.vkWaitSemaphoresKHR;"));
-    CHECK(Contains(device, "d.vkCmdSetCullMode = d.vkCmdSetCullModeEXT;"));
+    CHECK(Contains(device, "d.vkCmdSetCullMode = eds1 ? d.vkCmdSetCullModeEXT : nullptr;"));
+    CHECK(Contains(device, "d.vkCmdDrawIndirectCount = indirect_count ? d.vkCmdDrawIndirectCountKHR : nullptr;"));
     CHECK(!Contains(device, "vkDeviceWaitIdle") && !Contains(device, "vkQueueWaitIdle"));
 
     const std::string cache = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp");
     CHECK(Contains(cache, ".supported_spirv = instance.GetCompatDecision().Modern() ? SpirvVersion1_6"));
+    CHECK(Contains(cache, "!instance.IsShaderClipDistanceSupported()"));
     const std::string emit = ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv.cpp");
     CHECK(Contains(emit, "ctx.AddExtension(\"SPV_EXT_demote_to_helper_invocation\");"));
     CHECK(Contains(emit, "ctx.AddExtension(\"SPV_KHR_8bit_storage\");"));
     CHECK(Contains(emit, "ctx.AddCapability(spv::Capability::ShaderViewportIndexLayerEXT);"));
-    const std::string cmake = ReadSource("gpu/CMakeLists.txt");
+    CHECK(Contains(emit, "if (info.uses_int64 || info.uses_dma || ctx.VertexMotion())"));
+    CHECK(Contains(emit, "if (info.has_discard && ctx.profile.supports_demote_to_helper_invocation)"));
+    CHECK(Contains(ReadSource("gpu/shadps4/shader_recompiler/recompiler.cpp"), "LowerInt64ToInt32"));
+    CHECK(Contains(ReadSource("gpu/shadps4/shader_recompiler/frontend/translate/translate.cpp"),
+                   "!profile.supports_vertex_attribute_divisor"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp"),
+                   "IsDrawIndirectCountSupported()"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp"),
+                   "InitNullResources()"));
+    CHECK(Contains(ReadSource("android/native/vulkan_probe.cpp"), "info.allow_committed_arenas = true;"));
+    CHECK(Contains(ReadSource("android/native/game_boot.c"), "dcpgpu_last_error()"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp"),
+                   "DcpPixelDiag::Stage::VideoOutSource,\n                                diag_slot, diag_elapsed, "
+                   "image.GetImage(), view_info.format,"));
+    CHECK(Contains(ReadSource("gpu/CMakeLists.txt"), "include(host_shaders.cmake)"));
+    const std::string cmake = ReadSource("gpu/host_shaders.cmake");
     CHECK(Contains(cmake, "--target-env vulkan1.1 -o ${OUT_COMPAT} --vn ${SYMBOL}_COMPAT"));
     CHECK(Contains(cmake, "--target-env vulkan1.3 -o ${OUT} --vn ${SYMBOL}"));
     for (const char* file : {"gpu/shadps4/video_core/texture_cache/tile_manager.cpp",
@@ -797,6 +1013,206 @@ void TestRendererUsesProfiles() {
         const std::string text = ReadSource(file);
         CHECK(!Contains(text, "DCP_VULKAN_PROFILE") && !Contains(text, "DCP_VULKAN_FALLBACKS"));
     }
+
+    // Optional debug-utils dispatch must be gated on both extension enablement and non-null function pointers.
+    const std::string platform_h = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_platform.h");
+    CHECK(Contains(platform_h, "!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkSetDebugUtilsObjectNameEXT"));
+    CHECK(Contains(platform_h, "!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdBeginDebugUtilsLabelEXT"));
+    CHECK(Contains(platform_h, "!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdEndDebugUtilsLabelEXT"));
+    CHECK(Contains(platform_h, "!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdInsertDebugUtilsLabelEXT"));
+    const std::string platform_cpp = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_platform.cpp");
+    CHECK(Contains(platform_cpp, "ClearDebugUtilsDispatch();"));
+    CHECK(Contains(platform_cpp, "!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDebugUtilsMessengerEXT"));
+    CHECK(Contains(instance, "ClearDebugUtilsDispatch();"));
+    CHECK(Contains(instance, "compat_runtime->Install(&dispatch_error)"));
+    CHECK(Contains(instance, "Compat::ValidateDispatch(compat, VULKAN_HPP_DEFAULT_DISPATCHER)"));
+    CHECK(Contains(instance, "VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceCalibrateableTimeDomainsEXT"));
+    CHECK(Contains(instance, "if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceToolProperties)"));
+    CHECK(Contains(instance, "VideoCore::UncompressedFallbackFormat(format)"));
+    CHECK(Contains(instance, "case vk::Format::eD16UnormS8Uint:"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/texture_cache/blit_helper.cpp"),
+                   "instance.IsExtendedDynamicStateSupported()"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/texture_cache/texture_cache.cpp"),
+                   "if (image.IsBcDecompressed())"));
+    CHECK(Contains(ReadSource("android/native/game_boot.c"), "last GPU milestone: "));
+}
+
+void TestStorage8BitFallback() {
+    const std::string patching =
+        ReadSource("gpu/shadps4/shader_recompiler/ir/passes/resource_patching_pass.cpp");
+    CHECK(Contains(patching,
+                   "return profile.support_storage_buffer_8bit ? IR::Type::U8 : IR::Type::U32;"));
+    CHECK(Contains(patching,
+                   "(profile.support_storage_buffer_8bit ? IR::Type::U8 : IR::Type::Void)"));
+    CHECK(Contains(ReadSource("gpu/shadps4/shader_recompiler/ir/passes/shader_info_collection_pass.cpp"),
+                   "info.uses_storage_buffer_8bit |= profile.support_storage_buffer_8bit;"));
+
+    const std::string get_set =
+        ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_context_get_set.cpp");
+    const size_t load = get_set.find("Id EmitLoadBufferU8(");
+    const size_t store = get_set.find("void EmitStoreBufferU8(");
+    CHECK(load != std::string::npos && store != std::string::npos);
+    const std::string load_body = get_set.substr(load, get_set.find("\n}\n", load) - load);
+    const std::string store_body = get_set.substr(store, get_set.find("\n}\n", store) - store);
+    CHECK(Contains(load_body, "if (!ctx.profile.support_storage_buffer_8bit)"));
+    CHECK(Contains(load_body, "spv_buffer.Alias(PointerType::U32)"));
+    CHECK(Contains(load_body, "ctx.OpUConvert(ctx.U8, byte)"));
+    CHECK(Contains(store_body, "if (!ctx.profile.support_storage_buffer_8bit)"));
+    CHECK(Contains(store_body, "ctx.OpAtomicAnd(ctx.U32[1], ptr, scope, ctx.u32_zero_value, keep);"));
+    CHECK(Contains(store_body, "ctx.OpAtomicOr(ctx.U32[1], ptr, scope, ctx.u32_zero_value, bits);"));
+    CHECK(Contains(store_body, "ctx.GuardDemotedSideEffect("));
+    CHECK(!Contains(store_body.substr(0, store_body.find("return;")), "OpStore("));
+    CHECK(Contains(get_set, "ctx.OpBitwiseAnd(ctx.U32[1], byte_address, ctx.ConstU32(3U))"));
+
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp"),
+                   ": Common::AlignUp(size + adjust, 4);"));
+}
+
+void TestBcTextureFallback() {
+    using VideoCore::BcBlockBytes;
+    using VideoCore::DecompressBcImage2D;
+    using VideoCore::IsBcFormat;
+    using VideoCore::UncompressedBytesPerPixel;
+    using VideoCore::UncompressedFallbackFormat;
+
+    CHECK(IsBcFormat(vk::Format::eBc1RgbaUnormBlock));
+    CHECK(IsBcFormat(vk::Format::eBc7SrgbBlock));
+    CHECK(!IsBcFormat(vk::Format::eR8G8B8A8Unorm));
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc1RgbaUnormBlock) == vk::Format::eR8G8B8A8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc1RgbaSrgbBlock) == vk::Format::eR8G8B8A8Srgb);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc2UnormBlock) == vk::Format::eR8G8B8A8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc2SrgbBlock) == vk::Format::eR8G8B8A8Srgb);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc3UnormBlock) == vk::Format::eR8G8B8A8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc3SrgbBlock) == vk::Format::eR8G8B8A8Srgb);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc4UnormBlock) == vk::Format::eR8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc4SnormBlock) == vk::Format::eR8Snorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc5UnormBlock) == vk::Format::eR8G8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc5SnormBlock) == vk::Format::eR8G8Snorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc6HUfloatBlock) == vk::Format::eR16G16B16A16Sfloat);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc6HSfloatBlock) == vk::Format::eR16G16B16A16Sfloat);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc7UnormBlock) == vk::Format::eR8G8B8A8Unorm);
+    CHECK(UncompressedFallbackFormat(vk::Format::eBc7SrgbBlock) == vk::Format::eR8G8B8A8Srgb);
+    CHECK(BcBlockBytes(vk::Format::eBc1RgbaUnormBlock) == 8u && BcBlockBytes(vk::Format::eBc7UnormBlock) == 16u);
+    CHECK(UncompressedBytesPerPixel(vk::Format::eBc4UnormBlock) == 1u);
+    CHECK(UncompressedBytesPerPixel(vk::Format::eBc5SnormBlock) == 2u);
+    CHECK(UncompressedBytesPerPixel(vk::Format::eBc3SrgbBlock) == 4u);
+    CHECK(UncompressedBytesPerPixel(vk::Format::eBc6HUfloatBlock) == 8u);
+
+    // BC1 opaque (c0=0xF800 red > c1=0x001F blue), index 0 -> red, index 1 -> blue.
+    const u8 bc1_opaque[8] = {0x00, 0xF8, 0x1F, 0x00, 0x04, 0x00, 0x00, 0x00};
+    u8 rgba[64]{};
+    CHECK(DecompressBcImage2D(vk::Format::eBc1RgbaUnormBlock, bc1_opaque, sizeof(bc1_opaque), 4, 4, 0,
+                              rgba, sizeof(rgba)));
+    CHECK(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+    CHECK(rgba[4] == 0 && rgba[5] == 0 && rgba[6] == 255 && rgba[7] == 255);
+
+    // BC1 transparent (c0=0x001F <= c1=0xF800), index 3 -> (0,0,0,0) on 1x1 mip tail.
+    const u8 bc1_alpha[8] = {0x1F, 0x00, 0x00, 0xF8, 0x03, 0x00, 0x00, 0x00};
+    u8 px1x1[4] = {99, 99, 99, 99};
+    CHECK(DecompressBcImage2D(vk::Format::eBc1RgbaSrgbBlock, bc1_alpha, sizeof(bc1_alpha), 1, 1, 0,
+                              px1x1, sizeof(px1x1)));
+    CHECK(px1x1[0] == 0 && px1x1[1] == 0 && px1x1[2] == 0 && px1x1[3] == 0);
+
+    // BC2 explicit 4-bit alpha (0x8 -> 0x88) + solid red color.
+    const u8 bc2[16] = {0x08, 0, 0, 0, 0, 0, 0, 0, 0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0};
+    CHECK(DecompressBcImage2D(vk::Format::eBc2UnormBlock, bc2, sizeof(bc2), 2, 2, 0, rgba, 16));
+    CHECK(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 0x88);
+
+    // BC3 interpolated alpha (a0=200, a1=100, index 0 -> 200, index 1 -> 100).
+    const u8 bc3[16] = {200, 100, 0x08, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0x00, 0x00, 0, 0, 0, 0};
+    CHECK(DecompressBcImage2D(vk::Format::eBc3SrgbBlock, bc3, sizeof(bc3), 4, 4, 0, rgba, sizeof(rgba)));
+    CHECK(rgba[0] == 255 && rgba[3] == 200 && rgba[7] == 100);
+
+    // BC4 UNORM & SNORM.
+    const u8 bc4_u[8] = {240, 40, 0x08, 0, 0, 0, 0, 0};
+    u8 r8[16]{};
+    CHECK(DecompressBcImage2D(vk::Format::eBc4UnormBlock, bc4_u, sizeof(bc4_u), 4, 4, 0, r8, sizeof(r8)));
+    CHECK(r8[0] == 240 && r8[1] == 40);
+    const u8 bc4_s[8] = {static_cast<u8>(s8(-128)), static_cast<u8>(s8(120)), 0x08, 0, 0, 0, 0, 0};
+    CHECK(DecompressBcImage2D(vk::Format::eBc4SnormBlock, bc4_s, sizeof(bc4_s), 4, 4, 0, r8, sizeof(r8)));
+    CHECK(static_cast<s8>(r8[0]) == -127 && static_cast<s8>(r8[1]) == 120);
+
+    // BC5 UNORM (R=200, G=50).
+    const u8 bc5[16] = {200, 200, 0, 0, 0, 0, 0, 0, 50, 50, 0, 0, 0, 0, 0, 0};
+    u8 rg8[32]{};
+    CHECK(DecompressBcImage2D(vk::Format::eBc5UnormBlock, bc5, sizeof(bc5), 4, 4, 0, rg8, sizeof(rg8)));
+    CHECK(rg8[0] == 200 && rg8[1] == 50);
+
+    // BC6H UFLOAT mode 0x03 (1-subset 10-bit untransformed) -> A=1.0h (0x3C00).
+    u8 bc6[16]{};
+    bc6[0] = 0x03; // mode 0x03, all endpoints 0 -> (0,0,0,1.0h)
+    u16 rgba16f[64]{};
+    CHECK(DecompressBcImage2D(vk::Format::eBc6HUfloatBlock, bc6, sizeof(bc6), 4, 4, 0,
+                              reinterpret_cast<u8*>(rgba16f), sizeof(rgba16f)));
+    CHECK(rgba16f[0] == 0 && rgba16f[1] == 0 && rgba16f[2] == 0 && rgba16f[3] == 0x3C00);
+
+    // BC7 mode 6 (bit 6 set: 0x40), all endpoints max -> white opaque (255,255,255,255).
+    u8 bc7[16];
+    std::memset(bc7, 0xFF, sizeof(bc7));
+    bc7[0] = 0xC0; // 6 zero bits + 1 mode bit + MSB=1
+    CHECK(DecompressBcImage2D(vk::Format::eBc7UnormBlock, bc7, sizeof(bc7), 3, 3, 0, rgba, 36));
+    CHECK(rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255 && rgba[3] == 255);
+}
+
+// Field widths per two-subset BC6H mode (endpoint.red-delta.green-delta.blue-delta, from the mode names in the
+// BC6H specification), checked against the decoder's bit layout: every endpoint bit is read exactly once.
+void TestBc6hTwoSubsetLayouts() {
+    struct ModeWidths {
+        u32 mode, mode_bits, ep, d[3];
+        bool transformed;
+    };
+    constexpr ModeWidths modes[] = {
+        {0x00, 2, 10, {5, 5, 5}, true},  {0x01, 2, 7, {6, 6, 6}, true},  {0x02, 5, 11, {5, 4, 4}, true},
+        {0x06, 5, 11, {4, 5, 4}, true},  {0x0A, 5, 11, {4, 4, 5}, true}, {0x0E, 5, 9, {5, 5, 5}, true},
+        {0x12, 5, 8, {6, 5, 5}, true},   {0x16, 5, 8, {5, 6, 5}, true},  {0x1A, 5, 8, {5, 5, 6}, true},
+        {0x1E, 5, 6, {6, 6, 6}, false},
+    };
+    constexpr u32 EndpointEnd = 77; // 128 - 46 index bits - 5 partition bits
+    const auto set_bit = [](u8* block, u32 bit) { block[bit >> 3] |= u8(1u << (bit & 7u)); };
+    const auto width_of = [](const ModeWidths& m, u32 endpoint) {
+        const u32 channel = endpoint / 4, which = endpoint % 4;
+        return which == 0 || !m.transformed ? m.ep : m.d[channel];
+    };
+    for (const ModeWidths& m : modes) {
+        u8 block[16]{};
+        for (u32 i = 0; i < m.mode_bits; ++i) {
+            if ((m.mode >> i) & 1u) set_bit(block, i);
+        }
+        u8 full[16];
+        std::memcpy(full, block, sizeof(full));
+        for (u32 bit = m.mode_bits; bit < EndpointEnd; ++bit) set_bit(full, bit);
+        set_bit(full, EndpointEnd + 1);
+        set_bit(full, EndpointEnd + 2);
+        set_bit(full, EndpointEnd + 4);
+        s32 ep[12]{};
+        u32 partition = 0;
+        CHECK(VideoCore::UnpackBc6hTwoSubsetEndpoints(full, ep, &partition));
+        CHECK(partition == 0x16u);
+        for (u32 e = 0; e < 12; ++e) {
+            CHECK(ep[e] == s32((1u << width_of(m, e)) - 1u));
+        }
+        for (u32 bit = m.mode_bits; bit < EndpointEnd; ++bit) {
+            u8 single[16];
+            std::memcpy(single, block, sizeof(single));
+            set_bit(single, bit);
+            CHECK(VideoCore::UnpackBc6hTwoSubsetEndpoints(single, ep, &partition));
+            u32 set_fields = 0, set_bits = 0;
+            for (u32 e = 0; e < 12; ++e) {
+                set_fields += ep[e] != 0;
+                set_bits += u32(std::popcount(u32(ep[e])));
+            }
+            CHECK(set_fields == 1 && set_bits == 1 && partition == 0);
+        }
+    }
+    // Mode 0x00 bit 41 is gy[0]: the second subset's first green endpoint.
+    u8 gy0[16]{};
+    gy0[5] = 0x02;
+    s32 ep[12]{};
+    CHECK(VideoCore::UnpackBc6hTwoSubsetEndpoints(gy0, ep, nullptr));
+    CHECK(ep[6] == 1 && ep[4] == 0 && ep[5] == 0 && ep[7] == 0);
+    u8 one_subset[16]{};
+    one_subset[0] = 0x03;
+    CHECK(!VideoCore::UnpackBc6hTwoSubsetEndpoints(one_subset, ep, nullptr));
 }
 
 } // namespace
@@ -808,12 +1224,17 @@ int main() {
     Group("vulkan12", TestVulkan12);
     Group("vulkan11", TestVulkan11);
     Group("unsupported", TestUnsupported);
+    Group("mali-g57", TestMaliG57Profile);
+    Group("turnip-android", TestTurnipAndroidProfile);
     Group("forced", TestForcedFallbacks);
     Group("sync", TestSynchronization);
     Group("render-pass", TestRenderPasses);
     Group("probe", TestProbe);
     Group("launcher-row", TestLauncherRow);
     Group("renderer", TestRendererUsesProfiles);
+    Group("storage-8bit-fallback", TestStorage8BitFallback);
+    Group("bc-texture-fallback", TestBcTextureFallback);
+    Group("bc6h-two-subset-layouts", TestBc6hTwoSubsetLayouts);
     std::printf("vulkan compat tests: %d checks, %d passed, %d failed\n", g_checks, g_checks - g_failures, g_failures);
     return g_failures ? 1 : 0;
 }

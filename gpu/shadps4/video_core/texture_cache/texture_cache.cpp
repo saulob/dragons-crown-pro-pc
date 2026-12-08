@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "character_highlight.h"
 #include "dcp_amd_water_fix.h"
+#include "dcp_milestone.h"
 #include "dcp_toggles.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -22,6 +24,8 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/bc_decoder.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/tile_manager.h"
@@ -53,6 +57,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         trigger_gc_memory = 0;
         pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
         critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
+        DCP_GPU_MILESTONE("Texture cache initialized");
         return;
     }
 
@@ -69,6 +74,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
                       DEFAULT_CRITICAL_GC_MEMORY));
     trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    DCP_GPU_MILESTONE("Texture cache initialized");
 }
 
 TextureCache::~TextureCache() {
@@ -1209,12 +1215,99 @@ bool TextureCache::RefreshImage(Image& image) {
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    if (image.IsBcDecompressed()) {
+        const u8* linear_bc = nullptr;
+        size_t linear_bc_size = image.info.guest_size;
+        Vulkan::StagingBufferRef download_staging{};
+        if (image.info.props.is_tiled) {
+            tile_manager.DetileImage(in_buffer, in_offset, image.info, MemoryType::HostCached,
+                                     &download_staging);
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        } else if (!is_gpu_dirty && image.info.guest_address != 0) {
+            linear_bc = std::bit_cast<const u8*>(image.info.guest_address);
+        } else {
+            download_staging =
+                runtime.GetStagingPool().Request(image.info.guest_size, MemoryType::HostCached);
+            const vk::BufferCopy copy_region{
+                .srcOffset = in_offset,
+                .dstOffset = download_staging.offset,
+                .size = image.info.guest_size,
+            };
+            runtime.CopyBuffer(in_buffer, download_staging.buffer, std::span{&copy_region, 1});
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        }
+
+        const u32 block_bytes = BcBlockBytes(image.info.pixel_format);
+        const u32 bpp = UncompressedBytesPerPixel(image.info.pixel_format);
+        // bufferOffset must be a multiple of 4 and of the texel size; R8/RG8 mip tails are not.
+        const u64 copy_alignment = std::max<u64>(4, bpp);
+        u64 total_dst_bytes = 0;
+        for (const auto& copy : image_copies) {
+            const u64 slice_bytes =
+                u64(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            total_dst_bytes = Common::AlignUp(total_dst_bytes, copy_alignment) +
+                              slice_bytes * copy.imageExtent.depth * copy.imageSubresource.layerCount;
+        }
+        auto upload_staging =
+            runtime.GetStagingPool().Request(total_dst_bytes, MemoryType::HostUncached, 16);
+        u64 dst_cursor = 0;
+        for (auto& copy : image_copies) {
+            const u32 row_texels = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
+            const u32 height_texels =
+                copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
+            const u32 src_row_blocks = Common::DivCeil(row_texels, 4u);
+            const u32 src_col_blocks = Common::DivCeil(height_texels, 4u);
+            const size_t src_slice_stride = size_t(src_row_blocks) * src_col_blocks * block_bytes;
+            const size_t dst_slice_bytes =
+                size_t(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
+            const u64 base_src_offset = copy.bufferOffset;
+
+            dst_cursor = Common::AlignUp(dst_cursor, copy_alignment);
+            copy.bufferOffset = upload_staging.offset + dst_cursor;
+            copy.bufferRowLength = 0;
+            copy.bufferImageHeight = 0;
+
+            for (u32 s = 0; s < num_slices; ++s) {
+                const size_t src_off = size_t(base_src_offset) + size_t(s) * src_slice_stride;
+                const size_t src_avail =
+                    src_off < linear_bc_size ? linear_bc_size - src_off : 0;
+                u8* dst_ptr = upload_staging.mapped + dst_cursor;
+                if (!linear_bc ||
+                    !DecompressBcImage2D(image.info.pixel_format, linear_bc + src_off, src_avail,
+                                         copy.imageExtent.width, copy.imageExtent.height,
+                                         src_row_blocks, dst_ptr, dst_slice_bytes)) {
+                    static std::atomic<u32> failures{0};
+                    if (failures.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        LOG_ERROR(Render_Vulkan,
+                                  "BC decode failed ({}, {}x{}, mip {}, slice {}, source offset {} of "
+                                  "{} bytes, guest {:#x}); slice left black",
+                                  vk::to_string(image.info.pixel_format), copy.imageExtent.width,
+                                  copy.imageExtent.height, copy.imageSubresource.mipLevel, s, src_off,
+                                  linear_bc_size, image.info.guest_address);
+                    }
+                    std::memset(dst_ptr, 0, dst_slice_bytes);
+                }
+                dst_cursor += dst_slice_bytes;
+            }
+        }
+        upload_staging.Flush();
+        runtime.UploadImage(&image, upload_staging.buffer, image_copies);
+        Vulkan::PixelDiag::CountTextureUpload(true);
+        return true;
+    }
+
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }
 
     runtime.UploadImage(&image, buffer, image_copies);
+    Vulkan::PixelDiag::CountTextureUpload(false);
     return true;
 }
 

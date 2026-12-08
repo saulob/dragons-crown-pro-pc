@@ -201,11 +201,13 @@ vk::Pipeline CharacterHighlightMask::CompositePipeline(PipelineKey key) {
         .maxDepth = 1.0f,
     };
     const vk::Rect2D scissor = {{0, 0}, {1, 1}};
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const bool eds2 = instance.IsExtendedDynamicState2Supported();
     const vk::PipelineViewportStateCreateInfo viewport_info = {
-        .viewportCount = 1,
-        .pViewports = &viewport,
-        .scissorCount = 1,
-        .pScissors = &scissor,
+        .viewportCount = eds1 ? 0u : 1u,
+        .pViewports = eds1 ? nullptr : &viewport,
+        .scissorCount = eds1 ? 0u : 1u,
+        .pScissors = eds1 ? nullptr : &scissor,
     };
     const vk::PipelineRasterizationStateCreateInfo raster = {
         .depthClampEnable = false,
@@ -234,14 +236,25 @@ vk::Pipeline CharacterHighlightMask::CompositePipeline(PipelineKey key) {
         .attachmentCount = 1,
         .pAttachments = &attachment,
     };
-    boost::container::static_vector<vk::DynamicState, 16> dynamic_states = {
-        vk::DynamicState::eViewportWithCount,          vk::DynamicState::eScissorWithCount,
-        vk::DynamicState::eDepthTestEnable,            vk::DynamicState::eDepthWriteEnable,
-        vk::DynamicState::eStencilTestEnable,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::ePrimitiveRestartEnable,     vk::DynamicState::eDepthBiasEnable,
-        vk::DynamicState::eCullMode,                   vk::DynamicState::eFrontFace,
-    };
-    if (instance.IsDepthBoundsSupported()) {
+    boost::container::static_vector<vk::DynamicState, 16> dynamic_states;
+    if (eds1) {
+        dynamic_states.push_back(vk::DynamicState::eViewportWithCount);
+        dynamic_states.push_back(vk::DynamicState::eScissorWithCount);
+        dynamic_states.push_back(vk::DynamicState::eDepthTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthWriteEnable);
+        dynamic_states.push_back(vk::DynamicState::eStencilTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eCullMode);
+        dynamic_states.push_back(vk::DynamicState::eFrontFace);
+    } else {
+        dynamic_states.push_back(vk::DynamicState::eViewport);
+        dynamic_states.push_back(vk::DynamicState::eScissor);
+    }
+    if (eds2) {
+        dynamic_states.push_back(vk::DynamicState::eRasterizerDiscardEnable);
+        dynamic_states.push_back(vk::DynamicState::ePrimitiveRestartEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthBiasEnable);
+    }
+    if (instance.IsDepthBoundsSupported() && eds1) {
         dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
     }
     if (instance.IsDynamicColorWriteMaskSupported()) {
@@ -261,8 +274,9 @@ vk::Pipeline CharacterHighlightMask::CompositePipeline(PipelineKey key) {
         .pViewportState = &viewport_info,
         .pRasterizationState = &raster,
         .pMultisampleState = &multisampling,
-        .pDepthStencilState = GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities())
-                                      .static_depth_stencil_state
+        .pDepthStencilState = (GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities())
+                                       .static_depth_stencil_state ||
+                               !eds1)
                                   ? &depth_stencil
                                   : nullptr,
         .pColorBlendState = &color_blending,
@@ -310,6 +324,8 @@ bool CharacterHighlightMask::Composite(const RenderState& target, vk::Format col
     const vk::PipelineLayout layout = *pipeline_layout;
     const bool dynamic_color_write_mask = instance.IsDynamicColorWriteMaskSupported();
     const bool depth_bounds = instance.IsDepthBoundsSupported();
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const bool eds2 = instance.IsExtendedDynamicState2Supported();
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
         const std::array viewports = {
@@ -320,20 +336,29 @@ bool CharacterHighlightMask::Composite(const RenderState& target, vk::Format col
                 .maxDepth = 1.0f,
             },
         };
-        cmdbuf.setViewportWithCount(viewports);
-        cmdbuf.setScissorWithCount(
-            std::array{vk::Rect2D{{0, 0}, {state.width, state.height}}});
-        cmdbuf.setDepthTestEnable(false);
-        cmdbuf.setDepthWriteEnable(false);
-        cmdbuf.setStencilTestEnable(false);
-        cmdbuf.setRasterizerDiscardEnable(false);
-        cmdbuf.setPrimitiveRestartEnable(false);
-        cmdbuf.setDepthBiasEnable(false);
-        if (depth_bounds) {
-            cmdbuf.setDepthBoundsTestEnable(false);
+        const std::array scissors = {
+            vk::Rect2D{{0, 0}, {state.width, state.height}},
+        };
+        if (eds1) {
+            cmdbuf.setViewportWithCount(viewports);
+            cmdbuf.setScissorWithCount(scissors);
+            cmdbuf.setDepthTestEnable(false);
+            cmdbuf.setDepthWriteEnable(false);
+            cmdbuf.setStencilTestEnable(false);
+            if (depth_bounds) {
+                cmdbuf.setDepthBoundsTestEnable(false);
+            }
+            cmdbuf.setCullMode(vk::CullModeFlagBits::eNone);
+            cmdbuf.setFrontFace(vk::FrontFace::eClockwise);
+        } else {
+            cmdbuf.setViewport(0, static_cast<u32>(viewports.size()), viewports.data());
+            cmdbuf.setScissor(0, static_cast<u32>(scissors.size()), scissors.data());
         }
-        cmdbuf.setCullMode(vk::CullModeFlagBits::eNone);
-        cmdbuf.setFrontFace(vk::FrontFace::eClockwise);
+        if (eds2) {
+            cmdbuf.setRasterizerDiscardEnable(false);
+            cmdbuf.setPrimitiveRestartEnable(false);
+            cmdbuf.setDepthBiasEnable(false);
+        }
         std::array<vk::ColorComponentFlags, 8> masks{};
         masks.fill(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                    vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);

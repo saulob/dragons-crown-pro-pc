@@ -185,7 +185,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                                 vk::Extent2D input_size, Frame& frame, Settings settings) {
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
-        cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
+        BeginDebugLabel(cmdbuf, vk::DebugUtilsLabelEXT{
             .pLabelName = "Host/Post processing",
         });
     }
@@ -276,7 +276,7 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     });
 
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
-        cmdbuf.endDebugUtilsLabelEXT();
+        EndDebugLabel(cmdbuf);
     }
 }
 

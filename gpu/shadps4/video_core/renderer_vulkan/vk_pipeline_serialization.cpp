@@ -35,7 +35,7 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 8u; // dcp: interpolated integer fix by capability
 static constexpr u32 ShaderMetaVersion = 8u; // dcp: InfoPersistent::interp_summary
-static constexpr u32 PipelineKeyVersion = 7u; // dcp: aux TES corner selection
+static constexpr u32 PipelineKeyVersion = 8u; // dcp: static dynamic-state fallback key fields
 } // namespace Serialization
 
 namespace Vulkan {
@@ -1442,7 +1442,7 @@ void PersistentSrtInfo::Serialize(Serialization::Archive& ar) const {
 
     srt.Write(this, sizeof(*this));
     if (walker_func_size) {
-        srt.Write(reinterpret_cast<void*>(walker_func), walker_func_size);
+        srt.Write(WalkerCode(walker_func), walker_func_size);
     }
 }
 
@@ -1455,6 +1455,9 @@ bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
         ar.Require(walker_func_size);
         walker_func = RegisterWalkerCode(ar.CurrPtr(), walker_func_size);
         ar.Advance(walker_func_size);
+        if (!walker_func) {
+            return false;
+        }
     }
 
     return true;

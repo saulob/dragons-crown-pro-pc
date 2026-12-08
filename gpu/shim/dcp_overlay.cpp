@@ -30,7 +30,9 @@
 #include "runtime_online_overlay.h"
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (save pictures)
+#ifndef __ANDROID__
 #include "imgui_impl_opengl3.h"
+#endif
 #ifdef _WIN32
 #include "dcp_renderer.h"
 #include "imgui_impl_gles3.h"
@@ -850,6 +852,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     initialized = true;
 }
 
+#ifndef __ANDROID__
 void InitOpenGL() {
     std::scoped_lock lock{imgui_mutex};
     if (initialized) {
@@ -870,6 +873,7 @@ void InitOpenGL() {
     }
     initialized = true;
 }
+#endif
 
 // imgui_mutex held. The backend frees a texture some frames after its last use.
 void RetireChoiceTextures() {
@@ -1288,6 +1292,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     cmdbuf.endRendering();
 }
 
+#ifndef __ANDROID__
 void RenderOpenGL(u32 width, u32 height) {
     if (!BeginPresent()) {
         return;
@@ -1303,5 +1308,6 @@ void RenderOpenGL(u32 width, u32 height) {
     BuildFrame(width, height, ImGui_ImplOpenGL3_NewFrame);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
+#endif
 
 } // namespace DcpOverlay

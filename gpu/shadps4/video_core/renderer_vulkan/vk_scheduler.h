@@ -184,32 +184,51 @@ struct DynamicState {
     /// the flags it emitted. Flags whose test is disabled stay dirty, as in Commit.
     template <typename Emit>
     void CommitWith(bool depth_bounds_supported, bool color_write_mask_supported,
-                    bool feedback_loop_supported, Emit&& emit) {
+                    bool feedback_loop_supported, bool eds1_supported, bool eds2_supported,
+                    Emit&& emit) {
         using Face = vk::StencilFaceFlagBits;
         if (dirty_state.viewports) {
             dirty_state.viewports = false;
-            emit([v = viewports](vk::CommandBuffer c) { c.setViewportWithCount(v); });
+            if (eds1_supported) {
+                emit([v = viewports](vk::CommandBuffer c) { c.setViewportWithCount(v); });
+            } else {
+                emit([v = viewports](vk::CommandBuffer c) {
+                    c.setViewport(0, static_cast<u32>(v.size()), v.data());
+                });
+            }
         }
         if (dirty_state.scissors) {
             dirty_state.scissors = false;
-            emit([v = scissors](vk::CommandBuffer c) { c.setScissorWithCount(v); });
+            if (eds1_supported) {
+                emit([v = scissors](vk::CommandBuffer c) { c.setScissorWithCount(v); });
+            } else {
+                emit([v = scissors](vk::CommandBuffer c) {
+                    c.setScissor(0, static_cast<u32>(v.size()), v.data());
+                });
+            }
         }
         if (dirty_state.depth_test_enabled) {
             dirty_state.depth_test_enabled = false;
-            emit([v = depth_test_enabled](vk::CommandBuffer c) { c.setDepthTestEnable(v); });
+            if (eds1_supported) {
+                emit([v = depth_test_enabled](vk::CommandBuffer c) { c.setDepthTestEnable(v); });
+            }
         }
         if (dirty_state.depth_write_enabled) {
             // Must be set in a command buffer even if depth test is disabled.
             dirty_state.depth_write_enabled = false;
-            emit([v = depth_write_enabled](vk::CommandBuffer c) { c.setDepthWriteEnable(v); });
+            if (eds1_supported) {
+                emit([v = depth_write_enabled](vk::CommandBuffer c) { c.setDepthWriteEnable(v); });
+            }
         }
         if (depth_test_enabled && dirty_state.depth_compare_op) {
             dirty_state.depth_compare_op = false;
-            emit([v = depth_compare_op](vk::CommandBuffer c) { c.setDepthCompareOp(v); });
+            if (eds1_supported) {
+                emit([v = depth_compare_op](vk::CommandBuffer c) { c.setDepthCompareOp(v); });
+            }
         }
         if (dirty_state.depth_bounds_test_enabled) {
             dirty_state.depth_bounds_test_enabled = false;
-            if (depth_bounds_supported) {
+            if (depth_bounds_supported && eds1_supported) {
                 emit([v = depth_bounds_test_enabled](vk::CommandBuffer c) {
                     c.setDepthBoundsTestEnable(v);
                 });
@@ -225,7 +244,9 @@ struct DynamicState {
         }
         if (dirty_state.depth_bias_enabled) {
             dirty_state.depth_bias_enabled = false;
-            emit([v = depth_bias_enabled](vk::CommandBuffer c) { c.setDepthBiasEnable(v); });
+            if (eds2_supported) {
+                emit([v = depth_bias_enabled](vk::CommandBuffer c) { c.setDepthBiasEnable(v); });
+            }
         }
         if (depth_bias_enabled && dirty_state.depth_bias) {
             dirty_state.depth_bias = false;
@@ -234,23 +255,27 @@ struct DynamicState {
         }
         if (dirty_state.stencil_test_enabled) {
             dirty_state.stencil_test_enabled = false;
-            emit([v = stencil_test_enabled](vk::CommandBuffer c) { c.setStencilTestEnable(v); });
+            if (eds1_supported) {
+                emit([v = stencil_test_enabled](vk::CommandBuffer c) { c.setStencilTestEnable(v); });
+            }
         }
         if (stencil_test_enabled) {
-            const auto ops = [&](Face face, const StencilOps& o) {
-                emit([face, o](vk::CommandBuffer c) {
-                    c.setStencilOp(face, o.fail_op, o.pass_op, o.depth_fail_op, o.compare_op);
-                });
-            };
-            if (dirty_state.stencil_front_ops && dirty_state.stencil_back_ops &&
-                stencil_front_ops == stencil_back_ops) {
-                ops(Face::eFrontAndBack, stencil_front_ops);
-            } else {
-                if (dirty_state.stencil_front_ops) {
-                    ops(Face::eFront, stencil_front_ops);
-                }
-                if (dirty_state.stencil_back_ops) {
-                    ops(Face::eBack, stencil_back_ops);
+            if (eds1_supported) {
+                const auto ops = [&](Face face, const StencilOps& o) {
+                    emit([face, o](vk::CommandBuffer c) {
+                        c.setStencilOp(face, o.fail_op, o.pass_op, o.depth_fail_op, o.compare_op);
+                    });
+                };
+                if (dirty_state.stencil_front_ops && dirty_state.stencil_back_ops &&
+                    stencil_front_ops == stencil_back_ops) {
+                    ops(Face::eFrontAndBack, stencil_front_ops);
+                } else {
+                    if (dirty_state.stencil_front_ops) {
+                        ops(Face::eFront, stencil_front_ops);
+                    }
+                    if (dirty_state.stencil_back_ops) {
+                        ops(Face::eBack, stencil_back_ops);
+                    }
                 }
             }
             dirty_state.stencil_front_ops = dirty_state.stencil_back_ops = false;
@@ -305,23 +330,31 @@ struct DynamicState {
         }
         if (dirty_state.primitive_restart_enable) {
             dirty_state.primitive_restart_enable = false;
-            emit([v = primitive_restart_enable](vk::CommandBuffer c) {
-                c.setPrimitiveRestartEnable(v);
-            });
+            if (eds2_supported) {
+                emit([v = primitive_restart_enable](vk::CommandBuffer c) {
+                    c.setPrimitiveRestartEnable(v);
+                });
+            }
         }
         if (dirty_state.rasterizer_discard_enable) {
             dirty_state.rasterizer_discard_enable = false;
-            emit([v = rasterizer_discard_enable](vk::CommandBuffer c) {
-                c.setRasterizerDiscardEnable(v);
-            });
+            if (eds2_supported) {
+                emit([v = rasterizer_discard_enable](vk::CommandBuffer c) {
+                    c.setRasterizerDiscardEnable(v);
+                });
+            }
         }
         if (dirty_state.cull_mode) {
             dirty_state.cull_mode = false;
-            emit([v = cull_mode](vk::CommandBuffer c) { c.setCullMode(v); });
+            if (eds1_supported) {
+                emit([v = cull_mode](vk::CommandBuffer c) { c.setCullMode(v); });
+            }
         }
         if (dirty_state.front_face) {
             dirty_state.front_face = false;
-            emit([v = front_face](vk::CommandBuffer c) { c.setFrontFace(v); });
+            if (eds1_supported) {
+                emit([v = front_face](vk::CommandBuffer c) { c.setFrontFace(v); });
+            }
         }
         if (dirty_state.blend_constants) {
             dirty_state.blend_constants = false;

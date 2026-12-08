@@ -17,6 +17,8 @@ struct Profile {
     bool support_int8{};
     bool support_int16{};
     bool support_int64{};
+    bool support_storage_buffer_8bit{};
+    bool support_storage_buffer_16bit{};
     bool support_float16{};
     bool support_float64{};
     bool supports_denorm_behavior_independence{};
@@ -54,6 +56,8 @@ struct Profile {
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};
+    bool supports_vertex_attribute_divisor{true};
+    bool supports_demote_to_helper_invocation{true};
 
     bool operator==(const Profile&) const = default;
 };
