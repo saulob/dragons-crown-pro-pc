@@ -28,6 +28,9 @@ add_library(dcp_android SHARED
     install_session.cpp
     runtime_android.c
     runtime_pad_android.c
+    aaudio_sink.c
+    game_patches_android.c
+    ${root}/src/dcp_pad_owner.c
     ${root}/src/dcp_touchscreen.c
     ${root}/src/boot_tables.c
     ${root}/src/guest_selftest.c
@@ -73,7 +76,7 @@ add_library(dcp_android SHARED
     ${root}/launcher/build_scan.cpp
     ${root}/launcher/build_scan_sites.cpp
     ${root}/launcher/cpk_patch.cpp
-    ${root}/launcher/crypto_portable.cpp
+    ${root}/launcher/crypto_openssl.cpp
     ${root}/launcher/executable_identity.cpp
     ${root}/launcher/feature_sites.cpp
     ${root}/launcher/game_files.cpp
@@ -83,13 +86,111 @@ add_library(dcp_android SHARED
     ${root}/launcher/resolution.c
     ${root}/launcher/resolution_probe.c
     ${root}/launcher/text_languages.cpp
+    # The desktop loader's patches and hooks (game_patches_android.c).
+    ${root}/src/ai_cooking.c
+    ${root}/src/ai_cooking_hooks.c
+    ${root}/src/ai_cooking_profiles.c
+    ${root}/src/ai_cooking_recipes.c
+    ${root}/src/boss_battle.c
+    ${root}/src/boss_battle_campaign.c
+    ${root}/src/boss_battle_hook.c
+    ${root}/src/boss_battle_online.c
+    ${root}/src/boss_battle_record.cpp
+    ${root}/src/boss_battle_telemetry.c
+    ${root}/src/boss_battle_text.c
+    ${root}/src/cheat_hooks.cpp
+    ${root}/src/cyrillic_glyphs.c
+    ${root}/src/endgame_unlocks.c
+    ${root}/src/exit_game_hook.c
+    ${root}/src/exit_game_text.c
     ${root}/src/gallery_unlock.c
     ${root}/src/guest_hook.c
+    ${root}/src/hydeland_town.c
+    ${root}/src/inn_layout.c
+    ${root}/src/item_attack_cap.c
+    ${root}/src/kraken_fix.c
+    ${root}/src/latin_glyphs.c
     ${root}/src/menu_buttons.c
-    ${root}/src/skip_intro.c)
+    ${root}/src/native_frames.c
+    ${root}/src/network_access.c
+    ${root}/src/network_hint.c
+    ${root}/src/online_prompt.c
+    ${root}/src/runtime_cheats.cpp
+    ${root}/src/skip_intro.c
+    ${root}/src/skip_offers.c
+    ${root}/src/startup_save_hook.c
+    ${root}/src/title_layout.c
+    ${root}/src/touch_absolute.c)
+# Online play, Combat Statistics, the statistics services and the appearance store: the desktop dcp_net, runtime_online and
+# the launcher models they read. Game services, built with the video core only (gpu.cmake): the package without it
+# cannot start a game.
+set(dcp_android_game_services
+    ${root}/src/net/addr.cpp
+    ${root}/src/net/connection_test.cpp
+    ${root}/src/net/identity.cpp
+    ${root}/src/net/json.cpp
+    ${root}/src/net/lobby_link.cpp
+    ${root}/src/net/online_config.cpp
+    ${root}/src/net/online_version.cpp
+    ${root}/src/net/peer_socket.cpp
+    ${root}/src/net/relay_ends.cpp
+    ${root}/src/net/relay_frame.cpp
+    ${root}/src/net/session_watch.cpp
+    ${root}/src/net/stun.cpp
+    ${root}/src/net/upnp.cpp
+    ${root}/src/net/websocket.cpp
+    ${root}/src/net/websocket_posix.cpp
+    ${root}/src/runtime_online.cpp
+    ${root}/src/runtime_matching2.cpp
+    ${root}/src/runtime_rudp.cpp
+    ${root}/src/runtime_integrity.c
+    ${root}/src/comms_bridge.cpp
+    ${root}/src/comms_session.cpp
+    ${root}/src/early_story_online.c
+    ${root}/src/early_story_session.c
+    ${root}/src/boss_battle_telemetry_sender.cpp
+    ${root}/src/boss_battle_telemetry_service.cpp
+    ${root}/src/combat_hooks.cpp
+    ${root}/src/party_hook.cpp
+    ${root}/src/party_pass_guard.c
+    ${root}/src/system_type_hook.c
+    ${root}/src/appearance_hooks.c
+    ${root}/src/appearance_net.cpp
+    ${root}/src/appearance_session.cpp
+    ${root}/src/combat_remote.c
+    ${root}/src/hp_override_hooks.c
+    ${root}/src/hangul_glyphs.c
+    ${root}/src/voice_hooks.c
+    # The desktop launcher's settings, save, character and statistics models (dcp_launcher_core) the services read.
+    ${root}/launcher/appearance_custom.cpp
+    ${root}/launcher/character_integrity.cpp
+    ${root}/launcher/character_sync.cpp
+    ${root}/launcher/combat_records.cpp
+    ${root}/launcher/controller_prompts.cpp
+    ${root}/launcher/fighter_bare_head.cpp
+    ${root}/launcher/fighter_horns.cpp
+    ${root}/launcher/game_mbs.cpp
+    ${root}/launcher/game_process.cpp
+    ${root}/launcher/game_texture.cpp
+    ${root}/launcher/hp_override.cpp
+    ${root}/launcher/online_settings.cpp
+    ${root}/launcher/online_view.cpp
+    ${root}/launcher/save_backup.cpp
+    ${root}/launcher/save_data.cpp
+    ${root}/launcher/save_discovery.cpp
+    ${root}/launcher/settings.cpp
+    ${root}/launcher/voice_language_resources.cpp
+    ${root}/third_party/trg-launcher/src/platform.cpp
+    ${root}/third_party/trg-launcher/src/settings.cpp)
+set_property(SOURCE ${root}/src/net/online_version.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    DCP_PORT_VERSION="${PROJECT_VERSION}")
+# Third-party: the desktop builds it as C++17 (trg_core); C++20 makes path::u8string() a std::u8string.
+set_property(SOURCE ${root}/third_party/trg-launcher/src/platform.cpp ${root}/third_party/trg-launcher/src/settings.cpp
+    APPEND PROPERTY COMPILE_OPTIONS -std=c++17)
 target_include_directories(dcp_android PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${root}/src ${root}/launcher ${root}/gpu/shim
     ${root}/gpu ${root}/third_party/trg-launcher/include)
-target_compile_definitions(dcp_android PRIVATE DCP_ANDROID_VERSION="${PROJECT_VERSION}" DCP_NO_SDL=1)
+target_compile_definitions(dcp_android PRIVATE DCP_ANDROID_VERSION="${PROJECT_VERSION}" DCP_NO_SDL=1
+    DCP_AUDIO_AAUDIO=1)
 target_compile_options(dcp_android PRIVATE -Wall -Wextra "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${root}/=>")
 # The Gradle Debug build compiles at -O0, which made package extraction crawl (the AES-XTS, inflate and hashing loops).
 # Only the installer closure is optimized; the runtime, loader and Vulkan code keep their debug codegen and diagnostics.
@@ -98,7 +199,7 @@ set(installer_sources
     android/native/game_import.cpp android/native/install_benchmark.cpp android/native/install_session.cpp
     src/net/crypto.cpp
     launcher/atlas_signatures.cpp launcher/boot_image.cpp launcher/build_diagnostics.cpp launcher/build_scan.cpp
-    launcher/build_scan_sites.cpp launcher/cpk_patch.cpp launcher/crypto_portable.cpp launcher/executable_identity.cpp
+    launcher/build_scan_sites.cpp launcher/cpk_patch.cpp launcher/crypto_openssl.cpp launcher/executable_identity.cpp
     launcher/feature_sites.cpp launcher/game_files.cpp launcher/game_install.cpp launcher/game_profile.cpp
     launcher/install_lock.cpp launcher/pkg_extract.cpp launcher/resolution.c launcher/resolution_probe.c
     launcher/text_languages.cpp)
@@ -128,9 +229,24 @@ set(noto ${root}/third_party/fonts)
 set_source_files_properties(${root}/src/runtime_font.c PROPERTIES
     COMPILE_DEFINITIONS "DCP_NOTO_SANS_PATH=\"${noto}/NotoSans-Regular.ttf\";DCP_NOTO_SANS_TC_PATH=\"${noto}/NotoSansTC-Regular.otf\";DCP_NOTO_SANS_KR_PATH=\"${noto}/NotoSansKR-Regular.otf\""
     OBJECT_DEPENDS "${noto}/NotoSans-Regular.ttf;${noto}/NotoSansTC-Regular.otf;${noto}/NotoSansKR-Regular.otf")
+# launcher/crypto.h through crypto_openssl.cpp and the online TLS client, as on Linux: OpenSSL's static libcrypto and
+# libssl for this ABI. Linked privately (--exclude-libs) so they never resolve against the platform's copies, which are
+# not part of the NDK API.
+set(DCP_OPENSSL_DIR "" CACHE PATH "OpenSSL tree with libcrypto.a and libssl.a for this ABI (tools/build-android.ps1)")
+foreach (required libcrypto.a libssl.a include/openssl/opensslv.h include/openssl/ssl.h)
+    if (NOT EXISTS "${DCP_OPENSSL_DIR}/${required}")
+        message(FATAL_ERROR "no OpenSSL ${required} for ${ANDROID_ABI} in '${DCP_OPENSSL_DIR}'; tools/build-android.ps1 builds it")
+    endif()
+endforeach()
+add_library(dcp_openssl_crypto STATIC IMPORTED)
+set_target_properties(dcp_openssl_crypto PROPERTIES IMPORTED_LOCATION "${DCP_OPENSSL_DIR}/libcrypto.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${DCP_OPENSSL_DIR}/include")
+add_library(dcp_openssl_ssl STATIC IMPORTED)
+set_target_properties(dcp_openssl_ssl PROPERTIES IMPORTED_LOCATION "${DCP_OPENSSL_DIR}/libssl.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${DCP_OPENSSL_DIR}/include" INTERFACE_LINK_LIBRARIES dcp_openssl_crypto)
 # 16 KiB ELF segment alignment: required for Android 15+ devices with 16 KiB pages (the NDK defaults to it since r28).
 target_link_options(dcp_android PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--exclude-libs,ALL)
-target_link_libraries(dcp_android PRIVATE android log dl m z freetype)
+target_link_libraries(dcp_android PRIVATE dcp_openssl_ssl dcp_openssl_crypto aaudio android log dl m z freetype)
 
 if (ANDROID_ABI STREQUAL "arm64-v8a" AND DCP_FEX_BUILD_DIR)
     if (NOT EXISTS "${DCP_FEX_SOURCE_DIR}/FEXCore/include/FEXCore/Core/Context.h")

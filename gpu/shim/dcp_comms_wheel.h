@@ -37,6 +37,7 @@ struct Inputs {
     uint8_t nav = 0;                      // dcp::comms::kNav* bits of the direction keys held
     bool click = false, cancel_click = false; // left mouse / Escape or right mouse pressed since the last step
     float mouse_x = 0.0f, mouse_y = 0.0f; // accumulated mouse motion over kMouseRangeUnits, length <= 1
+    bool open_request = false;
 };
 
 struct Outputs {
@@ -88,6 +89,7 @@ public:
         wheel.cancel_held = in.circle;
         wheel.click = in.click;
         wheel.cancel_click = in.cancel_click;
+        wheel.open_request = in.open_request;
         const dcp::comms::WheelOutput out = controller_.Step(wheel);
 
         Outputs result;

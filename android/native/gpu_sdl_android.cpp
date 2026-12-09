@@ -83,4 +83,42 @@ int SDL_strncasecmp(const char* a, const char* b, size_t length) {
     return strncasecmp(a, b, length);
 }
 
+// The folder LauncherActivity copied the launcher's pictures to (launcher_host_android.cpp sets it).
+const char* SDL_GetBasePath(void) {
+    return std::getenv("DCP_ANDROID_BASE_PATH");
+}
+
+SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode, SDL_Keymod, bool) {
+    return SDLK_UNKNOWN;
+}
+
+int SDL_GetVersion(void) {
+    return SDL_VERSION;
+}
+
+SDL_DisplayID* SDL_GetDisplays(int* count) {
+    if (count) *count = 0;
+    return nullptr;
+}
+
+SDL_DisplayID SDL_GetPrimaryDisplay(void) {
+    return 0;
+}
+
+const char* SDL_GetDisplayName(SDL_DisplayID) {
+    return nullptr;
+}
+
+bool SDL_GetDisplayBounds(SDL_DisplayID, SDL_Rect*) {
+    return false;
+}
+
+bool SDL_GetDisplayUsableBounds(SDL_DisplayID, SDL_Rect*) {
+    return false;
+}
+
+float SDL_GetDisplayContentScale(SDL_DisplayID) {
+    return 0.0f;
+}
+
 } // extern "C"

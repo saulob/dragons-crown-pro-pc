@@ -94,6 +94,19 @@ constexpr uint64_t kGameGoldContextOffset = 0x88;  // the object AddGold and Get
 
 GuestFunctions g_guest{};
 FrozenHealth g_frozen;
+
+// A game function of g_guest: the caller narrows the result to the function's return type.
+template <typename Function, typename... Args>
+uint64_t CallGame(Function function, Args... args) {
+    static_assert(sizeof...(Args) <= 6, "at most six integer arguments");
+    const uint64_t values[sizeof...(Args) + 1] = {static_cast<uint64_t>(args)..., 0};
+    return guest_hook_call(reinterpret_cast<uintptr_t>(function), values, sizeof...(Args));
+}
+
+bool GameUnitDead(uint64_t owner) {
+    return static_cast<uint8_t>(CallGame(g_guest.is_dead, owner)) != 0;
+}
+
 bosstrace::ChimeraTrace g_boss_trace;
 krakentrace::KrakenTrace g_kraken_trace;
 
@@ -534,12 +547,12 @@ void ApplyRefills(uint64_t unit, unsigned pending) {
     const uint64_t owner = memory.U64(unit + kUnitOwnerOffset);
     const RefillPlan plan = PlanRefill(false,
                                        (pending & Bit(Cheat::InfiniteMana)) != 0, memory.U32(owner + kOwnerClassOffset),
-                                       g_guest.is_dead(owner) != 0);
+                                       GameUnitDead(owner));
     if (plan.take_mana) {
         runtime_cheat_take_refill(static_cast<int>(Cheat::InfiniteMana));
     }
     if (plan.fill_health || plan.fill_mana) {
-        g_guest.refill(unit, plan.fill_health, plan.fill_mana, 1);
+        CallGame(g_guest.refill, unit, plan.fill_health, plan.fill_mana, 1u);
     }
 }
 
@@ -555,15 +568,15 @@ bool ApplyDurabilityRefill(uint64_t unit) {
         return false;
     }
     const uint64_t list = unit + kUnitEquipmentOffset;
-    const uint32_t count = g_guest.equipment_count(list);
+    const uint32_t count = static_cast<uint8_t>(CallGame(g_guest.equipment_count, list));
     for (uint32_t slot = 0; slot < count && slot < kEquipmentSlotLimit; ++slot) {
-        const uint64_t item = g_guest.equipment_item(list, static_cast<int32_t>(slot));
-        if (item == 0 || g_guest.is_gear(item) == 0) {
+        const uint64_t item = CallGame(g_guest.equipment_item, list, static_cast<int32_t>(slot));
+        if (item == 0 || static_cast<uint8_t>(CallGame(g_guest.is_gear, item)) == 0) {
             continue;
         }
         const int32_t maximum = memory.S32(item + kItemMaxDurabilityOffset);
         if (NeedsDurabilityRefill(memory.U32(item + kItemFlagsOffset), memory.S32(item + kItemDurabilityOffset), maximum)) {
-            g_guest.set_durability(list, static_cast<int32_t>(slot), maximum);
+            CallGame(g_guest.set_durability, list, static_cast<int32_t>(slot), maximum);
             runtime_cheat_used_by(unit);
         }
     }
@@ -600,19 +613,19 @@ void ApplyAllyManaRefill(uint64_t unit) {
     }
     const HostMemory memory;
     const uint64_t owner = memory.U64(unit + kUnitOwnerOffset);
-    if (owner == 0 || g_guest.is_dead(owner) != 0 || memory.S32(unit + kUnitHpOffset) <= 0) {
+    if (owner == 0 || GameUnitDead(owner) || memory.S32(unit + kUnitHpOffset) <= 0) {
         return;
     }
     const uint8_t class_index = memory.U8(unit + kUnitClassOffset);
     if (class_index != kSorceressClass && class_index != kWizardClass) {
         return;
     }
-    g_guest.refill(unit, 0, 1, 1);
+    CallGame(g_guest.refill, unit, 0u, 1u, 1u);
 }
 
 bool UnitAlive(const HostMemory& memory, uint64_t unit) {
     const uint64_t owner = memory.U64(unit + kUnitOwnerOffset);
-    return owner != 0 && (g_guest.is_dead == nullptr || g_guest.is_dead(owner) == 0) &&
+    return owner != 0 && (g_guest.is_dead == nullptr || !GameUnitDead(owner)) &&
            memory.S32(unit + kUnitHpOffset) > 0;
 }
 
@@ -634,7 +647,7 @@ void ApplyHealthAction(uint64_t unit, bool low) {
         return;
     }
     g_applying_health_action = true;
-    g_guest.refill(unit, 1, 0, 1);
+    CallGame(g_guest.refill, unit, 1u, 0u, 1u);
     g_applying_health_action = false;
     runtime_cheat_used_by(unit);
     int32_t hp = memory.S32(unit + kUnitHpOffset);
@@ -702,13 +715,13 @@ void ApplyAddGold(uint64_t unit) {
     if (context == 0 || runtime_cheat_take_action(static_cast<int>(Action::AddGold)) == 0) {
         return;
     }
-    const int32_t before = g_guest.get_gold(context);
+    const int32_t before = static_cast<int32_t>(CallGame(g_guest.get_gold, context));
     const int32_t increase = GoldIncrease(before);
     if (increase > 0) {
-        g_guest.add_gold(context, increase);
+        CallGame(g_guest.add_gold, context, increase);
         runtime_cheat_used_shared();
     }
-    std::printf("Cheats: Add 1,000 Gold, %d -> %d\n", before, g_guest.get_gold(context));
+    std::printf("Cheats: Add 1,000 Gold, %d -> %d\n", before, static_cast<int32_t>(CallGame(g_guest.get_gold, context)));
 }
 
 // One request, one +100 to Player 1's own save record, clamped to the int16 maximum. The unit's mirror is kept in step.
@@ -749,14 +762,16 @@ void ApplyAddLevel(uint64_t unit) {
     }
     const HostMemory memory;
     const int32_t level = memory.U8(record + kRecordLevelOffset);
-    const int32_t mode = g_guest.record_mode(record);
-    const int32_t max_level = g_guest.max_level(mode, g_guest.record_stage(record), mode == 0x63 ? 1 : 0);
+    const int32_t mode = static_cast<int32_t>(CallGame(g_guest.record_mode, record));
+    const int32_t stage = static_cast<uint8_t>(CallGame(g_guest.record_stage, record));
+    const int32_t max_level = static_cast<int32_t>(CallGame(g_guest.max_level, mode, stage, mode == 0x63 ? 1 : 0));
     if (level >= max_level || level >= kAbsoluteMaxLevel) {
         std::printf("Cheats: Level Up (+1 Level), already at maximum level %d\n", level + 1);
         return;
     }
     const int32_t next_level = level + 1;
-    const uint64_t next_entry = g_guest.level_entry(memory.U8(record + kRecordClassOffset), next_level);
+    const uint64_t next_entry =
+        CallGame(g_guest.level_entry, static_cast<int32_t>(memory.U8(record + kRecordClassOffset)), next_level);
     if (next_entry == 0) {
         return;
     }
@@ -770,7 +785,7 @@ void ApplyAddLevel(uint64_t unit) {
 
     HostMemory::Store<int32_t>(record + kRecordXpPoolOffset, pool);
     HostMemory::Store<int32_t>(record + kRecordXpProgressOffset, 0);
-    g_guest.set_level(record, static_cast<uint32_t>(next_level));
+    CallGame(g_guest.set_level, record, static_cast<uint32_t>(next_level));
     runtime_cheat_used_by(unit);
 
     int32_t skill_points = static_cast<int16_t>(memory.Load<uint16_t>(record + kSkillPointsOffset));
@@ -783,9 +798,9 @@ void ApplyAddLevel(uint64_t unit) {
     HostMemory::Store<int32_t>(unit + kUnitXpOffset, pool);
     HostMemory::Store<int32_t>(unit + kUnitXpProgressOffset, 0);
 
-    const int32_t pattern = g_guest.level_pattern(record);
-    g_guest.write_stats(record, pattern, 0, next_level, 0);
-    g_guest.write_stats(unit + kUnitStatOffset, pattern, 0, next_level, 0);
+    const int32_t pattern = static_cast<int32_t>(CallGame(g_guest.level_pattern, record));
+    CallGame(g_guest.write_stats, record, pattern, 0, next_level, 0);
+    CallGame(g_guest.write_stats, unit + kUnitStatOffset, pattern, 0, next_level, 0);
 
     std::printf("Cheats: Level Up (+1 Level), %d -> %d\n", level + 1, next_level + 1);
 }
@@ -1048,10 +1063,9 @@ bool PrologueMatches(const uint8_t* image, uint64_t offset, const uint8_t (&byte
 }
 
 uint64_t GameContext(uint64_t unit) {
-    using Virtual = uint64_t(GUEST_HOOK_ABI*)(uint64_t);
     const dcp::cheats::HostMemory memory;
     const uint64_t method = memory.U64(memory.U64(unit) + dcp::cheats::kUnitContextVirtual);
-    return reinterpret_cast<Virtual>(method)(unit);
+    return guest_hook_call(static_cast<uintptr_t>(method), &unit, 1);
 }
 
 uint64_t GUEST_HOOK_ABI GameContextOf(uint64_t unit) {

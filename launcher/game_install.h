@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "game_files.h"
+#include "pkg_extract.h"
 
 namespace dcp {
 
@@ -83,6 +84,10 @@ struct InstallHooks {
     std::function<void(const char* phase)> phase;
     // Returns false to cancel. Cancelling is possible until the new files are activated.
     std::function<bool(uint64_t done, uint64_t total)> progress;
+    // The file being unpacked or copied (its path inside the game), when set.
+    std::function<void(const std::string& path)> file;
+    // Timing callbacks and the pipeline switch of the package extraction.
+    ExtractOptions extract;
     bool replace_active = false; // install the package even when its build is the active, ready one
     // Install update only, confirmed by the player: lay the update over the base in place of a complete package that
     // occupies the update's folder.
@@ -105,6 +110,17 @@ InstallResult InstallFromPackage(const std::filesystem::path& package, const Gam
                                  const InstallHooks& hooks = {}, std::span<const GameBuild> builds = SupportedBuilds());
 InstallResult InstallFromFolder(const std::filesystem::path& source, const GameRoots& roots,
                                 const InstallHooks& hooks = {}, std::span<const GameBuild> builds = SupportedBuilds());
+#ifndef _WIN32
+// InstallGame for a package that is only reachable through an open descriptor (an Android document): read with pread,
+// never reopened by path. `name` stands for the source in messages and the preparation marker.
+InstallResult InstallPackageDescriptor(int fd, const std::string& name, const GameRoots& roots,
+                                       const InstallHooks& hooks = {},
+                                       std::span<const GameBuild> builds = SupportedBuilds());
+#endif
+
+// Puts a prepared tree's patched archives back to the originals their .undo records hold, as an update install does
+// with the base it is laid over, so a copy of another installation's prepared folder installs as the original game.
+InstallResult RestorePatchedArchives(const std::filesystem::path& app0);
 
 // Lays an unpacked update over an installed base game in `staged_app0`, which must not exist yet. The base game is not
 // changed: its files are linked, and the update's files replace the links. An update archive that lacks some of the

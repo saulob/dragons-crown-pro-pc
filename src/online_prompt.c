@@ -21,7 +21,7 @@ OnlinePromptStep online_prompt_step(OnlinePrompt *prompt) {
         online_prompt_drop(prompt);
         return ONLINE_PROMPT_FINISHED;
     }
-    const int done = run((uint64_t)(uintptr_t)prompt->owner, ONLINE_PROMPT_SLOT) != 0;
+    const int done = GUEST_CALL(uint8_t, run, (uint64_t)(uintptr_t)prompt->owner, ONLINE_PROMPT_SLOT) != 0;
     const int was_open = prompt->open;
     prompt->open = !done && prompt->owner[ONLINE_PROMPT_OWNER_STATES + ONLINE_PROMPT_SLOT] != 0;
     prompt->settled |= done;
@@ -57,5 +57,5 @@ int online_native_online(uint64_t manager) {
     const uint64_t vtable = net ? guest_u64(net) : 0;
     const uint64_t method = vtable ? guest_u64(vtable + ONLINE_NET_IS_ONLINE) : 0;
     if (!method) return -1;
-    return ((OnlineNetQueryFn)(uintptr_t)method)(net) != 0;
+    return GUEST_CALL(uint8_t, (OnlineNetQueryFn)(uintptr_t)method, net) != 0;
 }

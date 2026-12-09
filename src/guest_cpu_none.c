@@ -16,6 +16,10 @@ int guest_cpu_init(char *error, size_t error_size) {
 int guest_cpu_feature(GuestFeature feature) { (void)feature; return 0; }
 uintptr_t guest_host_function(const void *fn, const char *name) { (void)fn; (void)name; return 0; }
 uint64_t guest_call(uintptr_t entry, const uint64_t *args, unsigned count) { (void)entry; (void)args; (void)count; return 0; }
+uint64_t guest_call_xmm(uintptr_t entry, const uint64_t *args, unsigned count, const uint64_t *xmm, unsigned xmm_count) {
+    (void)entry; (void)args; (void)count; (void)xmm; (void)xmm_count;
+    return 0;
+}
 uint64_t guest_call_on_stack(uintptr_t entry, const uint64_t *args, unsigned count, void *stack_top) {
     (void)entry; (void)args; (void)count; (void)stack_top;
     return 0;

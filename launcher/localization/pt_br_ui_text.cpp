@@ -696,6 +696,7 @@ The update download failed.	Falha no download da atualização.
 The update helper is missing from this installation.	O auxiliar de atualização não está presente nesta instalação.
 The update helper is missing from this installation. Reinstall this release to enable automatic updates.	O auxiliar de atualização não está presente nesta instalação. Reinstale esta versão para ativar as atualizações automáticas.
 Automatic installation is available in the AppImage build.	A instalação automática está disponível na versão AppImage.
+On Android, install the new release's APK; the app does not replace itself.	No Android, instale o APK da nova versão; o aplicativo não se substitui sozinho.
 The updater has no package name for this build.	O atualizador não tem um nome de pacote para esta compilação.
 The release response is too large.	A resposta da versão é grande demais.
 The game process was already created.	O processo do jogo já foi criado.

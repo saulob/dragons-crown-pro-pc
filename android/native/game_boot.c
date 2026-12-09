@@ -6,10 +6,14 @@
 #include "game_import.h"
 
 #include "boot_tables.h"
+#include "boss_battle_record.h"
 #include "dcp_android_log.h"
+#include "game_patches_android.h"
 #include "guest_cpu.h"
 #include "runtime.h"
+#include "runtime_cheats.h"
 #include "startup_phase.h"
+#include "touch_absolute.h"
 #include "trophies/trophy_runtime.h"
 #include "vulkan_probe.h"
 #ifdef DCP_ANDROID_GPU
@@ -438,7 +442,8 @@ static void record_lib_stat(LibSummary *libs, unsigned *count, size_t max_libs, 
 #ifdef DCP_ANDROID_GPU
 /* The video core starts once per process, before imports are resolved: its GNM and VideoOut functions are then
  * ordinary host imports behind guest veneers. A Vulkan device it cannot use ends the process with the reason. */
-static int start_video_core(const DcpActiveGame *active, const char *user_dir, uint32_t sdk_version, Out *o) {
+static int start_video_core(const DcpActiveGame *active, const char *user_dir, uint32_t sdk_version, uint32_t features,
+                            Out *o) {
     static int started = 0;
     if (started) {
         say(o, "STOP: the video core already ran in this process; return to the launcher and boot again\n");
@@ -478,7 +483,7 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
         }
     }
     const DcpGpuConfig config = {"Dragon's Crown Pro", active->title_id, user_dir, settings, sdk_version, 0, 1920, 1080,
-                                 0};
+                                 features};
     dcpgpu_register_kernel();
     g_gpu_active = 1; /* page tracking faults start while the rasterizer registers guest memory */
     if (dcpgpu_init(&config) != 0) {
@@ -497,6 +502,43 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
     return 0;
 }
 #endif
+
+/* One block a tester can compare between builds: what this boot runs and what Android still lacks against desktop. */
+static void say_startup_summary(Out *o, const DcpActiveGame *active, const DcpAndroidPatchPlan *plan,
+                                const DcpAndroidPatchResult *patches) {
+    char text[2600];
+    snprintf(text, sizeof(text),
+             "startup summary:\n"
+             "  game: title %s, build %s, profile %s\n"
+             "  patches and hooks applied (%u): %s\n"
+             "  wanted but unavailable (%u): %s\n"
+             "  desktop features not on Android: %s\n"
+             "  settings: dcp.ini %s; cheats %s\n"
+             "  audio: %s; Direct Touch: %s\n"
+             "  saves: savedata/%s\n"
+             "  graphics: %s\n"
+             "  guest CPU: %s, LZCNT %s",
+             active->title_id, plan->known_build ? plan->build_key : "unknown",
+             plan->known_build ? plan->build_label : "none", patches->applied,
+             patches->applied ? patches->applied_list : "none", patches->unavailable,
+             patches->unavailable ? patches->unavailable_list : "none",
+             patches->missing_list[0] ? patches->missing_list : "none", plan->settings.file_read ? "read" : "absent, defaults",
+             runtime_cheats_available() ? "available" : "unavailable",
+#ifdef DCP_AUDIO_AAUDIO
+             "AAudio",
+#else
+             "none",
+#endif
+             touch_absolute_ready() ? "on" : "off (PS4 Touchpad)", active->savedata_dir,
+#ifdef DCP_ANDROID_GPU
+             dcp_vulkan_driver_is_turnip() ? "Vulkan, bundled Turnip" : "Vulkan, system driver",
+#else
+             "none (package without the video core)",
+#endif
+             guest_cpu_backend_name(), guest_cpu_feature(GUEST_FEATURE_LZCNT) ? "provided" : "MISSING");
+    say(o, "%s\n", text);
+    dcp_log_block(text);
+}
 
 static void emit_graphics_blocker_note(Out *o, const char *library) {
     if (!library) return;
@@ -549,9 +591,56 @@ static int run_guest_call(uintptr_t entry, const uint64_t *args, unsigned count,
     return g_boot.stop_kind == STOP_NONE;
 }
 
-void dcp_game_boot_cancel(void) {
+/* A stop lets a save the game is writing finish first, for at most this long. */
+#define SAVE_STOP_WAIT_MS 5000
+static int g_cancel_pending;
+static int g_exit_game;
+
+static void *cancel_after_save(void *arg) {
+    (void)arg;
+    const uint64_t started = mono_ms();
+    int waited = 0;
+    while (runtime_savedata_busy() && mono_ms() - started < SAVE_STOP_WAIT_MS) {
+        if (!waited) dcp_log("game boot: stop waits for the save in progress");
+        waited = 1;
+        usleep(20000);
+    }
+    const int still_busy = runtime_savedata_busy();
+    dcp_log("DEBUG_SAULO save shutdown: waited %llu ms, open save writes=%d, %s",
+            (unsigned long long)(mono_ms() - started), runtime_file_save_writes(),
+            still_busy ? "save still busy; stopping anyway (the next mount restores the previous save)" : "no save in progress");
     g_cancel_flag = 1;
-    record_stop_common(STOP_CANCELLED, "cancelled by the user", -1);
+    record_stop_common(STOP_CANCELLED,
+                       __atomic_load_n(&g_exit_game, __ATOMIC_ACQUIRE) ? "Exit Game chosen on the title screen"
+                                                                       : "cancelled by the user",
+                       -1);
+    __atomic_store_n(&g_cancel_pending, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+int dcp_game_save_busy(void) { return runtime_savedata_busy(); }
+
+/* Android's Exit Game: the stop a cancel makes, after any save in progress, instead of the desktop's process exit, so
+ * the game screen returns to the launcher. */
+int dcp_game_boot_request_exit(void) {
+    if (__atomic_exchange_n(&g_exit_game, 1, __ATOMIC_ACQ_REL)) return 0;
+    dcp_log("game boot: Exit Game chosen; stopping after any save in progress");
+    dcp_game_boot_cancel();
+    return 1;
+}
+
+int dcp_game_exit_requested(void) { return __atomic_load_n(&g_exit_game, __ATOMIC_ACQUIRE); }
+
+/* Returns at once: the wait for a save runs on its own thread, never on the caller's (the UI thread). */
+void dcp_game_boot_cancel(void) {
+    if (__atomic_exchange_n(&g_cancel_pending, 1, __ATOMIC_ACQ_REL)) return;
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int failed = pthread_create(&thread, &attr, cancel_after_save, NULL);
+    pthread_attr_destroy(&attr);
+    if (failed) cancel_after_save(NULL);
 }
 
 int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
@@ -568,6 +657,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     }
     guest_cpu_halt_reset();
     g_cancel_flag = 0;
+    __atomic_store_n(&g_exit_game, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_boot.lock);
     memset(&g_boot.active, 0, sizeof(g_boot) - offsetof(BootState, active));
     g_boot.active = 1;
@@ -598,6 +688,12 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     char user_dir[4200];
     snprintf(user_dir, sizeof(user_dir), "%s/user", game_dir ? game_dir : ".");
     ensure_dir(user_dir);
+    char settings_file[4300];
+    snprintf(settings_file, sizeof(settings_file), "%s/dcp.ini", user_dir);
+    static DcpAndroidPatchPlan plan;
+    dcp_android_patches_plan(active.image_dir, active.app0, settings_file, user_dir, &plan);
+    say(o, "game build: %s%s\n", plan.known_build ? plan.build_key : "unknown",
+        plan.known_build ? "" : " (no desktop profile: the shared patches stay off)");
 
     set_milestone("initializing CPU backend", guest_cpu_backend_name());
     char cpu_error[256] = "";
@@ -611,8 +707,10 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     set_milestone("configuring filesystem and runtime", "mounting /app0 and user storage");
     runtime_file_configure(active.app0, user_dir);
     runtime_savedata_configure(active.savedata_dir);
+    runtime_savedata_set_journal(1); /* the process can be killed mid-save; the next mount rolls an unfinished one back */
     trophy_runtime_configure(active.app0, user_dir);
-    runtime_dcp_set_neo_mode(0);
+    boss_battle_record_configure(user_dir);
+    runtime_dcp_set_neo_mode(plan.render_pro_memory);
     runtime_set_language(1); /* English default */
     runtime_user_login(0);
     load_content_profile(active.image_dir, o);
@@ -653,7 +751,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
 
     runtime_start(b.capabilities);
     const size_t image_bytes = (size_t)((b.size + page_size - 1) & ~(page_size - 1));
-    unsigned char *image = runtime_low_map(image_bytes, PROT_READ | PROT_WRITE);
+    /* Hook stubs sit right after the image, within the rel32 reach of every site. */
+    const size_t hook_bytes = (size_t)((plan.stub_bytes + page_size - 1) & ~(page_size - 1));
+    unsigned char *image = runtime_low_map(image_bytes + hook_bytes, PROT_READ | PROT_WRITE);
     unsigned char *traps = NULL;
     unsigned char *data_traps = NULL;
     unsigned char *main_stack = NULL;
@@ -706,10 +806,13 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     {
         uint64_t sdk = 0;
         if (b.procparam && b.procparam + 24 <= b.size) memcpy(&sdk, image + b.procparam + 16, sizeof(sdk));
-        if (start_video_core(&active, user_dir, (uint32_t)sdk, o) != 0) goto cleanup;
+        if (start_video_core(&active, user_dir, (uint32_t)sdk, plan.gpu_features, o) != 0) goto cleanup;
     }
 #endif
     set_milestone("resolving imports and relocations", "binding HLE veneers and native modules");
+#ifdef DCP_ANDROID_GPU
+    dcp_android_check_online_imports(&b);
+#endif
     const int native_libc = (b.capabilities & 1) != 0;
     unsigned char *seen_import = calloc(b.import_count ? (size_t)b.import_count : 1, 1);
     LibSummary libs[48];
@@ -795,6 +898,17 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     }
     dcp_record_gpu_milestone("GNM and VideoOut imports resolved");
 
+    /* The desktop loader's patches and hooks, before the segments are protected. Hook stubs reach their handlers
+     * through FEX veneers, and handlers reach game functions through guest_call. */
+    unsigned char *const hook_stubs = image + image_bytes;
+    guest_hooks_set_handler_address(guest_host_function);
+    guest_hooks_set_guest_call(guest_call);
+    guest_hooks_set_guest_call_xmm(guest_call_xmm);
+    static DcpAndroidPatchResult patches;
+    dcp_android_patches_install(&plan, active.app0, active.image_dir, image, b.size, b.entry, b.segments, b.segment_count,
+                                hook_stubs, &patches);
+    say_startup_summary(o, &active, &plan, &patches);
+
     if (mprotect(traps, trap_bytes, PROT_READ | PROT_EXEC) != 0) {
         say(o, "STOP: mprotect(traps) failed (errno %d)\n", errno);
         goto cleanup;
@@ -811,6 +925,10 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
             goto cleanup;
         }
     }
+    if (mprotect(hook_stubs, hook_bytes, PROT_READ | PROT_EXEC) != 0) {
+        say(o, "STOP: mprotect(hook stubs) failed (errno %d)\n", errno);
+        goto cleanup;
+    }
     if (!boot_tables_executable(&b, b.entry)) {
         say(o, "STOP: entry +0x%" PRIx64 " is not in an executable segment\n", b.entry);
         goto cleanup;
@@ -821,7 +939,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
             goto cleanup;
         }
     }
-    guest_cpu_invalidate_code((uint64_t)(uintptr_t)image, image_bytes);
+    guest_cpu_invalidate_code((uint64_t)(uintptr_t)image, image_bytes + hook_bytes);
     guest_cpu_invalidate_code((uint64_t)(uintptr_t)traps, trap_bytes);
 
     pthread_mutex_lock(&g_boot.lock);
@@ -982,7 +1100,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
         exit_status = g_boot.stop_code == 0 ? 0 : -1;
         break;
     case STOP_CANCELLED:
-        say(o, "outcome: cancelled by user\n");
+        say(o, "outcome: %s\n", dcp_game_exit_requested() ? "Exit Game" : "cancelled by user");
         break;
     case STOP_RUNTIME_STOP:
     case STOP_RETURNED:
@@ -1013,7 +1131,7 @@ cleanup:
         if (main_stack) munmap(main_stack, MAIN_STACK_BYTES);
         if (data_traps) munmap(data_traps, data_trap_bytes);
         if (traps) munmap(traps, trap_bytes);
-        if (image) munmap(image, image_bytes);
+        if (image) munmap(image, image_bytes + hook_bytes);
         boot_tables_free(&b);
     }
     return exit_status;

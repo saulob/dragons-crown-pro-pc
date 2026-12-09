@@ -1,7 +1,7 @@
 # The dependency rules of the Android package validator (tools\build-android.ps1); dot-sourced by it and by its tests.
 
 # Libraries the Android system provides at the minimum API level (the NDK's public sysroot stubs of API 30).
-$script:AndroidSystemLibraries = @('libandroid.so', 'libjnigraphics.so', 'liblog.so', 'libdl.so', 'libm.so', 'libc.so', 'libz.so')
+$script:AndroidSystemLibraries = @('libaaudio.so', 'libandroid.so', 'libEGL.so', 'libGLESv3.so', 'libjnigraphics.so', 'liblog.so', 'libdl.so', 'libm.so', 'libc.so', 'libz.so')
 
 # NEEDED names that neither the system nor the APK provides; the APK's entries are its zip paths.
 function Get-UnpackagedNeededLibraries([string[]]$Needed, [string[]]$Entries, [string]$Abi) {
@@ -172,6 +172,61 @@ function Test-PackageFingerprints([byte[]]$NativeBytes, [object[]]$DexBuffers, [
     if (-not $dexCarries) {
         return "the Java code does not carry this build's fingerprint $BuildFingerprint (stale classes were packaged)"
     }
+    return $null
+}
+
+# The MSYS2 tools tools/build-openssl-android.sh requires, by the pacman package that provides them.
+$script:OpensslMsysPackages = [ordered]@{
+    'bash' = @('bash', 'sh'); 'coreutils' = @('head', 'tail', 'sort', 'uniq', 'cut', 'tr', 'uname', 'dirname', 'basename',
+        'mkdir', 'rmdir', 'cp', 'mv', 'rm', 'cat', 'ln', 'chmod', 'ls', 'echo', 'printf', 'touch')
+    'sed' = @('sed'); 'grep' = @('grep'); 'gawk' = @('awk'); 'findutils' = @('find', 'xargs'); 'diffutils' = @('cmp')
+    'perl' = @('perl'); 'make' = @('make'); 'msys2-runtime' = @('cygpath')
+}
+
+# The packages to install for the tools missing under an MSYS2 root.
+function Get-MissingMsysPackages([string]$Msys) {
+    @($script:OpensslMsysPackages.Keys | Where-Object {
+        @($script:OpensslMsysPackages[$_] | Where-Object { -not $Msys -or -not (Test-Path -LiteralPath (Join-Path $Msys "usr/bin/$_.exe") -PathType Leaf) }).Count
+    })
+}
+
+# Runs a script in an MSYS2 login shell, as the other ports do: /etc/profile puts /usr/bin first in this process's PATH.
+# The Windows environment is restored; returns the exit code.
+function Invoke-MsysScript([string]$Msys, [string]$Script, [string[]]$Arguments) {
+    $saved = @{ MSYSTEM = $env:MSYSTEM; CHERE_INVOKING = $env:CHERE_INVOKING }
+    $env:MSYSTEM = 'MSYS'
+    $env:CHERE_INVOKING = '1'
+    try { return Invoke-Logged (Join-Path $Msys 'usr\bin\bash.exe') (@('-l', ($Script -replace '\\', '/')) + $Arguments) }
+    finally {
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { Remove-Item "env:$name" -ErrorAction SilentlyContinue } else { Set-Item "env:$name" $saved[$name] }
+        }
+    }
+}
+
+# The static OpenSSL libraries the native library links: libcrypto for the launcher's crypto, libssl for TLS online.
+$script:OpensslLibraries = @('libcrypto.a', 'libssl.a')
+
+# An OpenSSL tree is reused only when it holds every library and was built from the same inputs.
+function Test-OpensslCurrent([string]$Tree, [string[]]$InputLines) {
+    $stamp = Join-Path $Tree 'dcp-openssl-build.txt'
+    foreach ($library in $script:OpensslLibraries) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Tree $library) -PathType Leaf)) { return $false }
+    }
+    return (Test-Path -LiteralPath $stamp -PathType Leaf) -and
+        "$(Get-Content -LiteralPath $stamp -Raw)".Trim() -eq ($InputLines -join "`n")
+}
+
+# Whether an OpenSSL source tree's VERSION.dat is the pinned final release. Returns $null when it is, or the reason.
+function Test-OpensslVersion([string]$VersionFile, [string]$Version) {
+    if (-not (Test-Path -LiteralPath $VersionFile -PathType Leaf)) { return "no VERSION.dat in the OpenSSL tree" }
+    $fields = @{}
+    foreach ($line in Get-Content -LiteralPath $VersionFile) {
+        if ($line -match '^\s*([A-Z_]+)\s*=\s*"?([^"]*)"?\s*$') { $fields[$Matches[1]] = $Matches[2] }
+    }
+    $found = '{0}.{1}.{2}' -f $fields['MAJOR'], $fields['MINOR'], $fields['PATCH']
+    if ($found -ne $Version) { return "the OpenSSL tree is version $found, not the pinned $Version" }
+    if ($fields['PRE_RELEASE_TAG']) { return "the OpenSSL tree is a pre-release ($($fields['PRE_RELEASE_TAG']))" }
     return $null
 }
 

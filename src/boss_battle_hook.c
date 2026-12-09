@@ -2331,7 +2331,7 @@ static uint64_t lead_record(uint64_t manager) {
     if (!selector || !manager) return 0;
     _Alignas(16) uint8_t facade[LEAD_FACADE_SIZE] = {0};
     memcpy(facade + LEAD_FACADE_MANAGER, &manager, sizeof(manager));
-    return (uint64_t)(uintptr_t)selector((uint64_t)(uintptr_t)facade);
+    return (uint64_t)(uintptr_t)GUEST_CALL(const uint8_t *, selector, (uint64_t)(uintptr_t)facade);
 }
 
 static void read_character(uint64_t manager) {
@@ -2362,7 +2362,7 @@ enum {
 
 /* As the game's own round change does: forced, no sender. The stage goes by index and by name. */
 static void request_scene(uint64_t server, const char *round, int stage, int entry, const char *stage_name) {
-    atomic_load(&request_function)(server, round, stage, entry, stage_name, NULL, 1, 0xff, -1, 0, NULL);
+    GUEST_CALL(void, atomic_load(&request_function), server, round, stage, entry, stage_name, NULL, 1, 0xff, -1, 0, NULL);
 }
 
 static int request_inn(uint64_t scene) {
@@ -2378,7 +2378,7 @@ static void supply_return_choice(uint64_t scene) {
     if (!screen_functions.set_step) return;
     const int32_t choice = BOSS_BATTLE_CHOICE_RETURN;
     memcpy((void *)(uintptr_t)(scene + SCENE_CLEAR_CHOICE), &choice, sizeof(choice));
-    screen_functions.set_step(scene, 1, BOSS_BATTLE_STEP_AFTER_CHOICE);
+    GUEST_CALL(void, screen_functions.set_step, scene, 1, BOSS_BATTLE_STEP_AFTER_CHOICE);
 }
 
 static void follow_arena_fade_in(const BossBattleProbe *probe);
@@ -2703,7 +2703,7 @@ static void light_options_row(int row) {
 static void delete_inn_menu(void) {
     restore_inn_background();
     for (int row = 0; row < BOSS_BATTLE_INN_ROWS; ++row)
-        if (inn_menu.rows[row]) VIRTUAL(GuestObjectFn, inn_menu.rows[row], OBJECT_DELETE)(inn_menu.rows[row]);
+        if (inn_menu.rows[row]) GUEST_CALL(void, VIRTUAL(GuestObjectFn, inn_menu.rows[row], OBJECT_DELETE), inn_menu.rows[row]);
     memset(&inn_menu, 0, sizeof(inn_menu));
 }
 
@@ -2713,12 +2713,12 @@ static int create_inn_menu(uint64_t inn, uint64_t list) {
     if (!vanilla_layout(list, &layout)) return 0;
     const uint64_t native = list_widget(list, 0);
     for (int row = 0; row < BOSS_BATTLE_INN_ROWS; ++row) {
-        const uint64_t widget = inn_functions.allocate(WIDGET_SIZE);
+        const uint64_t widget = GUEST_CALL(uint64_t, inn_functions.allocate, WIDGET_SIZE);
         if (!widget) {
             delete_inn_menu();
             return 0;
         }
-        inn_functions.widget(widget, hydeland_town_manager(inn));
+        GUEST_CALL(void, inn_functions.widget, widget, hydeland_town_manager(inn));
         inn_menu.rows[row] = widget;
         copy_guest(widget + WIDGET_EXTENT, native + WIDGET_EXTENT, sizeof(int32_t));
         put_i32(widget + WIDGET_HEIGHT, (int32_t)layout.row_height);
@@ -2731,7 +2731,7 @@ static int create_inn_menu(uint64_t inn, uint64_t list) {
 
 static void name_inn_menu_rows(uint64_t list) {
     for (int row = 0; row < BOSS_BATTLE_INN_ROWS; ++row)
-        VIRTUAL(GuestApplyItemFn, list, LIST_APPLY_ITEM)(list, inn_menu.rows[row], row);
+        GUEST_CALL(void, VIRTUAL(GuestApplyItemFn, list, LIST_APPLY_ITEM), list, inn_menu.rows[row], row);
 }
 
 static int inn_menu_owns(uint64_t list) {
@@ -2742,7 +2742,7 @@ static int inn_menu_owns(uint64_t list) {
 
 /* A row follows its native row's animated colour, scale and enabled state; only its place is its own. */
 static void follow_native_row(uint64_t row, uint64_t native, uint64_t list, int index) {
-    VIRTUAL(GuestObjectFn, row, WIDGET_STEP)(row);
+    GUEST_CALL(void, VIRTUAL(GuestObjectFn, row, WIDGET_STEP), row);
     copy_guest(row + WIDGET_COLOUR, native + WIDGET_COLOUR, sizeof(uint32_t));
     copy_guest(row + WIDGET_SCALE, native + WIDGET_SCALE, 8);
     copy_guest(row + WIDGET_COLOURS, native + WIDGET_COLOURS, WIDGET_COLOURS_SIZE);
@@ -2758,8 +2758,9 @@ static void follow_native_row(uint64_t row, uint64_t native, uint64_t list, int 
 }
 
 static void draw_at_row(uint64_t list, int slot, uint64_t row) {
-    VIRTUAL(GuestRowArtFn, list, slot)(list, row, (int)guest_f32(row + WIDGET_X), (int)guest_f32(row + WIDGET_Y),
-                                       (int)guest_f32(row + WIDGET_CELL_WIDTH), (int)guest_f32(row + WIDGET_CELL_HEIGHT));
+    GUEST_CALL(void, VIRTUAL(GuestRowArtFn, list, slot), list, row, (int)guest_f32(row + WIDGET_X),
+               (int)guest_f32(row + WIDGET_Y), (int)guest_f32(row + WIDGET_CELL_WIDTH),
+               (int)guest_f32(row + WIDGET_CELL_HEIGHT));
 }
 
 /* The native cursor art is centred on the row; its height follows the row's. */
@@ -2779,9 +2780,9 @@ static int blinks_off(uint64_t list) {
 static void draw_inn_menu(uint64_t list) {
     const uint32_t flags = (uint32_t)guest_i32(list + LIST_FLAGS);
     if (flags & LIST_HIDDEN) return;
-    if (!(flags & LIST_NO_BACKGROUND)) VIRTUAL(GuestObjectFn, list, LIST_BACKGROUND)(list);
-    VIRTUAL(GuestObjectFn, list, LIST_DRAW_TITLE)(list);
-    const int count = VIRTUAL(GuestCountFn, list, LIST_COUNT)(list);
+    if (!(flags & LIST_NO_BACKGROUND)) GUEST_CALL(void, VIRTUAL(GuestObjectFn, list, LIST_BACKGROUND), list);
+    GUEST_CALL(void, VIRTUAL(GuestObjectFn, list, LIST_DRAW_TITLE), list);
+    const int count = GUEST_CALL(int, VIRTUAL(GuestCountFn, list, LIST_COUNT), list);
     const int cursor = guest_i32(list + LIST_CURSOR), hover = guest_i32(list + LIST_HOVER);
     const int cursor_art = !(flags & LIST_NO_CURSOR_ART) && count > 0, help = !(flags & LIST_NO_HELP) && count > 0;
     for (int index = 0; index < BOSS_BATTLE_INN_ROWS && index < count; ++index) {
@@ -2796,25 +2797,25 @@ static void draw_inn_menu(uint64_t list) {
         }
         *(uint8_t *)(uintptr_t)(row + WIDGET_STATE) = state;
         copy_guest(row + WIDGET_LAYER, list + LIST_LAYER, sizeof(uint32_t));
-        VIRTUAL(GuestObjectFn, row, WIDGET_SET_LAYER)(row);
+        GUEST_CALL(void, VIRTUAL(GuestObjectFn, row, WIDGET_SET_LAYER), row);
         copy_guest(row + WIDGET_LAYER + 4, list + LIST_LAYER + 4, sizeof(uint32_t));
-        VIRTUAL(GuestObjectFn, row, WIDGET_SET_ORDER)(row);
+        GUEST_CALL(void, VIRTUAL(GuestObjectFn, row, WIDGET_SET_ORDER), row);
         copy_guest(row + WIDGET_PRIORITY, list + LIST_PRIORITY, sizeof(uint32_t));
-        VIRTUAL(GuestObjectFn, row, WIDGET_SET_PRIORITY)(row);
-        if (flags & LIST_FRAMED_ROWS) VIRTUAL(GuestFlagFn, row, WIDGET_FRAME)(row, 1);
+        GUEST_CALL(void, VIRTUAL(GuestObjectFn, row, WIDGET_SET_PRIORITY), row);
+        if (flags & LIST_FRAMED_ROWS) GUEST_CALL(void, VIRTUAL(GuestFlagFn, row, WIDGET_FRAME), row, 1);
         *(uint8_t *)(uintptr_t)(row + WIDGET_ALPHA) = guest_u8(list + LIST_ALPHA);
         const int blinking = ((flags & LIST_BLINK_HOVER) && index == hover) || ((flags & LIST_BLINK_CURSOR) && index == cursor);
-        if (!(blinking && blinks_off(list))) VIRTUAL(GuestObjectFn, row, WIDGET_DRAW)(row);
-        if (flags & LIST_FRAMED_ROWS) VIRTUAL(GuestFlagFn, row, WIDGET_FRAME)(row, 0);
+        if (!(blinking && blinks_off(list))) GUEST_CALL(void, VIRTUAL(GuestObjectFn, row, WIDGET_DRAW), row);
+        if (flags & LIST_FRAMED_ROWS) GUEST_CALL(void, VIRTUAL(GuestFlagFn, row, WIDGET_FRAME), row, 0);
     }
     const int pending = guest_i32(list + LIST_PENDING);
     if (guest_i32(list + LIST_RESULT) >= 0 && (guest_i32(list + LIST_FLAGS) & LIST_RESULT_LATCH) && pending > 0)
         put_i32(list + LIST_PENDING, pending - 1);
-    if (!(flags & LIST_NO_SCROLL_BAR)) VIRTUAL(GuestObjectFn, list, LIST_SCROLL_BAR)(list);
+    if (!(flags & LIST_NO_SCROLL_BAR)) GUEST_CALL(void, VIRTUAL(GuestObjectFn, list, LIST_SCROLL_BAR), list);
 }
 
 static void add_boss_row(uint64_t list) {
-    inn_functions.add_item(list, BOSS_BATTLE_INN_ROW_RECORD, 0);
+    GUEST_CALL(void, inn_functions.add_item, list, BOSS_BATTLE_INN_ROW_RECORD, 0);
     if (list_items(list) == BOSS_BATTLE_INN_ROWS) move_boss_item_up(list);
 }
 
@@ -2901,8 +2902,8 @@ void GUEST_HOOK_ABI boss_battle_pause_setup_hook(GuestRegs *regs) {
     if (!pause_functions.setup || !screen_functions.set_text || !boss_battle_pause_opened(title, sizeof(title))) return;
     const int32_t plain = 0;
     memcpy((void *)(uintptr_t)(window + PAUSE_WINDOW_MODE), &plain, sizeof(plain));
-    pause_functions.setup(window);
-    screen_functions.set_text(window + PAUSE_WINDOW_TITLE, title);
+    GUEST_CALL(void, pause_functions.setup, window);
+    GUEST_CALL(void, screen_functions.set_text, window + PAUSE_WINDOW_TITLE, title);
     const uint64_t list = window + PAUSE_WINDOW_LIST;
     if (list_widgets(list) != 1)
         printf("Boss Battle [%u]: the pause menu has %llu rows\n", boss_battle_session_id(),
@@ -2910,7 +2911,7 @@ void GUEST_HOOK_ABI boss_battle_pause_setup_hook(GuestRegs *regs) {
     for (uint64_t i = 0; i < list_widgets(list); ++i) {
         const uint64_t row = guest_u64(guest_u64(list + LIST_WIDGETS_BEGIN) + i * sizeof(uint64_t));
         if (row && guest_i32(row + PAUSE_ROW_ACTION) == PAUSE_ACTION_QUIT)
-            screen_functions.set_text(row + PAUSE_ROW_TEXT, boss_battle_text(BOSS_BATTLE_TEXT_QUIT_ROW));
+            GUEST_CALL(void, screen_functions.set_text, row + PAUSE_ROW_TEXT, boss_battle_text(BOSS_BATTLE_TEXT_QUIT_ROW));
     }
     regs->skip = 1;
 }
@@ -2924,8 +2925,8 @@ void GUEST_HOOK_ABI boss_battle_pause_floor_reward_hook(GuestRegs *regs) {
 /* At the quit confirmation's message (rdi its text, esi the message): Quit Boss Battle? */
 void GUEST_HOOK_ABI boss_battle_pause_confirm_hook(GuestRegs *regs) {
     if (!boss_battle_pause_owned() || !screen_functions.set_text || !screen_functions.set_message) return;
-    screen_functions.set_message(regs->rdi, (int)(int32_t)regs->rsi);
-    screen_functions.set_text(regs->rdi, boss_battle_text(BOSS_BATTLE_TEXT_QUIT_CONFIRM));
+    GUEST_CALL(void, screen_functions.set_message, regs->rdi, (int)(int32_t)regs->rsi);
+    GUEST_CALL(void, screen_functions.set_text, regs->rdi, boss_battle_text(BOSS_BATTLE_TEXT_QUIT_CONFIRM));
     regs->skip = 1;
 }
 
@@ -2934,7 +2935,7 @@ void GUEST_HOOK_ABI boss_battle_pause_confirm_hook(GuestRegs *regs) {
 void GUEST_HOOK_ABI boss_battle_pause_result_hook(GuestRegs *regs) {
     if (!boss_battle_pause_owned() || !pause_functions.result || !pause_functions.result_field) return;
     const uint64_t window = regs->rdi;
-    int32_t result = pause_functions.result(window, (uint32_t)regs->rsi & 0xff);
+    int32_t result = GUEST_CALL(int32_t, pause_functions.result, window, (uint32_t)regs->rsi & 0xff);
     if (guest_u8(window + PAUSE_WINDOW_STATE) == PAUSE_STATE_DONE) {
         if (result > 0 && boss_battle_follower()) {
             boss_battle_pause_quit();
@@ -2971,15 +2972,15 @@ void GUEST_HOOK_ABI boss_battle_inn_built_hook(GuestRegs *regs) {
         return;
     }
     const uint64_t last = list_widget(list, BOSS_BATTLE_INN_ROWS - 2);
-    const uint64_t widget = inn_functions.allocate(WIDGET_SIZE);
+    const uint64_t widget = GUEST_CALL(uint64_t, inn_functions.allocate, WIDGET_SIZE);
     if (!widget) {
         delete_inn_menu();
         return;
     }
-    inn_functions.widget(widget, hydeland_town_manager(inn));
+    GUEST_CALL(void, inn_functions.widget, widget, hydeland_town_manager(inn));
     copy_guest(widget + WIDGET_EXTENT, last + WIDGET_EXTENT, 8);
     copy_guest(widget + WIDGET_SCALE, last + WIDGET_SCALE, 8);
-    inn_functions.add_widget(list, widget);
+    (void)GUEST_CALL(int, inn_functions.add_widget, list, widget);
     add_boss_row(list);
     if (list_items(list) != BOSS_BATTLE_INN_ROWS) {
         puts("Boss Battle: the Inn menu did not take the Boss Battle row");
@@ -3038,8 +3039,9 @@ static void write_progress(uint64_t record, const BossBattleCharacterProgress *p
     memcpy((void *)(uintptr_t)(record + RECORD_XP_PROGRESS), &p->xp_progress, sizeof(int32_t));
     memcpy((void *)(uintptr_t)(record + RECORD_SKILL_POINTS), &skill_points, sizeof(skill_points));
     if (guest_u8(record + RECORD_LEVEL) == p->level) return;
-    level_functions.set_level(record, (uint32_t)p->level);
-    level_functions.write_stats(record, level_functions.level_pattern(record), 0, p->level, 0);
+    GUEST_CALL(void, level_functions.set_level, record, (uint32_t)p->level);
+    const int pattern = GUEST_CALL(int, level_functions.level_pattern, record);
+    GUEST_CALL(void, level_functions.write_stats, record, pattern, 0, p->level, 0);
 }
 
 static BossBattleSaveFunctions save_functions;
@@ -3059,8 +3061,8 @@ static void drive_campaign_save(uint64_t manager) {
     if (!saver || !save || !save_functions.commit || guest_u8(saver + SAVER_ACT)) return;
     switch (boss_battle_progress_save_state()) {
     case BOSS_BATTLE_SAVE_PENDING:
-        save_functions.commit(save);
-        if (save_functions.request(saver)) boss_battle_progress_save_started();
+        GUEST_CALL(void, save_functions.commit, save);
+        if (GUEST_CALL(uint8_t, save_functions.request, saver)) boss_battle_progress_save_started();
         break;
     case BOSS_BATTLE_SAVE_RUNNING:
         boss_battle_progress_save_finished(!guest_i32(saver + SAVER_ERROR) && !guest_u8(saver + SAVER_FAILED));
@@ -3079,7 +3081,7 @@ static void send_request(int index, uint64_t inn, uint64_t context) {
     const BossBattleEncounter *encounter = boss_battle_encounter(index);
     const BossBattleScene from = scene_state(scene);
     log_party("before the party request", context);
-    if (!seats_owned(context, SEAT_LOCAL)) inn_functions.inn_party(inn);
+    if (!seats_owned(context, SEAT_LOCAL)) GUEST_CALL(void, inn_functions.inn_party, inn);
     if (encounter->labyrinth_floor >= 0) prepare_labyrinth_floor(scene, encounter->labyrinth_floor);
     request_scene(server, encounter->round, encounter->stage, -1, encounter->stage_name);
     boss_battle_request_sent(index, &from, 1);
@@ -3097,7 +3099,7 @@ static void send_follow_party(uint64_t inn, uint64_t context, int index) {
         return;
     }
     log_party("before the guest's party request", context);
-    inn_functions.inn_party(inn);
+    GUEST_CALL(void, inn_functions.inn_party, inn);
     printf("Boss Battle Online: visitor follows host boss %d, its party sent to the host's game server\n", index);
 }
 
@@ -3291,18 +3293,18 @@ static void reset_visit_party(uint64_t manager) {
     for (int i = 0; i < PARTY_SLOT_COUNT; ++i) {
         const uint64_t slot = party_slot(manager, i);
         if (!slot || guest_i32(slot + SLOT_KIND) == SEAT_EMPTY) continue;
-        const uint64_t character = t->seat_character(slot);
+        const uint64_t character = GUEST_CALL(uint64_t, t->seat_character, slot);
         if (character) {
-            t->remove_character(character);
+            GUEST_CALL(void, t->remove_character, character);
             ++removed;
         }
-        t->detach_seat(slot, 0);
+        GUEST_CALL(void, t->detach_seat, slot, 0);
     }
     /* The reset also forgets which slots joined the game session; the host's game server then never answers the guest's
      * travel start request, and the guest's scene setup never begins. Those players stay in the room. */
     const uint64_t party = guest_u64(manager + CONTEXT_PARTY);
     const uint8_t connected = guest_u8(party + SERVER_CONNECTED_SLOTS);
-    t->party_reset(party);
+    GUEST_CALL(void, t->party_reset, party);
     *(uint8_t *)(uintptr_t)(party + SERVER_CONNECTED_SLOTS) = connected;
     printf("Boss Battle Online: the visit's party seats are reset, %d character(s) removed\n", removed);
 }
@@ -3379,7 +3381,7 @@ void boss_battle_set_fade_functions(const BossBattleFadeFunctions *functions) {
 
 static uint64_t scene_fader(uint64_t owner_holder) {
     const uint64_t owner = owner_holder ? guest_u64(owner_holder + MANAGER_FADER_OWNER) : 0;
-    return owner && fade_functions.get_fader ? fade_functions.get_fader(owner) : 0;
+    return owner && fade_functions.get_fader ? GUEST_CALL(uint64_t, fade_functions.get_fader, owner) : 0;
 }
 
 /* The scene fader the travel fades use, reached as the Inn's Leave mode reaches it (the game manager) or as the scene's
@@ -3388,7 +3390,7 @@ static void fade_scene(uint64_t owner_holder, uint32_t colour, int frames) {
     const uint64_t fader = scene_fader(owner_holder);
     if (!fader || !fade_functions.fade) return;
     atomic_store(&own_fade, 1);
-    fade_functions.fade(fader, colour, frames, TRANSITION_LAYER);
+    GUEST_CALL(void, fade_functions.fade, fader, colour, frames, TRANSITION_LAYER);
     atomic_store(&own_fade, 0);
 }
 
@@ -3610,7 +3612,7 @@ void GUEST_HOOK_ABI boss_battle_info_character_hook(GuestRegs *regs) {
     if (!lookup) return;
     restore_slot_identity();
     if (!pre_room_context(regs)) return;
-    const uint64_t character = lookup(regs->rdi);
+    const uint64_t character = GUEST_CALL(uint64_t, lookup, regs->rdi);
     expose_lead_identity(regs->rdi);
     info_override_slot = regs->rdi;
     info_override_used = 1;
@@ -3666,10 +3668,10 @@ typedef uint64_t(GUEST_HOOK_ABI *UnitQueryFn)(uint64_t unit);
  * count, as the game leaves out one that is not counted. A fight, a closed room and a joiner keep the game's count. */
 void GUEST_HOOK_ABI boss_battle_join_unit_hook(GuestRegs *regs) {
     if (!join_probes.unit || !offers_boss_room()) return;
-    const uint64_t unit = join_probes.unit(regs->rdi, (uint32_t)regs->rsi);
+    const uint64_t unit = GUEST_CALL(uint64_t, join_probes.unit, regs->rdi, (uint32_t)regs->rsi);
     if (!unit || guest_i32(unit + UNIT_SIDE) != UNIT_SIDE_PLAYER) return;
     const UnitQueryFn counted = (UnitQueryFn)(uintptr_t)guest_u64(guest_u64(unit) + UNIT_COUNTED);
-    if (!counted || !(counted(unit) & 0xff) || guest_i32(unit + UNIT_JOIN_STATE) == UNIT_JOIN_FREE) return;
+    if (!counted || !(GUEST_CALL(uint64_t, counted, unit) & 0xff) ||guest_i32(unit + UNIT_JOIN_STATE) == UNIT_JOIN_FREE) return;
     regs->rax = 0;
     regs->skip = 1;
 }
@@ -3849,7 +3851,7 @@ void GUEST_HOOK_ABI boss_battle_party_slot_hook(GuestRegs *regs) {
     if (!lookup || (!boss_online_visit() && !handoff_local_seat_pending)) return;
     const int waiting = !boss_battle_session_active();
     const uint32_t player = (uint32_t)regs->rsi;
-    const uint64_t slot = lookup(regs->rdi, player);
+    const uint64_t slot = GUEST_CALL(uint64_t, lookup, regs->rdi, player);
     regs->rax = slot;
     regs->skip = 1;
     log_party_slots(regs->rdi, player, slot);
@@ -4004,7 +4006,7 @@ static void rebuild_handoff_party(uint64_t inn, uint64_t context) {
     }
     if (handoff_party == HANDOFF_PARTY_PENDING && !boss_battle_online_is_host() && inn_functions.inn_party &&
         !seats_owned(context, SEAT_LOCAL)) {
-        inn_functions.inn_party(inn);
+        GUEST_CALL(void, inn_functions.inn_party, inn);
         handoff_party = HANDOFF_PARTY_SENT;
         puts("Boss Battle trace: BOSSHANDOFF local party sent role=guest");
     }
@@ -4192,7 +4194,7 @@ void GUEST_HOOK_ABI boss_battle_inn_help_hook(GuestRegs *regs) {
 /* At an Inn call that passes a native row (rdi the list, esi the row, edx the disabled flag of a set-disabled call). */
 static void inn_row_call(GuestRegs *regs, InnCallKind kind) {
     if (!has_boss_row(regs->rdi)) return;
-    if (kind != INN_SHIFT) inn_functions.set_disabled(regs->rdi, BOSS_BATTLE_INN_ROW, (int)(regs->rdx & 1));
+    if (kind != INN_SHIFT) GUEST_CALL(void, inn_functions.set_disabled, regs->rdi, BOSS_BATTLE_INN_ROW, (int)(regs->rdx & 1));
     regs->rsi = (uint32_t)boss_battle_inn_display_row((int)(uint32_t)regs->rsi);
 }
 
@@ -4357,7 +4359,7 @@ static uint64_t screen_row(uint64_t body, int row) {
 }
 
 static void set_row_text(uint64_t row, uint64_t text, const char *value) {
-    screen_functions.set_text(row + text, value);
+    GUEST_CALL(void, screen_functions.set_text, row + text, value);
 }
 
 /* The rows of the Inn's first Options page, as built: the title bar, six rows, the bottom action. */
@@ -4406,17 +4408,17 @@ static void refresh_screen(uint64_t body) {
             snprintf(text, sizeof(text), "%s - %s", boss_battle_text(BOSS_BATTLE_TEXT_WAITING_FOR_HOST), label);
         else
             snprintf(text, sizeof(text), "%s", boss_battle_text(BOSS_BATTLE_TEXT_WAITING_FOR_HOST));
-        screen_functions.set_text(help, text);
+        GUEST_CALL(void, screen_functions.set_text, help, text);
         return;
     }
     if (boss_battle_online_available()) {
         const int native = online_native_online(atomic_load(&screen_manager));
         boss_battle_online_native_changed(native);
-        screen_functions.set_message(help, boss_battle_online_status_message(native));
+        GUEST_CALL(void, screen_functions.set_message, help, boss_battle_online_status_message(native));
         return;
     }
     boss_battle_screen_help(cursor, text, sizeof(text));
-    screen_functions.set_text(help, text);
+    GUEST_CALL(void, screen_functions.set_text, help, text);
 }
 
 /* At the page setup's title message (esi): the screen's title is Boss Battle's own record. */
@@ -4442,19 +4444,23 @@ void GUEST_HOOK_ABI boss_battle_options_built_hook(GuestRegs *regs) {
     for (int i = 1; i <= BOSS_BATTLE_SCREEN_BOSS_ROWS; ++i) {
         const uint64_t row = screen_row(body, i);
         memcpy((void *)(uintptr_t)(row + ROW_TYPE), &single, sizeof(single));
-        screen_functions.row_frame(row + ROW_FRAME, FRAME_SINGLE, 0.0f);
+        if (guest_hook_translated())
+            guest_hook_call_xmm((uintptr_t)screen_functions.row_frame, (const uint64_t[]){row + ROW_FRAME, FRAME_SINGLE}, 2,
+                                (const uint64_t[]){guest_hook_float_bits(0.0f)}, 1);
+        else
+            screen_functions.row_frame(row + ROW_FRAME, FRAME_SINGLE, 0.0f);
         set_row_text(row, ROW_SECOND, "");
         keep_label_colour(row);
         memcpy((void *)(uintptr_t)(row + ROW_VALUE + TEXT_COLOUR), &value_colour, sizeof(value_colour));
     }
-    screen_functions.set_message(screen_row(body, BOSS_BATTLE_SCREEN_RETURN_ROW) + ROW_VALUE,
-                                 BOSS_BATTLE_RETURN_TO_TAVERN_RECORD);
+    GUEST_CALL(void, screen_functions.set_message, screen_row(body, BOSS_BATTLE_SCREEN_RETURN_ROW) + ROW_VALUE,
+               BOSS_BATTLE_RETURN_TO_TAVERN_RECORD);
     atomic_store(&screen_body, body);
     atomic_store(&screen_window, window);
     const int live = page_built(window, body);
     page_of_visitor = boss_battle_online_visitor();
     page_outside_inn = 0;
-    inn_functions.set_cursor(body, boss_battle_screen_built(), 0, 1);
+    GUEST_CALL(void, inn_functions.set_cursor, body, boss_battle_screen_built(), 0, 1);
     refresh_screen(body);
     if (page_reopening && !live) page_return_pending = 1;
     page_reopening = 0;
@@ -4710,8 +4716,8 @@ void GUEST_HOOK_ABI boss_battle_location_text_hook(GuestRegs *regs) {
     memcpy(online_id, (const void *)(uintptr_t)data, length);
     online_id[length] = 0;
     if (!boss_battle_online_friend_in_boss_room(online_id)) return;
-    screen_functions.set_text(regs->rdi, boss_battle_text(BOSS_BATTLE_TEXT_LOCATION));
-    screen_functions.text_changed(regs->rdi);
+    GUEST_CALL(void, screen_functions.set_text, regs->rdi, boss_battle_text(BOSS_BATTLE_TEXT_LOCATION));
+    GUEST_CALL(void, screen_functions.text_changed, regs->rdi);
     regs->skip = 1;
 }
 
@@ -4722,8 +4728,8 @@ static void show_close_text(uint64_t row) {
     const uint64_t text = row + PAUSE_ROW_TEXT;
     if (!screen_functions.set_text || !screen_functions.text_changed) return;
     if (!text_object_is(text, label)) {
-        screen_functions.set_text(text, label);
-        screen_functions.text_changed(text);
+        GUEST_CALL(void, screen_functions.set_text, text, label);
+        GUEST_CALL(void, screen_functions.text_changed, text);
     }
     if (!text_object_is(text, label)) return;
     report_close_row(0);
@@ -4742,7 +4748,7 @@ static int network_list_has(uint64_t list, int32_t action) {
  * it again, now without that row. */
 static void rebuild_network_rows(uint64_t list) {
     ++network_rebuilds;
-    pause_functions.setup(list - PAUSE_WINDOW_LIST);
+    GUEST_CALL(void, pause_functions.setup, list - PAUSE_WINDOW_LIST);
     printf("Boss Battle trace: BBMENU cycle=%u Network Menu rows built again, rows now %llu\n", bbmenu_cycle,
            (unsigned long long)list_widgets(list));
 }
@@ -4768,7 +4774,7 @@ static void read_network_rows(void) {
 static int network_setup_hook(uint64_t window) {
     const uint64_t list = network_list();
     if (!list || window + PAUSE_WINDOW_LIST != list || !pause_functions.setup) return 0;
-    pause_functions.setup(window);
+    GUEST_CALL(void, pause_functions.setup, window);
     for (uint64_t i = 0; i < list_widgets(list); ++i) {
         const uint64_t row = list_widget(list, (int)i);
         if (row && guest_i32(row + PAUSE_ROW_ACTION) == NETWORK_ACTION_END_ONLINE) show_close_text(row);
@@ -4790,7 +4796,7 @@ void GUEST_HOOK_ABI boss_battle_network_choice_hook(GuestRegs *regs) {
     const NetworkRowAtFn row_at = atomic_load(&network_row_at);
     const uint64_t list = network_list();
     if (!row_at || !list || regs->rdi != list) return;
-    uint64_t row = row_at(list, (int32_t)regs->rsi);
+    uint64_t row = GUEST_CALL(uint64_t, row_at, list, (int32_t)regs->rsi);
     const int32_t action = row ? guest_i32(row + PAUSE_ROW_ACTION) : 0;
     if (row && action == NETWORK_ACTION_END_ONLINE) {
         network_close_source = "fail-safe";
@@ -4831,7 +4837,9 @@ void GUEST_HOOK_ABI boss_battle_network_back_query_hook(GuestRegs *regs) {
     if (!network_list() || list != network_list()) return;
     const uint64_t row = chosen_widget(list);
     if (!row || guest_i32(row + PAUSE_ROW_ACTION) != NETWORK_ACTION_END_ONLINE) return;
-    if (VIRTUAL(ListQueryFn, list, LIST_BACK_QUERY)(list) || !VIRTUAL(ListQueryFn, list, LIST_DECIDE_QUERY)(list)) return;
+    if (GUEST_CALL(uint8_t, VIRTUAL(ListQueryFn, list, LIST_BACK_QUERY), list) ||
+        !GUEST_CALL(uint8_t, VIRTUAL(ListQueryFn, list, LIST_DECIDE_QUERY), list))
+        return;
     back_vtable[LIST_BACK_QUERY / sizeof(uint64_t)] = (uint64_t)(uintptr_t)back_pressed;
     regs->rax = (uint64_t)(uintptr_t)back_vtable;
     network_close_source = "Close Network Menu";
@@ -4919,7 +4927,7 @@ typedef void(GUEST_HOOK_ABI *StepSetFn)(uint64_t steps, uint32_t slot, uint32_t 
  * page again as a first open. */
 static void close_page_step(uint64_t inn) {
     const uint64_t steps = inn + INN_STEPS;
-    VIRTUAL(StepSetFn, steps, STEP_SET)(steps, STEP_SLOT_STEP, OPTIONS_STEP_PAGE_CLOSED);
+    GUEST_CALL(void, VIRTUAL(StepSetFn, steps, STEP_SET), steps, STEP_SLOT_STEP, OPTIONS_STEP_PAGE_CLOSED);
 }
 
 /* The rebuilt Inn can come up in Options mode waiting for the page that died with the old Inn, where its menu frame never
@@ -5054,7 +5062,7 @@ void GUEST_HOOK_ABI boss_battle_network_row_hook(GuestRegs *regs) {
     if (!row || !network_list() || regs->rdi != network_list()) return;
     const int32_t action = guest_i32(row + PAUSE_ROW_ACTION);
     if (action == NETWORK_ACTION_RETURN_TO_TOWN) {
-        VIRTUAL(void(GUEST_HOOK_ABI *)(uint64_t), row, ROW_DESTRUCTOR)(row);
+        GUEST_CALL(void, VIRTUAL(void(GUEST_HOOK_ABI *)(uint64_t), row, ROW_DESTRUCTOR), row);
         regs->rax = 0;
         regs->skip = 1;
         report_return_row(0);
@@ -5117,7 +5125,7 @@ static void seat_while_waiting(void) {
     const int guest = seated_guest() && seats_owned(manager, SEAT_REMOTE) > 0;
     if (!host && !guest) return;
     party_requested = 1;
-    inn_functions.inn_party(inn);
+    GUEST_CALL(void, inn_functions.inn_party, inn);
     printf("Boss Battle Online: %s party sent while waiting\n", host ? "host" : "guest");
     if (guest && visitor_page == VISITOR_PAGE_ACTIVE) puts("Boss Battle trace: GUESTPAGE action=party sent");
 }
@@ -5201,12 +5209,12 @@ void GUEST_HOOK_ABI boss_battle_options_result_hook(GuestRegs *regs) {
     if (page_shortcut(regs)) return;
     const BossBattleEntry entry = boss_battle_screen_entry((int)(int32_t)regs->rax);
     if ((entry == BOSS_BATTLE_ENTRY_FIGHT_ALL || boss_battle_entry_boss(entry) >= 0) && !boss_battle_online_may_start()) {
-        if (screen_functions.play_se) screen_functions.play_se(body, BOSS_BATTLE_SE_CANCEL);
+        if (screen_functions.play_se) GUEST_CALL(void, screen_functions.play_se, body, BOSS_BATTLE_SE_CANCEL);
         puts("Boss Battle Online: only the host starts a fight");
         return;
     }
     if ((entry == BOSS_BATTLE_ENTRY_FIGHT_ALL || boss_battle_entry_boss(entry) >= 0) && !players_ready()) {
-        if (screen_functions.play_se) screen_functions.play_se(body, BOSS_BATTLE_SE_CANCEL);
+        if (screen_functions.play_se) GUEST_CALL(void, screen_functions.play_se, body, BOSS_BATTLE_SE_CANCEL);
         printf("Boss Battle Online: waiting for players, %d of %d seated\n",
                1 + seats_owned(atomic_load(&screen_manager), SEAT_REMOTE), boss_battle_online_members());
         return;
@@ -5214,7 +5222,7 @@ void GUEST_HOOK_ABI boss_battle_options_result_hook(GuestRegs *regs) {
     int index = -1;
     const BossBattleScreenChoice choice = boss_battle_screen_choose((int)(int32_t)regs->rax, &index);
     if (choice == BOSS_BATTLE_SCREEN_NONE) return;
-    if (screen_functions.play_se) screen_functions.play_se(body, BOSS_BATTLE_SE_DECIDE);
+    if (screen_functions.play_se) GUEST_CALL(void, screen_functions.play_se, body, BOSS_BATTLE_SE_DECIDE);
     switch (choice) {
     case BOSS_BATTLE_SCREEN_START:
         boss_battle_online_host_start(index, 0);

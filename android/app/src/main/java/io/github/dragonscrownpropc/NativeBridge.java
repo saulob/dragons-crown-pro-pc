@@ -3,7 +3,10 @@ package io.github.dragonscrownpropc;
 
 import android.view.Surface;
 
-/** The JNI surface of libdcp_android.so (android/native/jni_bridge.cpp); used only in the ":native" worker process. */
+/**
+ * The JNI surface of libdcp_android.so (android/native/jni_bridge.cpp); used only in the ":native" worker process and
+ * the ":launcher" process of LauncherActivity.
+ */
 final class NativeBridge {
     private static String loadError;
 
@@ -44,10 +47,19 @@ final class NativeBridge {
     static native String nativeVulkanDriver(String request, String hookDir, String[] bundled, String generations,
             String[] imported);
     static native String nativeVulkanDriverReport();
-    /** A gamepad key; true when it maps to a PS4 button. */
-    static native boolean nativePadKey(int keyCode, boolean down);
-    static native void nativePadAxes(float lx, float ly, float rx, float ry, float l2, float r2, float hatX, float hatY);
-    static native void nativePadConnected(boolean connected);
+    /** A gamepad key of an input device; true when it maps to a PS4 button. */
+    static native boolean nativePadKey(int device, int keyCode, boolean down);
+    static native void nativePadAxes(int device, float lx, float ly, float rx, float ry, float l2, float r2, float hatX,
+            float hatY);
+    /** The connected gamepads: device ids, stable identities (0: unknown) and Android controller numbers (0: none). */
+    static native void nativePadDevices(int[] ids, long[] identities, int[] numbers);
+    /**
+     * Player 1-4's last vibration with Controller Rumble on: large motor << 8 | small motor, a call count in bits
+     * 16-30.
+     */
+    static native int nativePadRumble(int player);
+    /** The input device id of player 1-4's gamepad, -1 without one. */
+    static native int nativePadDevice(int player);
     /**
      * The on-screen controller's state, kept apart from the gamepad's: buttons are PS4 bits, touchpad 0 (none), 1 (left
      * click) or 2 (right click), a stick axis is -1 while no finger holds that stick.
@@ -55,6 +67,8 @@ final class NativeBridge {
     static native void nativePadVirtual(int buttons, int touchpad, int lx, int ly, int rx, int ry, int l2, int r2);
     /** Whether on-screen controls stand for player 1's controller. */
     static native void nativePadVirtualEnabled(boolean enabled);
+    /** PS Vita Direct Touch: the game's pointer follows a finger on the picture (when the build supports it). */
+    static native void nativePadDirectTouch(boolean enabled);
     static final int TOUCH_DOWN = 0;
     static final int TOUCH_MOVE = 1;
     static final int TOUCH_UP = 2;
@@ -70,6 +84,28 @@ final class NativeBridge {
     static native String nativeGameBoot(String gameDir);
     /** From any thread: asks a running game boot to stop cooperatively. */
     static native void nativeCancelGameBoot();
+    /** True while the game may be writing a save; the process must not end before it finishes. */
+    static native boolean nativeGameSaveBusy();
+    /** True once the title menu's Exit Game ended the boot; the game screen then returns to the launcher. */
+    static native boolean nativeGameExitRequested();
+    /** The port's menus (Options, cheats) or one of its dialogs hold the input. */
+    static native boolean nativeGameMenuOpen();
+    static final int UI_KEY_OPTIONS = 0;
+    static final int UI_KEY_BACK = 1;
+    /** The desktop's exit shortcut: the game closes after any save in progress, as the title's Exit Game. */
+    static final int UI_KEY_EXIT_GAME = 2;
+    /** Opens the Comms Wheel at the next pad read; the right stick picks a message, Cross sends it, Circle cancels. */
+    static final int UI_KEY_COMMS_WHEEL = 3;
+    static native void nativeGameMenuKey(int key);
+    /** The Comms Wheel may open: an online room of at least two players with Online Play on. */
+    static native boolean nativeCommsWheelAvailable();
+    /** The game's text dialog: {prompt, current text} once when the keyboard should open, otherwise null. */
+    static native String[] nativeTextInputRequest();
+    static native void nativeTextInputFinish(String text, boolean accepted);
+    /** Game audio plays only while the game screen is in the foreground; stale audio is dropped on return. */
+    static native void nativeAudioForeground(boolean foreground);
+    /** Mutes game audio while another app holds audio focus. */
+    static native void nativeAudioFocus(boolean focus);
     /** The game screen's surface, or null after surfaceDestroyed; false when the renderer did not let go in time. */
     static native boolean nativeGameSurface(Surface surface);
     static native void nativeGameSurfaceVisible(boolean visible);
@@ -106,4 +142,35 @@ final class NativeBridge {
     /** "running" or "done" on the first line, then the current summary. Never blocks. */
     static native String nativeSmokeStatus();
     static native String nativeSmokeStop();
+
+    // The desktop launcher (video core builds only): every page, drawn on LauncherActivity's surface.
+    /** Blocks until Play (1), Quit (0) or a failure (-1); {@code baseDir} holds assets/launcher. */
+    static native int nativeLauncherRun(String gameDir, String baseDir);
+    /** The launcher's surface, or null after surfaceDestroyed; false when it did not let go in time. */
+    static native boolean nativeLauncherSurface(Surface surface);
+    /** action 0 down, 1 move, 2 up, 3 cancel; x and y from 0 to 1 across the surface. */
+    static native void nativeLauncherTouch(int action, int finger, float x, float y);
+    static native void nativeLauncherText(String text);
+    static final int LAUNCHER_KEY_BACKSPACE = 0;
+    static final int LAUNCHER_KEY_ENTER = 1;
+    static final int LAUNCHER_KEY_DELETE = 2;
+    static final int LAUNCHER_KEY_LEFT = 3;
+    static final int LAUNCHER_KEY_RIGHT = 4;
+    static final int LAUNCHER_KEY_TAB = 5;
+    static final int LAUNCHER_PAD_UP = 6;
+    static final int LAUNCHER_PAD_DOWN = 7;
+    static final int LAUNCHER_PAD_LEFT = 8;
+    static final int LAUNCHER_PAD_RIGHT = 9;
+    static final int LAUNCHER_PAD_ACTIVATE = 10;
+    static final int LAUNCHER_PAD_CANCEL = 11;
+    static final int LAUNCHER_PAD_L1 = 12;
+    static final int LAUNCHER_PAD_R1 = 13;
+    static native void nativeLauncherKey(int key);
+    /** Closes the open popup, as Escape on the desktop. */
+    static native void nativeLauncherBack();
+    static native void nativeLauncherFocus(boolean focused);
+    /** Ends a running launcher as its Quit button does. */
+    static native void nativeLauncherQuit();
+    /** True while a launcher text field has the focus. */
+    static native boolean nativeLauncherWantsText();
 }

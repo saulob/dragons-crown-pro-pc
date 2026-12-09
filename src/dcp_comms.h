@@ -162,6 +162,7 @@ struct WheelInput {
     bool cancel_held = false;
     bool click = false;
     bool cancel_click = false;
+    bool open_request = false; // opened from a menu: a controller session with no chord held
 };
 
 struct WheelOutput {
@@ -196,12 +197,12 @@ public:
 
         WheelOutput out;
         if (source_ == Source::kNone) {
-            if (!in.available || (!pad_pressed && !key_pressed)) {
+            if (!in.available || (!pad_pressed && !key_pressed && !in.open_request)) {
                 Release(in);
                 return Hidden(out);
             }
-            Open(pad_pressed ? Source::kController : Source::kKeyboard, in);
-            if (source_ == Source::kController) {
+            Open(pad_pressed || in.open_request ? Source::kController : Source::kKeyboard, in);
+            if (pad_pressed) {
                 held_pad_up_ = (chord_mask & kPadDpadUp) != 0;
                 held_pad_buttons_ = chord_mask;
             }

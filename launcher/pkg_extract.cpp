@@ -1,17 +1,45 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Adapted from shadPS4 d339b3f7 (the parent of be22674f, which removed it); see pkg_extract.h.
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "pkg_extract.h"
 
 #include <zlib.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 #include "crypto.h"
+#include "pkg_keys.h"
+#include "pkg_xts.h"
 #include "utf8.h"
 
 namespace dcp {
@@ -28,89 +56,12 @@ constexpr uint32_t kFirstMetadataEntry = 0x400;
 constexpr uint32_t kEntryEncrypted = 0x80000000;
 constexpr uint32_t kFakeImageKeyIndex = 3;
 constexpr size_t kMaxEntries = 4096;
-constexpr uint64_t kXtsSector = 0x1000;
 constexpr uint64_t kBlockSize = 0x10000;
 constexpr size_t kInodeSize = 0xA8;
-constexpr uint64_t kChunkBlocks = 256;
+constexpr uint64_t kChunkBlocks = kExtractChunkBytes / kBlockSize;
 constexpr int32_t kPfsFile = 2, kPfsDir = 3;
 
-// The public fake-package RSA keysets of shadPS4's keys.h.
-constexpr uint8_t kFakeKeysetModulus[] = {
-    0xC6, 0xCF, 0x71, 0xE7, 0xE5, 0x9A, 0xF0, 0xD1, 0x2A, 0x2C, 0x45, 0x8B, 0xF9, 0x2A, 0x0E, 0xC1,
-    0x43, 0x05, 0x8B, 0xC3, 0x71, 0x17, 0x80, 0x1D, 0xCD, 0x49, 0x7D, 0xDE, 0x35, 0x9D, 0x25, 0x9B,
-    0xA0, 0xD7, 0xA0, 0xF2, 0x7D, 0x6C, 0x08, 0x7E, 0xAA, 0x55, 0x02, 0x68, 0x2B, 0x23, 0xC6, 0x44,
-    0xB8, 0x44, 0x18, 0xEB, 0x56, 0xCF, 0x16, 0xA2, 0x48, 0x03, 0xC9, 0xE7, 0x4F, 0x87, 0xEB, 0x3D,
-    0x30, 0xC3, 0x15, 0x88, 0xBF, 0x20, 0xE7, 0x9D, 0xFF, 0x77, 0x0C, 0xDE, 0x1D, 0x24, 0x1E, 0x63,
-    0xA9, 0x4F, 0x8A, 0xBF, 0x5B, 0xBE, 0x60, 0x19, 0x68, 0x33, 0x3B, 0xFC, 0xED, 0x9F, 0x47, 0x4E,
-    0x5F, 0xF8, 0xEA, 0xCB, 0x3D, 0x00, 0xBD, 0x67, 0x01, 0xF9, 0x2C, 0x6D, 0xC6, 0xAC, 0x13, 0x64,
-    0xE7, 0x67, 0x14, 0xF3, 0xDC, 0x52, 0x69, 0x6A, 0xB9, 0x83, 0x2C, 0x42, 0x30, 0x13, 0x1B, 0xB2,
-    0xD8, 0xA5, 0x02, 0x0D, 0x79, 0xED, 0x96, 0xB1, 0x0D, 0xF8, 0xCC, 0x0C, 0xDF, 0x81, 0x95, 0x4F,
-    0x03, 0x58, 0x09, 0x57, 0x0E, 0x80, 0x69, 0x2E, 0xFE, 0xFF, 0x52, 0x77, 0xEA, 0x75, 0x28, 0xA8,
-    0xFB, 0xC9, 0xBE, 0xBF, 0x9F, 0xBB, 0xB7, 0x79, 0x8E, 0x18, 0x05, 0xE1, 0x80, 0xBD, 0x50, 0x34,
-    0x94, 0x81, 0xD3, 0x53, 0xC2, 0x69, 0xA2, 0xD2, 0x4C, 0xCF, 0x6C, 0xF4, 0x57, 0x2C, 0x10, 0x4A,
-    0x3F, 0xFB, 0x22, 0xFD, 0x8B, 0x97, 0xE2, 0xC9, 0x5B, 0xA6, 0x2B, 0xCD, 0xD6, 0x1B, 0x6B, 0xDB,
-    0x68, 0x7F, 0x4B, 0xC2, 0xA0, 0x50, 0x34, 0xC0, 0x05, 0xE5, 0x8D, 0xEF, 0x24, 0x67, 0xFF, 0x93,
-    0x40, 0xCF, 0x2D, 0x62, 0xA2, 0xA0, 0x50, 0xB1, 0xF1, 0x3A, 0xA8, 0x3D, 0xFD, 0x80, 0xD1, 0xF9,
-    0xB8, 0x05, 0x22, 0xAF, 0xC8, 0x35, 0x45, 0x90, 0x58, 0x8E, 0xE3, 0x3A, 0x7C, 0xBD, 0x3E, 0x27,
-};
-constexpr uint8_t kFakeKeysetPrime1[] = {
-    0xFE, 0xF6, 0xBF, 0x1D, 0x69, 0xAB, 0x16, 0x25, 0x08, 0x47, 0x55, 0x6B, 0x86, 0xE4, 0x35, 0x88,
-    0x72, 0x2A, 0xB1, 0x3D, 0xF8, 0xB6, 0x44, 0xCA, 0xB3, 0xAB, 0x19, 0xD1, 0x04, 0x24, 0x28, 0x0A,
-    0x74, 0x55, 0xB8, 0x15, 0x45, 0x09, 0xCC, 0x13, 0x1C, 0xF2, 0xBA, 0x37, 0xA9, 0x03, 0x90, 0x8F,
-    0x02, 0x10, 0xFF, 0x25, 0x79, 0x86, 0xCC, 0x18, 0x50, 0x9A, 0x10, 0x5F, 0x5B, 0x4C, 0x1C, 0x4E,
-    0xB0, 0xA7, 0xE3, 0x59, 0xB1, 0x2D, 0xA0, 0xC6, 0xB0, 0x20, 0x2C, 0x21, 0x33, 0x12, 0xB3, 0xAF,
-    0x72, 0x34, 0x83, 0xCD, 0x52, 0x2F, 0xAF, 0x0F, 0x20, 0x5A, 0x1B, 0xC0, 0xE2, 0xA3, 0x76, 0x34,
-    0x0F, 0xD7, 0xFC, 0xC1, 0x41, 0xC9, 0xF9, 0x79, 0x40, 0x17, 0x42, 0x21, 0x3E, 0x9D, 0xFD, 0xC7,
-    0xC1, 0x50, 0xDE, 0x44, 0x5A, 0xC9, 0x31, 0x89, 0x6A, 0x78, 0x05, 0xBE, 0x65, 0xB4, 0xE8, 0x2D,
-};
-constexpr uint8_t kFakeKeysetPrime2[] = {
-    0xC7, 0x9E, 0x47, 0x58, 0x00, 0x7D, 0x62, 0x82, 0xB0, 0xD2, 0x22, 0x81, 0xD4, 0xA8, 0x97, 0x1B,
-    0x79, 0x0C, 0x3A, 0xB0, 0xD7, 0xC9, 0x30, 0xE3, 0xC3, 0x53, 0x8E, 0x57, 0xEF, 0xF0, 0x9B, 0x9F,
-    0xB3, 0x90, 0x52, 0xC6, 0x94, 0x22, 0x36, 0xAA, 0xE6, 0x4A, 0x5F, 0x72, 0x1D, 0x70, 0xE8, 0x76,
-    0x58, 0xC8, 0xB2, 0x91, 0xCE, 0x9C, 0xC3, 0xE9, 0x09, 0x7F, 0x2E, 0x47, 0x97, 0xCC, 0x90, 0x39,
-    0x15, 0x35, 0x31, 0xDE, 0x1F, 0x0C, 0x8C, 0x0D, 0xC1, 0xC2, 0x92, 0xBE, 0x97, 0xBF, 0x2F, 0x91,
-    0xA1, 0x8C, 0x7D, 0x50, 0xA8, 0x21, 0x2F, 0xD7, 0xA2, 0x9A, 0x7E, 0xB5, 0xA7, 0x2A, 0x90, 0x02,
-    0xD9, 0xF3, 0x3D, 0xD1, 0xEB, 0xB8, 0xE0, 0x5A, 0x79, 0x9E, 0x7D, 0x8D, 0xCA, 0x18, 0x6D, 0xBD,
-    0x9E, 0xA1, 0x80, 0x28, 0x6B, 0x2A, 0xFE, 0x51, 0x24, 0x9B, 0x6F, 0x4D, 0x84, 0x77, 0x80, 0x23,
-};
-constexpr uint8_t kPkgDerivedKey3KeysetModulus[] = {
-    0xD2, 0x12, 0xFC, 0x33, 0x5F, 0x6D, 0xDB, 0x83, 0x16, 0x09, 0x62, 0x8B, 0x03, 0x56, 0x27, 0x37,
-    0x82, 0xD4, 0x77, 0x85, 0x35, 0x29, 0x39, 0x2D, 0x52, 0x6B, 0x8C, 0x4C, 0x8C, 0xFB, 0x06, 0xC1,
-    0x84, 0x5B, 0xE7, 0xD4, 0xF7, 0xBC, 0xD2, 0x4E, 0x62, 0x45, 0xCD, 0x2A, 0xBB, 0xD7, 0x77, 0x76,
-    0x45, 0x36, 0x55, 0x27, 0x3F, 0xB3, 0xF5, 0xF9, 0x8E, 0xDA, 0x4B, 0xEF, 0xAA, 0x59, 0xAE, 0xB3,
-    0x9B, 0xEA, 0x54, 0x98, 0xD2, 0x06, 0x32, 0x6A, 0x58, 0x31, 0x2A, 0xE0, 0xD4, 0x4F, 0x90, 0xB5,
-    0x0A, 0x7D, 0xEC, 0xF4, 0x3A, 0x9C, 0x52, 0x67, 0x2D, 0x99, 0x31, 0x8E, 0x0C, 0x43, 0xE6, 0x82,
-    0xFE, 0x07, 0x46, 0xE1, 0x2E, 0x50, 0xD4, 0x1F, 0x2D, 0x2F, 0x7E, 0xD9, 0x08, 0xBA, 0x06, 0xB3,
-    0xBF, 0x2E, 0x20, 0x3F, 0x4E, 0x3F, 0xFE, 0x44, 0xFF, 0xAA, 0x50, 0x43, 0x57, 0x91, 0x69, 0x94,
-    0x49, 0x15, 0x82, 0x82, 0xE4, 0x0F, 0x4C, 0x8D, 0x9D, 0x2C, 0xC9, 0x5B, 0x1D, 0x64, 0xBF, 0x88,
-    0x8B, 0xD4, 0xC5, 0x94, 0xE7, 0x65, 0x47, 0x84, 0x1E, 0xE5, 0x79, 0x10, 0xFB, 0x98, 0x93, 0x47,
-    0xB9, 0x7D, 0x85, 0x12, 0xA6, 0x40, 0x98, 0x2C, 0xF7, 0x92, 0xBC, 0x95, 0x19, 0x32, 0xED, 0xE8,
-    0x90, 0x56, 0x0D, 0x65, 0xC1, 0xAA, 0x78, 0xC6, 0x2E, 0x54, 0xFD, 0x5F, 0x54, 0xA1, 0xF6, 0x7E,
-    0xE5, 0xE0, 0x5F, 0x61, 0xC1, 0x20, 0xB4, 0xB9, 0xB4, 0x33, 0x08, 0x70, 0xE4, 0xDF, 0x89, 0x56,
-    0xED, 0x01, 0x29, 0x46, 0x77, 0x5F, 0x8C, 0xB8, 0xA9, 0xF5, 0x1E, 0x2E, 0xB3, 0xB9, 0xBF, 0xE0,
-    0x09, 0xB7, 0x8D, 0x28, 0xD4, 0xA6, 0xC3, 0xB8, 0x1E, 0x1F, 0x07, 0xEB, 0xB4, 0x12, 0x0B, 0x95,
-    0xB8, 0x85, 0x30, 0xFD, 0xDC, 0x39, 0x13, 0xD0, 0x7C, 0xDC, 0x8F, 0xED, 0xF9, 0xC9, 0xA3, 0xC1,
-};
-constexpr uint8_t kPkgDerivedKey3KeysetPrime1[] = {
-    0xF9, 0x67, 0xAD, 0x99, 0x12, 0x31, 0x0C, 0x56, 0xA2, 0x2E, 0x16, 0x1C, 0x46, 0xB3, 0x4D, 0x5B,
-    0x43, 0xBE, 0x42, 0xA2, 0xF6, 0x86, 0x96, 0x80, 0x42, 0xC3, 0xC7, 0x3F, 0xC3, 0x42, 0xF5, 0x87,
-    0x49, 0x33, 0x9F, 0x07, 0x5D, 0x6E, 0x2C, 0x04, 0xFD, 0xE3, 0xE1, 0xB2, 0xAE, 0x0A, 0x0C, 0xF0,
-    0xC7, 0xA6, 0x1C, 0xA1, 0x63, 0x50, 0xC8, 0x09, 0x9C, 0x51, 0x24, 0x52, 0x6C, 0x5E, 0x5E, 0xBD,
-    0x1E, 0x27, 0x06, 0xBB, 0xBC, 0x9E, 0x94, 0xE1, 0x35, 0xD4, 0x6D, 0xB3, 0xCB, 0x3C, 0x68, 0xDD,
-    0x68, 0xB3, 0xFE, 0x6C, 0xCB, 0x8D, 0x82, 0x20, 0x76, 0x23, 0x63, 0xB7, 0xE9, 0x68, 0x10, 0x01,
-    0x4E, 0xDC, 0xBA, 0x27, 0x5D, 0x01, 0xC1, 0x2D, 0x80, 0x5E, 0x2B, 0xAF, 0x82, 0x6B, 0xD8, 0x84,
-    0xB6, 0x10, 0x52, 0x86, 0xA7, 0x89, 0x8E, 0xAE, 0x9A, 0xE2, 0x89, 0xC6, 0xF7, 0xD5, 0x87, 0xFB,
-};
-constexpr uint8_t kPkgDerivedKey3KeysetPrime2[] = {
-    0xD7, 0xA1, 0x0F, 0x9A, 0x8B, 0xF2, 0xC9, 0x11, 0x95, 0x32, 0x9A, 0x8C, 0xF0, 0xD9, 0x40, 0x47,
-    0xF5, 0x68, 0xA0, 0x0D, 0xBD, 0xC1, 0xFC, 0x43, 0x2F, 0x65, 0xF9, 0xC3, 0x61, 0x0F, 0x25, 0x77,
-    0x54, 0xAD, 0xD7, 0x58, 0xAC, 0x84, 0x40, 0x60, 0x8D, 0x3F, 0xF3, 0x65, 0x89, 0x75, 0xB5, 0xC6,
-    0x2C, 0x51, 0x1A, 0x2F, 0x1F, 0x22, 0xE4, 0x43, 0x11, 0x54, 0xBE, 0xC9, 0xB4, 0xC7, 0xB5, 0x1B,
-    0x05, 0x0B, 0xBC, 0x56, 0x9A, 0xCD, 0x4A, 0xD9, 0x73, 0x68, 0x5E, 0x5C, 0xFB, 0x92, 0xB7, 0x8B,
-    0x0D, 0xFF, 0xF5, 0x07, 0xCA, 0xB4, 0xC8, 0x9B, 0x96, 0x3C, 0x07, 0x9E, 0x3E, 0x6B, 0x2A, 0x11,
-    0xF2, 0x8A, 0xB1, 0x8A, 0xD7, 0x2E, 0x1B, 0xA5, 0x53, 0x24, 0x06, 0xED, 0x50, 0xB8, 0x90, 0x67,
-    0xB1, 0xE2, 0x41, 0xC6, 0x92, 0x01, 0xEE, 0x10, 0xF0, 0x61, 0xBB, 0xFB, 0xB2, 0x7D, 0x4A, 0x73,
-};
+using namespace pkg_keys;
 
 struct RsaKeyset {
     const uint8_t* modulus;
@@ -269,14 +220,400 @@ bool DecryptWithIvKey(const uint8_t (&ivkey)[32], uint8_t* data, size_t size) {
 bool WriteWholeFile(const fs::path& path, const uint8_t* data, size_t size) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    return file && file.write(reinterpret_cast<const char*>(data), std::streamsize(size)).flush();
+    InstallFileWriter writer;
+    if (!writer.Open(path)) {
+        return false;
+    }
+    const bool wrote = size == 0 || writer.Write(data, size);
+    const bool closed = writer.Close();
+    return wrote && closed;
 }
+
+using Clock = std::chrono::steady_clock;
+
+uint64_t NowNs() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+}
+
+double Seconds(uint64_t ns) {
+    return double(ns) / 1e9;
+}
+
+void Mark(ExtractMonitor::Stage& stage, int activity) {
+    const uint64_t now = NowNs();
+    stage.cpu_ns.store(ThreadCpuNs(), std::memory_order_relaxed);
+    stage.cpu_sampled_ns.store(now, std::memory_order_relaxed);
+    stage.since_ns.store(now, std::memory_order_relaxed);
+    stage.activity.store(activity, std::memory_order_release);
+}
+
+struct MarkOnExit {
+    ExtractMonitor::Stage& stage;
+    int activity;
+    ~MarkOnExit() { Mark(stage, activity); }
+};
+
+// An unbounded hand-over queue; the number of buffers in flight is bounded by the pool the stages share.
+template <class T>
+class Channel {
+public:
+    bool Push(T value) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_) return false;
+            queue_.push_back(std::move(value));
+        }
+        ready_.notify_one();
+        return true;
+    }
+    // False once the channel is closed and drained, or aborted.
+    bool Pop(T& value) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ready_.wait(lock, [&] { return !queue_.empty() || closed_; });
+        if (queue_.empty()) return false;
+        value = std::move(queue_.front());
+        queue_.pop_front();
+        return true;
+    }
+    void Close() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+        }
+        ready_.notify_all();
+    }
+    void Abort() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+            queue_.clear();
+        }
+        ready_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<T> queue_;
+    bool closed_ = false;
+};
+
+// One zlib stream reused for every block, instead of the allocation uncompress makes for each.
+class Inflater {
+public:
+    Inflater() {
+        std::memset(&stream_, 0, sizeof(stream_));
+        ok_ = inflateInit(&stream_) == Z_OK;
+    }
+    ~Inflater() {
+        if (ok_) inflateEnd(&stream_);
+    }
+    Inflater(const Inflater&) = delete;
+    Inflater& operator=(const Inflater&) = delete;
+
+    // One whole zlib stream into `out`; the rest of the block is zeroed, as with a block that inflates short.
+    bool Block(const uint8_t* in, size_t in_size, uint8_t* out, size_t out_size) {
+        if (!ok_ || inflateReset(&stream_) != Z_OK) return false;
+        stream_.next_in = const_cast<Bytef*>(in);
+        stream_.avail_in = uInt(in_size);
+        stream_.next_out = out;
+        stream_.avail_out = uInt(out_size);
+        if (inflate(&stream_, Z_FINISH) != Z_STREAM_END) return false;
+        std::memset(out + stream_.total_out, 0, out_size - size_t(stream_.total_out));
+        return true;
+    }
+
+private:
+    z_stream stream_;
+    bool ok_ = false;
+};
 
 } // namespace
 
+struct ExtractMonitor::Live {
+    struct Slot {
+        mutable std::mutex mutex;
+        bool active = false;
+        bool has_clock = false;
+#ifdef _WIN32
+        HANDLE handle = nullptr;
+#else
+        clockid_t clock_id{};
+#endif
+        uint64_t final_cpu_ns = 0;
+        uint64_t final_at_ns = 0;
+    };
+    Slot slots[3];
+};
+
+namespace {
+
+// Registers a stage thread's OS handle so the heartbeat thread can sample its live CPU clock safely.
+class StageThreadScope {
+public:
+    StageThreadScope(ExtractMonitor& monitor, int index) : monitor_(monitor), index_(index) {
+        if (!monitor_.live || index_ < 0 || index_ >= 3) return;
+        ExtractMonitor::Live::Slot& slot = monitor_.live->slots[index_];
+        std::lock_guard<std::mutex> lock(slot.mutex);
+        slot.final_cpu_ns = 0;
+        slot.final_at_ns = 0;
+        slot.active = true;
+#ifdef _WIN32
+        slot.has_clock = DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &slot.handle,
+                                         THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0) != 0;
+        if (!slot.has_clock) slot.handle = nullptr;
+#else
+        slot.has_clock = pthread_getcpuclockid(pthread_self(), &slot.clock_id) == 0;
+#endif
+    }
+    ~StageThreadScope() {
+        if (!monitor_.live || index_ < 0 || index_ >= 3) return;
+        ExtractMonitor::Live::Slot& slot = monitor_.live->slots[index_];
+        std::lock_guard<std::mutex> lock(slot.mutex);
+        slot.final_cpu_ns = ThreadCpuNs();
+        slot.final_at_ns = NowNs();
+        slot.active = false;
+        slot.has_clock = false;
+#ifdef _WIN32
+        if (slot.handle) {
+            CloseHandle(slot.handle);
+            slot.handle = nullptr;
+        }
+#endif
+    }
+    StageThreadScope(const StageThreadScope&) = delete;
+    StageThreadScope& operator=(const StageThreadScope&) = delete;
+
+private:
+    ExtractMonitor& monitor_;
+    int index_;
+};
+
+} // namespace
+
+ExtractMonitor::ExtractMonitor() : live(std::make_unique<Live>()) {}
+ExtractMonitor::~ExtractMonitor() = default;
+
+uint64_t ExtractMonitor::SampleStageCpuNs(int stage_index, uint64_t* sampled_at_ns) const {
+    if (stage_index < 0 || stage_index >= 3) {
+        if (sampled_at_ns) *sampled_at_ns = 0;
+        return 0;
+    }
+    if (live) {
+        const Live::Slot& slot = live->slots[stage_index];
+        std::lock_guard<std::mutex> lock(slot.mutex);
+        if (slot.active && slot.has_clock) {
+#ifdef _WIN32
+            FILETIME created, exited, kernel, user;
+            if (GetThreadTimes(slot.handle, &created, &exited, &kernel, &user)) {
+                const auto ticks = [](const FILETIME& t) {
+                    return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+                };
+                if (sampled_at_ns) *sampled_at_ns = NowNs();
+                return (ticks(kernel) + ticks(user)) * 100;
+            }
+#else
+            timespec ts{};
+            if (clock_gettime(slot.clock_id, &ts) == 0) {
+                if (sampled_at_ns) *sampled_at_ns = NowNs();
+                return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+            }
+#endif
+        } else if (slot.final_at_ns != 0) {
+            if (sampled_at_ns) *sampled_at_ns = slot.final_at_ns;
+            return slot.final_cpu_ns;
+        }
+    }
+    const Stage& st = stage_index == 0 ? read : stage_index == 1 ? decode : write;
+    if (sampled_at_ns) *sampled_at_ns = st.cpu_sampled_ns.load(std::memory_order_relaxed);
+    return st.cpu_ns.load(std::memory_order_relaxed);
+}
+
+bool WriteAllWith(const uint8_t* data, size_t size,
+                  const std::function<int64_t(const uint8_t*, size_t, int&)>& write_fn, WriteChunkStats* stats,
+                  int* out_err, bool retry_eintr) {
+    size_t remaining = size;
+    const uint8_t* p = data;
+    while (remaining > 0) {
+        int err = 0;
+        const uint64_t began = NowNs();
+        const int64_t n = write_fn(p, remaining, err);
+        const uint64_t elapsed = NowNs() - began;
+        if (stats) {
+            ++stats->syscalls;
+            stats->syscall_ns += elapsed;
+        }
+        if (n < 0) {
+            if (retry_eintr && err == EINTR) {
+                continue;
+            }
+            if (out_err) *out_err = err;
+            return false;
+        }
+        if (n == 0) {
+            if (out_err) *out_err = ENOSPC;
+            return false;
+        }
+        if (uint64_t(n) > remaining) {
+            if (out_err) *out_err = EIO;
+            return false;
+        }
+        p += size_t(n);
+        remaining -= size_t(n);
+    }
+    return true;
+}
+
+struct InstallFileWriter::Handle {
+#ifdef _WIN32
+    HANDLE fd = INVALID_HANDLE_VALUE;
+#else
+    int fd = -1;
+#endif
+};
+
+InstallFileWriter::InstallFileWriter() : handle_(std::make_unique<Handle>()) {}
+
+InstallFileWriter::~InstallFileWriter() {
+    Close();
+}
+
+bool InstallFileWriter::IsOpen() const {
+#ifdef _WIN32
+    return handle_ && handle_->fd != INVALID_HANDLE_VALUE;
+#else
+    return handle_ && handle_->fd >= 0;
+#endif
+}
+
+bool InstallFileWriter::Open(const fs::path& path, std::string* error) {
+    Close();
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (error) *error = "CreateFileW error " + std::to_string(GetLastError());
+        return false;
+    }
+    handle_->fd = h;
+    return true;
+#else
+    int fd = -1;
+    do {
+        fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (error) *error = std::strerror(errno);
+        return false;
+    }
+    handle_->fd = fd;
+    return true;
+#endif
+}
+
+bool InstallFileWriter::Write(const uint8_t* data, size_t size, WriteChunkStats* stats, std::string* error) {
+    if (!IsOpen()) {
+        if (error) *error = "file is not open";
+        return false;
+    }
+    int err = 0;
+#ifdef _WIN32
+    const HANDLE h = handle_->fd;
+    const bool ok = WriteAllWith(
+        data, size,
+        [h](const uint8_t* ptr, size_t rem, int& out_err) -> int64_t {
+            const DWORD want = DWORD(std::min<size_t>(rem, 0x7fff0000u));
+            DWORD wrote = 0;
+            if (!WriteFile(h, ptr, want, &wrote, nullptr)) {
+                out_err = int(GetLastError());
+                return -1;
+            }
+            return int64_t(wrote);
+        },
+        stats, &err, false);
+    if (!ok && error) *error = "WriteFile error " + std::to_string(err);
+    return ok;
+#else
+    const int fd = handle_->fd;
+    const bool ok = WriteAllWith(
+        data, size,
+        [fd](const uint8_t* ptr, size_t rem, int& out_err) -> int64_t {
+            const size_t want = std::min<size_t>(rem, 0x7ffff000u);
+            const ssize_t n = ::write(fd, ptr, want);
+            if (n < 0) {
+                out_err = errno;
+                return -1;
+            }
+            return int64_t(n);
+        },
+        stats, &err, true);
+    if (!ok && error) *error = std::strerror(err);
+    return ok;
+#endif
+}
+
+bool InstallFileWriter::Flush(uint64_t* elapsed_ns, std::string* error) {
+    if (elapsed_ns) *elapsed_ns = 0;
+    if (!IsOpen()) {
+        if (error) *error = "file is not open";
+        return false;
+    }
+    return true;
+}
+
+bool InstallFileWriter::Sync(uint64_t* elapsed_ns, std::string* error) {
+    if (!IsOpen()) {
+        if (error) *error = "file is not open";
+        return false;
+    }
+    const uint64_t began = NowNs();
+#ifdef _WIN32
+    const bool ok = FlushFileBuffers(handle_->fd) != 0;
+    if (elapsed_ns) *elapsed_ns = NowNs() - began;
+    if (!ok && error) *error = "FlushFileBuffers error " + std::to_string(GetLastError());
+    return ok;
+#else
+    int rc = 0;
+    do {
+        rc = ::fsync(handle_->fd);
+    } while (rc != 0 && errno == EINTR);
+    if (elapsed_ns) *elapsed_ns = NowNs() - began;
+    if (rc != 0 && error) *error = std::strerror(errno);
+    return rc == 0;
+#endif
+}
+
+bool InstallFileWriter::Close(uint64_t* elapsed_ns, std::string* error) {
+    if (elapsed_ns) *elapsed_ns = 0;
+    if (!IsOpen()) {
+        return true;
+    }
+    const uint64_t began = NowNs();
+#ifdef _WIN32
+    const HANDLE h = handle_->fd;
+    handle_->fd = INVALID_HANDLE_VALUE;
+    const bool ok = CloseHandle(h) != 0;
+    if (elapsed_ns) *elapsed_ns = NowNs() - began;
+    if (!ok && error) *error = "CloseHandle error " + std::to_string(GetLastError());
+    return ok;
+#else
+    const int fd = handle_->fd;
+    handle_->fd = -1;
+    const int rc = ::close(fd);
+    if (elapsed_ns) *elapsed_ns = NowNs() - began;
+    if (rc != 0 && error) *error = std::strerror(errno);
+    return rc == 0;
+#endif
+}
+
 struct Package::Impl {
     std::ifstream file;
+#ifndef _WIN32
+    int fd = -1; // a descriptor the package was opened from, read with pread instead of `file`
+    ~Impl() {
+        if (fd >= 0) close(fd);
+    }
+#endif
     uint64_t file_size = 0;
     std::string content_id, sfo;
     std::vector<Entry> entries;
@@ -289,7 +626,7 @@ struct Package::Impl {
     std::vector<Item> items;
     uint64_t total = 0;
     size_t files = 0;
-    Bytes buffer, mask, tweaks;
+    Bytes buffer, tweaks;
 
     const Entry* Find(uint32_t id) const {
         for (const Entry& entry : entries) {
@@ -300,10 +637,24 @@ struct Package::Impl {
         return nullptr;
     }
 
-    bool ReadAt(uint64_t offset, void* data, size_t size) {
+    bool ReadAt(uint64_t offset, void* data, size_t size, uint64_t* calls = nullptr) {
         if (offset > file_size || size > file_size - offset) {
             return false;
         }
+#ifndef _WIN32
+        if (fd >= 0) {
+            auto* out = static_cast<char*>(data);
+            while (size > 0) {
+                const ssize_t n = pread(fd, out, size, off_t(offset));
+                if (calls) ++*calls;
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) return false;
+                out += n, offset += uint64_t(n), size -= size_t(n);
+            }
+            return true;
+        }
+#endif
+        if (calls) ++*calls;
         file.clear();
         file.seekg(std::streamoff(offset));
         return file.read(static_cast<char*>(data), std::streamsize(size)).gcount() == std::streamsize(size);
@@ -316,83 +667,79 @@ struct Package::Impl {
         return crypto::Sha256(input, sizeof(input), ivkey);
     }
 
-    // The outer PFS image: AES-XTS over 0x1000-byte sectors numbered from the start of the image (decryptPFS), with
-    // the tweaks of a whole read computed first so CNG decrypts the read in one call.
-    const uint8_t* ReadPfs(uint64_t offset, uint64_t size) {
-        const uint64_t start = offset & ~(kXtsSector - 1);
-        const uint64_t end = (offset + size + kXtsSector - 1) & ~(kXtsSector - 1);
+    // The sectors of the outer image that cover [offset, offset + size), and where `offset` falls in them.
+    struct Span {
+        uint64_t start = 0;
+        size_t length = 0, skip = 0;
+    };
+    bool PlanSpan(uint64_t offset, uint64_t size, Span& span) const {
+        const uint64_t start = offset & ~(kXtsSectorSize - 1);
+        const uint64_t end = (offset + size + kXtsSectorSize - 1) & ~(kXtsSectorSize - 1);
         if (end > pfs_size || end <= start) {
-            return nullptr;
+            return false;
         }
-        const size_t length = size_t(end - start), sectors = length / kXtsSector;
-        buffer.resize(length);
-        mask.resize(length);
-        tweaks.assign(sectors * 16, 0);
-        if (!ReadAt(pfs_offset + start, buffer.data(), length)) {
-            return nullptr;
-        }
-        for (size_t s = 0; s < sectors; ++s) {
-            const uint64_t sector = start / kXtsSector + s;
-            std::memcpy(&tweaks[s * 16], &sector, sizeof(sector));
-        }
-        if (!tweak_key.Encrypt(tweaks.data(), tweaks.size())) {
-            return nullptr;
-        }
-        for (size_t s = 0; s < sectors; ++s) {
-            uint64_t low, high;
-            std::memcpy(&low, &tweaks[s * 16], 8);
-            std::memcpy(&high, &tweaks[s * 16 + 8], 8);
-            for (size_t block = 0; block < kXtsSector; block += 16) {
-                std::memcpy(&mask[s * kXtsSector + block], &low, 8);
-                std::memcpy(&mask[s * kXtsSector + block + 8], &high, 8);
-                // xtsMult: the tweak times x in GF(2^128).
-                const uint64_t carry = high >> 63;
-                high = high << 1 | low >> 63;
-                low = low << 1 ^ (carry ? 0x87 : 0);
-            }
-        }
-        for (size_t i = 0; i < length; ++i) {
-            buffer[i] ^= mask[i];
-        }
-        if (!data_key.Decrypt(buffer.data(), length)) {
-            return nullptr;
-        }
-        for (size_t i = 0; i < length; ++i) {
-            buffer[i] ^= mask[i];
-        }
-        return buffer.data() + (offset - start);
+        span = {start, size_t(end - start), size_t(offset - start)};
+        return true;
     }
 
-    // Inner PFS blocks [first, first + count): zlib when shorter than a block, stored otherwise (DecompressPFSC).
-    bool ReadBlocks(uint64_t first, uint64_t count, Bytes& out) {
+    // The outer PFS image: AES-XTS over 0x1000-byte sectors numbered from the start of the image (decryptPFS).
+    const uint8_t* ReadPfs(uint64_t offset, uint64_t size) {
+        Span span;
+        if (!PlanSpan(offset, size, span)) {
+            return nullptr;
+        }
+        buffer.resize(span.length);
+        if (!ReadAt(pfs_offset + span.start, buffer.data(), span.length) ||
+            !XtsDecrypt(data_key, tweak_key, span.start / kXtsSectorSize, buffer.data(), span.length, tweaks)) {
+            return nullptr;
+        }
+        return buffer.data() + span.skip;
+    }
+
+    bool BlockRange(uint64_t first, uint64_t count, uint64_t& low, uint64_t& high) const {
         if (count == 0 || first > num_blocks || count > num_blocks - first) {
             return false;
         }
-        const uint64_t low = sector_map[first], high = sector_map[first + count];
-        if (high < low) {
+        low = sector_map[first];
+        high = sector_map[first + count];
+        return high >= low;
+    }
+
+    // Inner PFS blocks [first, first + count): zlib when shorter than a block, stored otherwise (DecompressPFSC).
+    // `data` holds the decrypted bytes from the compressed offset `low` on; `out` has room for the whole blocks.
+    bool InflateBlocks(Inflater& inflater, uint64_t first, uint64_t count, const uint8_t* data, uint64_t low, uint8_t* out,
+                       uint64_t* stored, uint64_t* deflated) const {
+        for (uint64_t b = 0; b < count; ++b) {
+            const uint64_t from = sector_map[first + b], to = sector_map[first + b + 1];
+            if (to < from || to - from > kBlockSize) {
+                return false;
+            }
+            uint8_t* dest = out + b * kBlockSize;
+            if (to - from == kBlockSize) {
+                std::memcpy(dest, data + (from - low), kBlockSize);
+                if (stored) ++*stored;
+                continue;
+            }
+            if (!inflater.Block(data + (from - low), size_t(to - from), dest, kBlockSize)) {
+                return false;
+            }
+            if (deflated) ++*deflated;
+        }
+        return true;
+    }
+
+    bool ReadBlocks(uint64_t first, uint64_t count, Bytes& out) {
+        uint64_t low, high;
+        if (!BlockRange(first, count, low, high)) {
             return false;
         }
         const uint8_t* data = ReadPfs(pfsc_offset + low, high - low);
         if (!data) {
             return false;
         }
-        out.assign(size_t(count * kBlockSize), 0);
-        for (uint64_t b = 0; b < count; ++b) {
-            const uint64_t from = sector_map[first + b], to = sector_map[first + b + 1];
-            if (to < from || to - from > kBlockSize) {
-                return false;
-            }
-            uint8_t* dest = out.data() + b * kBlockSize;
-            if (to - from == kBlockSize) {
-                std::memcpy(dest, data + (from - low), kBlockSize);
-                continue;
-            }
-            uLongf length = kBlockSize;
-            if (uncompress(dest, &length, data + (from - low), uLong(to - from)) != Z_OK) {
-                return false;
-            }
-        }
-        return true;
+        out.resize(size_t(count * kBlockSize));
+        Inflater inflater;
+        return InflateBlocks(inflater, first, count, data, low, out.data(), nullptr, nullptr);
     }
 
     bool ReadDir(uint32_t ino, std::vector<Item>& out) {
@@ -422,7 +769,493 @@ struct Package::Impl {
         }
         return true;
     }
+
+    // One unit of the extraction pipeline: a directory, an empty file, or up to kChunkBlocks blocks of a file.
+    struct Slot {
+        enum Kind { kDirectory, kFile } kind = kFile;
+        size_t item = 0;
+        bool begin = false; // the first slot of its directory or file
+        uint64_t first_block = 0, blocks = 0, length = 0, low = 0;
+        Span span;
+        Bytes raw, out;
+        uint64_t read_ns = 0, decrypt_ns = 0, inflate_ns = 0;
+        uint64_t read_bytes = 0, read_calls = 0, stored = 0, deflated = 0;
+    };
+    struct Cursor {
+        size_t item = 0;
+        uint64_t offset = 0, block = 0;
+        uint64_t emitted_bytes = 0;
+        uint64_t max_bytes = 0;
+    };
+
+    // The next unit of work in package order, false at the end. Buffers of `slot` are kept.
+    bool NextSlot(Cursor& cursor, Slot& slot) const {
+        if (cursor.max_bytes > 0 && cursor.emitted_bytes >= cursor.max_bytes) {
+            return false;
+        }
+        if (cursor.item >= items.size()) {
+            return false;
+        }
+        const Item& item = items[cursor.item];
+        slot.item = cursor.item;
+        slot.kind = item.type == kPfsDir ? Slot::kDirectory : Slot::kFile;
+        slot.begin = cursor.offset == 0 && cursor.block == 0;
+        slot.first_block = slot.blocks = slot.length = slot.low = 0;
+        slot.read_ns = slot.decrypt_ns = slot.inflate_ns = 0;
+        slot.read_bytes = slot.read_calls = slot.stored = slot.deflated = 0;
+        if (slot.kind == Slot::kDirectory) {
+            ++cursor.item;
+            return true;
+        }
+        const Inode& node = inodes[item.inode];
+        const uint64_t size = uint64_t(node.size);
+        if (size == 0) {
+            ++cursor.item;
+            return true;
+        }
+        slot.first_block = node.loc + cursor.block;
+        slot.blocks = std::min<uint64_t>(kChunkBlocks, node.blocks - cursor.block);
+        slot.length = std::min<uint64_t>(size - cursor.offset, slot.blocks * kBlockSize);
+        if (cursor.max_bytes > 0) {
+            const uint64_t budget = cursor.max_bytes - cursor.emitted_bytes;
+            if (slot.length > budget) {
+                slot.length = budget;
+                slot.blocks = (slot.length + kBlockSize - 1) / kBlockSize;
+            }
+            cursor.emitted_bytes += slot.length;
+        }
+        cursor.block += slot.blocks;
+        cursor.offset += slot.length;
+        if (cursor.offset >= size) {
+            ++cursor.item;
+            cursor.offset = cursor.block = 0;
+        }
+        return true;
+    }
+
+    PackageResult ReadSlot(Slot& slot) {
+        if (slot.blocks == 0) {
+            return {};
+        }
+        uint64_t low, high;
+        if (!BlockRange(slot.first_block, slot.blocks, low, high) || !PlanSpan(pfsc_offset + low, high - low, slot.span)) {
+            return Fail(PackageResult::kReadFailed, "cannot read " + items[slot.item].path);
+        }
+        slot.low = low;
+        slot.raw.resize(slot.span.length);
+        const uint64_t began = NowNs();
+        const bool ok = ReadAt(pfs_offset + slot.span.start, slot.raw.data(), slot.span.length, &slot.read_calls);
+        slot.read_ns = NowNs() - began;
+        slot.read_bytes = slot.span.length;
+        return ok ? PackageResult{} : Fail(PackageResult::kReadFailed, "cannot read " + items[slot.item].path);
+    }
+
+    PackageResult DecodeSlot(Slot& slot, Inflater& inflater, ExtractMonitor::Stage& stage) {
+        if (slot.blocks == 0) {
+            return {};
+        }
+        Mark(stage, ExtractMonitor::kDecrypting);
+        uint64_t began = NowNs();
+        if (!XtsDecrypt(data_key, tweak_key, slot.span.start / kXtsSectorSize, slot.raw.data(), slot.span.length, tweaks)) {
+            return Fail(PackageResult::kReadFailed, "cannot decrypt " + items[slot.item].path);
+        }
+        slot.decrypt_ns = NowNs() - began;
+        slot.out.resize(size_t(slot.blocks * kBlockSize));
+        Mark(stage, ExtractMonitor::kInflating);
+        began = NowNs();
+        if (!InflateBlocks(inflater, slot.first_block, slot.blocks, slot.raw.data() + slot.span.skip, slot.low,
+                           slot.out.data(), &slot.stored, &slot.deflated)) {
+            return Fail(PackageResult::kReadFailed, "cannot read " + items[slot.item].path);
+        }
+        slot.inflate_ns = NowNs() - began;
+        return {};
+    }
+
+    // Every item of the package into `out`: read, decrypt/inflate and write as three stages. The pipelined form runs the
+    // first two in their own threads with three buffers in flight; both forms write in the calling thread, which is
+    // the only one that calls back.
+    PackageResult RunExtract(const fs::path& out, const std::function<bool(uint64_t, uint64_t)>& progress,
+                             const std::function<void(const std::string&)>& file_started, const ExtractOptions& options) {
+        const uint64_t began_ns = NowNs();
+        uint64_t last_interval_ns = began_ns, done = 0, file_began_ns = 0;
+        const uint64_t effective_total = options.max_bytes > 0 ? std::min(options.max_bytes, total) : total;
+        const bool use_direct = options.writer_mode == ExtractWriterMode::kDirect;
+        InstallFileWriter direct_file;
+        std::ofstream stream_file;
+        bool file_open = false;
+        ExtractStats current, totals;
+        ExtractMonitor own_monitor;
+        ExtractMonitor& monitor = options.monitor ? *options.monitor : own_monitor;
+        monitor.pipelined = options.pipelined;
+        monitor.running = true;
+        struct Stopped {
+            ExtractMonitor& monitor;
+            ~Stopped() { monitor.running = false; }
+        } stopped{monitor};
+
+        PackageResult failure;
+        std::mutex failure_mutex;
+        Channel<std::unique_ptr<Slot>> free_slots, raw_slots, ready_slots;
+        const auto abort_all = [&] {
+            free_slots.Abort();
+            raw_slots.Abort();
+            ready_slots.Abort();
+        };
+        const auto fail = [&](PackageResult result) {
+            {
+                std::lock_guard<std::mutex> lock(failure_mutex);
+                if (failure.ok()) failure = std::move(result);
+            }
+            abort_all();
+        };
+
+        const auto close_file = [&]() -> PackageResult {
+            if (!file_open) {
+                return {};
+            }
+            file_open = false;
+            uint64_t flush_close_ns = 0;
+            std::string error;
+            bool ok = false;
+            if (use_direct) {
+                ok = direct_file.Close(&flush_close_ns, &error);
+            } else {
+                const uint64_t t0 = NowNs();
+                const bool flushed = bool(stream_file.flush());
+                stream_file.close();
+                flush_close_ns = NowNs() - t0;
+                ok = flushed && !stream_file.fail();
+            }
+            const double flush_s = Seconds(flush_close_ns);
+            current.write_flush_sync_seconds += flush_s;
+            current.write_seconds += flush_s;
+            totals.write_flush_sync_seconds += flush_s;
+            totals.write_seconds += flush_s;
+            if (!ok) {
+                return Fail(PackageResult::kWriteFailed,
+                            "cannot write " + current.path + (error.empty() ? "" : ": " + error));
+            }
+            current.seconds = Seconds(NowNs() - file_began_ns);
+            if (options.file_done) options.file_done(current);
+            return {};
+        };
+        struct WriteTimings {
+            uint64_t syscalls = 0;
+            uint64_t syscall_ns = 0;
+            uint64_t userspace_ns = 0;
+            uint64_t hash_ns = 0;
+            uint64_t memcpy_ns = 0;
+            uint64_t flush_sync_ns = 0;
+            uint64_t queue_wait_ns = 0;
+            uint64_t progress_ns = 0;
+        };
+        const auto add = [](ExtractStats& to, const Slot& slot, const WriteTimings& w) {
+            to.packed_bytes += slot.read_bytes;
+            to.unpacked_bytes += slot.length;
+            to.read_calls += slot.read_calls;
+            to.write_calls += slot.length ? 1 : 0;
+            to.write_syscalls += w.syscalls;
+            to.stored_blocks += slot.stored;
+            to.deflated_blocks += slot.deflated;
+            to.read_seconds += Seconds(slot.read_ns);
+            to.decrypt_seconds += Seconds(slot.decrypt_ns);
+            to.inflate_seconds += Seconds(slot.inflate_ns);
+            const double syscall_s = Seconds(w.syscall_ns);
+            const double userspace_s = Seconds(w.userspace_ns);
+            const double hash_s = Seconds(w.hash_ns);
+            const double memcpy_s = Seconds(w.memcpy_ns);
+            const double flush_s = Seconds(w.flush_sync_ns);
+            const double queue_s = Seconds(w.queue_wait_ns);
+            const double progress_s = Seconds(w.progress_ns);
+            to.write_syscall_seconds += syscall_s;
+            to.write_userspace_seconds += userspace_s;
+            to.write_hash_seconds += hash_s;
+            to.write_memcpy_seconds += memcpy_s;
+            to.write_flush_sync_seconds += flush_s;
+            to.write_queue_wait_seconds += queue_s;
+            to.write_progress_seconds += progress_s;
+            to.write_seconds += syscall_s + userspace_s + hash_s + memcpy_s + flush_s + progress_s;
+        };
+        const auto write_slot = [&](Slot& slot, uint64_t queue_wait_ns) -> PackageResult {
+            const Item& item = items[slot.item];
+            const fs::path target = out / PathFromUtf8(item.path);
+            if (slot.begin) {
+                if (PackageResult closed = close_file(); !closed.ok()) {
+                    return closed;
+                }
+            }
+            const uint64_t slot_began_ns = NowNs();
+            WriteTimings w;
+            w.queue_wait_ns = queue_wait_ns;
+            if (slot.begin) {
+                std::error_code ec;
+                fs::create_directories(slot.kind == Slot::kDirectory ? target : target.parent_path(), ec);
+                if (ec) {
+                    return Fail(PackageResult::kWriteFailed, "cannot create " + Utf8(target) + ": " + ec.message());
+                }
+                if (slot.kind == Slot::kDirectory) {
+                    return {};
+                }
+                if (file_started) {
+                    const uint64_t cb_began = NowNs();
+                    file_started(item.path);
+                    w.progress_ns += NowNs() - cb_began;
+                }
+                std::string error;
+                bool opened = false;
+                if (use_direct) {
+                    opened = direct_file.Open(target, &error);
+                } else {
+                    stream_file.clear();
+                    stream_file.open(target, std::ios::binary | std::ios::trunc);
+                    opened = bool(stream_file);
+                }
+                if (!opened) {
+                    return Fail(PackageResult::kWriteFailed,
+                                "cannot create " + Utf8(target) + (error.empty() ? "" : ": " + error));
+                }
+                file_open = true;
+                current = {};
+                current.path = item.path;
+                file_began_ns = NowNs();
+            }
+            if (slot.length) {
+                std::string error;
+                bool ok = false;
+                if (use_direct) {
+                    WriteChunkStats chunk_stats;
+                    ok = direct_file.Write(slot.out.data(), size_t(slot.length), &chunk_stats, &error);
+                    w.syscalls = chunk_stats.syscalls;
+                    w.syscall_ns = chunk_stats.syscall_ns;
+                } else {
+                    const uint64_t t0 = NowNs();
+                    ok = bool(stream_file.write(reinterpret_cast<const char*>(slot.out.data()), std::streamsize(slot.length)));
+                    w.syscall_ns = NowNs() - t0;
+                    w.syscalls = 1;
+                }
+                if (!ok) {
+                    return Fail(PackageResult::kWriteFailed,
+                                "cannot write " + Utf8(target) + (error.empty() ? "" : ": " + error));
+                }
+            }
+            done += slot.length;
+            monitor.written.store(done, std::memory_order_relaxed);
+            if (progress) {
+                const uint64_t cb_began = NowNs();
+                const bool keep_going = progress(done, effective_total);
+                w.progress_ns += NowNs() - cb_began;
+                if (!keep_going) {
+                    return Fail(PackageResult::kCancelled, {});
+                }
+            }
+            const uint64_t slot_total_ns = NowNs() - slot_began_ns;
+            const uint64_t accounted_ns = w.syscall_ns + w.hash_ns + w.memcpy_ns + w.flush_sync_ns + w.progress_ns;
+            w.userspace_ns = slot_total_ns > accounted_ns ? slot_total_ns - accounted_ns : 0;
+            add(current, slot, w);
+            add(totals, slot, w);
+            if (options.interval && Seconds(NowNs() - last_interval_ns) >= options.interval_seconds) {
+                const uint64_t cb_began = NowNs();
+                last_interval_ns = cb_began;
+                totals.seconds = Seconds(last_interval_ns - began_ns);
+                options.interval(totals);
+                const double interval_cb_s = Seconds(NowNs() - cb_began);
+                current.write_progress_seconds += interval_cb_s;
+                current.write_seconds += interval_cb_s;
+                totals.write_progress_seconds += interval_cb_s;
+                totals.write_seconds += interval_cb_s;
+            }
+            return {};
+        };
+
+        if (!options.pipelined) {
+            StageThreadScope write_scope(monitor, 2);
+            MarkOnExit read_done{monitor.read, ExtractMonitor::kDone}, decode_done{monitor.decode, ExtractMonitor::kDone},
+                write_done{monitor.write, ExtractMonitor::kDone};
+            Slot slot;
+            Cursor cursor;
+            cursor.max_bytes = options.max_bytes;
+            Inflater inflater;
+            while (NextSlot(cursor, slot)) {
+                Mark(monitor.read, ExtractMonitor::kReading);
+                PackageResult result = ReadSlot(slot);
+                Mark(monitor.read, ExtractMonitor::kIdle);
+                if (result.ok()) result = DecodeSlot(slot, inflater, monitor.decode);
+                Mark(monitor.decode, ExtractMonitor::kIdle);
+                Mark(monitor.write, ExtractMonitor::kWriting);
+                if (result.ok()) result = write_slot(slot, 0);
+                Mark(monitor.write, ExtractMonitor::kIdle);
+                if (!result.ok()) {
+                    return result;
+                }
+                ++monitor.read.chunks, ++monitor.decode.chunks, ++monitor.write.chunks;
+            }
+            return close_file();
+        }
+
+        for (int i = 0; i < kExtractSlotsInFlight; ++i) {
+            free_slots.Push(std::make_unique<Slot>());
+        }
+        std::thread reader([&] {
+            StageThreadScope scope(monitor, 0);
+            MarkOnExit done{monitor.read, ExtractMonitor::kDone};
+            try {
+                Cursor cursor;
+                cursor.max_bytes = options.max_bytes;
+                std::unique_ptr<Slot> slot;
+                for (;;) {
+                    Mark(monitor.read, ExtractMonitor::kWaitingForBuffer);
+                    if (!free_slots.Pop(slot) || !NextSlot(cursor, *slot)) {
+                        break;
+                    }
+                    Mark(monitor.read, ExtractMonitor::kReading);
+                    if (PackageResult result = ReadSlot(*slot); !result.ok()) {
+                        return fail(std::move(result));
+                    }
+                    ++monitor.read.chunks;
+                    ++monitor.raw_queued;
+                    if (!raw_slots.Push(std::move(slot))) {
+                        return;
+                    }
+                }
+            } catch (...) {
+                return fail(Fail(PackageResult::kReadFailed, "out of memory while reading"));
+            }
+            raw_slots.Close();
+        });
+        std::thread decoder([&] {
+            StageThreadScope scope(monitor, 1);
+            MarkOnExit done{monitor.decode, ExtractMonitor::kDone};
+            try {
+                Inflater inflater;
+                std::unique_ptr<Slot> slot;
+                for (;;) {
+                    Mark(monitor.decode, ExtractMonitor::kWaitingForData);
+                    if (!raw_slots.Pop(slot)) {
+                        break;
+                    }
+                    --monitor.raw_queued;
+                    if (PackageResult result = DecodeSlot(*slot, inflater, monitor.decode); !result.ok()) {
+                        return fail(std::move(result));
+                    }
+                    ++monitor.decode.chunks;
+                    ++monitor.ready_queued;
+                    if (!ready_slots.Push(std::move(slot))) {
+                        return;
+                    }
+                }
+            } catch (...) {
+                return fail(Fail(PackageResult::kReadFailed, "out of memory while decoding"));
+            }
+            ready_slots.Close();
+        });
+        try {
+            StageThreadScope scope(monitor, 2);
+            MarkOnExit done{monitor.write, ExtractMonitor::kDone};
+            std::unique_ptr<Slot> slot;
+            for (;;) {
+                Mark(monitor.write, ExtractMonitor::kWaitingForData);
+                const uint64_t wait_began = NowNs();
+                if (!ready_slots.Pop(slot)) {
+                    break;
+                }
+                const uint64_t wait_ns = NowNs() - wait_began;
+                --monitor.ready_queued;
+                Mark(monitor.write, ExtractMonitor::kWriting);
+                if (PackageResult result = write_slot(*slot, wait_ns); !result.ok()) {
+                    fail(std::move(result));
+                    break;
+                }
+                ++monitor.write.chunks;
+                free_slots.Push(std::move(slot));
+            }
+        } catch (...) {
+            fail(Fail(PackageResult::kWriteFailed, "unexpected error while writing"));
+        }
+        abort_all();
+        reader.join();
+        decoder.join();
+        if (!failure.ok()) {
+            return failure;
+        }
+        return close_file();
+    }
 };
+
+const char* ExtractActivityName(int activity) {
+    switch (activity) {
+    case ExtractMonitor::kIdle: return "idle";
+    case ExtractMonitor::kWaitingForBuffer: return "waiting for a free buffer";
+    case ExtractMonitor::kWaitingForData: return "waiting for data";
+    case ExtractMonitor::kReading: return "reading";
+    case ExtractMonitor::kDecrypting: return "decrypting";
+    case ExtractMonitor::kInflating: return "inflating";
+    case ExtractMonitor::kWriting: return "writing";
+    case ExtractMonitor::kDone: return "done";
+    }
+    return "unknown";
+}
+
+uint64_t ExtractClockNs() {
+    return NowNs();
+}
+
+uint64_t ThreadCpuNs() {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+        return 0;
+    }
+    const auto ticks = [](const FILETIME& time) {
+        return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    return (ticks(kernel) + ticks(user)) * 100;
+#else
+    timespec now{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) {
+        return 0;
+    }
+    return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+#endif
+}
+
+uint64_t ProcessCpuNs() {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        return 0;
+    }
+    const auto ticks = [](const FILETIME& time) {
+        return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    return (ticks(kernel) + ticks(user)) * 100;
+#else
+    timespec now{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now) != 0) {
+        return 0;
+    }
+    return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+#endif
+}
+
+uint64_t BootClockNs() {
+#ifdef __linux__
+    timespec now{};
+    if (clock_gettime(CLOCK_BOOTTIME, &now) != 0) {
+        return 0;
+    }
+    return uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
+#else
+    return 0;
+#endif
+}
+
+bool ExtractCompiledOptimized() {
+#ifdef __OPTIMIZE__
+    return true;
+#else
+    return false;
+#endif
+}
 
 Package::Package() : impl_(std::make_unique<Impl>()) {}
 Package::~Package() = default;
@@ -515,9 +1348,30 @@ PackageResult Package::Open(const fs::path& path) {
     if (ec || !p.file) {
         return Fail(PackageResult::kReadFailed, "cannot open " + Utf8(path));
     }
+    return ReadHeader(Utf8(path));
+}
+
+#ifndef _WIN32
+PackageResult Package::OpenDescriptor(int fd, const std::string& name) {
+    Impl& p = *impl_;
+    struct stat info {};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return Fail(PackageResult::kReadFailed, name + " is not a seekable file");
+    }
+    p.fd = dup(fd);
+    if (p.fd < 0) {
+        return Fail(PackageResult::kReadFailed, "cannot duplicate the descriptor of " + name);
+    }
+    p.file_size = uint64_t(info.st_size);
+    return ReadHeader(name);
+}
+#endif
+
+PackageResult Package::ReadHeader(const std::string& name) {
+    Impl& p = *impl_;
     uint8_t header[0x1000];
     if (p.file_size < sizeof(header) || !p.ReadAt(0, header, sizeof(header)) || Be32(header) != kPkgMagic) {
-        return Fail(PackageResult::kNotPackage, Utf8(path));
+        return Fail(PackageResult::kNotPackage, name);
     }
     const char* content_id = reinterpret_cast<const char*>(header + 0x40);
     p.content_id.assign(content_id, strnlen(content_id, 0x24));
@@ -709,65 +1563,37 @@ PackageResult Package::LoadFiles() {
     return {};
 }
 
-PackageResult Package::Extract(const fs::path& out, const std::function<bool(uint64_t, uint64_t)>& progress) {
+PackageResult Package::Extract(const fs::path& out, const std::function<bool(uint64_t, uint64_t)>& progress,
+                               const std::function<void(const std::string&)>& file_started, const ExtractOptions& options) {
     Impl& p = *impl_;
-    // The metadata entries go to sce_sys first, as shadPS4 writes them; the file system's own copies replace them.
-    for (const Entry& entry : p.entries) {
-        if (entry.id < kFirstMetadataEntry) {
-            continue;
-        }
-        Bytes data(entry.size);
-        if (!p.ReadAt(entry.offset, data.data(), data.size())) {
-            return Fail(PackageResult::kReadFailed, "cannot read entry " + std::to_string(entry.id));
-        }
-        uint8_t ivkey[32];
-        if ((entry.flags1 & kEntryEncrypted) &&
-            (!p.IvKey(entry, ivkey) || !DecryptWithIvKey(ivkey, data.data(), data.size()))) {
-            return Fail(PackageResult::kUnsupported, "cannot decrypt entry " + std::to_string(entry.id));
-        }
-        const fs::path target = out / "sce_sys" / PathFromUtf8(EntryName(entry.id));
-        if (!WriteWholeFile(target, data.data(), data.size())) {
-            return Fail(PackageResult::kWriteFailed, "cannot write " + Utf8(target));
+    if (!options.skip_metadata) {
+        // The metadata entries go to sce_sys first, as shadPS4 writes them; the file system's own copies replace them.
+        for (const Entry& entry : p.entries) {
+            if (entry.id < kFirstMetadataEntry) {
+                continue;
+            }
+            Bytes data(entry.size);
+            if (!p.ReadAt(entry.offset, data.data(), data.size())) {
+                return Fail(PackageResult::kReadFailed, "cannot read entry " + std::to_string(entry.id));
+            }
+            uint8_t ivkey[32];
+            if ((entry.flags1 & kEntryEncrypted) &&
+                (!p.IvKey(entry, ivkey) || !DecryptWithIvKey(ivkey, data.data(), data.size()))) {
+                return Fail(PackageResult::kUnsupported, "cannot decrypt entry " + std::to_string(entry.id));
+            }
+            const fs::path target = out / "sce_sys" / PathFromUtf8(EntryName(entry.id));
+            if (!WriteWholeFile(target, data.data(), data.size())) {
+                return Fail(PackageResult::kWriteFailed, "cannot write " + Utf8(target));
+            }
         }
     }
 
-    std::error_code ec;
-    uint64_t done = 0;
-    Bytes chunk;
-    for (const Item& item : p.items) {
-        const fs::path target = out / PathFromUtf8(item.path);
-        fs::create_directories(item.type == kPfsDir ? target : target.parent_path(), ec);
-        if (ec) {
-            return Fail(PackageResult::kWriteFailed, "cannot create " + Utf8(target) + ": " + ec.message());
-        }
-        if (item.type == kPfsDir) {
-            continue;
-        }
-        const Inode& node = p.inodes[item.inode];
-        std::ofstream file(target, std::ios::binary | std::ios::trunc);
-        if (!file) {
-            return Fail(PackageResult::kWriteFailed, "cannot create " + Utf8(target));
-        }
-        uint64_t remaining = uint64_t(node.size);
-        for (uint64_t block = 0; remaining > 0; block += kChunkBlocks) {
-            if (!p.ReadBlocks(node.loc + block, std::min<uint64_t>(kChunkBlocks, node.blocks - block), chunk)) {
-                return Fail(PackageResult::kReadFailed, "cannot read " + item.path);
-            }
-            const uint64_t length = std::min<uint64_t>(remaining, chunk.size());
-            if (!file.write(reinterpret_cast<const char*>(chunk.data()), std::streamsize(length))) {
-                return Fail(PackageResult::kWriteFailed, "cannot write " + Utf8(target));
-            }
-            remaining -= length;
-            done += length;
-            if (progress && !progress(done, p.total)) {
-                return Fail(PackageResult::kCancelled, {});
-            }
-        }
-        if (!file.flush()) {
-            return Fail(PackageResult::kWriteFailed, "cannot write " + Utf8(target));
-        }
+#ifdef POSIX_FADV_SEQUENTIAL
+    if (p.fd >= 0) {
+        posix_fadvise(p.fd, 0, 0, POSIX_FADV_SEQUENTIAL);
     }
-    return {};
+#endif
+    return p.RunExtract(out, progress, file_started, options);
 }
 
 } // namespace dcp

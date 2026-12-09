@@ -74,6 +74,7 @@ typedef struct {
     int circle;         /* Circle is held, as the game would see it */
     int cross;          /* Cross is held, from the pad or its key */
     int nav;            /* direction keys held: 1 up, 2 down, 4 left, 8 right */
+    int open;           /* open it without the shortcut (Android's game menu) */
 } DcpCommsPadIn;
 typedef struct {
     int hide_dpad_up, hide_cross, hide_circle, neutral_right_stick, neutral_keyboard_axes;

@@ -1,5 +1,5 @@
-// WebSocket client on BSD sockets, with OpenSSL for wss:// (OpenSSL's defaults plus the distribution's CA bundle, host
-// name checked).
+// WebSocket client on BSD sockets, with OpenSSL for wss:// (OpenSSL's defaults plus the distribution's CA bundle or
+// Android's system CA directory, host name checked).
 #include "net/websocket.h"
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <mutex>
 #include <vector>
 
+#include <dirent.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -233,6 +234,20 @@ private:
     friend std::unique_ptr<WebSocket> WebSocket::connect(const std::string&, int, std::string*);
 };
 
+int LoadCaDirectory(SSL_CTX* context, const std::string& directory) {
+    DIR* listing = opendir(directory.c_str());
+    if (!listing) return 0;
+    int loaded = 0;
+    for (const dirent* entry; (entry = readdir(listing));) {
+        if (entry->d_name[0] == '.') continue;
+        const std::string path = directory + "/" + entry->d_name;
+        if (SSL_CTX_load_verify_file(context, path.c_str()) == 1) ++loaded;
+    }
+    closedir(listing);
+    ERR_clear_error();
+    return loaded;
+}
+
 } // namespace
 
 std::unique_ptr<WebSocket> WebSocket::connect(const std::string& url, int timeout_ms, std::string* error) {
@@ -250,6 +265,10 @@ std::unique_ptr<WebSocket> WebSocket::connect(const std::string& url, int timeou
             const std::string bundle =
                 system_ca_bundle([](const std::string& path) { return access(path.c_str(), R_OK) == 0; });
             if (!bundle.empty()) SSL_CTX_load_verify_locations(context, bundle.c_str(), nullptr);
+            else
+                LoadCaDirectory(context, system_ca_directory([](const std::string& path) {
+                                    return access(path.c_str(), R_OK | X_OK) == 0;
+                                }));
             SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
             ssl = SSL_new(context);
         }

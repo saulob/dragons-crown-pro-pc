@@ -11,10 +11,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <string>
 #include <vector>
 
-#include "crypto_portable.h"
+#include <openssl/opensslv.h>
+
+#include "aaudio_sink.h"
+#include "crypto.h"
 #include "dcp_android_log.h"
 #include "dcp_touchscreen.h"
 #include "device_probe.h"
@@ -31,7 +35,9 @@
 #include "vulkan_smoke.h"
 #ifdef DCP_ANDROID_GPU
 #include "dcp_present.h"
+#include "comms_session.h"
 #include "dcpgpu.h"
+#include "game_process.h"
 // runtime_memory.c: set around a speculative guest read of the renderer.
 extern "C" __thread sigjmp_buf* runtime_fault_recover;
 #endif
@@ -49,6 +55,24 @@ extern "C" __thread sigjmp_buf* runtime_fault_recover;
 #endif
 
 namespace {
+
+// FIPS-197 appendix C.1 through launcher/crypto.h, both directions: logged before an install.
+bool AesKnownAnswer() {
+    static const uint8_t key[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+                                    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+    static const uint8_t plain[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                                      0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+    static const uint8_t cipher[16] = {0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30,
+                                       0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a};
+    dcp::crypto::AesKey aes;
+    uint8_t block[16];
+    memcpy(block, plain, sizeof(block));
+    if (!aes.Init(dcp::crypto::AesMode::kEcb, key) || !aes.Encrypt(block, sizeof(block)) ||
+        memcmp(block, cipher, sizeof(block)) != 0) {
+        return false;
+    }
+    return aes.Decrypt(block, sizeof(block)) && memcmp(block, plain, sizeof(block)) == 0;
+}
 
 #if defined(__aarch64__)
 constexpr const char* kAbi = "arm64-v8a";
@@ -340,21 +364,50 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
     return Java(env, report);
 }
 
-JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadKey(JNIEnv*, jclass, jint keycode,
-                                                                                      jboolean down) {
-    return runtime_pad_android_key(keycode, down ? 1 : 0) ? JNI_TRUE : JNI_FALSE;
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadKey(JNIEnv*, jclass, jint device,
+                                                                                      jint keycode, jboolean down) {
+    return runtime_pad_android_key(device, keycode, down ? 1 : 0) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadAxes(JNIEnv*, jclass, jfloat lx, jfloat ly,
-                                                                                   jfloat rx, jfloat ry, jfloat l2,
-                                                                                   jfloat r2, jfloat hat_x,
-                                                                                   jfloat hat_y) {
-    runtime_pad_android_axes(lx, ly, rx, ry, l2, r2, hat_x, hat_y);
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadAxes(JNIEnv*, jclass, jint device,
+                                                                                   jfloat lx, jfloat ly, jfloat rx,
+                                                                                   jfloat ry, jfloat l2, jfloat r2,
+                                                                                   jfloat hat_x, jfloat hat_y) {
+    runtime_pad_android_axes(device, lx, ly, rx, ry, l2, r2, hat_x, hat_y);
 }
 
-JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadConnected(JNIEnv*, jclass,
-                                                                                        jboolean connected) {
-    runtime_pad_android_connected(connected ? 1 : 0);
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadDevices(JNIEnv* env, jclass,
+                                                                                      jintArray ids,
+                                                                                      jlongArray identities,
+                                                                                      jintArray numbers) {
+    enum { kMax = 16 };
+    jint id[kMax] = {}, number[kMax] = {};
+    jlong identity[kMax] = {};
+    jsize count = ids ? env->GetArrayLength(ids) : 0;
+    if (!identities || !numbers || env->GetArrayLength(identities) < count || env->GetArrayLength(numbers) < count)
+        count = 0;
+    if (count > kMax) count = kMax;
+    if (count) {
+        env->GetIntArrayRegion(ids, 0, count, id);
+        env->GetLongArrayRegion(identities, 0, count, identity);
+        env->GetIntArrayRegion(numbers, 0, count, number);
+    }
+    int32_t device_ids[kMax], device_numbers[kMax];
+    uint64_t device_identities[kMax];
+    for (jsize i = 0; i < count; ++i) {
+        device_ids[i] = id[i];
+        device_numbers[i] = number[i];
+        device_identities[i] = static_cast<uint64_t>(identity[i]);
+    }
+    runtime_pad_android_devices(device_ids, device_identities, device_numbers, static_cast<size_t>(count));
+}
+
+JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadRumble(JNIEnv*, jclass, jint player) {
+    return runtime_pad_android_rumble(player);
+}
+
+JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadDevice(JNIEnv*, jclass, jint player) {
+    return runtime_pad_android_device(player);
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadVirtual(JNIEnv*, jclass, jint buttons,
@@ -376,6 +429,11 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadVi
     runtime_pad_android_virtual_enabled(enabled ? 1 : 0);
 }
 
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadDirectTouch(JNIEnv*, jclass,
+                                                                                         jboolean enabled) {
+    runtime_pad_android_direct_touch(enabled ? 1 : 0);
+}
+
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadRelease(JNIEnv*, jclass) {
     runtime_pad_android_release();
 }
@@ -394,6 +452,27 @@ static DcpTouchArea GameTouchArea() {
 #endif
 }
 
+static bool OverlayCapturesInput() {
+#ifdef DCP_ANDROID_GPU
+    return dcpgpu_overlay_captures_input() != 0;
+#else
+    return false;
+#endif
+}
+
+// The fingers that went down while a port menu held the input: they stay the menu's until they lift.
+static std::atomic<uint64_t> g_ui_fingers{0};
+
+static bool RouteToMenu(jint action, jint finger, jfloat x, jfloat y) {
+    if (finger < 0 || finger >= 64) return false;
+    const uint64_t bit = uint64_t(1) << finger;
+    if (action == 0 && OverlayCapturesInput()) g_ui_fingers.fetch_or(bit);
+    if ((g_ui_fingers.load() & bit) == 0) return false;
+    dcp_game_ui_finger(action, finger, x, y);
+    if (action >= 2) g_ui_fingers.fetch_and(~bit);
+    return true;
+}
+
 // Actions are NativeBridge.TOUCH_*.
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadTouch(JNIEnv*, jclass, jint action,
                                                                                     jint finger, jfloat x, jfloat y,
@@ -401,6 +480,12 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadTo
     DcpTouchscreen* const screen = dcp_touchscreen_global();
     const uint64_t id = static_cast<uint64_t>(finger);
     const uint64_t time = static_cast<uint64_t>(time_ns);
+    if (action >= 0 && action <= 3 && RouteToMenu(action, finger, x, y)) return;
+    if (action > 3) {
+        const uint64_t menu = g_ui_fingers.exchange(0);
+        for (int f = 0; f < 64; ++f)
+            if (menu & (uint64_t(1) << f)) dcp_game_ui_finger(3, f, 0.0f, 0.0f);
+    }
     switch (action) {
     case 0: dcp_touchscreen_down(screen, id, GameTouchArea(), x, y, time); break;
     case 1: dcp_touchscreen_motion(screen, id, GameTouchArea(), x, y); break;
@@ -442,8 +527,15 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGa
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameBoot(JNIEnv* env, jclass,
                                                                                         jstring game_dir) {
     std::vector<char> report(32768);
-    dcp_log("game boot: begin (%s)", guest_cpu_backend_name());
-    const int result = dcp_game_boot(String(env, game_dir).c_str(), report.data(), report.size());
+    dcp_log("game boot: begin (%s), native build %s", guest_cpu_backend_name(), DCP_BUILD_FINGERPRINT);
+    const int written = std::snprintf(report.data(), report.size(), "native build: %s\n", DCP_BUILD_FINGERPRINT);
+    const size_t prefix = written > 0 && static_cast<size_t>(written) < report.size() ? static_cast<size_t>(written) : 0;
+    const std::string game = String(env, game_dir);
+#ifdef DCP_ANDROID_GPU
+    const dcp::GameLock running(game + "/user/.game-running");
+    if (!running.held()) dcp_log("game boot: the running-game lock was not taken");
+#endif
+    const int result = dcp_game_boot(game.c_str(), report.data() + prefix, report.size() - prefix);
     dcp_log("game boot: finished (status %d)", result);
     dcp_log_block(report.data());
     return Java(env, report.data());
@@ -478,6 +570,58 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCance
     dcp_game_boot_cancel();
 }
 
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameSaveBusy(JNIEnv*, jclass) {
+    return dcp_game_save_busy() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameExitRequested(JNIEnv*, jclass) {
+    return dcp_game_exit_requested() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameMenuOpen(JNIEnv*, jclass) {
+    return OverlayCapturesInput() ? JNI_TRUE : JNI_FALSE;
+}
+
+// NativeBridge.UI_KEY_*: the Options menu, or Back (Escape) for an open port menu or list.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameMenuKey(JNIEnv*, jclass, jint key) {
+    dcp_game_ui_key(key);
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCommsWheelAvailable(JNIEnv*, jclass) {
+#ifdef DCP_ANDROID_GPU
+    return comms_session_available() ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+// The game's text dialog for the Android keyboard: {prompt, text} once, or null.
+JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeTextInputRequest(JNIEnv* env, jclass) {
+    std::vector<char> prompt(512), text(1024);
+    if (!dcp_game_text_request(prompt.data(), prompt.size(), text.data(), text.size())) return nullptr;
+    jclass string_class = env->FindClass("java/lang/String");
+    jobjectArray result = string_class ? env->NewObjectArray(2, string_class, nullptr) : nullptr;
+    if (!result) return nullptr;
+    env->SetObjectArrayElement(result, 0, Java(env, prompt.data()));
+    env->SetObjectArrayElement(result, 1, Java(env, text.data()));
+    return result;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeTextInputFinish(JNIEnv* env, jclass,
+                                                                                          jstring text,
+                                                                                          jboolean accepted) {
+    dcp_game_text_finish(text ? String(env, text).c_str() : nullptr, accepted ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAudioForeground(JNIEnv*, jclass,
+                                                                                          jboolean foreground) {
+    dcp_aaudio_set_foreground(foreground ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAudioFocus(JNIEnv*, jclass, jboolean focus) {
+    dcp_aaudio_set_focus(focus ? 1 : 0);
+}
+
 JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeInstallGame(
     JNIEnv* env, jclass, jint fd, jstring name, jstring source, jstring game_dir, jboolean prepared, jboolean reinstall,
     jobject listener) {
@@ -490,13 +634,11 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nat
     request.prepared = prepared == JNI_TRUE;
     request.reinstall = reinstall == JNI_TRUE;
     request.heartbeat_seconds = 10;
-    const dcp::crypto::AesEngine engine = dcp::crypto::ActiveAesEngine();
-    const bool aes_ok = dcp::crypto::AesKnownAnswer();
-    request.environment = std::string("build ") + DCP_BUILD_FINGERPRINT + "; crypto " +
-                          dcp::crypto::AesEngineName(engine) + (aes_ok ? "" : " (known answer FAILED)") + ", " +
-                          (dcp::crypto::CompiledOptimized() ? "optimized" : "NOT optimized");
-    dcp_log("install: begin (%s); AES engine %s, known answer %s", fd >= 0 ? "package document" : "folder copy",
-            dcp::crypto::AesEngineName(engine), aes_ok ? "ok" : "FAILED");
+    const bool aes_ok = AesKnownAnswer();
+    request.environment = std::string("build ") + DCP_BUILD_FINGERPRINT + "; crypto " + OPENSSL_VERSION_TEXT +
+                          (aes_ok ? "" : " (AES known answer FAILED)");
+    dcp_log("install: begin (%s); crypto %s, AES known answer %s", fd >= 0 ? "package document" : "folder copy",
+            OPENSSL_VERSION_TEXT, aes_ok ? "ok" : "FAILED");
 
     InstallListener forward(env, listener);
     dcp::android::InstallObserver observer;

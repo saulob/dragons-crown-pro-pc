@@ -323,10 +323,10 @@ Build with `.\tools\build-android.ps1 -Fex`, install with
   The last section prints timings (the earlier XTS against the fused one, sequential against pipelined extraction;
   `DCP_PKG_BENCH_MIB` sets the size, default 48) and asserts nothing about speed. Files live in a unique folder under
   the system temporary directory, validated before removal.
-- **`dcp-crypto-portable-tests`** (`tests/crypto_portable_tests.cpp`): SHA-1 and SHA-256 vectors, HMAC-SHA256 (RFC
-  4231), streamed hashing, AES known answers on the detected engine and on the forced software engine, ECB and CBC
-  agreement between engines, refusal of partial blocks and missing IVs, RSA-2048 with a test-only key (primes in either
-  order, wrong block type and wrong modulus refused).
+- **`dcp-crypto-tests`** (`tests/crypto_tests.cpp`): `launcher/crypto.h` on the platform backend (CNG on Windows,
+  OpenSSL on Linux, the backend the Android package links): SHA-1 and SHA-256 vectors, HMAC-SHA256 (RFC 4231),
+  streamed hashing, AES-128 known answers (FIPS-197 C.1 ECB, SP 800-38A CBC), ECB and CBC round trips, ECB slices
+  equal to one large call, refusal of partial blocks, RSA-2048 with a test-only key (wrong block type refused).
 - **Java** (`tests/android/AndroidDiagnosticsTests.java`): install operations have no deadline and keep their worker,
   one operation at a time, cooperative cancel then stop; `InstallProgress` (stages only move forward, throttling,
   percentages and GiB sizes above 4 GiB, the progress text, the smoothed speed and the time left); `InstallSource` (unsafe names, the space margin, finding
@@ -334,7 +334,12 @@ Build with `.\tools\build-android.ps1 -Fex`, install with
   Already installed, Cancelled, Failed), the already-installed build parsed from the report, and the finished panel.
 - **PowerShell** (`tests/android/android_package_tests.ps1`): the build fingerprint format, the generated header, the
   fingerprint found among binary bytes, and which earlier outputs may be removed (only files directly in the output
-  folder; never a directory, a parent path, an empty path or a drive root).
+  folder; never a directory, a parent path, an empty path or a drive root). Its parity checks cover every desktop
+  installer (classified, called, linked), the video core feature flags, the Options rows hidden on Android with their
+  reason, Boss Battle as shared code with every game call through `GUEST_CALL`, and the Options and keyboard wiring.
+- **`dcp-guest-hook-call-tests`** (`tests/guest_hook_call_tests.c`): `GUEST_CALL` as the plain call on x86-64 and
+  through a translator adapter (argument count, sign-extended and pointer arguments, eleven arguments, return width),
+  and `guest_hook_call_xmm`'s float bit patterns.
 
 All are registered in `tools/test.ps1` (`-Parity` steps and the Ninja target list) and `tools/build.sh` (target list
 and `run_test`). The three C++ suites have been compiled and run on Windows (clang64, RelWithDebInfo), the Java and
@@ -371,8 +376,7 @@ found"), and **Import Prepared Game** with a copy of a desktop installation's `g
 build to be found, or the list of builds when there are several). Check free space: a package larger than the free
 space is refused before anything is written, with the needed and free sizes.
 
-Attach the logs (`android_NNN.zip`). The session log must show `install: begin`, the AES engine (`ARMv8 AES instructions` on
-the phone) with `known answer ok`, the stages, progress every 10 %, the storage line and the duration, and no source file
+Attach the logs (`android_NNN.zip`). The session log must show `install: begin`, the OpenSSL version with `AES known answer ok`, the stages, progress every 10 %, the storage line and the duration, and no source file
 names.
 
 ## Manual installation performance test (physical ARM64 phone)
@@ -428,6 +432,36 @@ Needs a `-Fex -Gpu` APK, an imported game and "Boot game".
 
 A black screen is a rendering problem: the controls draw independently of it and do not fix it. Report it separately
 with the exported log.
+
+## Manual title and patch test (physical ARM64 phone, AND-19)
+
+Needs a `-Fex -Gpu` APK built together with its native library (the game screen refuses to boot on a Java/native build
+mismatch) and an imported supported build.
+
+1. Boot game. The title menu lists Start Game, Options, Gallery and Exit Game.
+2. Open Options and Gallery, then return to the title.
+3. Start Game: character creation or the save, the Inn, a stage, a dialogue and a loading screen.
+4. Return to the title, select Exit Game and confirm with Cross: the game screen closes and the launcher shows the
+   report ending with `outcome: Exit Game`.
+5. Export the log and check the `startup summary:` block: build key, patches applied (Exit Game, startup save, item
+   attack cap and Kraken fixes, PS Vita Direct Touch, Advanced Camera, AI Companion Cooking, Boss Battle), and the list
+   of desktop features not on Android.
+
+## Manual Options and Boss Battle test (physical ARM64 phone, AND-20)
+
+Same package requirements as above. Nothing here has been run on a device yet.
+
+1. In game, open the touch game menu and press Options: the desktop Options overlay opens upright in the screen's
+   orientation, and the character does not move while it is open.
+2. Tap rows, drag the list to scroll, change a live setting (frame counter) and a restart setting (render resolution
+   or Enable Boss Battle). Back closes the overlay; L3+R3 on the virtual pad opens it again.
+3. Stop the game and boot again: the restart setting applies (the `startup summary:` shows render resolution or Boss
+   Battle) and `user/dcp.ini` keeps every choice.
+4. With Enable Boss Battle on, open the Inn: the Boss Battle row, its screen and one fight; the campaign save is
+   unchanged after returning to the title.
+5. A text field (character name) opens the Android keyboard; OK and Cancel both return to the game.
+6. Export the log and check the guest CPU self-test lines `host -> guest (stack, xmm)` and
+   `nested guest call (stack, xmm)`.
 
 ## Test device
 

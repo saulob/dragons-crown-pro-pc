@@ -54,7 +54,8 @@ android/
   app/build.gradle                                     version from CMakeLists.txt, ABIs, CMake arguments
   app/src/main/AndroidManifest.xml
   app/src/main/java/io/github/dragonscrownpropc/
-    DevLauncherActivity.java   development launcher (diagnostics, self-tests, game install, export)
+    LauncherActivity.java      the desktop launcher (every page), own :launcher process, -Gpu packages
+    DevLauncherActivity.java   Android setup (diagnostics, self-tests, game install, export); first screen without -Gpu
     VulkanSmokeActivity.java   manual Vulkan smoke test (landscape)
     GameImporter.java          game install in the worker: PKG descriptor, folder copy, cancel
     InstallProgress.java       install stages and progress text (plain Java, tested on a desktop JDK)
@@ -96,8 +97,10 @@ and lists what a build would install):
 
 The default build is a debug APK, arm64-v8a, with FEXCore (`-Fex`).
 
-Every build fetches FreeType at the commit pinned in `android/deps.txt` into `third_party/freetype` (git and, the first
-time, network access) and ships its license and the Noto font license in the APK.
+Every build fetches FreeType and libpng (1.6.58, the desktop's release) at the commits pinned in `android/deps.txt` into
+`third_party/freetype` and `third_party/libpng` (git and, the first time, network access) and ships their licenses and
+the Noto font license in the APK. libpng is built as a static library with the video core (`-Gpu`) for the character
+appearance runtime and the launcher.
 
 `-Gpu` (optional, experimental, arm64-v8a only) also builds the video core and links it into `libdcp_android.so`. It
 copies the needed headers from the MSYS2 CLANG64 installation into `build\android\gpu-deps` and uses its `glslang`
@@ -189,13 +192,20 @@ checked with `-fsyntax-only` only.
 `text_languages.cpp`, `build_diagnostics.cpp`, `build_scan.cpp`, `build_scan_sites.cpp`, `feature_sites.cpp`,
 `atlas_signatures.cpp`, `cpk_patch.cpp`, `resolution.c`, `resolution_probe.c`, and `src/skip_intro.c`,
 `gallery_unlock.c`, `menu_buttons.c`, `guest_hook.c` (the executable checks the installer runs), with
-`android/native/install_session.cpp` reporting its phases as the seven stages. Their only external libraries are libc
-and zlib: `libz.so` is an Android system library at API 30 (the NDK's API 30 stub is linked), so the APK does not bundle
-it. `tools/_android_package.ps1` allows the system libraries listed there and checks that each has an API 30 stub. The hashes and ciphers come from `launcher/crypto_portable.cpp`, which needs no
-system library; no new external dependency is built or bundled, and `-Fex` still builds FEXCore only when its
-fingerprint changes. Checked with `-fsyntax-only` for arm64-v8a and x86_64 only.
+`android/native/install_session.cpp` reporting its phases as the seven stages. Their external libraries are libc,
+zlib and OpenSSL's static `libcrypto` (below): `libz.so` is an Android system library at API 30 (the NDK's API 30 stub is linked), so the APK does not bundle
+it. `tools/_android_package.ps1` allows the system libraries listed there and checks that each has an API 30 stub. The hashes and ciphers come from `launcher/crypto_openssl.cpp`, the
+Linux backend of `launcher/crypto.h`, linked against a static OpenSSL `libcrypto` (and `libssl`, for online TLS)
+that `tools/build-android.ps1` fetches at the pinned release (`$OpensslCommit`) and builds once per ABI into `build/android/openssl/<abi>-<key>` with
+`tools/build-openssl-android.sh` in an MSYS2 login shell (shell utilities, perl and make; a build installs whichever
+package is missing with MSYS2's `pacman`, `-Check` only reports them). The script first checks that every tool
+resolves and runs and that `clang` is the NDK's (`--preflight` does only that). The commit and the tree's `VERSION.dat` are verified before the build, and the
+package check confirms that `libdcp_android.so` carries the pinned OpenSSL version and needs no `libcrypto.so` or
+`libssl.so`. A tree without `libssl.a` (one built before online play) is rebuilt. The
+key covers the NDK revision, commit, target, API level and script, so a change rebuilds it. The platform's own
+`libcrypto` is never used: it is not part of the NDK API. `-Fex` still builds FEXCore only when its fingerprint changes.
 
-The Gradle Debug build compiles at `-O0`. The installer closure above (and `crypto_portable.cpp`, `net/crypto.cpp`,
+The Gradle Debug build compiles at `-O0`. The installer closure above (and `crypto_openssl.cpp`, `net/crypto.cpp`,
 `game_import.cpp`, `install_session.cpp`) is the exception: `android/native/CMakeLists.txt` adds `-O2` to those sources
 only, through `DCP_ANDROID_INSTALLER_OPT` (`-DDCP_ANDROID_INSTALLER_OPT=` restores the build type's flags). CMake prints
 the value at configure time and the install log records it. The manifest declares the `FOREGROUND_SERVICE`,
@@ -387,14 +397,15 @@ system packages except zlib and the Vulkan loader:
 |---|---|
 | zlib (`libz.so`, a system library at API 30; not bundled), Vulkan loader (`libvulkan.so`), `liblog`, `libandroid` | From the NDK sysroot |
 | Vulkan headers | Pinned to the version the video core expects (the NDK r28 copy was header version 275; check the selected NDK's) |
-| SDL3, Freetype, PNG, fmt, tsl-robin-map, Zydis, xxhash, Boost headers | Built from source at pinned versions into an Android prefix |
-| OpenSSL | Not needed by the installer (`launcher/crypto_portable.cpp`); for online TLS, built from source for Android or replaced by the platform trust store plus a compatible TLS library |
+| SDL3, fmt, tsl-robin-map, Zydis, xxhash, Boost headers | Built from source at pinned versions into an Android prefix |
+| FreeType, libpng | Fetched at the commits in `android/deps.txt` and built from source with the native library |
+| OpenSSL | `libcrypto` and `libssl` 3.5.7 built from source by `tools/build-android.ps1`, for the installer (`launcher/crypto_openssl.cpp`) and online TLS (`src/net/websocket_posix.cpp`, trusting the system CA directory) |
 | Xbyak | Not used on ARM64 |
 | Mesa Turnip | Pinned prebuilt package bundled by `-Gpu` arm64 builds; see [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) |
 
 **License note.** OpenSSL 3 is Apache-2.0, compatible with GPL-3.0 but not GPL-2.0-only. This project is
-GPL-2.0-or-later and the Linux AppImage already bundles OpenSSL; the Android package would be in the same position,
-to be confirmed rather than assumed.
+GPL-2.0-or-later and the Linux AppImage already bundles OpenSSL; the Android package, which links `libcrypto` and
+`libssl` statically, is in the same position, to be confirmed rather than assumed.
 
 Remaining CMake work for those phases: Android branches for the runtime (no non-PIE link, no `mallopt`), excluding
 `src/isa_emulate.c` and `src/lzcnt_compat.c` on ARM64, and replacing the Xbyak shader-resource-table path.

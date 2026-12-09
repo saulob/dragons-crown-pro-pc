@@ -1,14 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Narrow Android libScePad adapter matching the desktop PS4 PadData (120 bytes) and ControllerInfo (28 bytes)
- * contracts without SDL3. Player 1 is the physical gamepad GameActivity forwards, the on-screen controller or both;
- * without either it reads neutral and connected until a gamepad has been seen, so the boot never stops at a reconnect
- * prompt. */
+ * contracts without SDL3. Each gamepad GameActivity forwards takes a player as on the desktop; player 1 is also the
+ * on-screen controller. Without either, player 1 reads neutral and connected until a gamepad has been seen, so the boot
+ * never stops at a reconnect prompt. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "dcp_pad_owner.h"
 #include "dcpgpu.h"
 #include "dcp_touchscreen.h"
+#include "exit_game_hook.h"
 #include "pad_android_map.h"
 #include "runtime_pad_android.h"
+#include "runtime_pad_rumble.h"
+#include "touch_absolute.h"
+#ifdef DCP_ANDROID_GPU
+#include "comms_session.h"
+#endif
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,13 +62,24 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
 static size_t pad_reads;
 static struct { int opened; int32_t user; } slots[MAX_PADS];
-static struct {
+typedef struct {
     uint32_t key_buttons, hat_buttons;
     uint8_t left_x, left_y, right_x, right_y, l2, r2;
-    int seen, connected;
-} physical = {0, 0, 128, 128, 128, 128, 0, 0, 0, 0};
+    int present;    /* a gamepad drives this player */
+    int32_t device; /* its Android input device id */
+} PhysicalPad;
+#define NEUTRAL_PAD {0, 0, 128, 128, 128, 128, 0, 0, 0, 0}
+static PhysicalPad physical[MAX_PADS] = {NEUTRAL_PAD, NEUTRAL_PAD, NEUTRAL_PAD, NEUTRAL_PAD};
+static int gamepad_seen;
+static DcpPadOwners owners;
+static int owners_ready;
+#define MAX_LISTED 16
+static int32_t listed[MAX_LISTED]; /* the connected gamepads, with a player or not */
+static size_t listed_count;
 static DcpVirtualInput on_screen = {DCP_VIRTUAL_PAD_NEUTRAL, {0}, 0, 0, {0}, 0};
 static int on_screen_enabled;
+enum { TOUCHSCREEN_PAD = 1 }; /* the touchscreen is player 1's: pad handle 1, slots[0] */
+static int direct_touch = 1;
 
 /* DEBUG_SAULO: the first touch interactions at each stage, bounded. */
 #define DEBUG_SAULO_PAD_LINES 48
@@ -94,7 +112,32 @@ static int open_slot(int32_t handle) {
     return slots[handle - 1].opened ? handle - 1 : -1;
 }
 
-static int player1_connected(void) { return !physical.seen || physical.connected || on_screen_enabled; }
+/* Under `lock`. */
+static int player1_connected(void) { return !gamepad_seen || physical[0].present || on_screen_enabled; }
+static int slot_connected(int slot) { return slot == 0 ? player1_connected() : physical[slot].present; }
+
+static void ensure_owners(void) {
+    if (owners_ready) return;
+    dcp_pad_owners_init(&owners);
+    owners_ready = 1;
+}
+
+static void clear_input(PhysicalPad *p) {
+    p->key_buttons = p->hat_buttons = 0;
+    p->left_x = p->left_y = p->right_x = p->right_y = 128;
+    p->l2 = p->r2 = 0;
+}
+
+/* Under `lock`: the player a device drives; -1 for a gamepad beyond the fourth, player 1 for a device that is not a
+ * gamepad. */
+static int input_slot(int32_t device) {
+    ensure_owners();
+    const int slot = dcp_pad_owners_slot_of(&owners, (uint32_t)device);
+    if (slot >= 0) return slot;
+    for (size_t i = 0; i < listed_count; ++i)
+        if (listed[i] == device) return -1;
+    return 0;
+}
 
 /* As src/runtime_pad.c: a click without a finger on the surface lands on the middle of that side. */
 static void touch_click(PadData *d, int right) {
@@ -110,16 +153,17 @@ static void fill_state(int slot, PadData *out, int game_read) {
     out->left_x = out->left_y = out->right_x = out->right_y = 128;
     out->orientation[3] = 1.0f;
     pthread_mutex_lock(&lock);
-    out->connected = slot == 0 ? (uint8_t)player1_connected() : 0;
-    if (out->connected && physical.connected) {
-        uint8_t l2 = physical.l2, r2 = physical.r2;
-        if (physical.key_buttons & BTN_L2) l2 = 255;
-        if (physical.key_buttons & BTN_R2) r2 = 255;
-        out->buttons = physical.key_buttons | physical.hat_buttons | dcp_android_pad_trigger_bits(l2, r2);
-        out->left_x = physical.left_x;
-        out->left_y = physical.left_y;
-        out->right_x = physical.right_x;
-        out->right_y = physical.right_y;
+    out->connected = (uint8_t)slot_connected(slot);
+    if (out->connected) {
+        const PhysicalPad *p = &physical[slot];
+        uint8_t l2 = p->l2, r2 = p->r2;
+        if (p->key_buttons & BTN_L2) l2 = 255;
+        if (p->key_buttons & BTN_R2) r2 = 255;
+        out->buttons = p->key_buttons | p->hat_buttons | dcp_android_pad_trigger_bits(l2, r2);
+        out->left_x = p->left_x;
+        out->left_y = p->left_y;
+        out->right_x = p->right_x;
+        out->right_y = p->right_y;
         out->l2 = l2;
         out->r2 = r2;
     }
@@ -132,9 +176,12 @@ static void fill_state(int slot, PadData *out, int game_read) {
             dcp_touchscreen_sample(dcp_touchscreen_global(), &screen);
             out->buttons |= screen.buttons;
             if (screen.touch) {
-                out->touches[0] = (PadTouch){.x = screen.x, .y = screen.y, .id = screen.id};
+                uint16_t x = screen.x, y = screen.y;
+                if (direct_touch) touch_absolute_remap(TOUCHSCREEN_PAD, &x, &y);
+                out->touches[0] = (PadTouch){.x = x, .y = y, .id = screen.id};
                 out->touch_count = 1;
             }
+            touch_absolute_set_contact(direct_touch && screen.touch ? TOUCHSCREEN_PAD : 0);
         }
         if (v.touchpad) touch_click(out, v.touchpad == 2);
         else if (out->buttons & BTN_TOUCHPAD) touch_click(out, 0);
@@ -144,37 +191,72 @@ static void fill_state(int slot, PadData *out, int game_read) {
     out->timestamp = now_us();
 }
 
-int runtime_pad_android_key(int keycode, int down) {
+static int listed_in(const int32_t *ids, size_t count, int32_t device) {
+    for (size_t i = 0; i < count; ++i)
+        if (ids[i] == device) return 1;
+    return 0;
+}
+
+/* As refresh_gamepads in src/runtime_pad.c: a removed gamepad frees its player, who stays logged in, as on the PS4. */
+void runtime_pad_android_devices(const int32_t *ids, const uint64_t *identities, const int32_t *numbers, size_t count) {
+    if (count > MAX_LISTED) count = MAX_LISTED;
+    DcpPadDevice devices[MAX_LISTED];
+    for (size_t i = 0; i < count; ++i)
+        devices[i] = (DcpPadDevice){(uint32_t)ids[i], identities[i], numbers[i] > 0 ? numbers[i] - 1 : -1};
+    DcpPadAssignment assigned[MAX_PADS];
+    pthread_mutex_lock(&lock);
+    ensure_owners();
+    for (int slot = 0; slot < MAX_PADS; ++slot) {
+        if (!physical[slot].present || listed_in(ids, count, physical[slot].device)) continue;
+        printf("Runtime: gamepad %d disconnected\n", slot + 1);
+        dcp_pad_owners_release(&owners, slot);
+        clear_input(&physical[slot]);
+        physical[slot].present = 0;
+    }
+    if (count) memcpy(listed, ids, count * sizeof(*ids));
+    listed_count = count;
+    const size_t n = dcp_pad_owners_assign(&owners, devices, count, assigned, MAX_PADS);
+    for (size_t i = 0; i < n; ++i) {
+        PhysicalPad *p = &physical[assigned[i].slot];
+        clear_input(p);
+        p->present = 1;
+        p->device = (int32_t)assigned[i].device.instance;
+        gamepad_seen = 1;
+    }
+    pthread_mutex_unlock(&lock);
+    for (size_t i = 0; i < n; ++i) {
+        printf("Runtime: gamepad %d connected (Android input device %d)\n", assigned[i].slot + 1,
+               (int)assigned[i].device.instance);
+        dcp_pad_telemetry_record(&assigned[i]);
+        runtime_user_login(assigned[i].slot + 1);
+    }
+}
+
+int runtime_pad_android_key(int32_t device, int keycode, int down) {
     const uint32_t bit = dcp_android_pad_button(keycode);
     if (!bit) return 0;
     pthread_mutex_lock(&lock);
-    if (down) physical.key_buttons |= bit;
-    else physical.key_buttons &= ~bit;
+    const int slot = input_slot(device);
+    if (slot >= 0 && down) physical[slot].key_buttons |= bit;
+    else if (slot >= 0) physical[slot].key_buttons &= ~bit;
     pthread_mutex_unlock(&lock);
     return 1;
 }
 
-void runtime_pad_android_axes(float lx, float ly, float rx, float ry, float l2, float r2, float hat_x, float hat_y) {
+void runtime_pad_android_axes(int32_t device, float lx, float ly, float rx, float ry, float l2, float r2, float hat_x,
+                              float hat_y) {
     pthread_mutex_lock(&lock);
-    physical.left_x = dcp_android_pad_stick(lx);
-    physical.left_y = dcp_android_pad_stick(ly);
-    physical.right_x = dcp_android_pad_stick(rx);
-    physical.right_y = dcp_android_pad_stick(ry);
-    physical.l2 = dcp_android_pad_trigger(l2);
-    physical.r2 = dcp_android_pad_trigger(r2);
-    physical.hat_buttons = dcp_android_pad_hat(hat_x, hat_y);
-    pthread_mutex_unlock(&lock);
-}
-
-void runtime_pad_android_connected(int connected) {
-    pthread_mutex_lock(&lock);
-    if (connected) physical.seen = 1;
-    if (physical.connected != !!connected) {
-        physical.key_buttons = physical.hat_buttons = 0;
-        physical.left_x = physical.left_y = physical.right_x = physical.right_y = 128;
-        physical.l2 = physical.r2 = 0;
+    const int slot = input_slot(device);
+    if (slot >= 0) {
+        PhysicalPad *p = &physical[slot];
+        p->left_x = dcp_android_pad_stick(lx);
+        p->left_y = dcp_android_pad_stick(ly);
+        p->right_x = dcp_android_pad_stick(rx);
+        p->right_y = dcp_android_pad_stick(ry);
+        p->l2 = dcp_android_pad_trigger(l2);
+        p->r2 = dcp_android_pad_trigger(r2);
+        p->hat_buttons = dcp_android_pad_hat(hat_x, hat_y);
     }
-    physical.connected = !!connected;
     pthread_mutex_unlock(&lock);
 }
 
@@ -201,12 +283,21 @@ void runtime_pad_android_virtual_enabled(int enabled) {
     printf("Runtime: on-screen controller %s\n", enabled ? "enabled as player 1" : "disabled");
 }
 
+void runtime_pad_android_direct_touch(int enabled) {
+    pthread_mutex_lock(&lock);
+    const int changed = direct_touch != !!enabled;
+    direct_touch = !!enabled;
+    pthread_mutex_unlock(&lock);
+    if (!enabled) touch_absolute_set_contact(0);
+    if (changed)
+        printf("Runtime: touchscreen %s\n", enabled ? (touch_absolute_ready() ? "PS Vita Direct Touch" : "PS Vita Direct Touch "
+               "requested; this build uses PS4 Touchpad") : "PS4 Touchpad");
+}
+
 void runtime_pad_android_release(void) {
     pthread_mutex_lock(&lock);
     dcp_virtual_input_reset(&on_screen);
-    physical.key_buttons = physical.hat_buttons = 0;
-    physical.left_x = physical.left_y = physical.right_x = physical.right_y = 128;
-    physical.l2 = physical.r2 = 0;
+    for (int slot = 0; slot < MAX_PADS; ++slot) clear_input(&physical[slot]);
     pthread_mutex_unlock(&lock);
     dcp_touchscreen_release_all(dcp_touchscreen_global());
 }
@@ -241,9 +332,10 @@ static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const voi
     }
     slots[slot].opened = 1;
     slots[slot].user = user;
+    const int present = physical[slot].present;
     pthread_mutex_unlock(&lock);
     printf("Runtime: pad %d opened for user %d (%s)\n", player, user,
-           player == 1 ? "on-screen controller or Android gamepad" : "not connected on Android");
+           player == 1 ? "on-screen controller or Android gamepad" : present ? "Android gamepad" : "no gamepad yet");
     return player;
 }
 
@@ -269,13 +361,91 @@ static ABI int32_t pad_get_handle(int32_t user, int32_t type, int32_t index) {
     return handle;
 }
 
+static void neutral(PadData *d) {
+    memset(d->touches, 0, sizeof(d->touches));
+    d->buttons = 0;
+    d->left_x = d->left_y = d->right_x = d->right_y = 128;
+    d->l2 = d->r2 = 0;
+    d->touch_count = 0;
+}
+
+static int comms_open_request;
+
+void runtime_pad_android_comms_open(void) { __atomic_store_n(&comms_open_request, 1, __ATOMIC_RELEASE); }
+
+#ifdef DCP_ANDROID_GPU
+/* src/runtime_pad.c's Comms Wheel step for player 1: the wheel is modal and owns D-pad Up, the right stick, Cross and
+ * Circle while open. Player 1's Select (the touchpad click) is the desktop's Back button. */
+static void apply_comms_wheel(PadData *d) {
+    uint8_t pad_buttons = 0;
+    if (d->buttons & BTN_TOUCHPAD) pad_buttons |= DCP_COMMS_PAD_BACK;
+    if (d->buttons & BTN_L1) pad_buttons |= DCP_COMMS_PAD_L1;
+    if (d->buttons & BTN_R1) pad_buttons |= DCP_COMMS_PAD_R1;
+    if (d->buttons & BTN_UP) pad_buttons |= DCP_COMMS_PAD_DPAD_UP;
+    const DcpCommsPadIn in = {pad_buttons, comms_session_available(), d->right_x, d->right_y,
+                              (d->buttons & BTN_CIRCLE) != 0, (d->buttons & BTN_CROSS) != 0, 0,
+                              __atomic_exchange_n(&comms_open_request, 0, __ATOMIC_ACQ_REL)};
+    DcpCommsPadOut wheel;
+    dcpgpu_comms_wheel_step(&in, &wheel);
+    if (wheel.hide_dpad_up) d->buttons &= ~BTN_UP;
+    if (wheel.hide_pad_buttons & DCP_COMMS_PAD_BACK) {
+        d->buttons &= ~BTN_TOUCHPAD;
+        memset(d->touches, 0, sizeof(d->touches));
+        d->touch_count = 0;
+    }
+    if (wheel.hide_pad_buttons & DCP_COMMS_PAD_L1) d->buttons &= ~BTN_L1;
+    if (wheel.hide_pad_buttons & DCP_COMMS_PAD_R1) d->buttons &= ~BTN_R1;
+    if (wheel.hide_cross) d->buttons &= ~BTN_CROSS;
+    if (wheel.hide_circle) d->buttons &= ~BTN_CIRCLE;
+    if (wheel.neutral_right_stick) d->right_x = d->right_y = 128;
+    if (wheel.neutral_keyboard_axes) d->left_x = d->left_y = d->right_x = d->right_y = 128;
+    if (wheel.send >= 0) comms_session_send(wheel.send);
+}
+#endif
+
 static void game_read(int32_t handle, int slot, PadData *out) {
+    static int hold_after_capture;
     fill_state(slot, out, 1);
     __atomic_add_fetch(&pad_reads, 1, __ATOMIC_RELAXED);
     if (slot != 0) return;
     pthread_mutex_lock(&lock);
+    /* As src/runtime_pad.c: the Options menu, the cheat menu and the port's dialogs hold the game's input neutral, and
+     * what is still held when they close (the Cross that accepted) stays hidden until released. The port-owned Exit
+     * Game row takes player 1's accept the same way. */
+    if (dcpgpu_overlay_captures_input()) {
+        neutral(out);
+        hold_after_capture = 1;
+    } else if (exit_game_filter_accept((out->buttons & (exit_game_accept_east() ? BTN_CIRCLE : BTN_CROSS)) != 0)) {
+        neutral(out);
+        hold_after_capture = 1;
+    } else {
+#ifdef DCP_ANDROID_GPU
+        apply_comms_wheel(out);
+#endif
+        if (hold_after_capture) {
+            if (out->buttons) out->buttons = 0;
+            else hold_after_capture = 0;
+        }
+    }
     debug_saulo_read(handle, out);
     pthread_mutex_unlock(&lock);
+}
+
+void runtime_pad_android_menu_state(uint32_t *buttons, uint8_t *left_x, uint8_t *left_y) {
+    PadData d;
+    fill_state(0, &d, 0);
+    *buttons = d.buttons;
+    *left_x = d.left_x;
+    *left_y = d.left_y;
+}
+
+uint32_t runtime_pad_android_gamepad_buttons(int player) {
+    if (player < 1 || player > MAX_PADS) return 0;
+    pthread_mutex_lock(&lock);
+    const PhysicalPad *p = &physical[player - 1];
+    const uint32_t buttons = p->present ? p->key_buttons | p->hat_buttons : 0;
+    pthread_mutex_unlock(&lock);
+    return buttons;
 }
 
 static ABI int32_t pad_read_state(int32_t handle, PadData *out) {
@@ -309,7 +479,7 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     info->resolution_y = 943;
     info->dead_zone_left = info->dead_zone_right = 2;
     pthread_mutex_lock(&lock);
-    info->connected = slot == 0 ? (uint8_t)player1_connected() : 0;
+    info->connected = (uint8_t)slot_connected(slot);
     pthread_mutex_unlock(&lock);
     info->connected_count = info->connected;
     return 0;
@@ -319,10 +489,57 @@ static ABI int32_t pad_ok_handle(int32_t handle) { return open_slot(handle) >= 0
 static ABI int32_t pad_ok_handle_flag(int32_t handle, uint8_t flag) { (void)flag; return pad_ok_handle(handle); }
 static ABI int32_t pad_ok_handle_ptr(int32_t handle, const uint8_t *p) { (void)p; return pad_ok_handle(handle); }
 
+/* As src/runtime_pad.c: each player's motors, large << 8 | small, while Controller Rumble is on, and in bits 16-30 a
+ * count of the game's calls, so that a renewed vibration is renewed; the activity drives that player's gamepad from it. */
+static uint32_t rumble_motors[MAX_PADS], rumble_calls;
+static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
+    const int slot = open_slot(handle);
+    if (slot < 0) return ERR_INVALID_HANDLE;
+    if (!param) return ERR_INVALID_ARG;
+    const uint32_t call = (__atomic_add_fetch(&rumble_calls, 1, __ATOMIC_RELAXED) & 0x7fff) << 16;
+    __atomic_store_n(&rumble_motors[slot], call | (dcpgpu_controller_rumble() ? (uint32_t)param[0] << 8 | param[1] : 0),
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+int runtime_pad_android_rumble(int player) {
+    if (player < 1 || player > MAX_PADS) return 0;
+    return (int)__atomic_load_n(&rumble_motors[player - 1], __ATOMIC_ACQUIRE);
+}
+int32_t runtime_pad_android_device(int player) {
+    if (player < 1 || player > MAX_PADS) return -1;
+    pthread_mutex_lock(&lock);
+    const int32_t device = physical[player - 1].present ? physical[player - 1].device : -1;
+    pthread_mutex_unlock(&lock);
+    return device;
+}
+static void log_rumble(const char *source) {
+    printf("Controller rumble: %s%s\n", dcpgpu_controller_rumble() ? "on" : "off", source);
+}
+void runtime_pad_rumble_changed(void) {
+    log_rumble(" (Options menu)");
+    if (dcpgpu_controller_rumble()) return;
+    for (int slot = 0; slot < MAX_PADS; ++slot) __atomic_store_n(&rumble_motors[slot], 0, __ATOMIC_RELEASE);
+}
+
 void runtime_pad_set_settings(const char *settings_file) { (void)settings_file; }
-void runtime_pad_set_rumble(int enabled) { (void)enabled; }
-int runtime_pad_slot_human(int slot) { return slot == 0; }
-int runtime_pad_player_of_instance(uint32_t instance) { (void)instance; return -1; }
+void runtime_pad_set_rumble(int enabled) {
+    dcpgpu_set_controller_rumble(enabled);
+    log_rumble("");
+}
+int runtime_pad_slot_human(int slot) {
+    if (slot == 0) return 1;
+    if (slot < 0 || slot >= MAX_PADS) return 0;
+    pthread_mutex_lock(&lock);
+    const int present = physical[slot].present;
+    pthread_mutex_unlock(&lock);
+    return present;
+}
+int runtime_pad_player_of_instance(uint32_t instance) {
+    pthread_mutex_lock(&lock);
+    const int slot = owners_ready ? dcp_pad_owners_slot_of(&owners, instance) : -1;
+    pthread_mutex_unlock(&lock);
+    return slot;
+}
 
 static const RuntimeExport exports[] = {
     {"scePadGetHandle", pad_get_handle},
@@ -334,7 +551,7 @@ static const RuntimeExport exports[] = {
     {"scePadReadState", pad_read_state},
     {"scePadRead", pad_read},
     {"scePadGetControllerInformation", pad_info},
-    {"scePadSetVibration", pad_ok_handle_ptr},
+    {"scePadSetVibration", pad_vibration},
     {"scePadResetOrientation", pad_ok_handle},
     {"scePadSetAngularVelocityDeadbandState", pad_ok_handle_flag},
     {"scePadSetTiltCorrectionState", pad_ok_handle_flag},
@@ -344,9 +561,13 @@ static const RuntimeExport exports[] = {
 uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports, name); }
 
 void runtime_pad_report(void) {
+    int present[MAX_PADS];
     pthread_mutex_lock(&lock);
-    const int seen = physical.seen, connected = physical.connected;
+    const int seen = gamepad_seen;
+    for (int slot = 0; slot < MAX_PADS; ++slot) present[slot] = physical[slot].present;
     pthread_mutex_unlock(&lock);
-    printf("Runtime: pad reads=%zu (Android gamepad: %s)\n", __atomic_load_n(&pad_reads, __ATOMIC_RELAXED),
-           connected ? "connected" : seen ? "disconnected" : "none seen, neutral");
+    printf("Runtime: pad reads=%zu", __atomic_load_n(&pad_reads, __ATOMIC_RELAXED));
+    for (int slot = 0; slot < MAX_PADS; ++slot)
+        printf(", gamepad %d=%s", slot + 1, present[slot] ? "Android gamepad" : seen ? "none" : "none seen");
+    putchar('\n');
 }

@@ -229,6 +229,7 @@ extern "C" void dcpgpu_comms_wheel_step(const DcpCommsPadIn* in, DcpCommsPadOut*
     inputs.circle = in->circle != 0;
     inputs.confirm = in->cross != 0;
     inputs.nav = static_cast<uint8_t>(in->nav);
+    inputs.open_request = in->open != 0;
     const bool* keys = SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(nullptr) : nullptr;
     const int scancode = DcpSettings::Get().comms_key;
     inputs.key_down = keys && scancode > SDL_SCANCODE_UNKNOWN && scancode < SDL_SCANCODE_COUNT && keys[scancode];

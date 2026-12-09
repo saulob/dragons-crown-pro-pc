@@ -596,7 +596,8 @@ void Presenter::PresentLoadingFrame() {
                            range);
     barrier(vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eColorAttachmentOptimal,
             vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eColorAttachmentWrite);
-    DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+    DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent, swapchain.GetDisplayExtent(),
+                       static_cast<u32>(swapchain.GetTransform()));
     barrier(vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
             vk::AccessFlagBits::eColorAttachmentWrite, {});
     SubmitInfo info{};
@@ -1245,7 +1246,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             DcpOverlay::LogPresent();
         }
         if (overlay) {
-            DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+            DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent, display_extent, static_cast<u32>(transform));
         }
         const bool capture_final =
             is_game_frame && !is_reusing_frame && frame->diag_sample_index >= 0;

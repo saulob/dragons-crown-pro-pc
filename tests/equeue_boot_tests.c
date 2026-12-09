@@ -55,6 +55,8 @@ void *runtime_stack_acquire(size_t size) { (void)size; return NULL; }
 void runtime_stack_release(void *stack, size_t size) { (void)stack; (void)size; }
 #endif
 int runtime_savedata_protects(const char *host_path) { (void)host_path; return 0; }
+int runtime_savedata_before_change(const char *host_path) { (void)host_path; return 0; }
+int runtime_savedata_journaling(void) { return 0; }
 void runtime_log_mark_clean_exit(void) {}
 void runtime_log_flush(void) {}
 void runtime_log_finalize(void) {}

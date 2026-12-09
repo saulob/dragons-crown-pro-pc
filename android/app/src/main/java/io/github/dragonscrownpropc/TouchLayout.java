@@ -216,6 +216,20 @@ final class TouchLayout {
 
     private static float unitRange(float v) { return Math.max(-1f, Math.min(1f, v)); }
 
+    /**
+     * The right stick moves the game's hand pointer, whose speed follows the deflection: a linear, per-axis stick reached
+     * full speed after a few millimetres. The deflection is radial (diagonals no longer exceed the circle) and follows a
+     * curve whose exponent is 100 / sensitivity, so the stick edge is still full deflection at any sensitivity and lower
+     * values keep small movements slow.
+     */
+    static float[] cursorStick(float dx, float dy, int sensitivity) {
+        float distance = (float) Math.hypot(dx, dy);
+        if (!(distance > 0f)) return new float[] {0f, 0f};
+        float exponent = 100f / TouchSettings.cursorSensitivity(sensitivity);
+        float deflection = (float) Math.pow(Math.min(1f, distance), exponent);
+        return new float[] {dx / distance * deflection, dy / distance * deflection};
+    }
+
     /** The pad state of every finger held now; also records which controls to draw pressed. */
     Pad pad() {
         Pad pad = new Pad();
@@ -242,8 +256,10 @@ final class TouchLayout {
                 }
                 case "rightstick": {
                     float range = STICK_RANGE * size(control);
-                    pad.rx = axis(unitRange((f.x - f.anchorX) / range));
-                    pad.ry = axis(unitRange((f.y - f.anchorY) / range));
+                    float[] v = cursorStick((f.x - f.anchorX) / range, (f.y - f.anchorY) / range,
+                            settings.cursorSensitivity);
+                    pad.rx = axis(v[0]);
+                    pad.ry = axis(v[1]);
                     break;
                 }
                 default:

@@ -41,8 +41,10 @@ bool Visible();
 void LogPresent();
 u64 PresentedFrames();
 
-/// Present thread: draws into `view` (layout ColorAttachmentOptimal).
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
+/// Present thread: draws into `view` (layout ColorAttachmentOptimal). `display` is the picture's orientation; a
+/// swapchain pre-rotated by `pre_transform` (Android) gets the overlay turned with the game picture.
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent, vk::Extent2D display,
+            u32 pre_transform);
 /// The same over the bound OpenGL framebuffer.
 void RenderOpenGL(u32 width, u32 height);
 

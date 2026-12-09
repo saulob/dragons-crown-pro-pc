@@ -192,10 +192,10 @@ readback 36864/36864, about 65 presents per second, no swapchain recreation).
 | Import PKG | The desktop installer (`launcher/game_install.cpp`, `pkg_extract.cpp`, `boot_image.cpp`, `game_files.cpp`) compiled into `libdcp_android.so`; the package is read through its document descriptor (`Package::OpenDescriptor`, `InstallPackageDescriptor`), never copied. Not built |
 | Import Game Folder / Import Prepared Game | The folder is copied into the app, installed with hard links, the copy removed; a prepared copy's patches are undone first (`RestorePatchedArchives`). Not built |
 | Builds | All eight supported builds are identified and installed as on the desktop, updates over their base; only CUSA10454 1.00 USA is the runtime target, the others are reported as installed but not runnable on Android yet |
-| Crypto | `launcher/crypto_portable.cpp`: no new external dependency (no OpenSSL for Android); ARMv8 AES or AES-NI when present, software otherwise |
+| Crypto | `launcher/crypto_openssl.cpp`, the Linux backend, over a static OpenSSL `libcrypto` built per ABI by `tools/build-android.ps1` (ARMv8 AES or AES-NI when present) |
 | UI | Seven stages, title, region and version, current file, bytes and percentage, elapsed time, Cancel; no deadline for installs; one operation at a time; Check Imported Game and Loader Check enabled once a build is installed |
 | Loader check | Runs on the active installed build of any supported region (desktop `prepared/<build>` and `image/<build>` layout) |
-| Tests | `dcp-android-install-tests`, `dcp-crypto-portable-tests`, Java install tests; implemented and registered, not compiled or run |
+| Tests | `dcp-android-install-tests`, `dcp-crypto-tests`, Java install tests; implemented and registered, not compiled or run |
 
 Next: the AND-07 manual tests in [ANDROID_TESTING.md](ANDROID_TESTING.md#manual-tests-and-07-package-physical-arm64-phone)
 with the three test packages, then the thread runtime and import veneers (phase 06).
@@ -212,6 +212,19 @@ FEXCore self-test 25/25, Storage/PKG benchmarks PASS (589.2 MiB/s), complete CUS
 | FEXCore execution | `guest_cpu_return_now`, `guest_cpu_take_fault_context`, `guest_cpu_signal_describe`, 256-byte `CallOutermost` stack margin, and `runtime_memory.c` JIT code invalidation callback |
 | Real Game Boot | `android/native/game_boot.c` replaces the placeholder: loads `boot.bin`, wraps HLE imports in FEX veneers, emits x86-64 unresolved-import trap stubs and `PROT_NONE` data traps, runs linked modules and the real entry point, reports milestones/faults/blockers, supports cooperative cancel and worker retirement |
 | Tests | Expanded `src/guest_selftest.c` (10-arg stack ABI, guest TLS, clean early unwind, fault context), added `dcp-equeue-boot-tests` (Windows + Linux), updated `AndroidDiagnosticsTests.java` |
+
+### AND-19: desktop game patches on Android (implemented, awaiting build and device test)
+
+The Android boot ran the stock title flow because only the Direct Touch hooks were installed. It now runs the desktop
+loader's installers through `android/native/game_patches_android.c`; what Android still lacks is listed in
+[ANDROID_ARM64.md](ANDROID_ARM64.md#the-desktop-patches-on-android-and-19) and in every boot report.
+
+### AND-22: the desktop launcher on Android (implemented, awaiting build and device test)
+
+Phase 11 is the desktop launcher itself, not a Java one: every page and model, drawn by Dear ImGui on OpenGL ES 3 in
+`LauncherActivity` (see [ANDROID_ARM64.md](ANDROID_ARM64.md#launcher)). libpng 1.6.58 joins `android/deps.txt`, so
+the character appearance installers run on Android. The Comms Wheel and Exit Game work from gamepads and the touch
+menu; the launcher recovers a save a stopped game left mid-save before reading it.
 
 ### 02: Device facts and decisions
 
@@ -338,6 +351,8 @@ FEXCore self-test 25/25, Storage/PKG benchmarks PASS (589.2 MiB/s), complete CUS
 - **Expected changes**: input sources wired to the pad layer; audio through SDL3 on Android; performance counters
   (frame time, translation time, cache hits, memory, temperature); code cache enabled.
 - **Reusable**: all desktop input and audio code; uncharted-android's code-cache safety rules.
+- **State (AND-18)**: audio plays through AAudio (`android/native/aaudio_sink.c`): the desktop AudioOut pacing and 8-channel
+  mapping, folded to stereo at 48 kHz float, paused in the background and muted on audio focus loss; untested on a device.
 - **Risks**: frame rate, stutter, thermal throttling, memory kills.
 - **Minimal validation**: logs of a 15-minute session.
 - **Manual tests**: a full stage, Cooking Camp, the Inn, save and reload, Direct Touch pointer.
@@ -348,7 +363,8 @@ FEXCore self-test 25/25, Storage/PKG benchmarks PASS (589.2 MiB/s), complete CUS
 
 - **Objective**: play without a physical controller.
 - **Status**: implemented ahead of order in AND-15 as an Android View feeding the pad adapter (see
-  [ANDROID_INPUT.md](ANDROID_INPUT.md)); not tested on a device. Direct Touch is still missing.
+  [ANDROID_INPUT.md](ANDROID_INPUT.md)); not tested on a device. Direct Touch and the right-stick cursor sensitivity
+  were added in AND-18, also untested on a device.
 - **Preceding**: 09.
 - **Expected changes**: an on-screen controller feeding an SDL virtual gamepad; touch region arbitration; layout
   editing; back-gesture handling.

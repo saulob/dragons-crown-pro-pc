@@ -1,7 +1,18 @@
 # Android online play
 
-Status: **proposed; no Android client exists.** Online play is documented in [ONLINE.md](ONLINE.md). This document
-covers only what differs for an Android client.
+Status: **implemented in `-Gpu` packages; not tested on a device or against other players.** Online play is
+documented in [ONLINE.md](ONLINE.md). This document covers only what differs for an Android client.
+
+The Android client is the desktop one: `src/net/` and `runtime_online` with the same installers (platform report,
+party, Early Story Online, Comms Wheel, Boss Battle Online and statistics, Combat Statistics, party pass guard),
+configured from `dcp.ini` and the online imports checked before binding, as in `src/loader.c`. The adaptations are:
+- `platform_name` returns `Android`;
+- TLS trusts the system CA directory (the Conscrypt APEX copy, then `/system/etc/security/cacerts`), whose files
+  `websocket_posix.cpp` loads one by one, since they are not named by OpenSSL hash;
+- OpenSSL's `libssl` is linked statically next to `libcrypto`;
+- the manifest asks for `INTERNET`.
+
+Online Play, the player name, lobby and friends are set on the launcher's Online page, the desktop one.
 
 ## Principle
 
@@ -76,7 +87,7 @@ option that must stay off unless phase 11 shows it harmless. Host code in the ru
 
 Production services are used only as players would use them; no test changes or redeploys the Worker.
 
-## Phase 02
+## Phase 02 (historical)
 
 No online code was added or changed: the Worker, Friends, Lobby, Leaderboards, P2P and relay paths and the character
 integrity and cheat rules are untouched, and the development package has no network permission. Adaptations still

@@ -177,6 +177,25 @@ static void TestControllerCancelAndEmptyConfirm() {
     CHECK(out.open && out.selected == 0);
 }
 
+static void TestOpenRequest() {
+    WheelController wheel;
+    WheelInput request = Pad(false);
+    request.open_request = true;
+    WheelOutput out = wheel.Step(request);
+    CHECK(out.open && out.source == Source::kController && out.hide_right_stick && out.hide_pad_buttons == 0);
+    out = wheel.Step(Pad(false, 1, 0));
+    CHECK(out.open && out.selected == 2);
+    WheelInput cross = Pad(false, 1, 0);
+    cross.confirm_held = true;
+    out = wheel.Step(cross);
+    CHECK(out.send == MessageAtSector(2) && !out.open);
+
+    WheelController solo;
+    request.available = false;
+    out = solo.Step(request);
+    CHECK(!out.open && !solo.Active());
+}
+
 static void TestKeyboardLatches() {
     WheelController wheel;
     WheelOutput out = wheel.Step(Key(true));
@@ -809,6 +828,7 @@ int main() {
     TestHeldOpenerStaysHidden();
     TestControllerCancelAndEmptyConfirm();
     TestControllerShortcutDCP_TWGQWK();
+    TestOpenRequest();
     TestKeyboardLatches();
     TestKeyboardCancel();
     TestKeyboardNavigation();

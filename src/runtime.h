@@ -168,6 +168,18 @@ int runtime_savedata_isolate(void);
 void runtime_savedata_release(void);
 int runtime_savedata_isolated(void);
 int runtime_savedata_protects(const char *host_path);
+/* Before host_path is opened for writing, truncated, renamed or removed: 1 when it is in a save mounted read-write.
+ * With the journal on, the file's previous content is recorded first, once per mount. */
+int runtime_savedata_before_change(const char *host_path);
+/* The save journal: a mount after a stop mid-save restores the files it changed. Off on desktop. */
+void runtime_savedata_set_journal(int enabled);
+int runtime_savedata_journaling(void);
+/* 1 while a save may be in progress: a save file open for writing, or a read-write mount with recent activity. */
+int runtime_savedata_busy(void);
+/* Save files open for writing, maintained by runtime_file. */
+int runtime_file_save_writes(void);
+/* Puts every save file still open for writing on disk: the save journal commits only after it. */
+void runtime_file_sync_saves(void);
 /* The campaign save last mounted outside the Boss Battle copy: its generation (it changes with the save; 0 before any)
  * and names. The marker is the same generation, lock-free, and 0 while isolated. */
 unsigned runtime_savedata_campaign(char *title, size_t title_size, char *dir, size_t dir_size);

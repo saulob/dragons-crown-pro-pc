@@ -88,12 +88,24 @@ bool Plausible(uint64_t address) {
     return address >= 0x10000 && address < 0x800000000000ull && (address & 7) == 0;
 }
 
-using GameOfUnit = uint64_t(GUEST_HOOK_ABI*)(uint64_t);
+std::atomic<CharacterHighlightGameCall> g_game_call{nullptr};
+
+uint64_t GameOf(uint64_t function, uint64_t unit) {
+    if (const CharacterHighlightGameCall call = g_game_call.load(std::memory_order_acquire)) {
+        return call(static_cast<uintptr_t>(function), &unit, 1);
+    }
+#if defined(__x86_64__) || defined(_M_X64)
+    using GameOfUnit = uint64_t(GUEST_HOOK_ABI*)(uint64_t);
+    return reinterpret_cast<GameOfUnit>(static_cast<uintptr_t>(function))(unit);
+#else
+    return 0;
+#endif
+}
 
 uint64_t SeatOf(uint64_t unit, int slot) {
     const uint64_t function = Read<uint64_t>(Read<uint64_t>(unit) + kUnitContextVirtual);
     if (!Plausible(function)) return 0;
-    const uint64_t game = reinterpret_cast<GameOfUnit>(static_cast<uintptr_t>(function))(unit);
+    const uint64_t game = GameOf(function, unit);
     if (!Plausible(game)) return 0;
     const uint64_t party = Read<uint64_t>(game + kGamePartyOffset);
     return Plausible(party) ? party + kSeatBase + static_cast<uint64_t>(slot) * kSeatSize : 0;
@@ -279,6 +291,10 @@ extern "C" int character_highlight_load_table(const char* path) {
 
 extern "C" void character_highlight_set_forward(void (*forward)(uint64_t unit)) {
     g_forward = forward;
+}
+
+extern "C" void character_highlight_set_game_call(CharacterHighlightGameCall call) {
+    g_game_call.store(call, std::memory_order_release);
 }
 
 extern "C" void character_highlight_observe_local_unit(uint64_t unit) {

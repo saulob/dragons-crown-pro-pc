@@ -395,7 +395,7 @@ void GUEST_HOOK_ABI appearance_record_menu_portrait(GuestRegs *regs) {
 /* The custom weapon only where the game would draw the default one: the native name is asked first. */
 static void answer_weapon(GuestRegs *regs, const AppearanceInstance *instance, int weapon) {
     if (!instance || !instance->weapons[weapon].entry[0] || !weapon_names[weapon]) return;
-    const char *native = weapon_names[weapon]((int)(int32_t)regs->rdi, (uint32_t)regs->rsi);
+    const char *native = GUEST_CALL(const char *, weapon_names[weapon], (int)(int32_t)regs->rdi, (uint32_t)regs->rsi);
     if (!native || strcmp(native, instance->weapons[weapon].native) != 0) return;
     regs->rax = (uint64_t)(uintptr_t)instance->weapons[weapon].entry;
     regs->skip = 1;

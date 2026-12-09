@@ -30,7 +30,7 @@ void network_access_room_info_built(uint64_t info) {
 int network_access_wish_room(uint64_t scene) {
     const NetworkRoomWishFn wish = atomic_load(&room_wish);
     if (!wish || !scene) return 0;
-    wish(scene);
+    GUEST_CALL(void, wish, scene);
     return 1;
 }
 
@@ -70,11 +70,11 @@ int network_access_leave_room(uint64_t scene) {
     typedef void(GUEST_HOOK_ABI * LeaveFn)(uint64_t matching);
     const NetworkRoomLeaveFn after = atomic_load(&room_leave_after);
     if (!after || !scene) return 0;
-    const uint64_t online = ((ObjectFn)(uintptr_t)virtual_slot(scene, SCENE_ONLINE_SLOT))(scene);
+    const uint64_t online = GUEST_CALL(uint64_t, (ObjectFn)(uintptr_t)virtual_slot(scene, SCENE_ONLINE_SLOT), scene);
     const uint64_t matching = online ? read_u64(online + ONLINE_MATCHING) : 0;
     if (!matching) return 0;
-    ((LeaveFn)(uintptr_t)virtual_slot(matching, MATCHING_LEAVE_SLOT))(matching);
-    after(online);
+    GUEST_CALL(void, (LeaveFn)(uintptr_t)virtual_slot(matching, MATCHING_LEAVE_SLOT), matching);
+    GUEST_CALL(void, after, online);
     return 1;
 }
 
@@ -264,14 +264,14 @@ void network_menu_window_network(uint64_t window) {
 uint64_t network_menu_request(uint64_t ui) {
     const NetworkMenuCreateFn create = atomic_load(&menu_create);
     if (!create || !ui) return 0;
-    const uint64_t window = create(ui, 0);
+    const uint64_t window = GUEST_CALL(uint64_t, create, ui, 0);
     if (!window) return 0;
     const int32_t player = 0;
     memcpy((void *)(uintptr_t)(window + MENU_WINDOW_PLAYER), &player, sizeof(player));
     uint64_t vtable, init;
     memcpy(&vtable, (const void *)(uintptr_t)window, sizeof(vtable));
     memcpy(&init, (const void *)(uintptr_t)(vtable + MENU_WINDOW_INIT), sizeof(init));
-    ((void(GUEST_HOOK_ABI *)(uint64_t))(uintptr_t)init)(window);
+    GUEST_CALL(void, (void(GUEST_HOOK_ABI *)(uint64_t))(uintptr_t)init, window);
     network_menu_window_network(window);
     return window;
 }

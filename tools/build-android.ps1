@@ -15,6 +15,9 @@
   after validation, next to a .build.txt with the fingerprint and the APK's SHA-256.
   arm64-v8a builds use build\android\gradle and build\android\cxx; x86_64 builds use build\android\gradle-x86_64 and
   build\android\cxx-x86_64, so switching ABIs never rebuilds the other one.
+  OpenSSL's libcrypto (launcher\crypto_openssl.cpp, the Linux backend) and libssl (TLS for online play, as on Linux) are
+  fetched at the pinned release and built once per ABI into build\android\openssl by tools\build-openssl-android.sh in an MSYS2 login shell; a build installs whichever
+  of its packages (shell utilities, perl, make) is missing with MSYS2's pacman.
   Each run writes one log, build\logs\build\build_NNN.log, shared with tools\build.ps1's numbering.
 .PARAMETER Configuration
   Debug (signed with the SDK's local debug keystore) or Release (release preparation: an unsigned APK, never published).
@@ -74,6 +77,10 @@ $FexTuneArch = 'armv8-a'
 $FexDataDirectory = '/nonexistent/fex-emu'
 $AdrenotoolsCommit = '8fae8ce254dfc1344527e05301e43f37dea2df80'
 $LinkernsbypassCommit = 'aa3975893d83ef1bc84c321ec60c65fbf1287887'
+$OpensslVersion = '3.5.7'
+$OpensslTag = "openssl-$OpensslVersion"
+$OpensslCommit = '8cf17aaeb4599f8af87fefd810b5b5fee90fe69e'
+$OpensslApi = 30
 $Workers = 4
 
 $root = $script:RepoRoot
@@ -82,6 +89,7 @@ $fexRoot = Join-Path $androidOut 'fex'
 $fexSrc = Join-Path $fexRoot 'src'
 $adrenotoolsRoot = Join-Path $androidOut 'adrenotools'
 $adrenotoolsSrc = Join-Path $adrenotoolsRoot 'src'
+$opensslRoot = Join-Path $androidOut 'openssl'
 $withAdrenotools = $Gpu -and $Abi -eq 'arm64-v8a'
 $abiSuffix = if ($Abi -eq 'arm64-v8a') { '' } else { "-$Abi" }
 $gradleOut = Join-Path $androidOut "gradle$abiSuffix"
@@ -199,6 +207,19 @@ function Install-SdkPackages([string]$SdkManager, [string]$Sdk, [object[]]$Packa
         Stop-Tool "sdkmanager failed to install $names (exit code $($result.Code), output above). The SDK folder must be writable without administrator rights"
     }
     Stop-Tool "the Android SDK licenses are still not accepted; ${names} was not installed"
+}
+
+function Install-MsysPackages([string]$Msys, [string[]]$Packages) {
+    $names = $Packages -join ', '
+    Write-Ok "installing MSYS2 $names with pacman (only what is missing)"
+    $previousPath = $env:PATH
+    $env:PATH = "$(Join-Path $Msys 'usr\bin');$previousPath"
+    try { $code = Invoke-Logged (Join-Path $Msys 'usr\bin\pacman.exe') (@('-S', '--needed', '--noconfirm') + $Packages) }
+    finally { $env:PATH = $previousPath }
+    $still = @(Get-MissingMsysPackages $Msys)
+    if ($code -ne 0 -or $still.Count) {
+        Stop-Tool "pacman could not install $names (exit code $code, output above): another MSYS2 pacman may hold its database lock, or its package database is out of date"
+    }
 }
 
 # A directory this script may delete: strictly inside build\android, never the repository or a parent of it.
@@ -363,6 +384,11 @@ foreach ($item in $sdkPackages) {
 }
 if ($java) { Write-Ok "Java $(Get-JavaMajor $java): $java" } else { Write-Bad 'JDK 17 or newer'; $missing += 'winget install Microsoft.OpenJDK.21   (the script finds it; no environment variable is needed)' }
 if ($gradle) { Write-Ok "Gradle: $gradle" } else { Write-Bad "Gradle $GradleVersion"; $missing += "Download https://services.gradle.org/distributions/gradle-$GradleVersion-bin.zip, extract it and add its bin folder to PATH for your user (or open android\ once in Android Studio)" }
+$msys = Get-Msys2Root
+$msysMissing = @(Get-MissingMsysPackages $msys)
+if (-not $msys) { Write-Bad 'MSYS2 (OpenSSL build)'; $missing += 'winget install MSYS2.MSYS2   (the script installs the MSYS2 packages it needs)' }
+elseif ($msysMissing.Count) { Write-Bad "MSYS2 $($msysMissing -join ', ') (OpenSSL; installed by the build)" }
+else { Write-Ok "MSYS2 shell tools, perl and make (OpenSSL): $msys" }
 if ($Fex) {
     if ($Abi -ne 'arm64-v8a') { Stop-Tool '-Fex applies to arm64-v8a only' }
     $python = Get-Python
@@ -379,8 +405,9 @@ if ($Check) {
     if ($Fex -and -not $sdkMissing.Count -and -not (Test-FexNdk)) { exit 1 }
     if ($sdkMissing.Count) {
         Write-Warn "$($sdkMissing.Count) Android SDK component(s) missing: .\tools\build-android.ps1$(if ($Fex) { ' -Fex' }) installs them (you accept the licenses yourself); -Check installs nothing"
-        exit 1
     }
+    if ($msysMissing.Count) { Write-Warn "MSYS2 package(s) missing: $($msysMissing -join ', '); the build installs them with MSYS2's pacman; -Check installs nothing" }
+    if ($sdkMissing.Count -or $msysMissing.Count) { exit 1 }
     Write-Ok 'All prerequisites found'
     exit 0
 }
@@ -596,6 +623,47 @@ New-Item -ItemType Directory -Force -Path $freetypeNotices | Out-Null
 foreach ($license in @('LICENSE.TXT', 'docs\FTL.TXT')) {
     Copy-Item -LiteralPath (Join-Path $root "third_party\freetype\$license") -Destination (Join-Path $freetypeNotices (Split-Path $license -Leaf)) -Force
 }
+Write-Ok 'libpng'
+$libpngNotices = Join-Path $androidOut 'notices\libpng'
+New-Item -ItemType Directory -Force -Path $libpngNotices | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'third_party\libpng\LICENSE') -Destination (Join-Path $libpngNotices 'LICENSE') -Force
+
+Write-Step "OpenSSL $OpensslTag ($Abi)"
+$opensslTarget = @{ 'arm64-v8a' = 'android-arm64'; 'x86_64' = 'android-x86_64' }[$Abi]
+$opensslScript = Join-Path $root 'tools\build-openssl-android.sh'
+$opensslLines = @("ndk=$(Get-NdkRevision $ndk)", "openssl=$OpensslCommit", "target=$opensslTarget", "api=$OpensslApi",
+    "script=$(Get-FileSha256 $opensslScript)")
+$opensslKey = (Get-Sha256Text ($opensslLines -join "`n")).Substring(0, 12)
+$opensslTree = Join-Path $opensslRoot "$Abi-$opensslKey"
+$opensslStamp = Join-Path $opensslTree 'dcp-openssl-build.txt'
+if (Test-OpensslCurrent $opensslTree $opensslLines) {
+    Write-Ok "libcrypto.a and libssl.a are current: build\android\openssl\$Abi-$opensslKey"
+} else {
+    if (-not (Test-Path -LiteralPath (Join-Path $opensslTree '.git'))) {
+        Remove-AndroidOutput $opensslTree
+        New-Item -ItemType Directory -Force -Path $opensslTree | Out-Null
+        if ((Invoke-Logged 'git' @('-C', $opensslTree, 'init', '--quiet')) -ne 0) { Stop-Tool 'git init for OpenSSL failed' }
+        if ((Invoke-Logged 'git' @('-C', $opensslTree, 'fetch', '--quiet', '--depth', '1', 'https://github.com/openssl/openssl.git', $OpensslCommit)) -ne 0) { Stop-Tool "fetching OpenSSL $OpensslCommit failed" }
+        # LF checkout: perl and make read these files.
+        if ((Invoke-Logged 'git' @('-C', $opensslTree, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--detach', 'FETCH_HEAD')) -ne 0) { Stop-Tool 'OpenSSL checkout failed' }
+    }
+    $head = (& git -C $opensslTree rev-parse HEAD).Trim()
+    if ($head -ne $OpensslCommit) { Stop-Tool "build\android\openssl\$Abi-$opensslKey is at $head, not the pinned $OpensslCommit; delete it to refetch" }
+    $versionError = Test-OpensslVersion (Join-Path $opensslTree 'VERSION.dat') $OpensslVersion
+    if ($versionError) { Stop-Tool $versionError }
+    if ($msysMissing.Count) { Install-MsysPackages $msys $msysMissing }
+    Write-Ok "configuring and building libcrypto.a and libssl.a ($opensslTarget, API $OpensslApi, $Workers jobs)"
+    $opensslExit = Invoke-MsysScript $msys $opensslScript @((ConvertTo-ToolPath $ndk), $opensslTarget, "$OpensslApi", "$Workers",
+        (ConvertTo-ToolPath $opensslTree))
+    if ($opensslExit -ne 0) { Stop-Tool 'the OpenSSL build failed (see above)' }
+    [IO.File]::WriteAllText($opensslStamp, ($opensslLines -join "`n"), [Text.Encoding]::ASCII)
+    if (-not (Test-OpensslCurrent $opensslTree $opensslLines)) { Stop-Tool "the OpenSSL build did not produce $($script:OpensslLibraries -join ' and ')" }
+    Write-Ok "libcrypto.a and libssl.a: build\android\openssl\$Abi-$opensslKey"
+}
+$opensslNotices = Join-Path $androidOut 'notices\openssl'
+New-Item -ItemType Directory -Force -Path $opensslNotices | Out-Null
+Copy-Item -LiteralPath (Join-Path $opensslTree 'LICENSE.txt') -Destination (Join-Path $opensslNotices 'LICENSE.txt') -Force
+$gradleProps += "-Pdcp.opensslDir=$(ConvertTo-ToolPath $opensslTree)"
 
 Write-Step 'Build fingerprint'
 $variant = $Configuration.ToLowerInvariant()
@@ -707,6 +775,8 @@ if ($Fex -and $Abi -eq 'arm64-v8a') {
 } else {
     Write-Warn 'built without -Fex: the package starts but reports the guest CPU as unavailable'
 }
+if (-not $nativeText.Contains("OpenSSL $OpensslVersion ")) { Stop-Tool "libdcp_android.so was not linked with OpenSSL $OpensslVersion" }
+Write-Ok "OpenSSL $OpensslVersion libcrypto linked statically"
 $videoCoreError = Test-VideoCorePackage -NativeBytes $nativeBytes -GpuRequested ([bool]$Gpu)
 if ($videoCoreError) { Stop-Tool $videoCoreError }
 if ($Gpu) { Write-Ok 'video core linked into libdcp_android.so (capability identity verified)' }
@@ -723,8 +793,8 @@ $turnipError = Test-TurnipAssets -Entries $entryNames -PackageSha256 $packagedTu
 if ($turnipError) { Stop-Tool $turnipError }
 if ($withAdrenotools) { Write-Ok "Turnip $($turnip.version) bundled (pinned SHA-256)" }
 $requiredNotices = @('assets/licenses/PROJECT-LICENSE.txt', 'assets/licenses/THIRD_PARTY_NOTICES.md',
-    'assets/licenses/freetype/FTL.TXT', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
-if ($Gpu) { $requiredNotices += @('assets/licenses/gpu/shadPS4-LICENSE', 'assets/licenses/gpu/imgui-LICENSE.txt', 'assets/licenses/gpu/DejaVu-LICENSE.txt') }
+    'assets/licenses/freetype/FTL.TXT', 'assets/licenses/openssl/LICENSE.txt', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
+if ($Gpu) { $requiredNotices += @('assets/licenses/gpu/shadPS4-LICENSE', 'assets/licenses/gpu/imgui-LICENSE.txt', 'assets/licenses/gpu/DejaVu-LICENSE.txt', 'assets/licenses/libpng/LICENSE') }
 if ($withAdrenotools) { $requiredNotices += @('assets/licenses/adrenotools/libadrenotools-LICENSE', 'assets/licenses/adrenotools/linkernsbypass-LICENSE') }
 if ($Fex -and $Abi -eq 'arm64-v8a') { $requiredNotices += @('assets/licenses/fex/FEX-LICENSE', 'assets/licenses/fex/External_SoftFloat-3e-LICENSE.txt', 'assets/licenses/fex/External_cephes-LICENSE') }
 $missingNotices = @($requiredNotices | Where-Object { $entryNames -notcontains $_ })

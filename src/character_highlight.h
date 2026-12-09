@@ -39,6 +39,9 @@ int character_highlight_load_table(const char *path);
 
 /* Every player unit on its per-tick update (game thread). The first also calls `forward` with the unit. */
 void character_highlight_set_forward(void (*forward)(uint64_t unit));
+/* How the unit's game object is read: a direct call on x86-64 hosts when unset; a translated host sets guest_hook_call. */
+typedef uint64_t (*CharacterHighlightGameCall)(uintptr_t function, const uint64_t *args, unsigned count);
+void character_highlight_set_game_call(CharacterHighlightGameCall call);
 void character_highlight_observe_unit(uint64_t unit);
 void character_highlight_observe_local_unit(uint64_t unit);
 

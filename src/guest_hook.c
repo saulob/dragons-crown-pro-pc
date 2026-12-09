@@ -113,6 +113,52 @@ GuestHookStatus guest_hooks_verify(const uint8_t *image, uint64_t size, uint64_t
     return GUEST_HOOK_OK;
 }
 
+static GuestHookHandlerAddress handler_address;
+static GuestHookCall guest_call_adapter;
+static GuestHookCallXmm guest_call_xmm_adapter;
+
+void guest_hooks_set_handler_address(GuestHookHandlerAddress address) { handler_address = address; }
+
+void guest_hooks_set_guest_call(GuestHookCall call) { guest_call_adapter = call; }
+
+void guest_hooks_set_guest_call_xmm(GuestHookCallXmm call) { guest_call_xmm_adapter = call; }
+
+int guest_hook_translated(void) { return guest_call_adapter != NULL; }
+
+uintptr_t guest_hook_handler_address(const void *handler, const char *name) {
+    return handler_address ? handler_address(handler, name) : (uintptr_t)handler;
+}
+
+#if defined(__x86_64__) || defined(_M_X64)
+typedef uint64_t(GUEST_HOOK_ABI *NativeGuestFunction)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+#endif
+
+uint64_t guest_hook_call(uintptr_t function, const uint64_t *args, unsigned count) {
+    if (guest_call_adapter) return guest_call_adapter(function, args, count);
+#if defined(__x86_64__) || defined(_M_X64)
+    if (count > 6) return 0;
+    uint64_t a[6] = {0};
+    for (unsigned i = 0; i < count; ++i) a[i] = args[i];
+    return ((NativeGuestFunction)function)(a[0], a[1], a[2], a[3], a[4], a[5]);
+#else
+    (void)function;
+    (void)args;
+    (void)count;
+    return 0;
+#endif
+}
+
+/* Native callers pass float arguments in the function's own typed call; only a translator needs this path. */
+uint64_t guest_hook_call_xmm(uintptr_t function, const uint64_t *args, unsigned count, const uint64_t *xmm,
+                             unsigned xmm_count) {
+    if (guest_call_xmm_adapter) return guest_call_xmm_adapter(function, args, count, xmm, xmm_count);
+    return xmm_count ? 0 : guest_hook_call(function, args, count);
+}
+
+static uint64_t handler_of(const GuestHook *hook) {
+    return (uint64_t)guest_hook_handler_address((const void *)hook->handler, hook->name);
+}
+
 static uint8_t *emit(uint8_t *at, const void *data, size_t length) {
     memcpy(at, data, length);
     return at + length;
@@ -129,12 +175,16 @@ GuestHookStatus guest_hooks_install(uint8_t *image, uint64_t size, uint64_t entr
         const int64_t distance =
             (int64_t)(intptr_t)(stubs + i * stride) - (int64_t)(intptr_t)(image + hooks[i].offset + 5);
         if (distance > INT32_MAX || distance < INT32_MIN) return GUEST_HOOK_NO_ROOM;
+        if (!handler_of(&hooks[i])) {
+            if (bad) *bad = i;
+            return GUEST_HOOK_BAD_HOOK;
+        }
     }
     for (size_t i = 0; i < count; ++i) {
         const GuestHook *hook = &hooks[i];
         uint8_t *stub = stubs + i * stride;
         uint8_t *at = stub;
-        const uint64_t handler = (uint64_t)(uintptr_t)hook->handler;
+        const uint64_t handler = handler_of(hook);
         const uint64_t resume = (uint64_t)(uintptr_t)(image + hook->offset + hook->length);
         at = emit(at, stub_save, sizeof(stub_save));
         at = emit(at, &handler, 8);

@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include "editor_model.h"
+#include "save_journal.h"
 #include "character_sync.h"
 #include "file_browser.h"
 
@@ -50,6 +51,39 @@ std::optional<std::string> DestinationProblem(const DiscoveredSave& destination)
 }
 
 } // namespace
+
+// <user>/savedata/<user id>/<title id>/<dir>.sce_sys/.dcp-journal, as src/runtime_savedata.c lays them out.
+int RecoverStoppedSaves(const std::filesystem::path& user_dir, const std::function<bool()>& game_running) {
+    namespace fs = std::filesystem;
+    const fs::path meta_extension(".sce_sys");
+    std::vector<fs::path> pending;
+    std::error_code ec;
+    for (fs::directory_iterator user(user_dir / "savedata", ec), end; !ec && user != end; user.increment(ec)) {
+        std::error_code title_ec;
+        for (fs::directory_iterator title(user->path(), title_ec); !title_ec && title != end; title.increment(title_ec)) {
+            std::error_code dir_ec;
+            for (fs::directory_iterator dir(title->path(), dir_ec); !dir_ec && dir != end; dir.increment(dir_ec)) {
+                std::error_code probe;
+                if (dir->path().extension() == meta_extension && fs::is_directory(dir->path() / SAVE_JOURNAL_DIR, probe))
+                    pending.push_back(dir->path());
+            }
+        }
+    }
+    if (pending.empty() || (game_running && game_running())) return 0;
+    int recovered = 0;
+    for (const fs::path& meta : pending) {
+        std::string meta_text, host;
+        try {
+            meta_text = meta.string();
+            host = fs::path(meta).replace_extension().string();
+        } catch (const std::exception&) {
+            continue; // not representable for the C file API; the game's next mount recovers it
+        }
+        int restored = 0;
+        if (save_journal_recover(host.c_str(), meta_text.c_str(), &restored) >= 0) ++recovered;
+    }
+    return recovered;
+}
 
 std::vector<DiscoveredSave> DiscoverProSaves(const std::filesystem::path& user_dir, std::string_view active_title_id) {
     std::vector<DiscoveredSave> saves = DiscoverSaves(user_dir, active_title_id);

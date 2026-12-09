@@ -100,6 +100,9 @@ trg::update::UpdateConfig MakeUpdateConfig(const std::filesystem::path& install_
     config.checksum_asset_name = [](const SemanticVersion& version) {
         return "DragonsCrownProPC-v" + version.CoreString() + "-x86_64.AppImage.sha256";
     };
+#ifdef __ANDROID__
+    config.install_unsupported_reason = "On Android, install the new release's APK; the app does not replace itself.";
+#else
     std::filesystem::path appimage;
     if (trg::update::HasOriginalAppImage(appimage)) {
         config.appimage_path = appimage;
@@ -108,6 +111,7 @@ trg::update::UpdateConfig MakeUpdateConfig(const std::filesystem::path& install_
     } else {
         config.install_unsupported_reason = "Automatic installation is available in the AppImage build.";
     }
+#endif
 #endif
 
     config.log = [](std::string_view text) { std::printf("Updater: %.*s\n", int(text.size()), text.data()); };

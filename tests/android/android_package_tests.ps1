@@ -1,6 +1,7 @@
 # tools\build-android.ps1's package rules without a build: system libraries, packaged libraries, the strict rejection of
-# everything else, the API-level stub check, the build fingerprint and which earlier outputs may be removed (in the empty
-# scratch directory given as the only argument).
+# everything else, the API-level stub check, the build fingerprint, which earlier outputs may be removed, the MSYS2
+# packages and shell environment of the OpenSSL build, its cache and pinned version (in the empty scratch directory given
+# as the only argument). The shell preflight runs only with MSYS2 and the pinned NDK; nothing is compiled.
 param([Parameter(Mandatory = $true)][string]$Scratch)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -36,15 +37,36 @@ Test-Case (((Get-Unpackaged @('libfoo.so') @('lib/x86_64/libfoo.so')) -join ',')
 Test-Case (((Get-Unpackaged @('libz.so', 'libfoo.so', 'libbar.so') @()) -join ',') -eq 'libfoo.so,libbar.so') 'every unknown library is reported, system ones are not'
 Test-Case (@(Get-Unpackaged @() @()).Count -eq 0) 'no NEEDED entries is valid'
 
+Test-Case (@(Get-Unpackaged @('libaaudio.so') @()).Count -eq 0) 'libaaudio.so (NDK API 26) is accepted without being bundled'
+Test-Case (@(Get-Unpackaged @('libaaudio.so') $packaged).Count -eq 0) 'libaaudio.so stays accepted next to the packaged libraries'
+Test-Case (((Get-Unpackaged @('libaaudio.so', 'libvulkan.so', 'libOpenSLES.so') $packaged) -join ',') -eq 'libvulkan.so,libOpenSLES.so') 'other system libraries are still reported beside libaaudio.so'
+Test-Case (((Get-Unpackaged @('libaaudio.so.1') @()) -join ',') -eq 'libaaudio.so.1') 'only the exact libaaudio.so name is allowed'
+Test-Case (((Get-Unpackaged @('libaaudio_extra.so', 'libmediandk.so', 'libnativewindow.so') @()) -join ',') -eq 'libaaudio_extra.so,libmediandk.so,libnativewindow.so') 'lookalike and unlisted NDK libraries are reported'
+Test-Case (((Get-Unpackaged @('libaaudio.so') @()) -join ',') -eq '' -and ((Get-Unpackaged @('libaaudio.so') @('lib/x86_64/libaaudio.so')) -join ',') -eq '') 'libaaudio.so is a system library for every ABI, never an APK entry'
+$expectedSystem = 'libaaudio.so,libandroid.so,libc.so,libdl.so,libEGL.so,libGLESv3.so,libjnigraphics.so,liblog.so,libm.so,libz.so'
+Test-Case ((($script:AndroidSystemLibraries | Sort-Object) -join ',') -eq $expectedSystem) 'the system library allowlist is exactly the audited set'
+
 $stubs = Join-Path $Scratch 'api30'
 New-Item -ItemType Directory -Path $stubs | Out-Null
-$allStubs = @('libandroid.so', 'libjnigraphics.so', 'liblog.so', 'libdl.so', 'libm.so', 'libc.so', 'libz.so')
+$allStubs = @('libaaudio.so', 'libandroid.so', 'libEGL.so', 'libGLESv3.so', 'libjnigraphics.so', 'liblog.so', 'libdl.so', 'libm.so', 'libc.so', 'libz.so')
 Test-Case (@(Get-MissingSystemStubs $stubs).Count -eq $allStubs.Count) 'an empty stub directory lacks every system library'
 foreach ($name in $allStubs) { Set-Content -LiteralPath (Join-Path $stubs $name) -Value 'stub' -NoNewline }
 Test-Case (@(Get-MissingSystemStubs $stubs).Count -eq 0) 'a complete API 30 stub directory passes'
 Remove-Item -LiteralPath (Join-Path $stubs 'libz.so') -Force
 Test-Case (((Get-MissingSystemStubs $stubs) -join ',') -eq 'libz.so') 'a missing libz.so stub is reported'
 Test-Case (@(Get-MissingSystemStubs (Join-Path $Scratch 'absent')).Count -eq $allStubs.Count) 'a missing directory is reported, not treated as present'
+Set-Content -LiteralPath (Join-Path $stubs 'libz.so') -Value 'stub' -NoNewline
+Remove-Item -LiteralPath (Join-Path $stubs 'libaaudio.so') -Force
+Test-Case (((Get-MissingSystemStubs $stubs) -join ',') -eq 'libaaudio.so') 'a stub directory below API 26 without libaaudio.so is reported'
+Set-Content -LiteralPath (Join-Path $stubs 'libaaudio.so') -Value 'stub' -NoNewline
+
+$packageSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\tools\build-android.ps1') -Raw
+$gradleSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\android\app\build.gradle') -Raw
+Test-Case ($gradleSource -match 'minSdk 30\b' -and $packageSource -match '(?m)^\$FexApi = 30\b') 'minimum API 30 and the API 30 stub directory stay in step (libaaudio.so needs API 26)'
+Test-Case ($packageSource.Contains('Get-UnpackagedNeededLibraries $needed $entryNames $Abi') -and $packageSource.Contains('Get-MissingSystemStubs $stubDirectory')) 'the validator still checks NEEDED entries and the stub directory'
+Test-Case ($packageSource.Contains('the APK holds native libraries for another ABI than')) 'the ABI check of the package is still enforced'
+$helperSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\tools\_android_package.ps1') -Raw
+Test-Case ($packageSource.Contains('Test-AdrenotoolsPackage') -and $packageSource.Contains('OpenSSL $OpensslVersion') -and $packageSource.Contains('zipalign -P 16 check failed') -and $helperSource.Contains('$elf = Test-AndroidDriverElf $library')) 'OpenSSL, Turnip, zip and ELF alignment validation are still wired in'
 
 $utc = [DateTime]::new(2026, 12, 7, 15, 4, 5, [DateTimeKind]::Utc)
 Test-Case ((New-BuildFingerprint $utc '4c4915a1' $true) -eq '20261207-150405-4c4915a1+local') 'fingerprint: UTC time, commit and local changes'
@@ -88,6 +110,215 @@ $absent = @($sources | Where-Object {
         $desktopOnly -notcontains $leaf -and -not $android.Contains($_) -and $loop -notcontains ($leaf -replace '\.cpp$', '')
     })
 Test-Case ($sources.Count -ge 15 -and $absent.Count -eq 0) "video core: every desktop source is built on Android $($absent -join ', ')"
+
+# Every installer and service the desktop loader's main() calls is run by game_patches_android.c or listed there as not
+# ported or desktop-only with a reason: a desktop feature cannot drop out of the Android boot silently.
+$loader = Get-Content -LiteralPath (Join-Path $root 'src\loader.c') -Raw
+$loaderMain = $loader.Substring($loader.IndexOf('int main(int argc'))
+$installerPattern = '\b([a-z][a-z0-9_]*_install[a-z_]*|[a-z][a-z0-9_]*_apply[a-z_]*|install_[a-z_]+|[a-z][a-z0-9_]*_service_start|discord_presence_start)\s*\('
+$desktopCalls = @([regex]::Matches($loaderMain, $installerPattern) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$patchesSource = Get-Content -LiteralPath (Join-Path $root 'android\native\game_patches_android.c') -Raw
+$tableStart = $patchesSource.IndexOf('static const DcpAndroidFeature kFeatures[]')
+$tableEnd = $patchesSource.IndexOf('};', $tableStart)
+$tableText = $patchesSource.Substring($tableStart, $tableEnd - $tableStart)
+$patchesBody = $patchesSource.Remove($tableStart, $tableEnd - $tableStart)
+$entries = @([regex]::Matches($tableText, '(?s)\b(SHARED|NOT_PORTED|DESKTOP_ONLY)\(\s*"(\w+)",\s*"[^"]*"\s*(?:,\s*([^)]*?))?\s*\),') |
+    ForEach-Object { [pscustomobject]@{ Status = $_.Groups[1].Value; Installer = $_.Groups[2].Value; Reason = $_.Groups[3].Value.Trim() } })
+$listed = @($entries | ForEach-Object { $_.Installer })
+$unlisted = @($desktopCalls | Where-Object { $listed -notcontains $_ })
+$stale = @($listed | Where-Object { $desktopCalls -notcontains $_ })
+Test-Case ($desktopCalls.Count -ge 30) "Android parity: the desktop loader's installers are found ($($desktopCalls.Count))"
+Test-Case ($unlisted.Count -eq 0) "Android parity: every desktop installer and service is classified for Android $($unlisted -join ', ')"
+Test-Case ($stale.Count -eq 0) "Android parity: every classified installer is still a desktop one $($stale -join ', ')"
+$withoutOne = @($listed | Where-Object { $_ -ne 'exit_game_hook_install_located' })
+Test-Case (@($desktopCalls | Where-Object { $withoutOne -notcontains $_ }).Count -eq 1) 'Android parity: a desktop installer dropped from the table is detected'
+$noReason = @($entries | Where-Object { $_.Status -ne 'SHARED' -and $_.Reason -notmatch '\S' } | ForEach-Object { $_.Installer })
+Test-Case ($noReason.Count -eq 0) "Android parity: every feature Android lacks says why $($noReason -join ', ')"
+$androidLists = (Get-Content -LiteralPath (Join-Path $root 'android\native\CMakeLists.txt') -Raw) + $android
+$sharedSources = @('src', 'launcher' | ForEach-Object {
+        $folder = $_
+        Get-ChildItem -LiteralPath (Join-Path $root $folder) -File | Where-Object { $_.Extension -in '.c', '.cpp' } |
+            ForEach-Object { [pscustomobject]@{ FullName = $_.FullName; Path = "$folder/$($_.Name)" } }
+    })
+$notCalled = New-Object System.Collections.Generic.List[string]
+$notLinked = New-Object System.Collections.Generic.List[string]
+foreach ($entry in @($entries | Where-Object { $_.Status -eq 'SHARED' })) {
+    $name = [regex]::Escape($entry.Installer)
+    if (-not [regex]::IsMatch($patchesBody, "\b$name\s*\(")) { $notCalled.Add($entry.Installer); continue }
+    if ([regex]::IsMatch($patchesBody, "(?m)^static [^;\n]*\b$name\s*\(")) { continue }
+    $definer = @($sharedSources | Where-Object {
+            [regex]::IsMatch((Get-Content -LiteralPath $_.FullName -Raw), "(?m)^(?:extern `"C`" )?[A-Za-z_][\w \*]*\b$name\s*\([^;]*?\)\s*\{")
+        } | Select-Object -First 1)
+    if (-not $definer -or -not $androidLists.Contains($definer[0].Path)) { $notLinked.Add($entry.Installer) }
+}
+Test-Case ($notCalled.Count -eq 0) "Android parity: every shared installer is called by the Android boot $($notCalled -join ', ')"
+Test-Case ($notLinked.Count -eq 0) "Android parity: every shared installer's source is built for Android $($notLinked -join ', ')"
+$nativeSources = (Get-ChildItem -LiteralPath (Join-Path $root 'android\native') -File | Where-Object { $_.Extension -in '.c', '.cpp' } |
+    ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+$nativeDefinitions = @([regex]::Matches($nativeSources, '(?m)^[A-Za-z_][\w \*]*\b((?:runtime_cheats?|ai_cooking|runtime_online|combat_statistics|boss_battle_telemetry|early_story|comms|party_hook|system_type_hook)_\w+)\s*\([^;]*?\)\s*\{') |
+    ForEach-Object { $_.Groups[1].Value })
+Test-Case ($nativeDefinitions.Count -eq 0) "Android parity: cheats, AI Cooking, online play and the statistics are the shared code, not stubs $($nativeDefinitions -join ', ')"
+# Online play is the desktop network stack: dcp_net with its POSIX WebSocket and OpenSSL's libssl, runtime_online and the
+# launcher models the statistics services read, in the package with the video core (the only one that starts a game).
+$nativeCmakeText = Get-Content -LiteralPath (Join-Path $root 'android\native\CMakeLists.txt') -Raw
+$services = [regex]::Match($nativeCmakeText, '(?s)set\(dcp_android_game_services(.*?\.cpp)\)\s*\n').Groups[1].Value
+$desktopNet = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw), '(?s)add_library\(dcp_net STATIC(.*?)\)\s*\n').Groups[1].Value
+$netSources = @([regex]::Matches($desktopNet, 'src/net/\w+\.cpp') | ForEach-Object { $_.Value } | Where-Object { $_ -ne 'src/net/websocket_win.cpp' } | Sort-Object -Unique)
+$netAbsent = @($netSources | Where-Object { -not $services.Contains('${root}/' + $_) -and -not $nativeCmakeText.Contains('${root}/' + $_) })
+Test-Case ($netSources.Count -ge 14 -and $netAbsent.Count -eq 0) "Android online: every dcp_net source is built $($netAbsent -join ', ')"
+$serviceRequired = @('src/runtime_online.cpp', 'src/runtime_matching2.cpp', 'src/runtime_rudp.cpp', 'src/comms_session.cpp',
+    'src/comms_bridge.cpp', 'src/early_story_online.c', 'src/early_story_session.c', 'src/boss_battle_telemetry_service.cpp',
+    'src/boss_battle_telemetry_sender.cpp', 'src/combat_hooks.cpp', 'src/runtime_integrity.c', 'src/party_hook.cpp',
+    'src/party_pass_guard.c', 'src/system_type_hook.c', 'launcher/settings.cpp', 'launcher/online_settings.cpp',
+    'launcher/character_integrity.cpp', 'launcher/combat_records.cpp', 'launcher/save_discovery.cpp')
+$serviceAbsent = @($serviceRequired | Where-Object { -not $services.Contains('${root}/' + $_) })
+Test-Case ($serviceAbsent.Count -eq 0) "Android online: runtime_online and the statistics services are built $($serviceAbsent -join ', ')"
+Test-Case ($android.Contains('target_sources(dcp_android PRIVATE ${dcp_android_game_services})')) 'Android online: the services are linked into the package with the video core'
+Test-Case ($nativeCmakeText -match 'target_link_libraries\(dcp_android PRIVATE dcp_openssl_ssl dcp_openssl_crypto') 'Android online: libssl is linked before libcrypto'
+$manifestText = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\AndroidManifest.xml') -Raw
+Test-Case ($manifestText.Contains('android.permission.INTERNET')) 'Android online: the package may open network sockets'
+$bootText = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
+Test-Case ($patchesBody.Contains('runtime_online_configure(settings_file, user_dir, known ? plan->build_key : NULL);') -and
+    $patchesBody.Contains('runtime_online_check_imports(') -and $bootText.Contains('dcp_android_check_online_imports(&b);')) 'Android online: settings are read and the online imports checked before binding, as the desktop loader'
+Test-Case ($patchesBody.Contains('runtime_cheats_set_benefit_sink(cheat_benefit)') -and $patchesBody.Contains('runtime_online_set_integrity_source(combat_statistics_party_integrity')) 'Android online: cheat restrictions and Save Integrity use the desktop sinks'
+# Controller Rumble: scePadSetVibration reaches the gamepad's vibrators, as SDL_RumbleGamepad on the desktop.
+$padText = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_pad_android.c') -Raw
+$rumbleJava = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\PadRumble.java') -Raw
+$gameActivity = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\GameActivity.java') -Raw
+Test-Case ($padText.Contains('{"scePadSetVibration", pad_vibration}') -and $padText.Contains('dcpgpu_controller_rumble() ?') -and
+    $rumbleJava.Contains('PULSE_MS = 1000') -and $gameActivity.Contains('rumble.update(player, NativeBridge.nativePadRumble(player), NativeBridge.nativePadDevice(player), now)') -and
+    $manifestText.Contains('android.permission.VIBRATE')) 'Android parity: game vibration drives each player''s gamepad while Controller Rumble is on'
+# Local multiplayer: the desktop's controller ownership table and UserService login, per Android input device.
+$nativeCmake = Get-Content -LiteralPath (Join-Path $root 'android\native\CMakeLists.txt') -Raw
+Test-Case ($nativeCmake.Contains('${root}/src/dcp_pad_owner.c') -and $padText.Contains('dcp_pad_owners_assign(&owners, devices, count, assigned, MAX_PADS)') -and
+    $padText.Contains('runtime_user_login(assigned[i].slot + 1)') -and $padText.Contains('out->connected = (uint8_t)slot_connected(slot);') -and
+    $gameActivity.Contains('NativeBridge.nativePadDevices(ids, identities, numbers)') -and $gameActivity.Contains('NativeBridge.nativePadKey(event.getDeviceId(), code,') -and
+    $gameActivity.Contains('NativeBridge.nativePadAxes(event.getDeviceId(),')) 'Android parity: each gamepad takes a player (local multiplayer) through the desktop ownership table'
+$bootSource = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
+$padSource = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_pad_android.c') -Raw
+Test-Case ($bootSource.Contains('guest_hooks_set_guest_call(guest_call)') -and $bootSource.Contains('guest_hooks_set_handler_address(guest_host_function)')) 'Android parity: hooks reach host handlers and game functions through FEX'
+Test-Case ($patchesBody.Contains('exit_game_set_handler(dcp_game_boot_request_exit)') -and $padSource.Contains('exit_game_filter_accept(')) 'Android parity: Exit Game stops the boot after saves and hides its accept press'
+
+# Settings access: an Options row hidden on Android is either a platform difference or a named port gap.
+$optionsHeader = Get-Content -LiteralPath (Join-Path $root 'gpu\shim\dcp_options_menu.h') -Raw
+$platformBody = [regex]::Match($optionsHeader, '(?s)constexpr bool OnPlatform\(Id id\) \{\s*#ifdef __ANDROID__(.*?)#else').Groups[1].Value
+$hiddenRows = @([regex]::Matches($platformBody, 'case Id::(\w+):') | ForEach-Object { $_.Groups[1].Value })
+$hiddenAllowed = [ordered]@{
+    DisplayMode = 'platform: Android owns the window, always full screen'
+    FrameRateInTitle = 'platform: no window title bar'
+    ResolutionInTitle = 'platform: no window title bar'
+    MouseControls = 'platform: touch and pads drive the pointer (Direct Touch)'
+    MousePointerMode = 'platform: touch and pads drive the pointer (Direct Touch)'
+    MouseSensitivity = 'platform: the touch overlay has its own cursor sensitivity'
+}
+$unexplained = @($hiddenRows | Where-Object { -not $hiddenAllowed.Contains($_) })
+Test-Case ($hiddenRows.Count -ge 1 -and $unexplained.Count -eq 0) "Android parity: every Options row hidden on Android has a stated reason $($unexplained -join ', ')"
+Test-Case (-not [regex]::IsMatch($platformBody, 'case Id::(EnableBossBattle|AiCompanionCooking|RenderResolution|AspectRatio|Camera\w+|FrameRate|SkipIntro|Trophy\w+)\b')) 'Android parity: shared feature rows are never hidden by platform'
+
+# Feature registration: the flags the desktop loader gives the video core are given by the Android boot, or named.
+$loaderFlags = @([regex]::Matches($loaderMain, 'DCP_GPU_FEATURE_[A-Z0-9_]+') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+$androidNative = (Get-ChildItem -LiteralPath (Join-Path $root 'android\native') -File | Where-Object { $_.Extension -in '.c', '.cpp' } |
+    ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+$flagGaps = @{ DCP_GPU_FEATURE_VOICE_LANGUAGE = 'voice_hooks_install' }
+$unregistered = New-Object System.Collections.Generic.List[string]
+foreach ($flag in $loaderFlags) {
+    if ($androidNative.Contains($flag)) { continue }
+    $gap = if ($flagGaps.Contains($flag)) { $flagGaps[$flag] } else { '' }
+    if (-not $gap -or -not @($entries | Where-Object { $_.Installer -eq $gap -and $_.Status -eq 'NOT_PORTED' }).Count) { $unregistered.Add($flag) }
+}
+Test-Case ($loaderFlags.Count -ge 5 -and $unregistered.Count -eq 0) "Android parity: every desktop video core feature flag is registered or a named gap $($unregistered -join ', ')"
+
+# Boss Battle is the shared code under FEX: no stubs, and every game call goes through the guest-call adapter.
+$runtimeStub = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_android.c') -Raw
+$jniSource = Get-Content -LiteralPath (Join-Path $root 'android\native\jni_bridge.cpp') -Raw
+Test-Case (-not [regex]::IsMatch($nativeSources, '(?m)^[A-Za-z_][\w \*]*\bboss_battle_\w+\s*\([^;]*?\)\s*\{') -and -not $runtimeStub.Contains('boss_battle_session_active')) 'Android parity: Boss Battle is the shared code, not stubs'
+$bossHook = (Get-Content -LiteralPath (Join-Path $root 'src\boss_battle_hook.c') -Raw) -replace '(?m)^#define .*$', ''
+$directTable = @([regex]::Matches($bossHook, '\b(screen|inn|level|save|pause|fade)_functions\.(\w+)\s*\(') |
+    Where-Object { $_.Groups[2].Value -ne 'row_frame' } | ForEach-Object { $_.Value })
+$directVirtual = [regex]::Matches($bossHook, '\bVIRTUAL\((?:[^()]|\([^()]*\))*\)\s*\(').Count
+Test-Case ($directTable.Count -eq 0 -and $directVirtual -eq 0) "Android parity: Boss Battle calls game functions through GUEST_CALL $($directTable -join ', ')"
+Test-Case ([regex]::IsMatch($bossHook, '(?s)guest_hook_translated\(\)\)\s*guest_hook_call_xmm\(\(uintptr_t\)screen_functions\.row_frame')) 'Android parity: the float row frame call passes xmm0 under a translator'
+Test-Case ($bootSource.Contains('guest_hooks_set_guest_call_xmm(guest_call_xmm)')) 'Android parity: float arguments reach game functions through FEX'
+
+# Options on Android: the overlay takes the touch overlay's menu key, its fingers and the game's text requests.
+$windowSource = Get-Content -LiteralPath (Join-Path $root 'android\native\gpu_window_android.cpp') -Raw
+$activitySource = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\GameActivity.java') -Raw
+Test-Case ($windowSource.Contains('DcpOverlay::HandleEvent') -and $windowSource.Contains('dcp_game_ui_finger') -and $windowSource.Contains('dcp_game_text_request')) 'Android parity: the shared Options overlay receives Android pad, touch and text input'
+Test-Case ($jniSource.Contains('nativeGameMenuKey') -and $jniSource.Contains('nativeTextInputRequest') -and $activitySource.Contains('nativeGameMenuKey(NativeBridge.UI_KEY_OPTIONS)')) 'Android parity: the game menu opens Options and the software keyboard answers text requests'
+
+# The launcher is the desktop one on Android: every page and model source the desktop launcher builds is built for the
+# package with the video core, except the SDL host (launcher_host_android.cpp) and the updater's miniz (the video core's).
+$launcherCmake = Get-Content -LiteralPath (Join-Path $root 'launcher\CMakeLists.txt') -Raw
+$launcherLibs = @([regex]::Matches($launcherCmake, '(?s)add_library\((?:dcp_launcher_core|dcp_launcher) STATIC(.*?)\)\s*\n') | ForEach-Object { $_.Groups[1].Value }) -join ' '
+$launcherSources = @([regex]::Matches($launcherLibs, '(?<![}\w/.])([A-Za-z_][\w/]*\.(?:cpp|c))\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$launcherHostOnly = @('host.cpp', 'updater/third_party/miniz/miniz.c')
+$pageNames = @([regex]::Match($android, '(?s)set\(launcher_pages(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
+$updaterNames = @([regex]::Match($android, '(?s)set\(launcher_updater(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
+$launcherAbsent = @($launcherSources | Where-Object {
+        $source = $_
+        $updater = if ($source -match '^updater/(\w+)\.cpp$') { $Matches[1] } else { '' }
+        $launcherHostOnly -notcontains $source -and -not $androidLists.Contains('${root}/launcher/' + $source) -and
+        -not ($source -notmatch '/' -and $pageNames -contains ($source -replace '\.cpp$', '')) -and
+        -not ($updater -and $updaterNames -contains $updater)
+    })
+Test-Case ($launcherSources.Count -ge 60 -and $launcherAbsent.Count -eq 0) "Android launcher: every desktop launcher page and model is built $($launcherAbsent -join ', ')"
+$pagesMissing = @($pageNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\$_.cpp")) })
+$updaterMissing = @($updaterNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\updater\$_.cpp")) })
+Test-Case ($pageNames.Count -ge 50 -and $pagesMissing.Count -eq 0 -and $updaterMissing.Count -eq 0) "Android launcher: every listed source exists $($pagesMissing + $updaterMissing -join ', ')"
+foreach ($page in @('home_page', 'online_page', 'leaderboard_page', 'trophy_page', 'editor_page', 'editor_inventory', 'save_page', 'incident_page', 'my_reports', 'game_install_ui', 'package_browser', 'update_config', 'launcher')) {
+    Test-Case ($pageNames -contains $page) "Android launcher: the $page page is the desktop one"
+}
+$launcherHost = Get-Content -LiteralPath (Join-Path $root 'android\native\launcher_host_android.cpp') -Raw
+$devLauncher = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\DevLauncherActivity.java') -Raw
+Test-Case ($android.Contains('launcher_host_android.cpp http_android.cpp') -and $launcherHost.Contains('dcp_launcher_run(&config)') -and
+    $launcherHost.Contains('Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherRun')) 'Android launcher: the shared launcher runs on the GLES host with the HTTPS backend'
+Test-Case ([regex]::IsMatch($manifestText, '(?s)android:name="\.LauncherActivity".*?android:process=":launcher"') -and
+    $devLauncher.Contains('BuildConfig.DCP_ANDROID_GPU && !getIntent().getBooleanExtra(EXTRA_SETUP, false)') -and $devLauncher.Contains('new Intent(this, LauncherActivity.class)')) 'Android launcher: the launcher opens first, in its own process; Android setup stays reachable'
+$nativeCmakeFull = Get-Content -LiteralPath (Join-Path $root 'android\native\CMakeLists.txt') -Raw
+Test-Case ($nativeCmakeFull.Contains('platform.cpp ${root}/third_party/trg-launcher/src/settings.cpp') -and $nativeCmakeFull.Contains('COMPILE_OPTIONS -std=c++17') -and
+    $android.Contains('headers.cpp') -and $android.Contains('COMPILE_OPTIONS -std=c++17') -and $android -notmatch 'trg-launcher[^\n]*\n[^\n]*Wno-deprecated') 'Android launcher: TRG sources build as C++17, as on the desktop, without a deprecation suppression'
+Test-Case ($android -match '(?s)target_include_directories\(dcp_android SYSTEM PRIVATE \$\{DCP_ANDROID_GPU_HEADERS\}\)') 'Android launcher: the launcher sources see the staged SDL3 headers'
+Test-Case ($launcherHost.Contains('setenv(dcp::kGameLockVariable,') -and $jniSource.Contains('const dcp::GameLock running(') -and
+    (Get-Content -LiteralPath (Join-Path $root 'launcher\game_process.cpp') -Raw).Contains('flock(fd, LOCK_EX | LOCK_NB)')) 'Android launcher: a running game is seen through its boot-scoped lock'
+
+# Launcher settings: a launcher row hidden on Android is a platform difference with a stated reason, never a shared one.
+$launcherText = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
+$launcherGated = @([regex]::Matches($launcherText, '(?s)#ifndef __ANDROID__ //[^\n]*\n(.*?)#endif') | ForEach-Object { $_.Groups[1].Value }) -join "`n"
+$gatedRows = @([regex]::Matches($launcherGated, 'ui\.(?!Help\b|SetStatus\b)\w+\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics card', 'Keyboard', 'Keyboard defaults', 'Keyboard controls', 'Mouse', 'Touchscreen', 'Port hotkeys')
+$unexplainedRows = @($gatedRows | Where-Object { $launcherHiddenAllowed -notcontains $_ })
+Test-Case ($gatedRows.Count -ge 5 -and $unexplainedRows.Count -eq 0) "Android launcher: every launcher row hidden on Android is a platform difference $($unexplainedRows -join ', ')"
+Test-Case (-not [regex]::IsMatch($launcherGated, 'Online|Trophies|Boss Battle|Cooking|Ultrawide|CameraRows|VSync|Controller shortcuts|Comms|Leaderboard|Language')) 'Android launcher: Online Play and the shared settings are never hidden'
+
+# libpng: the desktop's release, pinned, fetched, built and licensed with the video core.
+$depsText = Get-Content -LiteralPath (Join-Path $root 'android\deps.txt') -Raw
+$noticesText = Get-Content -LiteralPath (Join-Path $root 'android\THIRD_PARTY_NOTICES.md') -Raw
+Test-Case ($depsText -match '(?m)^\.\./third_party/libpng\s+https://github\.com/pnggroup/libpng\.git\s+[0-9a-f]{40}\s*$' -and $depsText.Contains('libpng 1.6.58') -and $noticesText.Contains('| libpng 1.6.58 ')) 'libpng: pinned to a full commit of the desktop''s release and listed in the notices'
+Test-Case ($android.Contains('target_link_libraries(dcp_android PRIVATE png_static)') -and $android.Contains('message(FATAL_ERROR "third_party/libpng is missing') -and
+    (Get-Content -LiteralPath (Join-Path $root '.gitignore') -Raw).Contains('/third_party/libpng/')) 'libpng: built from the fetched tree, never silently skipped'
+Test-Case ($packageSource.Contains("Join-Path `$root 'third_party\libpng\LICENSE'") -and $packageSource.Contains("'assets/licenses/libpng/LICENSE'") -and
+    $gradleSource.Contains("build/android/notices/libpng")) 'libpng: its license is packaged and required with -Gpu'
+
+# Character appearance: the desktop installers under FEX.
+foreach ($installer in @('install_custom_appearance', 'install_character_overrides')) {
+    Test-Case (@($entries | Where-Object { $_.Installer -eq $installer -and $_.Status -eq 'SHARED' }).Count -eq 1) "Android parity: $installer is shared"
+}
+$appearanceHooks = Get-Content -LiteralPath (Join-Path $root 'src\appearance_hooks.c') -Raw
+Test-Case ($appearanceHooks.Contains('GUEST_CALL(const char *, weapon_names[weapon],') -and $pageNames -contains 'wizard_hood' -and $pageNames -contains 'appearance_runtime') 'Android parity: appearance hooks call the game through FEX and the appearance runtime is built'
+
+# Shortcuts: the Comms Wheel and Exit Game from a gamepad and from the touch menu, through the desktop actions.
+$touchMenu = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchMenu.java') -Raw
+Test-Case ($padSource.Contains('dcpgpu_comms_wheel_step(&in, &wheel)') -and $padSource.Contains('comms_session_send(wheel.send)') -and
+    (Get-Content -LiteralPath (Join-Path $root 'src\dcp_comms.h') -Raw).Contains('in.open_request')) 'Android shortcuts: player 1''s pad steps the shared Comms Wheel'
+Test-Case ($windowSource.Contains('dcp_exit_chord_update(&exit_chord,') -and $windowSource.Contains('DcpSettings::Get().controller_exit_shortcut') -and
+    $windowSource.Contains('if (dcpgpu_request_close()) NoteExit(DCP_EXIT_EVENT_CONTROLLER_USED, held_ms);')) 'Android shortcuts: the controller exit chord is the desktop rule'
+Test-Case ($touchMenu.Contains('"Comms Wheel') -and $touchMenu.Contains('"Exit Game"') -and $activitySource.Contains('NativeBridge.UI_KEY_COMMS_WHEEL') -and
+    $activitySource.Contains('NativeBridge.UI_KEY_EXIT_GAME') -and $windowSource.Contains('runtime_pad_android_comms_open();')) 'Android shortcuts: the touch menu opens the Comms Wheel and exits the game'
+
+# The save journal commits only after the save files are on disk, and the launcher recovers a stopped save first.
+$savedataText = Get-Content -LiteralPath (Join-Path $root 'src\runtime_savedata.c') -Raw
+Test-Case ($savedataText.Contains('#include "save_journal.h"') -and [regex]::IsMatch($savedataText, 'runtime_file_sync_saves\(\);\s*save_journal_clear\(slots\[slot\]\.meta\);') -and
+    $launcherText.Contains('RecoverStoppedSaves(') -and (Get-Content -LiteralPath (Join-Path $root 'launcher\save_page_model.cpp') -Raw).Contains('save_journal_recover(')) 'Android saves: the journal commits after a sync and the launcher recovers through the same code'
 
 # Video core capability identity: independent of diagnostic wording, present in stripped GPU ELF, absent in CPU-only.
 $elfHeader = [byte[]](0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0xff, 0xfe)
@@ -179,6 +410,110 @@ Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries[0..1] -PackageSh
 Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries -PackageSha256 ('0' * 64) -Pin $pin -Expected $true)) 'turnip assets: a wrong packaged hash rejected'
 Test-Case ($null -eq (Test-TurnipAssets -Entries $packaged -PackageSha256 '' -Pin $null -Expected $false)) 'turnip assets: a CPU-only APK holds no driver'
 Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries -PackageSha256 '' -Pin $null -Expected $false)) 'turnip assets: a stale driver in a CPU-only APK rejected'
+
+$msys = Join-Path $Scratch 'msys64'
+$msysBin = Join-Path $msys 'usr\bin'
+New-Item -ItemType Directory -Path $msysBin | Out-Null
+$allPackages = @($script:OpensslMsysPackages.Keys)
+Test-Case ((@(Get-MissingMsysPackages $msys) -join ',') -eq ($allPackages -join ',')) 'msys2: every package of an empty installation is reported at once'
+Test-Case ((@(Get-MissingMsysPackages '') -join ',') -eq ($allPackages -join ',')) 'msys2: no MSYS2 root means every package'
+foreach ($tool in @($script:OpensslMsysPackages.Values | ForEach-Object { $_ })) { Set-Content -LiteralPath (Join-Path $msysBin "$tool.exe") -Value '' -NoNewline }
+Test-Case (@(Get-MissingMsysPackages $msys).Count -eq 0) 'msys2: a complete installation needs nothing'
+foreach ($case in @(@('head', 'coreutils'), @('make', 'make'), @('perl', 'perl'))) {
+    $file = Join-Path $msysBin "$($case[0]).exe"
+    Remove-Item -LiteralPath $file -Force
+    Test-Case ((@(Get-MissingMsysPackages $msys) -join ',') -eq $case[1]) "msys2: a missing $($case[0]) installs only $($case[1])"
+    New-Item -ItemType Directory -Path $file | Out-Null
+    Test-Case ((@(Get-MissingMsysPackages $msys) -join ',') -eq $case[1]) "msys2: a directory is not the tool $($case[0])"
+    Remove-Item -LiteralPath $file -Force
+    Set-Content -LiteralPath $file -Value '' -NoNewline
+}
+
+$opensslScript = Join-Path $script:RepoRoot 'tools\build-openssl-android.sh'
+$required = [regex]::Match((Get-Content -LiteralPath $opensslScript -Raw), '(?s)\nrequired=\(([^)]*)\)').Groups[1].Value -split '\s+' | Where-Object { $_ }
+$provided = @($script:OpensslMsysPackages.Values | ForEach-Object { $_ }) | Where-Object { $_ -ne 'cygpath' }
+Test-Case ((@($required | Sort-Object) -join ',') -eq (@($provided | Sort-Object) -join ',')) 'msys2: every tool the build script requires has a package, and no other'
+
+$tree = Join-Path $Scratch 'openssl-tree'
+New-Item -ItemType Directory -Path $tree | Out-Null
+$inputs = @('ndk=1', 'openssl=abc', 'api=30')
+Test-Case (-not (Test-OpensslCurrent $tree $inputs)) 'openssl cache: an empty tree is built'
+Set-Content -LiteralPath (Join-Path $tree 'libcrypto.a') -Value 'a'
+Set-Content -LiteralPath (Join-Path $tree 'libssl.a') -Value 'a'
+Test-Case (-not (Test-OpensslCurrent $tree $inputs)) 'openssl cache: a library without its stamp is built again'
+[IO.File]::WriteAllText((Join-Path $tree 'dcp-openssl-build.txt'), ($inputs -join "`n"))
+Test-Case (Test-OpensslCurrent $tree $inputs) 'openssl cache: the same inputs reuse libcrypto.a and libssl.a'
+Remove-Item -LiteralPath (Join-Path $tree 'libssl.a')
+Test-Case (-not (Test-OpensslCurrent $tree $inputs)) 'openssl cache: a tree built before libssl.a is built again'
+Set-Content -LiteralPath (Join-Path $tree 'libssl.a') -Value 'a'
+Test-Case ((@($script:OpensslLibraries) -join ',') -eq 'libcrypto.a,libssl.a') 'openssl cache: both static libraries are required'
+$opensslText = Get-Content -LiteralPath $opensslScript -Raw
+Test-Case ($opensslText -match '(?m)^make -j"\$jobs" CC="\$cc" libcrypto\.a libssl\.a$') 'openssl build: the script makes libcrypto.a and libssl.a'
+Test-Case ($opensslText -match 'for library in libcrypto\.a libssl\.a; do \[ -f "\$library" \] \|\| die') 'openssl build: the script fails when either library is missing'
+Test-Case ($opensslText -notmatch '\bno-(ssl|tls|sock)\b') 'openssl build: TLS and sockets stay enabled'
+Test-Case ($opensslText -notmatch 'Configure[^\n]*-D__ANDROID_API__' -and $opensslText.Contains("grep -q '__ANDROID_API__' Makefile")) 'openssl build: the API level is the compiler target only, never a -D that redefines the NDK macro'
+$nativeCmake = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'android\native\CMakeLists.txt') -Raw
+Test-Case ($nativeCmake -match 'IMPORTED_LOCATION "\$\{DCP_OPENSSL_DIR\}/libssl\.a"') 'openssl build: the native library imports libssl.a'
+Test-Case (-not (Test-OpensslCurrent $tree @('ndk=2', 'openssl=abc', 'api=30'))) 'openssl cache: another NDK rebuilds'
+
+# -Check against an MSYS2 root that only has pacman.exe: it reports, installs nothing and writes nothing there.
+$bare = Join-Path $Scratch 'bare-msys'
+New-Item -ItemType Directory -Path (Join-Path $bare 'usr\bin') | Out-Null
+Set-Content -LiteralPath (Join-Path $bare 'usr\bin\pacman.exe') -Value '' -NoNewline
+$savedRoot = $env:MSYS2_ROOT
+try {
+    $env:MSYS2_ROOT = $bare
+    $shell = (Get-Process -Id $PID).Path
+    $report = @(& $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $script:RepoRoot 'tools\build-android.ps1') -Check 2>&1 | ForEach-Object { "$_" })
+    $reportCode = $LASTEXITCODE
+} finally {
+    if ($null -eq $savedRoot) { Remove-Item env:MSYS2_ROOT -ErrorAction SilentlyContinue } else { $env:MSYS2_ROOT = $savedRoot }
+}
+Test-Case ($reportCode -eq 1 -and ($report -join "`n") -match 'MSYS2 .*coreutils.*installed by the build') '-Check: missing MSYS2 packages are reported and fail'
+Test-Case (($report -join "`n") -notmatch 'installing|Build log:' -and @(Get-ChildItem -LiteralPath $bare -Recurse -Force).Count -eq 3) '-Check: nothing installed, logged or written'
+
+# The build's own shell invocation in preflight mode (no compilation).
+$realMsys = Get-Msys2Root
+$sdk = Get-AndroidSdk
+$ndkVersion = (Get-Content -LiteralPath (Join-Path $script:RepoRoot 'android\gradle.properties') | Where-Object { $_ -match '^dcp\.ndkVersion=' }) -replace '^.*=', ''
+$ndk = if ($sdk) { Join-Path $sdk "ndk\$ndkVersion" } else { '' }
+if (-not $realMsys -or -not $ndk -or -not (Test-Path -LiteralPath $ndk) -or @(Get-MissingMsysPackages $realMsys).Count) {
+    Write-Output 'SKIP  shell preflight: MSYS2 with the OpenSSL packages and the pinned NDK are needed'
+} else {
+    $saved = @{ PATH = $env:PATH; CC = $env:CC; MSYSTEM = $env:MSYSTEM; CHERE_INVOKING = $env:CHERE_INVOKING }
+    try {
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        $env:CC = 'gcc'
+        $preflight = @('--preflight', ($ndk -replace '\\', '/'), 'android-arm64', '30')
+        $ErrorActionPreference = 'Continue'
+        $old = @(& (Join-Path $realMsys 'usr\bin\bash.exe') --noprofile --norc ($opensslScript -replace '\\', '/') @preflight 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $oldCode = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $new = @(Invoke-MsysScript $realMsys $opensslScript $preflight 6>&1 | ForEach-Object { "$_" })
+        $text = $new -join "`n"
+        $pathAfter = $env:PATH
+    } finally {
+        $ErrorActionPreference = 'Stop'
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { Remove-Item "env:$name" -ErrorAction SilentlyContinue } else { Set-Item "env:$name" $saved[$name] }
+        }
+    }
+    Test-Case ($oldCode -ne 0 -and $old -match 'head \(not found\)' -and $old -match 'perl \(not found\)' -and $old -match 'make \(not found\)') 'preflight: a shell without usr/bin on PATH reports every missing tool at once'
+    Test-Case ($new[-1] -eq '0' -and $text -match 'preflight: passed') 'preflight: the build invocation works with only System32 on the Windows PATH'
+    Test-Case ($text -match 'preflight: PATH=/usr/local/bin:/usr/bin:') 'preflight: the login shell puts /usr/bin first'
+    Test-Case ($pathAfter -eq "$env:SystemRoot\System32;$env:SystemRoot") 'preflight: the Windows process PATH is not changed'
+    Test-Case ($text -match 'preflight: compiler \S+/toolchains/llvm/prebuilt/[^/ ]+/bin/clang --target=aarch64-linux-android30;') 'preflight: the NDK clang is used even with CC=gcc'
+}
+
+function New-VersionFile([string]$Name, [string]$Patch, [string]$PreRelease = '') {
+    $path = Join-Path $Scratch $Name
+    [IO.File]::WriteAllText($path, "MAJOR=3`nMINOR=5`nPATCH=$Patch`nPRE_RELEASE_TAG=$PreRelease`nBUILD_METADATA=`nRELEASE_DATE=`"1 Jan 2026`"`nSHLIB_VERSION=3`n")
+    return $path
+}
+Test-Case ($null -eq (Test-OpensslVersion (New-VersionFile 'VERSION-ok.dat' '7') '3.5.7')) 'openssl: the pinned release is accepted'
+Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-old.dat' '6') '3.5.7')) 'openssl: another release is rejected'
+Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-pre.dat' '7' 'alpha1') '3.5.7')) 'openssl: a pre-release is rejected'
+Test-Case ($null -ne (Test-OpensslVersion (Join-Path $Scratch 'absent.dat') '3.5.7')) 'openssl: a tree without VERSION.dat is rejected'
 
 if ($script:Failures) {
     Write-Output "FAIL  $($script:Failures) Android package validator check(s) failed"

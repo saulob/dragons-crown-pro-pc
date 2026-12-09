@@ -6,6 +6,10 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.hardware.input.InputManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,31 +24,44 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Boot game with the video core (-Gpu builds), in the ":native" process: this activity owns the surface the renderer
  * draws on and the game boots on its own thread. The video core runs once per process, so the process ends with the
  * activity; a crash or a stuck guest thread never takes the launcher with it. Gamepad keys and sticks and the
- * on-screen controller go to the guest pad; a gamepad's B or Back never acts as Android Back, and Android Back opens
- * the game menu while the game runs.
+ * on-screen controller go to the guest pad; a gamepad's B or Back never acts as Android Back, and Android Back closes
+ * the in-game Options overlay when it is open, otherwise opens the game menu.
  */
 public final class GameActivity extends Activity implements SurfaceHolder.Callback, InputManager.InputDeviceListener {
     static final String EXTRA_LOG = "log";
     static final String EXTRA_GAME = "game";
     static final String EXTRA_RESULT = "result";
     private static final long FIRST_FRAME_LIMIT_MS = 180_000;
-    private static final long STOP_LIMIT_MS = 10_000;
+    // A stop first lets a save in progress finish (up to 5 s natively), then drains the guest threads (up to 5 s).
+    private static final long STOP_LIMIT_MS = 15_000;
     private static final long WATCH_MS = 1_000;
     private static final long EXIT_DELAY_MS = 500;
+    private static final long SAVE_EXIT_LIMIT_MS = 6_000;
+    private static final long SAVE_POLL_MS = 100;
+    private static final long TEXT_POLL_MS = 200;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable watch = this::watch;
+    private final Runnable textPoll = this::pollTextInput;
+    private final PadRumble rumble = new PadRumble();
+    private final Runnable rumblePoll = this::pollRumble;
+    private AlertDialog textEntry;
     private String log = "";
     private String game = "";
     private String result;
@@ -60,6 +77,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private AlertDialog menu;
     private boolean gamepad;
     private Boolean touchApplied;
+    private AudioManager audio;
+    private AudioFocusRequest audioFocus;
 
     private final TouchControllerOverlay.Host touchHost = new TouchControllerOverlay.Host() {
         @Override
@@ -122,22 +141,48 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root.addView(touch, root.indexOfChild(reportScroll), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         surface.getHolder().addCallback(this);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        audio = getSystemService(AudioManager.class);
+        audioFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setOnAudioFocusChangeListener(this::audioFocusChanged, handler)
+                .build();
         InputManager input = getSystemService(InputManager.class);
         if (input != null) input.registerInputDeviceListener(this, handler);
         updatePads();
     }
 
-    private static boolean isGamepad(InputDevice device) {
+    static boolean isGamepad(InputDevice device) {
         if (device == null || device.isVirtual()) return false;
         int sources = device.getSources();
         return (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
                 || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
     }
 
+    /** The same gamepad across reconnects, as the desktop's SDL GUID and path hash. */
+    static long padIdentity(String descriptor) {
+        if (descriptor == null || descriptor.isEmpty()) return 0;
+        long hash = 0xcbf29ce484222325L;
+        for (byte b : descriptor.getBytes(StandardCharsets.UTF_8)) hash = (hash ^ (b & 0xff)) * 0x100000001b3L;
+        return hash != 0 ? hash : 1;
+    }
+
     private void updatePads() {
-        boolean any = false;
-        for (int id : InputDevice.getDeviceIds()) any |= isGamepad(InputDevice.getDevice(id));
-        NativeBridge.nativePadConnected(any);
+        List<InputDevice> pads = new ArrayList<>();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (isGamepad(device)) pads.add(device);
+        }
+        int[] ids = new int[pads.size()], numbers = new int[pads.size()];
+        long[] identities = new long[pads.size()];
+        for (int i = 0; i < pads.size(); ++i) {
+            ids[i] = pads.get(i).getId();
+            identities[i] = padIdentity(pads.get(i).getDescriptor());
+            numbers[i] = pads.get(i).getControllerNumber();
+        }
+        NativeBridge.nativePadDevices(ids, identities, numbers);
+        boolean any = !pads.isEmpty();
         gamepad = any;
         boolean visible = touchSettings.controlsVisible(any);
         if (touchApplied == null || touchApplied != visible) applyTouchSettings();
@@ -160,6 +205,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void applyTouchSettings() {
         touchApplied = touchSettings.controlsVisible(gamepad);
         NativeBridge.nativePadVirtualEnabled(touchApplied);
+        NativeBridge.nativePadDirectTouch(touchSettings.directTouch);
         touch.apply(touchApplied);
     }
 
@@ -175,12 +221,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (!ready) return;
         touch.release();
         NativeBridge.nativePadRelease();
+        rumble.stop();
     }
 
     private void showMenu() {
         if (!ready || result != null || (menu != null && menu.isShowing())) return;
         releaseInput();
         menu = TouchMenu.show(this, touchSettings, new TouchMenu.Host() {
+            @Override
+            public void options() {
+                NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_OPTIONS);
+            }
+
             @Override
             public void changed() {
                 applyTouchSettings();
@@ -201,11 +253,32 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             public void stopGame() {
                 requestStop("game menu");
             }
+
+            @Override
+            public boolean commsWheelAvailable() {
+                return NativeBridge.nativeCommsWheelAvailable();
+            }
+
+            @Override
+            public void commsWheel() {
+                NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_COMMS_WHEEL);
+            }
+
+            @Override
+            public void exitGame() {
+                NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_EXIT_GAME);
+            }
         });
     }
 
+    // From API 35 the system enforces edge-to-edge for this target, so only API 30 to 34 need the call.
+    @SuppressWarnings("deprecation")
+    private void drawBehindSystemBars() {
+        if (Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
+    }
+
     private void immersive() {
-        getWindow().setDecorFitsSystemWindows(false);
+        drawBehindSystemBars();
         WindowInsetsController bars = getWindow().getInsetsController();
         if (bars == null) return;
         bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -240,7 +313,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (!ready || !(KeyEvent.isGamepadButton(code) || isGamepad(event.getDevice()))) return super.dispatchKeyEvent(event);
         int action = event.getAction();
         if (action == KeyEvent.ACTION_UP || (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)) {
-            NativeBridge.nativePadKey(code, action == KeyEvent.ACTION_DOWN);
+            NativeBridge.nativePadKey(event.getDeviceId(), code, action == KeyEvent.ACTION_DOWN);
         }
         return true;
     }
@@ -253,7 +326,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         InputDevice device = event.getDevice();
         boolean zStick = device == null || device.getMotionRange(MotionEvent.AXIS_Z, event.getSource()) != null;
-        NativeBridge.nativePadAxes(event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y),
+        NativeBridge.nativePadAxes(event.getDeviceId(), event.getAxisValue(MotionEvent.AXIS_X),
+                event.getAxisValue(MotionEvent.AXIS_Y),
                 event.getAxisValue(zStick ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX),
                 event.getAxisValue(zStick ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY),
                 Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)),
@@ -264,18 +338,81 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void boot() {
         if (booting || result != null) return;
+        String mismatch = buildMismatch();
+        if (mismatch != null) {
+            NativeWorkerService.mark(log, "game screen: " + mismatch);
+            show("STOP: " + mismatch + "\nInstall the APK built together with this native library.");
+            return;
+        }
         booting = true;
         bootStartedAt = SystemClock.elapsedRealtime();
         NativeWorkerService.mark(log, "BEGIN " + NativeOperation.OP_GAME_BOOT + " (game screen)");
         new Thread(null, () -> {
             String text = NativeBridge.nativeGameBoot(game);
             NativeWorkerService.mark(log, "END " + NativeOperation.OP_GAME_BOOT);
+            boolean exitGame = NativeBridge.nativeGameExitRequested();
             runOnUiThread(() -> {
                 booting = false;
-                show(text);
+                if (exitGame) {
+                    result = text;
+                    leave();
+                } else {
+                    show(text);
+                }
             });
         }, "dcp-game-boot", 8 << 20).start();
         handler.postDelayed(watch, WATCH_MS);
+        handler.postDelayed(textPoll, TEXT_POLL_MS);
+        handler.postDelayed(rumblePoll, PadRumble.POLL_MS);
+    }
+
+    /** The game's vibration on the gamepads while it runs (Controller Rumble). */
+    private void pollRumble() {
+        if (!booting) {
+            rumble.stop();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        for (int player = 1; player <= PadRumble.PLAYERS; ++player)
+            rumble.update(player, NativeBridge.nativePadRumble(player), NativeBridge.nativePadDevice(player), now);
+        handler.postDelayed(rumblePoll, PadRumble.POLL_MS);
+    }
+
+    /** The game's text dialog (a character's name, a message) takes the Android keyboard. */
+    private void pollTextInput() {
+        if (!booting) return;
+        String[] request = NativeBridge.nativeTextInputRequest();
+        if (request != null) showTextEntry(request[0], request[1]);
+        handler.postDelayed(textPoll, TEXT_POLL_MS);
+    }
+
+    private void showTextEntry(String prompt, String text) {
+        releaseInput();
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setText(text);
+        field.setSelectAllOnFocus(true);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        boolean[] answered = {false};
+        java.util.function.BiConsumer<String, Boolean> finish = (value, accepted) -> {
+            if (answered[0]) return;
+            answered[0] = true;
+            NativeBridge.nativeTextInputFinish(value, accepted);
+        };
+        textEntry = new AlertDialog.Builder(this).setTitle(prompt.isEmpty() ? "Enter text" : prompt).setView(field)
+                .setPositiveButton("OK", (d, which) -> finish.accept(field.getText().toString(), true))
+                .setNegativeButton("Cancel", (d, which) -> finish.accept(null, false))
+                .setOnDismissListener(d -> finish.accept(null, false))
+                .create();
+        field.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            finish.accept(field.getText().toString(), true);
+            textEntry.dismiss();
+            return true;
+        });
+        textEntry.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        textEntry.show();
+        field.requestFocus();
     }
 
     /** Bounded: a boot that never presents, or that does not stop when asked, ends with its process. */
@@ -295,6 +432,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         handler.postDelayed(watch, WATCH_MS);
     }
 
+    /** Null when the Java code and the native library come from the same build. */
+    private static String buildMismatch() {
+        String java = BuildConfig.DCP_BUILD_FINGERPRINT;
+        String nativeBuild;
+        try {
+            nativeBuild = NativeBridge.nativeBuildFingerprint();
+        } catch (UnsatisfiedLinkError e) {
+            nativeBuild = "none";
+        }
+        if (java.equals(nativeBuild)) return null;
+        return "build MISMATCH: Java code " + java + ", native library " + nativeBuild;
+    }
+
     private void requestStop(String why) {
         if (stopRequestedAt != 0) return;
         stopRequestedAt = SystemClock.elapsedRealtime();
@@ -305,7 +455,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void show(String text) {
         result = text;
         handler.removeCallbacks(watch);
+        handler.removeCallbacks(textPoll);
+        handler.removeCallbacks(rumblePoll);
+        rumble.stop();
         if (menu != null) menu.dismiss();
+        if (textEntry != null) textEntry.dismiss();
         if (touch != null) {
             releaseInput();
             touch.setVisibility(View.GONE);
@@ -336,16 +490,32 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             NativeWorkerService.mark(log, "game screen: the renderer did not release the destroyed surface within 1.5 s");
     }
 
+    /** Ducking is left to the system; a loss mutes the game until focus returns. */
+    private void audioFocusChanged(int change) {
+        NativeBridge.nativeAudioFocus(change == AudioManager.AUDIOFOCUS_GAIN
+                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        if (ready) NativeBridge.nativeGameSurfaceVisible(true);
+        if (!ready) return;
+        NativeBridge.nativeGameSurfaceVisible(true);
+        boolean focus = audio == null
+                || audio.requestAudioFocus(audioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (!focus) NativeWorkerService.mark(log, "game screen: audio focus was not granted; game audio is muted");
+        NativeBridge.nativeAudioFocus(focus);
+        NativeBridge.nativeAudioForeground(true);
     }
 
     @Override
     protected void onPause() {
         releaseInput();
-        if (ready) NativeBridge.nativeGameSurfaceVisible(false);
+        if (ready) {
+            NativeBridge.nativeGameSurfaceVisible(false);
+            NativeBridge.nativeAudioForeground(false);
+            if (audio != null) audio.abandonAudioFocusRequest(audioFocus);
+        }
         super.onPause();
     }
 
@@ -354,6 +524,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     public void onBackPressed() {
         if (booting) {
             if (touch != null && touch.editing()) touch.finishEdit();
+            else if (NativeBridge.nativeGameMenuOpen()) NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_BACK);
             else showMenu();
             return;
         }
@@ -368,13 +539,28 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(watch);
+        handler.removeCallbacks(textPoll);
+        handler.removeCallbacks(rumblePoll);
+        rumble.stop();
         if (menu != null) menu.dismiss();
+        if (textEntry != null) textEntry.dismiss();
         releaseInput();
         InputManager input = getSystemService(InputManager.class);
         if (input != null && ready) input.unregisterInputDeviceListener(this);
         if (booting) requestStop("the game screen was destroyed");
         super.onDestroy();
         // Delayed so the system already holds the result of finish().
-        if (ready) handler.postDelayed(() -> Process.killProcess(Process.myPid()), EXIT_DELAY_MS);
+        if (ready) handler.postDelayed(() -> exitAfterSave(SystemClock.elapsedRealtime()), EXIT_DELAY_MS);
+    }
+
+    /** Ends the process once no save is being written, or after a bounded wait; the previous save survives either way. */
+    private void exitAfterSave(long since) {
+        long waited = SystemClock.elapsedRealtime() - since;
+        if (NativeBridge.nativeGameSaveBusy() && waited < SAVE_EXIT_LIMIT_MS) {
+            handler.postDelayed(() -> exitAfterSave(since), SAVE_POLL_MS);
+            return;
+        }
+        if (waited > 0) NativeWorkerService.mark(log, "game screen: exit waited " + waited + " ms for a save");
+        Process.killProcess(Process.myPid());
     }
 }

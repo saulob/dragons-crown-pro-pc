@@ -27,12 +27,14 @@ version 2, see `LICENSE`). It adds the following third-party code or adapted des
 packages that folder, this file and the project `LICENSE` in the APK under `assets/licenses/`, and the script's package
 validation fails when one is missing.
 | FreeType 2.13.3 (commit in `android/deps.txt`) | static library linked into `libdcp_android.so` | FreeType License (or GPL-2.0) | `libSceFont` glyph metrics and rendering; portions of this software are copyright The FreeType Project (www.freetype.org) |
+| OpenSSL 3.5.7, at the commit in `tools/build-android.ps1` | static `libcrypto` linked into `libdcp_android.so`; license in `assets/licenses/openssl/` | Apache-2.0 | `launcher/crypto.h` (`crypto_openssl.cpp`, as on Linux): package decryption and hashes |
 | Noto Sans, Noto Sans TC, Noto Sans KR (`third_party/fonts`) | embedded in `libdcp_android.so` | SIL Open Font License 1.1 | stand-ins for the console system fonts |
 | Android NDK C++ runtime (`libc++_shared.so`) | packaged by Gradle | Apache-2.0 with LLVM exception | C++ standard library |
 | shadPS4 video core (`gpu/`) | compiled into `libdcp_android.so` with `-Gpu` | GPL-2.0-or-later | GNM, VideoOut, shader translation, Vulkan renderer |
 | Dear ImGui, magic_enum, miniz, sirit, SPIRV-Headers, half, AMD register headers | compiled in with `-Gpu` | MIT, MIT, MIT, BSD-3-Clause, MIT-style (Khronos), MIT, MIT | video core dependencies |
 | Boost, fmt, robin-map, xxHash, Vulkan Memory Allocator, Vulkan-Headers, SDL3 (headers only) | compiled in with `-Gpu`; headers taken from the MSYS2 CLANG64 packages | BSL-1.0, MIT, MIT, BSD-2-Clause, MIT, Apache-2.0 or MIT, Zlib | video core dependencies |
 | DejaVu Sans (`gpu/third_party/fonts`) | embedded with `-Gpu` | DejaVu fonts license | in-game menu font |
+| libpng 1.6.58 (commit in `android/deps.txt`) | static library linked into `libdcp_android.so` with `-Gpu`; license in `assets/licenses/libpng/` | libpng License (PNG Reference Library License version 2) | character appearance art and the launcher's character pictures |
 | libadrenotools (bylaws/libadrenotools) and linkernsbypass, at the commits in `tools/build-android.ps1` | linked into `libdcp_android.so`; `libhook_impl.so` and `libmain_hook.so` packaged, with `-Gpu` on arm64 | BSD-2-Clause | loads a Turnip driver without root |
 | Mesa 26.3.1 Turnip, binary from v3kt0r-87/Mesa-Turnip-Builder, pinned in `turnip-driver.txt` | `assets/turnip/`, with `-Gpu` on arm64; license in `assets/licenses/turnip/` | MIT | Vulkan driver for Adreno |
 

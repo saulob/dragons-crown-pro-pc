@@ -911,6 +911,25 @@ inline constexpr Region OrientRegion(Region r, Size display_extent,
     }
 }
 
+struct PointF {
+    float x, y;
+};
+
+/// The point of a display-oriented picture in a swapchain image pre-rotated by `pre_transform` (as OrientRegion).
+inline constexpr PointF OrientPoint(PointF p, Size display_extent, std::uint32_t pre_transform) noexcept {
+    const float w = static_cast<float>(display_extent.width), h = static_cast<float>(display_extent.height);
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {h - p.y, p.x};
+    case kTransformRotate180:
+        return {w - p.x, h - p.y};
+    case kTransformRotate270:
+        return {p.y, w - p.x};
+    default:
+        return p;
+    }
+}
+
 /// Rotation mode index passed to the pre-rotated present shader (0=id, 1=90, 2=180, 3=270).
 inline constexpr std::uint32_t PreRotateMode(std::uint32_t pre_transform) noexcept {
     switch (pre_transform) {

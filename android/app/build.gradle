@@ -30,6 +30,9 @@ def cmakeArguments = ['-DANDROID_STL=c++_shared', '-DCMAKE_JOB_POOLS=compile=4;l
     if (value) cmakeArguments << "-D${define}=${value}"
 }
 
+// OpenSSL's libcrypto for the ABI, built by tools/build-android.ps1 (the native build stops without it).
+if (prop('dcp.opensslDir', '')) cmakeArguments << "-DDCP_OPENSSL_DIR=${prop('dcp.opensslDir', '')}"
+
 // tools/build-android.ps1 -Gpu.
 if (prop('dcp.gpuHeaders', '')) {
     cmakeArguments += ['-DDCP_ANDROID_GPU=ON', "-DDCP_ANDROID_GPU_HEADERS=${prop('dcp.gpuHeaders', '')}",
@@ -63,8 +66,10 @@ def licensesTask = tasks.register('dcpLicenses', Sync) {
     from(new File(rootDir, 'THIRD_PARTY_NOTICES.md'))
     from(new File(repoRoot, 'third_party/fonts')) { include 'LICENSE-*.txt'; into 'fonts' }
     from(new File(repoRoot, 'build/android/notices/freetype')) { into 'freetype' }
+    from(new File(repoRoot, 'build/android/notices/openssl')) { into 'openssl' }
     if (prop('dcp.gpuHeaders', '')) {
         from(new File(repoRoot, 'build/android/notices/gpu')) { into 'gpu' }
+        from(new File(repoRoot, 'build/android/notices/libpng')) { into 'libpng' }
     }
     if (adrenotoolsHooks) {
         from(new File(repoRoot, 'build/android/notices/adrenotools')) { into 'adrenotools' }
@@ -77,6 +82,14 @@ def licensesTask = tasks.register('dcpLicenses', Sync) {
         doFirst {
             if (!fexNotices.isDirectory() || !fexNotices.list()) throw new GradleException("FEX license notices are missing: ${fexNotices} (run tools/build-android.ps1 -Fex)")
         }
+    }
+}
+
+// The desktop launcher's pictures, which -Gpu packages draw (LauncherActivity copies them out for SDL_GetBasePath).
+def launcherAssetsTask = tasks.register('dcpLauncherAssets', Sync) {
+    into(generatedAssets.map { it.dir('launcher') })
+    if (prop('dcp.gpuHeaders', '')) {
+        from(new File(repoRoot, 'assets/launcher')) { include 'header-art.png', 'home_background.png', 'sponsor-heart.png' }
     }
 }
 
@@ -156,4 +169,4 @@ android {
     }
 }
 
-tasks.named('preBuild') { dependsOn iconTask, licensesTask }
+tasks.named('preBuild') { dependsOn iconTask, licensesTask, launcherAssetsTask }

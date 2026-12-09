@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "dcp_overlay.h"
+#include "dcp_touch_pointer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +26,7 @@
 #include "dcp_settings.h"
 #include "dcp_overlay_box.h"
 #include "dcp_ping.h"
+#include "dcp_present.h"
 #include "dcp_trophy_overlay.h"
 #include "runtime_cheats.h"
 #include "runtime_online_overlay.h"
@@ -1002,6 +1004,30 @@ void SetChoiceInput(uint32_t (*buttons)()) {
     choice_input = buttons;
 }
 
+#ifdef __ANDROID__
+namespace {
+
+// One finger is the menus' pointer (dcp_touch_pointer.h). imgui_mutex held.
+DcpTouchPointer::Finger menu_finger;
+
+bool HandleMenuFinger(ImGuiIO& io, const SDL_Event& event) {
+    const SDL_TouchFingerEvent& f = event.tfinger;
+    const int64_t id = static_cast<int64_t>(f.fingerID);
+    using DcpTouchPointer::Phase;
+    const Phase phase = event.type == SDL_EVENT_FINGER_DOWN     ? Phase::kDown
+                        : event.type == SDL_EVENT_FINGER_MOTION ? Phase::kMotion
+                        : event.type == SDL_EVENT_FINGER_UP     ? Phase::kUp
+                                                                : Phase::kCanceled;
+    if (phase == Phase::kDown ? !MenuOpen() || menu_finger.down : !DcpTouchPointer::Owns(menu_finger, id)) {
+        return MenuOpen();
+    }
+    DcpTouchPointer::Handle(menu_finger, io, phase, id, f.x, f.y, 1.0f / 24.0f); // a list row is about 1/24 of the height
+    return true;
+}
+
+} // namespace
+#endif
+
 bool HandleEvent(const SDL_Event& event) {
     if (DcpCommsWheel::HandleEvent(event)) {
         return true;
@@ -1113,6 +1139,13 @@ bool HandleEvent(const SDL_Event& event) {
         }
         io.AddMouseWheelEvent(event.wheel.x, event.wheel.y);
         return true;
+#ifdef __ANDROID__
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        return HandleMenuFinger(io, event);
+#endif
     default:
         return false;
     }
@@ -1265,12 +1298,36 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
 
 } // namespace
 
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
+// imgui_mutex held, after ImGui::Render: turns the display-oriented draw data into the pre-rotated image's space.
+static void OrientDrawData(ImDrawData* data, vk::Extent2D extent, vk::Extent2D display, u32 pre_transform) {
+    if (pre_transform == DcpPresent::kTransformIdentity || !DcpPresent::IsPlainRotation(pre_transform)) {
+        return;
+    }
+    const DcpPresent::Size size{display.width, display.height};
+    const auto orient = [&](float x, float y) { return DcpPresent::OrientPoint({x, y}, size, pre_transform); };
+    for (ImDrawList* list : data->CmdLists) {
+        for (ImDrawVert& vertex : list->VtxBuffer) {
+            const DcpPresent::PointF p = orient(vertex.pos.x, vertex.pos.y);
+            vertex.pos = ImVec2(p.x, p.y);
+        }
+        for (ImDrawCmd& cmd : list->CmdBuffer) {
+            const DcpPresent::PointF a = orient(cmd.ClipRect.x, cmd.ClipRect.y);
+            const DcpPresent::PointF b = orient(cmd.ClipRect.z, cmd.ClipRect.w);
+            cmd.ClipRect = ImVec4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+        }
+    }
+    data->DisplayPos = ImVec2(0.0f, 0.0f);
+    data->DisplaySize = ImVec2(float(extent.width), float(extent.height));
+}
+
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent, vk::Extent2D display,
+            u32 pre_transform) {
     if (!BeginPresent()) {
         return;
     }
     std::scoped_lock lock{imgui_mutex};
-    BuildFrame(extent.width, extent.height, ImGui_ImplVulkan_NewFrame);
+    BuildFrame(display.width, display.height, ImGui_ImplVulkan_NewFrame);
+    OrientDrawData(ImGui::GetDrawData(), extent, display, pre_transform);
 
     const vk::RenderingAttachmentInfo attachment{
         .imageView = view,

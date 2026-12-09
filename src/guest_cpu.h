@@ -45,9 +45,13 @@ int guest_cpu_feature(GuestFeature feature);
 /* Guest-callable address of a host function (the function itself on x86-64, an x86 veneer on FEX). */
 uintptr_t guest_host_function(const void *fn, const char *name);
 
-/* Calls guest code `entry` with up to 6 integer arguments (SysV) on the current thread and returns RAX.
- * May be nested inside a host function the guest called. */
+#define GUEST_CALL_MAX_ARGS 16
+#define GUEST_CALL_MAX_XMM 8
+/* Calls guest code `entry` with up to GUEST_CALL_MAX_ARGS integer arguments (SysV: six in registers, the rest on the
+ * stack) on the current thread and returns RAX. May be nested inside a host function the guest called. */
 uint64_t guest_call(uintptr_t entry, const uint64_t *args, unsigned count);
+/* The same with `xmm_count` float or double arguments in xmm0.. as bit patterns (a float in the low 32 bits). */
+uint64_t guest_call_xmm(uintptr_t entry, const uint64_t *args, unsigned count, const uint64_t *xmm, unsigned xmm_count);
 /* Calls guest code on the guest stack ending at `stack_top` (a guest thread's first call). */
 uint64_t guest_call_on_stack(uintptr_t entry, const uint64_t *args, unsigned count, void *stack_top);
 

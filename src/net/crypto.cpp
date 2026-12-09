@@ -28,51 +28,60 @@ constexpr uint32_t kRound[64] = {
 
 uint32_t Rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 
+class Sha256 {
+public:
+    void Update(const void* data, size_t size) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        total_ += size;
+        while (size) {
+            const size_t take = std::min(size, size_t(64) - used_);
+            std::memcpy(block_ + used_, p, take);
+            used_ += take, p += take, size -= take;
+            if (used_ == 64) Compress(), used_ = 0;
+        }
+    }
+
+    Digest Finish() {
+        const uint64_t bits = total_ * 8;
+        const uint8_t one = 0x80, zero = 0;
+        Update(&one, 1);
+        while (used_ != 56) Update(&zero, 1);
+        uint8_t length[8];
+        for (int i = 0; i < 8; ++i) length[i] = uint8_t(bits >> (56 - 8 * i));
+        Update(length, 8);
+        Digest out;
+        for (int i = 0; i < 8; ++i)
+            for (int b = 0; b < 4; ++b) out[size_t(i * 4 + b)] = uint8_t(h_[i] >> (24 - 8 * b));
+        return out;
+    }
+
+private:
+    void Compress() {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = uint32_t(block_[i * 4]) << 24 | uint32_t(block_[i * 4 + 1]) << 16 | uint32_t(block_[i * 4 + 2]) << 8 |
+                   block_[i * 4 + 3];
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = Rotr(w[i - 15], 7) ^ Rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = Rotr(w[i - 2], 17) ^ Rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], h = h_[7];
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t t1 = h + (Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25)) + ((e & f) ^ (~e & g)) + kRound[i] + w[i];
+            const uint32_t t2 = (Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            h = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+        }
+        h_[0] += a, h_[1] += b, h_[2] += c, h_[3] += d, h_[4] += e, h_[5] += f, h_[6] += g, h_[7] += h;
+    }
+
+    uint32_t h_[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    uint8_t block_[64] = {};
+    size_t used_ = 0;
+    uint64_t total_ = 0;
+};
+
 } // namespace
-
-void Sha256Hasher::Update(const void* data, size_t size) {
-    const auto* p = static_cast<const uint8_t*>(data);
-    total_ += size;
-    while (size) {
-        const size_t take = std::min(size, size_t(64) - used_);
-        std::memcpy(block_ + used_, p, take);
-        used_ += take, p += take, size -= take;
-        if (used_ == 64) Compress(), used_ = 0;
-    }
-}
-
-Digest Sha256Hasher::Finish() {
-    const uint64_t bits = total_ * 8;
-    const uint8_t one = 0x80, zero = 0;
-    Update(&one, 1);
-    while (used_ != 56) Update(&zero, 1);
-    uint8_t length[8];
-    for (int i = 0; i < 8; ++i) length[i] = uint8_t(bits >> (56 - 8 * i));
-    Update(length, 8);
-    Digest out;
-    for (int i = 0; i < 8; ++i)
-        for (int b = 0; b < 4; ++b) out[size_t(i * 4 + b)] = uint8_t(h_[i] >> (24 - 8 * b));
-    return out;
-}
-
-void Sha256Hasher::Compress() {
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i)
-        w[i] = uint32_t(block_[i * 4]) << 24 | uint32_t(block_[i * 4 + 1]) << 16 | uint32_t(block_[i * 4 + 2]) << 8 |
-               block_[i * 4 + 3];
-    for (int i = 16; i < 64; ++i) {
-        const uint32_t s0 = Rotr(w[i - 15], 7) ^ Rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        const uint32_t s1 = Rotr(w[i - 2], 17) ^ Rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], h = h_[7];
-    for (int i = 0; i < 64; ++i) {
-        const uint32_t t1 = h + (Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25)) + ((e & f) ^ (~e & g)) + kRound[i] + w[i];
-        const uint32_t t2 = (Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-        h = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
-    }
-    h_[0] += a, h_[1] += b, h_[2] += c, h_[3] += d, h_[4] += e, h_[5] += f, h_[6] += g, h_[7] += h;
-}
 
 bool random_bytes(void* out, size_t size) {
 #ifdef _WIN32
@@ -95,7 +104,7 @@ uint64_t random_u64() {
 }
 
 Digest sha256(const void* data, size_t size) {
-    Sha256Hasher s;
+    Sha256 s;
     s.Update(data, size);
     return s.Finish();
 }
@@ -110,11 +119,11 @@ Digest hmac_sha256(const void* key, size_t key_size, const void* data, size_t si
     }
     uint8_t inner_pad[64], outer_pad[64];
     for (int i = 0; i < 64; ++i) inner_pad[i] = block[i] ^ 0x36, outer_pad[i] = block[i] ^ 0x5c;
-    Sha256Hasher inner;
+    Sha256 inner;
     inner.Update(inner_pad, 64);
     inner.Update(data, size);
     const Digest first = inner.Finish();
-    Sha256Hasher outer;
+    Sha256 outer;
     outer.Update(outer_pad, 64);
     outer.Update(first.data(), first.size());
     return outer.Finish();

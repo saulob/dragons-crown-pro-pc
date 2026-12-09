@@ -319,8 +319,8 @@ supported builds):
 1. Reuses the desktop portable HLE runtime (`src/runtime.c`, `runtime_thread.c`, `runtime_kernel.c`, `runtime_mutex.c`,
    `runtime_rwlock.c`, `runtime_sema.c`, `runtime_eventflag.c`, `runtime_fiber.c`, `runtime_file.c`,
    `runtime_savedata.c`, `runtime_time.c`, `runtime_rtc.c`, `runtime_content.c`, `runtime_services.c`,
-   `runtime_dcp.c`, `runtime_audio.c` with `DCP_NO_SDL`, `src/trophies/*.cpp`) plus a Boost-free portable kernel event
-   queue (`src/runtime_equeue.c`) and a narrow Android `libScePad` adapter (`android/native/runtime_pad_android.c`).
+   `runtime_dcp.c`, `runtime_audio.c` with the AAudio sink `android/native/aaudio_sink.c`, `src/trophies/*.cpp`) plus a
+   Boost-free portable kernel event queue (`src/runtime_equeue.c`) and a narrow Android `libScePad` adapter (`android/native/runtime_pad_android.c`).
 2. Wraps every HLE function export in a FEXCore veneer (`guest_host_function`) and routes unresolved function imports
    through 32-byte x86-64 trap stubs (`unresolved_trap`) that record NID, library, symbol name, guest caller offset,
    arguments and registers, then halt the guest (`guest_cpu_halt`) without crashing the launcher: no further guest
@@ -429,6 +429,64 @@ flowchart LR
   instructions. Their x86-host behaviour is unchanged.
 - Under a future AOT backend, each hook site would be a compiled call-out generated from the per-build site tables,
   with the enable decision made at runtime from settings, as the hook installers make it today.
+
+### The desktop patches on Android (AND-19, AND-20)
+
+`android/native/game_patches_android.c` runs the desktop loader's installers from `src/` in the desktop order, on the
+sites `launcher/feature_sites.cpp` verifies, keyed by the same `TITLEID-version` build key; `dcp.ini` is read with the
+video core's parser (`game_settings_android.cpp`). Hand-written stubs take handler addresses from
+`guest_hook_handler_address`, and handlers that call a game function use `GUEST_CALL` (`src/guest_hook.h`), which is
+the plain typed call on x86-64 hosts and `guest_hook_call` (FEX `guest_call`) under a translator. `guest_call` takes up
+to 16 integer arguments (past the sixth on the stack) and `guest_call_xmm` adds float and double arguments in xmm0 to
+xmm7; a nested call (guest, host, guest) enters with the SysV stack alignment. The guest CPU self-test and
+`dcp-guest-hook-call-tests` cover both paths.
+
+| Desktop feature | Android |
+|---|---|
+| Exit Game (title row), Skip Intro, Unlock Gallery, Japanese Menu Buttons, Story and Tutorial skip offers, Unlock Labyrinth and Ultimate Tower, startup save, item attack cap and Kraken fixes, PS Vita Direct Touch, native frames, cheats, AI Companion Cooking, render resolution and aspect ratio, Boss Battle (offline) | shared installers |
+| Advanced Camera, True Ultrawide, Character Highlight table | shared, `-Gpu` packages only |
+| Online Play (platform report, party, party pass guard), Early Story Online, Comms Wheel, Boss Battle Online and statistics, Combat Statistics, online cheat restrictions and Save Integrity | shared, `-Gpu` packages only: the desktop network stack (`src/net/`, `runtime_online`) over OpenSSL's static `libssl`, with the platform reported as `Android` and the system CA directory as the trust store |
+| Menu & Subtitles translations (Brazilian Portuguese, English on Japanese builds, Russian, Korean), Voice Language | shared, `-Gpu` packages only: the launcher's translation tables are embedded as on the desktop and the same installers run |
+| Character editor appearances and overrides | shared, `-Gpu` packages only: `install_custom_appearance` and `install_character_overrides` with the appearance runtime (`launcher/appearance_runtime.cpp`, `launcher/wizard_hood.cpp`) over libpng 1.6.58; the weapon-name call goes through `GUEST_CALL` |
+| LZCNT rewrite, crash dumps, log rotation, Discord presence | desktop host concerns: FEX provides LZCNT, Android logs faults itself |
+
+Every desktop installer is in the table at the top of `game_patches_android.c`, and `tests/android/android_package_tests.ps1`
+fails when the desktop loader gains one the table does not classify. The boot report starts with a summary: build key,
+patches applied, the ones wanted but unavailable, the desktop features Android lacks, audio backend, Direct Touch,
+save folder and graphics driver.
+
+Exit Game stops the boot as Stop game does, after any save in progress, and the game screen returns to the launcher.
+It is the title row, the game menu's Exit Game entry and the controller exit shortcut (L1 + R1 + Options held for two
+seconds on one player's gamepad, when Controller Exit Shortcut is on), all through `dcpgpu_request_close` as on the
+desktop. The Comms Wheel opens from its controller shortcut on player 1's gamepad or the on-screen controls (View/Back
+is the touchpad button), and from the game menu while an online room allows it.
+The settings these patches read come from `dcp.ini` in the app's game folder, written by the shared in-game Options
+overlay. On Android it opens from the touch overlay's game menu (Options), the L3+R3 chord on the virtual or a
+physical pad, and closes with Back. Its rows take taps, drags scroll the list, and text fields use the system
+keyboard; game input is neutral while it is open. Rows Android hides are listed with their reason in
+`tests/android/android_package_tests.ps1`: window mode, title bar counters and mouse rows (platform). Controller
+Rumble drives each player's gamepad vibrators. Online Play, its name and the other launcher settings are set on the
+launcher's pages, as on the desktop.
+
+## Launcher
+
+Packages with the video core (`-Gpu`) open the desktop launcher (`launcher/launcher.cpp` and every page and model it
+uses), not an Android rewrite. `LauncherActivity` runs it in its own `:launcher` process on EGL and OpenGL ES 3
+(`android/native/launcher_host_android.cpp`, Dear ImGui's GLES 3 backend), with touch, the system keyboard, a
+physical keyboard and gamepad navigation. Play starts `GameActivity`; when the game ends the launcher opens again.
+Android-only code is limited to the host, input, the HTTPS backend (`android/native/http_android.cpp`, OpenSSL over
+sockets with the system CA directory, the same contract as TRG's downloads) and lifecycle. The pages are the
+desktop's: Home and Community, Online (Online Play, name, lobby and friends), Leaderboards, Trophies, Character editor
+and Inventory, Saves (backups, import, export, restore), game files and versions, Settings, Bug reports and Updates.
+Launcher rows hidden on Android are platform rows only (window mode and size, monitor, renderer and graphics card,
+keyboard, mouse and touchscreen bindings), listed in `tests/android/android_package_tests.ps1`. The updater reports a
+new release; on Android the APK is installed by the user. Installing from a folder outside the app needs All files
+access, which the launcher asks for once. The previous development screen is "Android setup", a button in the
+launcher's corner.
+
+The launcher sees a running game through `<game>/user/.game-running`, locked while the game boots and runs. Before it
+reads saves, it puts back any save a stopped game left mid-save (the same journal code the game's mount uses), so a
+save it shows, backs up or replaces is never half-written and a replacement is not undone by the next mount.
 
 ## Memory
 

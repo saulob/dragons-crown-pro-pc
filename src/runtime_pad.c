@@ -639,7 +639,7 @@ static void apply_comms_wheel(PadData *d) {
         nav|=(k[keys.scancode[DCP_KEY_LEFT_STICK_RIGHT]] || k[keys.scancode[DCP_KEY_RIGHT_STICK_RIGHT]]) ? 8 : 0;
     }
     const DcpCommsPadIn in={pad_buttons,comms_session_available(),
-                            d->right_x,d->right_y,(d->buttons & BTN_CIRCLE)!=0,(d->buttons & BTN_CROSS)!=0,nav};
+                            d->right_x,d->right_y,(d->buttons & BTN_CIRCLE)!=0,(d->buttons & BTN_CROSS)!=0,nav,0};
     DcpCommsPadOut out;
     dcpgpu_comms_wheel_step(&in,&out);
     if (out.hide_dpad_up) d->buttons&=~BTN_UP;

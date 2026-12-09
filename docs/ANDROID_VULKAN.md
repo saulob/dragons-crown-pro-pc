@@ -182,7 +182,8 @@ the `-Gpu` APK has not been packaged or run.
   is used. Without `-Gpu` the package has no video core, and **Boot game** reports the first graphics function it
   reaches.
 - **Platform layer.** Window, input subset and PNG decoding are Android implementations
-  (`gpu_window_android.cpp`, `gpu_sdl_android.cpp`, `gpu_png_android.cpp`); SDL3 and libpng are not used. Text input is
+  (`gpu_window_android.cpp`, `gpu_sdl_android.cpp`, `gpu_png_android.cpp`); SDL3 is not used, and libpng only by the
+  character appearance runtime. Text input is
   cancelled. Trophy notifications are shown without their sound: there is no audio output yet. Cheats, Boss Battle, AI Companion Cooking and online play are not available in this package.
 - **Imports.** All 97 `libSceGnmDriver` and 12 `libSceVideoOut` names the game imports are registered by the shared
   libraries (static comparison). They are bound through FEXCore host-call veneers, and the shared VideoOut port is the

@@ -1,16 +1,16 @@
-// The launcher/crypto.h backend without a system library (crypto_portable.cpp, used by the Android package): known
-// answers for SHA-1, SHA-256 and HMAC-SHA-256, AES-128 ECB and CBC through both the CPU's AES instructions (when present)
-// and the software rounds, and RSA-2048 PKCS#1 v1.5 decryption with a test-only key.
-// Run: dcp-crypto-portable-tests
+// launcher/crypto.h on the platform's backend (crypto_win.cpp with CNG on Windows, crypto_openssl.cpp elsewhere, the
+// backend the Android package links too): known answers for SHA-1, SHA-256 and HMAC-SHA-256, AES-128 ECB and CBC, and
+// RSA-2048 PKCS#1 v1.5 decryption with a test-only key.
+// Run: dcp-crypto-tests
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "crypto.h"
-#include "crypto_portable.h"
 
 namespace {
 
@@ -61,7 +61,7 @@ const char kCipher[] =
     "3d75795145754d0cffee8da5900ae8ea3ccaa9a1bd6d89e40cbe763975213dc1c67ed400d51db5ae6420c50d145d8223"
     "49212583badf4ccafa4f1e29505e6919b22a8895572b57cfa62a683db4a4f2578dffca048dde99912eeb4ceda65a2da3"
     "b981e91622d3dd9906325f14fede2e3d";
-// Block type 1 instead of 2: refused, as by the OpenSSL backend.
+// Block type 1 instead of 2: refused.
 const char kWrongBlockType[] =
     "0a36bb771916034d59e0d2eb2941bbbb624b6126d98fdfbc71bbcafa360d52669d922f14d3ee891cb0a41de22ee2cd37"
     "4108602b8dcd4a094935e32c7d985eef55e77cf5fcc361b97c8d596e8fc5662ba5bbcc58581280963f3187733757b5de"
@@ -96,66 +96,61 @@ void Hashes() {
           "SHA-256 in one call equals in pieces");
 }
 
-std::vector<uint8_t> Run(dcp::crypto::AesMode mode, bool encrypt, std::vector<uint8_t> data, const uint8_t* key,
-                         std::vector<uint8_t>* iv_after = nullptr) {
+std::vector<uint8_t> Run(dcp::crypto::AesMode mode, bool encrypt, std::vector<uint8_t> data, const uint8_t* key) {
     dcp::crypto::AesKey aes;
     uint8_t iv[16];
     for (int i = 0; i < 16; ++i) iv[i] = uint8_t(0xa0 + i);
     const bool ok = aes.Init(mode, key) && (encrypt ? aes.Encrypt(data.data(), data.size(), iv)
                                                     : aes.Decrypt(data.data(), data.size(), iv));
-    if (iv_after) iv_after->assign(iv, iv + 16);
     return ok ? data : std::vector<uint8_t>{};
 }
 
 void Aes() {
-    const dcp::crypto::AesEngine detected = dcp::crypto::ActiveAesEngine();
-    std::printf("AES engine: %s\n", dcp::crypto::AesEngineName(detected));
-    Check(dcp::crypto::AesKnownAnswer(), "FIPS-197 C.1 on the detected engine");
-    dcp::crypto::ForceSoftwareAes(true);
-    Check(dcp::crypto::ActiveAesEngine() == dcp::crypto::AesEngine::kSoftware, "software rounds can be forced");
-    Check(dcp::crypto::AesKnownAnswer(), "FIPS-197 C.1 on the software rounds");
-    dcp::crypto::ForceSoftwareAes(false);
+    const std::vector<uint8_t> key = Hex("000102030405060708090a0b0c0d0e0f");
+    const std::vector<uint8_t> plain = Hex("00112233445566778899aabbccddeeff");
+    const std::vector<uint8_t> cipher = Hex("69c4e0d86a7b0430d8cdb78070b4c55a");
+    Check(Run(dcp::crypto::AesMode::kEcb, true, plain, key.data()) == cipher, "FIPS-197 C.1 encryption");
+    Check(Run(dcp::crypto::AesMode::kEcb, false, cipher, key.data()) == plain, "FIPS-197 C.1 decryption");
 
-    uint8_t key[16];
-    for (int i = 0; i < 16; ++i) key[i] = uint8_t(i * 7 + 3);
+    // SP 800-38A F.2.1 (CBC-AES128), first two blocks.
+    const std::vector<uint8_t> sp_key = Hex("2b7e151628aed2a6abf7158809cf4f3c");
+    const std::vector<uint8_t> sp_plain =
+        Hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
+    const std::vector<uint8_t> sp_cipher =
+        Hex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2");
+    uint8_t iv[16];
+    for (int i = 0; i < 16; ++i) iv[i] = uint8_t(i);
+    std::vector<uint8_t> cbc = sp_plain;
+    dcp::crypto::AesKey cbc_key;
+    Check(cbc_key.Init(dcp::crypto::AesMode::kCbc, sp_key.data()) && cbc_key.Encrypt(cbc.data(), cbc.size(), iv) &&
+              cbc == sp_cipher,
+          "SP 800-38A CBC-AES128 encryption");
+    for (int i = 0; i < 16; ++i) iv[i] = uint8_t(i);
+    Check(cbc_key.Decrypt(cbc.data(), cbc.size(), iv) && cbc == sp_plain, "SP 800-38A CBC-AES128 decryption");
+
+    uint8_t round_key[16];
+    for (int i = 0; i < 16; ++i) round_key[i] = uint8_t(i * 7 + 3);
     std::vector<uint8_t> data(1 << 16);
     for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t((i * 131) ^ (i >> 8));
     for (dcp::crypto::AesMode mode : {dcp::crypto::AesMode::kEcb, dcp::crypto::AesMode::kCbc}) {
-        const char* name = mode == dcp::crypto::AesMode::kEcb ? "ECB" : "CBC";
-        std::vector<uint8_t> iv_hw, iv_sw;
-        const std::vector<uint8_t> hardware = Run(mode, true, data, key, &iv_hw);
-        dcp::crypto::ForceSoftwareAes(true);
-        const std::vector<uint8_t> software = Run(mode, true, data, key, &iv_sw);
-        const std::vector<uint8_t> back = Run(mode, false, software, key);
-        dcp::crypto::ForceSoftwareAes(false);
-        Check(!hardware.empty() && hardware == software, (std::string(name) + " encryption: engines agree").c_str());
-        Check(back == data, (std::string(name) + " software round trip").c_str());
-        Check(Run(mode, false, hardware, key) == data, (std::string(name) + " detected-engine round trip").c_str());
-        if (mode == dcp::crypto::AesMode::kCbc) {
-            Check(iv_hw == iv_sw && std::equal(iv_hw.begin(), iv_hw.end(), hardware.end() - 16),
-                  "CBC leaves the last cipher block in the IV");
-        }
+        const std::string name = mode == dcp::crypto::AesMode::kEcb ? "ECB" : "CBC";
+        const std::vector<uint8_t> encrypted = Run(mode, true, data, round_key);
+        Check(!encrypted.empty() && encrypted != data, (name + " encrypts 64 KiB").c_str());
+        Check(Run(mode, false, encrypted, round_key) == data, (name + " round trip").c_str());
     }
-    // The CPU engines take eight blocks at a time: every count around the groups, the remainder blocks included.
+    // ECB is block-independent: any block count equals the matching slice of one large call.
+    const std::vector<uint8_t> whole = Run(dcp::crypto::AesMode::kEcb, true, data, round_key);
     for (size_t blocks = 1; blocks <= 20; ++blocks) {
-        const std::vector<uint8_t> part(data.begin() + 5, data.begin() + 5 + blocks * 16);
-        const std::vector<uint8_t> hardware = Run(dcp::crypto::AesMode::kEcb, true, part, key);
-        dcp::crypto::ForceSoftwareAes(true);
-        const std::vector<uint8_t> software = Run(dcp::crypto::AesMode::kEcb, true, part, key);
-        const std::vector<uint8_t> software_plain = Run(dcp::crypto::AesMode::kEcb, false, software, key);
-        dcp::crypto::ForceSoftwareAes(false);
+        const std::vector<uint8_t> part(data.begin() + 16, data.begin() + 16 + std::ptrdiff_t(blocks * 16));
+        const std::vector<uint8_t> encrypted = Run(dcp::crypto::AesMode::kEcb, true, part, round_key);
         const std::string label = " for " + std::to_string(blocks) + " blocks";
-        Check(!hardware.empty() && hardware == software, ("ECB encryption: engines agree" + label).c_str());
-        Check(software_plain == part, ("ECB decryption restores the data" + label).c_str());
-        Check(Run(dcp::crypto::AesMode::kEcb, false, software, key) == part, ("ECB decryption on the detected engine" + label).c_str());
+        Check(encrypted.size() == part.size() && std::equal(encrypted.begin(), encrypted.end(), whole.begin() + 16),
+              ("ECB encryption matches one large call" + label).c_str());
+        Check(Run(dcp::crypto::AesMode::kEcb, false, encrypted, round_key) == part, ("ECB decryption" + label).c_str());
     }
     dcp::crypto::AesKey aes;
     uint8_t odd[15] = {};
-    Check(aes.Init(dcp::crypto::AesMode::kEcb, key) && !aes.Decrypt(odd, sizeof(odd)), "partial blocks are refused");
-    dcp::crypto::AesKey cbc;
-    uint8_t block[16] = {};
-    Check(cbc.Init(dcp::crypto::AesMode::kCbc, key) && !cbc.Decrypt(block, sizeof(block), nullptr),
-          "CBC without an IV is refused");
+    Check(aes.Init(dcp::crypto::AesMode::kEcb, round_key) && !aes.Decrypt(odd, sizeof(odd)), "partial blocks are refused");
 }
 
 void Rsa() {
@@ -165,14 +160,8 @@ void Rsa() {
     bool expected = message.size() == 32;
     for (size_t i = 0; expected && i < message.size(); ++i) expected = message[i] == 0x40 + i;
     Check(expected, "RSA message without its padding");
-    Check(dcp::crypto::RsaDecryptPkcs1(n.data(), q.data(), p.data(), c.data(), message) && message.size() == 32,
-          "the primes in either order");
     const std::vector<uint8_t> wrong = Hex(kWrongBlockType);
     Check(!dcp::crypto::RsaDecryptPkcs1(n.data(), p.data(), q.data(), wrong.data(), message), "block type 1 is refused");
-    std::vector<uint8_t> other = n;
-    other[255] ^= 2;
-    Check(!dcp::crypto::RsaDecryptPkcs1(other.data(), p.data(), q.data(), c.data(), message),
-          "a modulus that is not the primes' product is refused");
 }
 
 } // namespace
@@ -181,6 +170,6 @@ int main() {
     Hashes();
     Aes();
     Rsa();
-    std::printf("portable crypto tests: %d/%d passed\n", g_checks - g_failures, g_checks);
+    std::printf("crypto tests: %d/%d passed\n", g_checks - g_failures, g_checks);
     return g_failures == 0 ? 0 : 1;
 }

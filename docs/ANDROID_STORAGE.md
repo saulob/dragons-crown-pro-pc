@@ -107,7 +107,8 @@ What changed (all byte-identical in output; keys, validation and crypto are unch
 - `launcher/pkg_xts.h`: AES-XTS in 64 KiB slices with word-wise masks (no mask array, no byte loops), so the data stays
   in cache between the mask passes and the AES call. It is built on `AesKey` ECB, so the CNG and OpenSSL backends keep
   working.
-- `launcher/crypto_portable.cpp`: ARMv8 and AES-NI ECB process eight independent blocks at a time.
+- `launcher/crypto_openssl.cpp` (OpenSSL `libcrypto`): ECB uses OpenSSL's ARMv8 Cryptography Extensions or AES-NI
+  code, detected at run time, over each 64 KiB slice in one call.
 - `launcher/pkg_extract.cpp`: chunks of 4 MiB (`kExtractChunkBytes`); one reused `z_stream` for every block; no zero
   fill of the output; `posix_fadvise(SEQUENTIAL)`; unbuffered file writes of whole chunks. Extraction is three stages in
   three threads (read, decrypt and inflate, write) with three slots in flight (about 24 MiB instead of 48 MiB). The
@@ -156,16 +157,16 @@ a measured result; the next device log's per-file, interval and heartbeat lines 
 ### Logs
 
 The numbered session log (`files/logs/dcp_android_NNN.log`) records the source type, the identified title, region and
-version, each stage, progress every 10 %, the storage check, the AES engine and its known-answer result, the
+version, each stage, progress every 10 %, the storage check, the OpenSSL version and the AES known-answer result, the
 extraction metrics above, the files written, the executable fingerprint, the Android runtime status, the duration and the exact failure reason. Source
 document names are not logged (the source is "selected package" or "selected folder"); no key is logged.
 
 ### Crypto
 
-`launcher/crypto_portable.cpp` implements `launcher/crypto.h` without a system library: SHA-256 and HMAC from
-`src/net/crypto.cpp`, SHA-1, AES from `gpu/shadps4/common/aes.h` with ARMv8 Cryptography Extensions or AES-NI when the
-CPU has them, and RSA-2048 with the CRT. It decrypts what the desktop backends decrypt (the public fake-package keys
-in `launcher/pkg_extract.cpp`) and nothing else.
+The Android package uses the Linux backend of `launcher/crypto.h`, `launcher/crypto_openssl.cpp`, over a static
+OpenSSL `libcrypto` built by `tools/build-android.ps1` (see [ANDROID_BUILD.md](ANDROID_BUILD.md)); Windows keeps CNG
+(`crypto_win.cpp`). It decrypts what the desktop backends decrypt (the public fake-package keys in
+`launcher/pkg_keys.h`) and nothing else.
 
 ## Implemented in phase 02 (superseded by AND-07)
 
@@ -236,6 +237,17 @@ the space used by layered builds; the launcher reports the space needed before s
   under their own names (the touch controller settings and the driver choice are separate files in app storage), and desktop builds keep ignoring keys they do not own, as they do today. Settings that do not
   apply on Android (window modes, OpenGL and Direct3D 11, the desktop updater) are reported as not available.
 - Existing save-integrity rules, including the character integrity checks for online play, are unchanged.
+- **Interrupted saves** (Android): save files are written in place exactly as on the desktop (truncation, offsets,
+  several descriptors and closing behave the same). Before the first change to each file while a save is mounted for
+  writing, the file is copied to `<dir>.sce_sys/.dcp-journal` (or recorded as new), and the journal is deleted when the
+  game unmounts the save. A worker stopped or killed mid-save leaves the journal behind, and the next mount of that save
+  puts the previous files back before the game reads them. The journal's index is removed first when committing, and
+  only after every save file still open is synced, so a finished save is never rolled back. The launcher puts back a
+  stopped save the same way before it reads saves (not while the game runs). Desktop builds do not journal.
+- **Stopping the game on Android**: Stop game and leaving the game screen first wait, for at most five seconds, for a
+  save the game is writing to finish; the wait runs off the UI thread. A save in progress is logged
+  (`game boot: stop waits for the save in progress`). The game still saves only at its own save points (the Inn
+  character select, stage results): progress after the last save point is lost when the game stops, as on a PS4.
 
 ## Logs and reports
 

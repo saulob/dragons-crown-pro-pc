@@ -127,11 +127,13 @@ constexpr char kShowLauncherHelp[] = "Off starts the game directly. Hold Shift w
 constexpr char kShowLauncherHelp[] =
     "Off starts the game directly. Hold Shift while starting, or start the program with --launcher, to bring it back.";
 #endif
+#ifndef __ANDROID__
 constexpr char kWindowSizeHelp[] =
     "The game window's size in pixels in Windowed mode. The picture keeps its shape: other window shapes get black bars.";
 constexpr char kGraphicsCardHelp[] =
     "Selects which graphics card renders the game. If the selected card is no longer available, the first available "
     "card is used.";
+#endif
 #ifdef _WIN32
 constexpr char kRendererHelp[] =
     "Auto picks the best renderer and Vulkan version this system supports. Vulkan 1.3 is the standard renderer for "
@@ -147,7 +149,9 @@ constexpr char kRendererHelp[] =
     "experimental alternative that renders only part of the game's features. A choice other than Auto is used as is: "
     "when it cannot run, the game says what is missing. Takes effect the next time the game starts.";
 #endif
+#ifndef __ANDROID__
 constexpr char kMonitorHelp[] = "The display the game opens on.";
+#endif
 constexpr char kVSyncHelp[] = "On prevents tearing. Off allows it, for the lowest latency and G-Sync/FreeSync.";
 constexpr char kPresentationHelp[] =
     "Controls how the rendered image fits a window or display with a different aspect ratio.";
@@ -315,6 +319,25 @@ __attribute__((format(printf, 1, 2))) void Log(const char* format, ...) {
     std::printf("\n");
 }
 
+trg::Fonts LauncherFonts(float size) {
+#ifdef __ANDROID__
+    // TRG looks for the desktop systems' fonts; Android's own family is Roboto.
+    trg::Fonts fonts;
+    fonts.size = size;
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    const auto add = [&](const char* path) {
+        std::error_code ec;
+        return std::filesystem::exists(path, ec) ? atlas->AddFontFromFileTTF(path, size) : nullptr;
+    };
+    fonts.regular = add("/system/fonts/Roboto-Regular.ttf");
+    fonts.bold = add("/system/fonts/Roboto-Bold.ttf");
+    if (!fonts.regular) fonts.regular = atlas->AddFontDefault();
+    return fonts;
+#else
+    return trg::LoadSystemFonts(size);
+#endif
+}
+
 bool LoadLauncherImage(const char* file, DcpPng::Image& image) {
     const char* base = SDL_GetBasePath();
     if (!base) {
@@ -455,12 +478,16 @@ public:
         safe_mode_installed_ = InstalledSafeMode(paths_.app0);
         Log("arachnophobia safe mode: %s installed", safe_mode_installed_ ? "on" : "off");
         placement_ = PlacementTracker(host_.Restored());
-        fonts_ = trg::LoadSystemFonts(trg::layout::kTextBody);
+        fonts_ = LauncherFonts(trg::layout::kTextBody);
         if (LoadLauncherImage("header-art.png", header_art_image_)) {
             header_art_aspect_ = float(header_art_image_.width) / float(header_art_image_.height);
         }
         LoadLauncherImage("home_background.png", home_art_image_);
         sponsor_icon_ = LoadSponsorIcon(host_);
+        if (const int recovered = RecoverStoppedSaves(
+                UserDir(), [] { return OtherProcessRunning(trg::update::CurrentExecutablePath()); })) {
+            Log("saves: %d save(s) a stopped game left mid-save were put back", recovered);
+        }
         trophy_page_ = std::make_unique<TrophyPage>(host_, UserDir());
         online_page_ = std::make_unique<OnlinePage>(UserDir(), [this] { return std::string(build_ ? build_->title_id : ""); });
         online_page_->SetTrophyGame([this] { return files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path(); });
@@ -1097,6 +1124,8 @@ private:
     static bool UseBuiltInChooser() {
 #ifdef _WIN32
         return false;
+#elif defined(__ANDROID__)
+        return true;
 #else
         const std::string_view preference = FileChooserPreference();
         if (preference != "") {
@@ -1520,13 +1549,15 @@ private:
     }
 
     void PageDisplay(trg::Ui& ui) {
+        const DcpAspectRatio& previous_aspect = SavedAspectRatio();
+#ifndef __ANDROID__ // Android: the game fills the screen; no window or monitor to choose
         ui.Choice("Display mode", "Borderless Fullscreen fills the monitor. F11 switches while playing.", kDisplayModeKey,
                   "windowed", {{"windowed", "Windowed"}, {"borderless", "Borderless Fullscreen"}}, 2);
-        const DcpAspectRatio& previous_aspect = SavedAspectRatio();
         ui.Row("Window size", kWindowSizeHelp);
         WindowSizeCombo();
         ui.Row("Monitor", kMonitorHelp);
         MonitorCombo();
+#endif
         std::vector<trg::Option> aspects;
         const bool restricted = RestrictedToNativeResolution(build_);
         for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {
@@ -1546,9 +1577,11 @@ private:
                   kTrueUltrawideKey, false, "Off", "On");
         ImGui::EndDisabled();
         CameraRows(ui);
+#ifndef __ANDROID__ // Android: Vulkan only, on the driver chosen in Android setup
         RendererRow(ui);
         ui.Row("Graphics card", kGraphicsCardHelp);
         GraphicsCardCombo();
+#endif
         ui.Toggle("VSync", kVSyncHelp, kVSyncKey, true, "Off", "On");
         std::vector<trg::Option> presentations;
         for (const PresentationChoice& choice : kPresentationChoices) {
@@ -1788,6 +1821,7 @@ private:
         }
         ui.Toggle("Japanese Menu Buttons", JapaneseMenuButtonsHelp().c_str(), kJapaneseMenuButtonsKey, false, "Off", "On");
         ui.Toggle("Controller Rumble", kControllerRumbleHelp, kControllerRumbleKey, true, "Off", "On");
+#ifndef __ANDROID__ // Android: the game reads gamepads and the touch overlay, which has its own settings
         ui.Info("Keyboard", "Always on, together with the controller.");
         if (ui.ConfirmRow("Keyboard defaults", "Puts the keyboard controls and the port hotkeys back to their defaults.",
                           "Reset to defaults", "Put every key back to its default?", "Reset")) {
@@ -1811,6 +1845,7 @@ private:
                 KeyRow(ui, static_cast<DcpKeyAction>(action));
             }
         }
+#endif
         if (ui.Section("Controller shortcuts", true)) {
             ui.Info("Options menu", "L3 + R3");
             ui.Toggle("Controller Exit Shortcut", kControllerExitShortcutHelp, kControllerExitShortcutKey, true, "Off", "On");
@@ -2423,7 +2458,7 @@ DcpLauncherResult ExplainInWindow(const char* topic, const char* cause, const ch
         ShowNativeError(kPortTitle, FailureReport(topic, cause, advice));
         return DCP_LAUNCHER_BLOCKED;
     }
-    const trg::Fonts fonts = trg::LoadSystemFonts(18.0f);
+    const trg::Fonts fonts = LauncherFonts(18.0f);
     const trg::Theme theme = LauncherTheme();
     ProblemDialog dialog;
     dialog.Show(cause, advice);

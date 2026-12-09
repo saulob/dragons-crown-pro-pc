@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,12 @@ struct SaveSelection {
     std::filesystem::path save0;
     uint64_t generation = 0;
 };
+
+// Saves a stopped game left mid-save (Android's save journal, src/save_journal.h) are put back as they were before that
+// save, as the game's next mount would, so the launcher never reads, backs up or replaces a half-written save and a later
+// replacement is not undone by that mount. `game_running` is asked only when one is found: a running game owns them. The
+// number of saves put back.
+int RecoverStoppedSaves(const std::filesystem::path& user_dir, const std::function<bool()>& game_running);
 
 // Every save of a Pro title id, as DiscoverSaves finds them.
 std::vector<DiscoveredSave> DiscoverProSaves(const std::filesystem::path& user_dir, std::string_view active_title_id);

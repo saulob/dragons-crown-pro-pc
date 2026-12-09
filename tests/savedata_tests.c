@@ -24,6 +24,9 @@ int runtime_file_mount(const char *guest, const char *host) {
     return 0;
 }
 void runtime_file_unmount(const char *guest) { (void)guest; }
+static int fake_save_writes, saves_synced;
+int runtime_file_save_writes(void) { return fake_save_writes; }
+void runtime_file_sync_saves(void) { ++saves_synced; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     for (size_t i = 0; i < count; ++i) if (!strcmp(table[i].name, name)) return (uintptr_t)table[i].function;
     return 0;
@@ -646,7 +649,198 @@ static void test_cheat_marks_only_its_beneficiary(void) {
     end();
 }
 
+/* Read-write mounts report save activity and are the only ones whose files are tracked; a read-write mount keeps the
+ * save busy only while its steps are recent or a save file is open. The journal is off by default (desktop). */
+static void test_read_write_mounts_report_busy(void) {
+    begin("busy", "CUSA10454");
+    char save[1200], save_file[1300], other[1300], journal[1300];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA00");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    snprintf(journal, sizeof(journal), "%s.sce_sys/.dcp-journal", save);
+    snprintf(other, sizeof(other), "%s/savedata/1/CUSA10454/SAVEDATA01/SAVE0.DAT", user_dir);
+
+    CHECK(!runtime_savedata_journaling());
+    CHECK(!runtime_savedata_busy() && !runtime_savedata_before_change(save_file));
+    MountResult created;
+    CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &created) == 0);
+    CHECK(runtime_savedata_busy());
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    CHECK(!runtime_savedata_before_change(save) && !runtime_savedata_before_change(other));
+    CHECK(!is_dir(journal));
+    write_text(save_file, "saved");
+    atomic_store(&save_activity_ms, monotonic_ms() - SAVE_SETTLE_MS - 1);
+    CHECK(!runtime_savedata_busy());
+    fake_save_writes = 1;
+    CHECK(runtime_savedata_busy());
+    fake_save_writes = 0;
+    unmount_save(&created);
+    CHECK(!runtime_savedata_busy() && !runtime_savedata_before_change(save_file));
+    end();
+
+    ((InitializeFn)guest("sceSaveDataInitialize3"))(NULL);
+    MountResult loaded;
+    CHECK(mount_save(1, "SAVEDATA00", MODE_RDONLY, &loaded) == 0 && loaded.status == 0);
+    char text[32];
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "saved"));
+    CHECK(!runtime_savedata_before_change(save_file) && !runtime_savedata_busy());
+    unmount_save(&loaded);
+    end();
+}
+
+/* The worker process ends without unmounting: the next one starts with no mounts. */
+static void restart_worker(void) {
+    memset(slots, 0, sizeof(slots));
+    initialized = 0;
+    ((InitializeFn)guest("sceSaveDataInitialize3"))(NULL);
+}
+
+/* With the journal on, files are still written in place (truncation, an empty file and rewrites are what the guest
+ * wrote), a finished save commits at unmount, and a save stopped midway is put back at the next mount. */
+static void test_journal_restores_a_stopped_save(void) {
+    begin("journal", "CUSA10454");
+    runtime_savedata_set_journal(1);
+    char save[1200], save_file[1300], second[1300], created_file[1300], journal[1300], text[64];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA00");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    snprintf(second, sizeof(second), "%s/SAVE1.DAT", save);
+    snprintf(created_file, sizeof(created_file), "%s/NEW.DAT", save);
+    snprintf(journal, sizeof(journal), "%s.sce_sys/.dcp-journal", save);
+
+    MountResult first;
+    CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &first) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1 && is_dir(journal));
+    write_text(save_file, "ONE");
+    unmount_save(&first);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "ONE") && !is_dir(journal));
+
+    /* A finished save that truncates a file to nothing keeps it empty. */
+    MountResult again;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &again) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "");
+    unmount_save(&again);
+    CHECK(read_text(save_file, text, sizeof(text)) && !text[0] && !is_dir(journal));
+    write_text(save_file, "GOOD");
+    write_text(second, "KEEP");
+
+    /* Stopped mid-save: two files rewritten (one twice), one created, then the process ends. */
+    MountResult stopped;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &stopped) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "HALF");
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "HALF AGAIN");
+    CHECK(runtime_savedata_before_change(second) == 1);
+    write_text(second, "");
+    CHECK(runtime_savedata_before_change(created_file) == 1);
+    write_text(created_file, "PARTIAL");
+    restart_worker();
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "HALF AGAIN"));
+    MountResult restored;
+    CHECK(mount_save(1, "SAVEDATA00", MODE_RDONLY, &restored) == 0);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "GOOD"));
+    CHECK(read_text(second, text, sizeof(text)) && !strcmp(text, "KEEP"));
+    CHECK(!is_file(created_file) && !is_dir(journal));
+    unmount_save(&restored);
+
+    /* A journal entry that leaves the save is never followed; a torn last line is ignored. */
+    char index[1400], outside[1300];
+    snprintf(outside, sizeof(outside), "%s/escape.txt", user_dir);
+    write_text(outside, "outside");
+    tree_mkdir(journal);
+    snprintf(index, sizeof(index), "%s/index", journal);
+    write_text(index, "n 00000000 ../../../../../escape.txt\nn 00000001 /abs\nb 0000");
+    MountResult guarded;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &guarded) == 0);
+    CHECK(read_text(outside, text, sizeof(text)) && !strcmp(text, "outside") && !is_dir(journal));
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "GOOD"));
+    unmount_save(&guarded);
+    runtime_savedata_set_journal(0);
+    end();
+}
+
+/* A committed save is never rolled back, even when the commit stopped after removing the index; a file still open at
+ * unmount is synced before the commit; a second descriptor to one file keeps the first backup; a cut-short or forged
+ * index line is never followed; a directory the stopped save created goes; the launcher's recovery is the same. */
+static void test_journal_commit_and_recovery_order(void) {
+    begin("journal-order", "CUSA10454");
+    runtime_savedata_set_journal(1);
+    char save[1200], meta[1300], save_file[1300], made_dir[1300], journal[1300], index[1400], bak[1500], text[64];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA00");
+    snprintf(meta, sizeof(meta), "%s.sce_sys", save);
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    snprintf(made_dir, sizeof(made_dir), "%s/EXTRA", save);
+    snprintf(journal, sizeof(journal), "%s/.dcp-journal", meta);
+    snprintf(index, sizeof(index), "%s/index", journal);
+
+    MountResult created;
+    CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &created) == 0);
+    write_text(save_file, "OLD");
+    unmount_save(&created);
+
+    saves_synced = 0;
+    MountResult finished;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &finished) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "NEW");
+    unmount_save(&finished);
+    CHECK(saves_synced == 1 && !is_dir(journal));
+    restart_worker();
+    MountResult reread;
+    CHECK(mount_save(1, "SAVEDATA00", MODE_RDONLY, &reread) == 0);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "NEW"));
+    unmount_save(&reread);
+
+    /* The commit stopped after the index went: the backups left behind are never read. */
+    tree_mkdir(journal);
+    snprintf(bak, sizeof(bak), "%s/%08x.bak", journal, (unsigned)save_journal_hash("SAVE0.DAT"));
+    write_text(bak, "OLD");
+    MountResult after_commit;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &after_commit) == 0);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "NEW") && !is_dir(journal));
+    unmount_save(&after_commit);
+
+    /* Two descriptors to one file and a created directory, stopped mid-save. */
+    MountResult stopped;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &stopped) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "FIRST HANDLE");
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "SECOND HANDLE");
+    CHECK(runtime_savedata_before_change(made_dir) == 1);
+    tree_mkdir(made_dir);
+    FILE *f = fopen(index, "ab");
+    CHECK(f != NULL);
+    if (f) {
+        fprintf(f, "b %08x SAVE1.DAT\nb %08x SAVE0", (unsigned)save_journal_hash("OTHER.DAT"),
+                (unsigned)save_journal_hash("SAVE0"));
+        fclose(f);
+    }
+    restart_worker();
+    MountResult restored;
+    CHECK(mount_save(1, "SAVEDATA00", MODE_RDONLY, &restored) == 0);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "NEW"));
+    CHECK(!is_dir(made_dir) && !is_dir(journal));
+    unmount_save(&restored);
+
+    /* The launcher's Saves page recovers with the same function, before any mount. */
+    MountResult launcher_case;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &launcher_case) == 0);
+    CHECK(runtime_savedata_before_change(save_file) == 1);
+    write_text(save_file, "TORN");
+    restart_worker();
+    int restored_files = -1;
+    CHECK(save_journal_pending(meta) && save_journal_recover(save, meta, &restored_files) == 0 && restored_files == 1);
+    CHECK(read_text(save_file, text, sizeof(text)) && !strcmp(text, "NEW") && !save_journal_pending(meta));
+    CHECK(save_journal_recover(save, meta, &restored_files) == -1 && restored_files == 0);
+    runtime_savedata_set_journal(0);
+    end();
+}
+
 int main(void) {
+    test_read_write_mounts_report_busy();
+    test_journal_restores_a_stopped_save();
+    test_journal_commit_and_recovery_order();
     test_cheat_use_marks_only_the_campaign_save();
     test_cheat_use_marks_the_party_characters();
     test_cheat_marks_only_its_beneficiary();

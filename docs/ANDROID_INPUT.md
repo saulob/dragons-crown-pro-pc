@@ -15,7 +15,7 @@ additional sources, not a separate input system.
 | Source | Path into the game | Reuse | Status |
 |---|---|---|---|
 | Bluetooth and USB controllers (DualShock 4, DualSense, Xbox and others) | Android key and motion events in the game screen, then JNI, then the pad adapter (AND-13) | The desktop SDL gamepad layout, stick dead zone and trigger threshold of `src/runtime_pad.c` | Implemented, untested on a device. See below. |
-| Physical touchscreen (the phone itself) | A touch that misses every on-screen control is the PS4 touchpad: drag moves the game's pointer, a quick tap clicks | `src/dcp_touchscreen.c` | Implemented (**PS4 Touchpad** mode only), untested on a device. **PS Vita Direct Touch** is not available on Android. |
+| Physical touchscreen (the phone itself) | A touch that misses every on-screen control goes to the game's touch surface. **PS Vita Direct Touch** (default): the game's own hand pointer jumps under the finger, slightly above it, and follows it; a quick tap clicks there. **PS4 Touchpad**: drag moves the pointer, a quick tap clicks | `src/dcp_touchscreen.c`, `src/touch_absolute.c` | Implemented, untested on a device. See "Direct Touch" below. |
 | On-screen virtual controller | An Android View above the game surface, then JNI, then the pad adapter | The touch overlay of `eladharels/uncharted_android` | Implemented, untested on a device. See below. |
 | Keyboard and mouse (Bluetooth, USB, DeX-style desktops) | SDL3 keyboard and mouse, as on the desktop | Mouse Controls, Pointer Control, rebinding | Untested; Android pointer capture is needed for relative mouse movement. |
 | Text entry | SDL text input, which raises the Android soft keyboard | Existing text dialogs and the IME handling | Untested |
@@ -49,6 +49,9 @@ The menu button at the top centre (or Android Back) opens the game menu:
 | Touch controls | Auto (hidden while a gamepad is connected), On, Off | Auto |
 | Opacity | 20% to 100% | 100% |
 | Size (all controls) | 70% to 130% | 100% |
+| Cursor sensitivity (right stick) | 25% to 200%, steps of 5 | 50% |
+| PS Vita Direct Touch | the game's pointer follows a finger on the picture; off: the screen is a PS4 touchpad | on |
+| Pointer above the finger (Direct Touch) | 0 to 64 dp | 24 dp |
 | Floating left stick | the stick appears under a thumb that lands on the left half | off |
 | Edit controller layout | drag a control; - and + resize it (60% to 200%); RESET; DONE | |
 | Reset controller layout | default places and sizes | |
@@ -61,26 +64,56 @@ in app-private storage (`files/touch/controls.properties`).
 Held input is released when the menu or any dialog opens, the window loses focus, the app pauses or the game screen
 closes, and on a cancelled touch.
 
-Not implemented: vibration, a button for the desktop's Options menu and exit shortcut, the Comms Wheel shortcut.
+The touch overlay's game menu has an Options button that opens the desktop Options overlay; Back closes it. It also
+has Comms Wheel (enabled in an online room; the virtual right stick picks a message, Cross sends it, Circle cancels) and
+Exit Game (after any save in progress, as the title row). On gamepads the desktop shortcuts apply: the Comms Wheel's
+controller shortcut on player 1 and the exit shortcut (L1 + R1 + Options held for two seconds) on any player.
+
+The launcher takes touch (tap, drag to scroll), the system keyboard for text fields, a physical keyboard and gamepad
+navigation (Dear ImGui's: D-pad to move, Cross to activate, Circle to cancel); Back closes a dialog or goes back.
+
+### Right stick as the pointer
+
+The virtual right stick moves the game's hand pointer, whose speed follows the stick deflection. The stick is radial
+(a diagonal never exceeds the circle) and its response is curved: the exponent is 100 / Cursor sensitivity, so 100% is
+linear, lower values keep small movements slow and precise, and the stick edge is always full deflection. The left
+stick and physical controllers are unchanged.
+
+### Direct Touch
+
+The Android boot installs the same two hooks as the desktop's PS Vita Direct Touch (`src/touch_absolute.c`), with the
+stubs placed after the boot image and calling their handler through a FEX veneer. While Direct Touch is on and a finger
+is on the picture, the game's pointer update for player 1's port reads the Absolute position mode and the contact is
+mapped with the game's own constants, so the pointer lands under the finger (lifted by the setting above, in
+density-independent pixels). The saved Touch Pad Cursor Control option is never written. Turning Direct Touch off in
+the menu takes effect at once. A build where the hook sites are not found logs
+`Touchscreen mode: PS Vita Direct Touch is not available` and the screen stays a PS4 touchpad.
+
+Touches on on-screen controls never reach the picture; one finger on the left stick and another on the picture work
+together. Only the first finger on the picture is followed.
 
 ## Game-specific interactions
 
 | Interaction | Desktop today | Phone |
 |---|---|---|
-| The red hand pointer (treasure, doors, runes) | Right stick, mouse with Pointer Control, controller touchpad, physical touchscreen modes | Drag on the picture (as the PS4 touchpad) or the virtual right stick; tap to click |
+| The red hand pointer (treasure, doors, runes) | Right stick, mouse with Pointer Control, controller touchpad, physical touchscreen modes | Touch the picture (Direct Touch) or drag on it (PS4 Touchpad), or the virtual right stick; tap to click |
 | Cooking Camp | Pointer and buttons; AI Companion Cooking can run it for the player | The same pointer, with on-screen buttons. The AI cooking feature is unchanged. |
 | Rune spells | Pointer selects runes on the screen | The same pointer |
 | Menus, Inn, Armory | D-pad, sticks, mouse in some menus | D-pad and face buttons |
-| Text dialogs, Comms Wheel | Keyboard or controller | Soft keyboard for text; the Comms Wheel through its controller binding |
+| Text dialogs, Comms Wheel | Keyboard or controller | Soft keyboard for text; the Comms Wheel through its controller shortcut or the game menu |
 
-None of these has been checked on a device. Direct Touch, which would place the pointer under the finger, needs the
-`src/touch_absolute.c` hook that the Android boot does not install.
+None of these has been checked on a device.
 The pointer features above are controller emulation: the game sees only controller input, so online play and the
 game's own logic are unaffected.
 
 ## Local multiplayer
 
-Not implemented on Android: one gamepad and the on-screen controller, both Player 1.
+Each connected gamepad takes a player, as on the desktop: `GameActivity` sends the gamepad list (device id, a hash of
+the device descriptor, Android's controller number) and every key and motion event with its device id;
+`runtime_pad_android.c` assigns players with the desktop ownership table (`src/dcp_pad_owner.c`) and logs the player
+in through the shared UserService, so the game opens that player's pad. A removed gamepad frees its player, who stays
+logged in, as on a PS4; a returning gamepad takes its old player back when it is free. A fifth gamepad drives nobody.
+The on-screen controller and keys from devices that are not gamepads are Player 1's. Not checked on a device.
 
 ## System integration
 
@@ -93,8 +126,8 @@ Not implemented on Android: one gamepad and the on-screen controller, both Playe
 ## Physical controllers (AND-13)
 
 `GameActivity` forwards gamepad keys (`dispatchKeyEvent`) and joystick motion (`dispatchGenericMotionEvent`) to
-`android/native/runtime_pad_android.c`, which keeps them under a lock and reports them as Player 1's PS4 pad. The
-mapping (`pad_android_map.h`) is the desktop's SDL gamepad layout:
+`android/native/runtime_pad_android.c`, which keeps them under a lock and reports them as the PS4 pad of the gamepad's
+player (see Local multiplayer). The mapping (`pad_android_map.h`) is the desktop's SDL gamepad layout:
 
 | Android | PS4 |
 |---|---|
@@ -109,11 +142,12 @@ Every key from a gamepad is consumed, so **B (Circle) and a gamepad Back never a
 Back gesture opens the game menu. Select is a left-side touchpad click.
 
 Until a gamepad has been seen, Player 1 reads neutral and connected, so the boot never waits at a reconnect prompt.
-After one is seen, its removal reports Player 1 as disconnected, as on a PS4. There are no automatic presses, and the
+After one is seen, the removal of Player 1's gamepad reports Player 1 as disconnected, as on a PS4, unless the
+on-screen controller is on. There are no automatic presses, and the
 port never presses a button for the player. The port's save list (`sceSaveDataDialog`) reads the same pad: D-pad or
 left stick to move, Cross to choose, Circle to cancel. Limitations:
-- one physical gamepad, as Player 1;
-- no rumble, light bar or motion sensors;
+- vibration (Controller Rumble) uses the gamepad's vibrators: two motors when it has two, one otherwise;
+- no light bar or motion sensors;
 - the DualShock 4 touchpad surface is not read.
 
 ## Phase 02

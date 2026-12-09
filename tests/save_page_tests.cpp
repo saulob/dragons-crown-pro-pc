@@ -33,6 +33,7 @@
 #include "save_discovery.h"
 #include "save_edit.h"
 #include "save_import.h"
+#include "save_journal.h"
 #include "character_integrity.h"
 #include "save_page_model.h"
 #include "save_ps3.h"
@@ -847,6 +848,36 @@ void TestImport(const fs::path& base) {
 }
 
 // ---- Restore ----
+
+// A save the game was stopped in (Android's save journal) is put back before the launcher reads or replaces it, never
+// while the game runs; the running check is made only when a journal is found.
+void TestRecoverStoppedSaves(const fs::path& base) {
+    const fs::path user = base / "recover" / "user";
+    std::error_code ec;
+    fs::remove_all(base / "recover", ec);
+    const fs::path save0 = SaveFile(user, "CUSA10454", "SAVEDATA00");
+    const fs::path journal = save0.parent_path().parent_path() / "SAVEDATA00.sce_sys" / SAVE_JOURNAL_DIR;
+    const Bytes good = MakeSave(3);
+    WriteBytes(save0, good);
+    int asked = 0;
+    const auto running = [&asked](bool answer) { return [&asked, answer] { ++asked; return answer; }; };
+    CHECK(RecoverStoppedSaves(user, running(false)) == 0 && asked == 0);
+
+    char hash[16];
+    std::snprintf(hash, sizeof(hash), "%08x", unsigned(save_journal_hash("SAVE0.DAT")));
+    WriteBytes(journal / (std::string(hash) + ".bak"), good);
+    const std::string line = std::string("b ") + hash + " SAVE0.DAT\n";
+    WriteBytes(journal / "index", Bytes(line.begin(), line.end()));
+    const Bytes torn(good.begin(), good.begin() + good.size() / 2);
+    WriteBytes(save0, torn);
+
+    CHECK(RecoverStoppedSaves(user, running(true)) == 0 && asked == 1);
+    CHECK(ReadBytes(save0) == torn && fs::is_directory(journal));
+    CHECK(RecoverStoppedSaves(user, running(false)) == 1 && asked == 2);
+    CHECK(ReadBytes(save0) == good && !fs::exists(journal));
+    CHECK(Only(user).model.valid());
+    CHECK(RecoverStoppedSaves(user, running(false)) == 0 && asked == 2);
+}
 
 void TestRestore(const fs::path& base) {
     const fs::path user = base / "restore";
@@ -4026,7 +4057,7 @@ int main(int argc, char** argv) {
         {"save-page-ps3-layout38", [] { TestPs3LayoutV38(); TestPs3ConversionV38(); TestPs3LayoutValidation(); }},
         {"save-page-ps3-mutations", [] { TestPs3ConversionMutations(); }},
         {"save-page-ps3-v38-import", [&] { TestPs3V38Import(base); }},
-        {"save-page-restore", [&] { TestRestore(base); TestInstalledDestination(base); }},
+        {"save-page-restore", [&] { TestRestore(base); TestInstalledDestination(base); TestRecoverStoppedSaves(base); }},
         {"save-page-editor-contract", [&] { TestEditorInvalidation(base); }},
         {"save-page-backup-list", [&] { TestBackupMetadataCases(base); }},
         {"save-page-backup-import", [&] { TestBackupImport(base); }},

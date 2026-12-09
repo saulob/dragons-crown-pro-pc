@@ -32,11 +32,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Development launcher. Opening it runs no native code: this process never loads libdcp_android.so. Every native
+ * Android setup and development tools. Packages with the video core open the desktop launcher (LauncherActivity)
+ * instead, which reaches this screen through its Android setup button. Opening it runs no native code: this process never loads libdcp_android.so. Every native
  * operation is a button that runs in the ":native" worker process (NativeWorkerService, VulkanSmokeActivity), so a
  * crash there is reported here and the next operation can still run.
  */
 public final class DevLauncherActivity extends Activity {
+    static final String EXTRA_SETUP = "setup";
     private static final String TAG = "DCP";
     private static final int REQUEST_EXPORT = 1;
     private static final int REQUEST_IMPORT_PKG = 2;
@@ -76,6 +78,11 @@ public final class DevLauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (BuildConfig.DCP_ANDROID_GPU && !getIntent().getBooleanExtra(EXTRA_SETUP, false)) {
+            startActivity(new Intent(this, LauncherActivity.class));
+            finish();
+            return;
+        }
         logDir = new File(getFilesDir(), "logs");
         try {
             sessionLog = DiagnosticLog.openSession(logDir);

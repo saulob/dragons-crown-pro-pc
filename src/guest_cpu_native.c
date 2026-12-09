@@ -5,8 +5,15 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef uint64_t (GUEST_HOST_ABI *GuestFn6)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+/* SysV assigns integer and float arguments separately: six integers in registers, eight doubles in xmm0..7 and the
+ * later integers on the stack in order, whatever the prototype interleaves. */
+typedef uint64_t (GUEST_HOST_ABI *GuestFnFull)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double,
+                                               double, double, double, double, double, double, uint64_t, uint64_t,
+                                               uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                                               uint64_t);
 
 GuestCpuBackend guest_cpu_backend(void) { return GUEST_CPU_NATIVE; }
 const char *guest_cpu_backend_name(void) { return "native x86-64"; }
@@ -55,9 +62,20 @@ void guest_cpu_halt_reset(void) { __atomic_store_n(&g_halted, 0, __ATOMIC_RELEAS
 
 uint64_t guest_call(uintptr_t entry, const uint64_t *args, unsigned count) {
     if (guest_cpu_halted()) return 0;
+    if (count > 6) return guest_call_xmm(entry, args, count, NULL, 0);
     uint64_t a[6] = {0};
     for (unsigned i = 0; i < count && i < 6; ++i) a[i] = args[i];
     return ((GuestFn6)entry)(a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+uint64_t guest_call_xmm(uintptr_t entry, const uint64_t *args, unsigned count, const uint64_t *xmm, unsigned xmm_count) {
+    if (guest_cpu_halted() || count > GUEST_CALL_MAX_ARGS || xmm_count > GUEST_CALL_MAX_XMM) return 0;
+    uint64_t a[GUEST_CALL_MAX_ARGS] = {0};
+    double d[GUEST_CALL_MAX_XMM] = {0};
+    for (unsigned i = 0; i < count; ++i) a[i] = args[i];
+    for (unsigned i = 0; i < xmm_count; ++i) memcpy(&d[i], &xmm[i], sizeof(d[i]));
+    return ((GuestFnFull)entry)(a[0], a[1], a[2], a[3], a[4], a[5], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], a[6],
+                                a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
 }
 
 /* The loader enters the guest main thread with its own enter_on_stack; this backend keeps the host stack. */

@@ -285,6 +285,9 @@ add_executable(dcp-gallery-unlock-tests EXCLUDE_FROM_ALL tests/gallery_unlock_te
 target_include_directories(dcp-gallery-unlock-tests PRIVATE src)
 target_compile_definitions(dcp-gallery-unlock-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-gallery-unlock-tests PRIVATE -Wall -Wextra -Werror)
+add_executable(dcp-guest-hook-call-tests EXCLUDE_FROM_ALL tests/guest_hook_call_tests.c src/guest_hook.c)
+target_include_directories(dcp-guest-hook-call-tests PRIVATE src)
+target_compile_options(dcp-guest-hook-call-tests PRIVATE -Wall -Wextra -Werror)
 add_executable(dcp-endgame-unlocks-tests EXCLUDE_FROM_ALL tests/endgame_unlocks_tests.c src/endgame_unlocks.c src/guest_hook.c)
 target_include_directories(dcp-endgame-unlocks-tests PRIVATE src)
 target_compile_definitions(dcp-endgame-unlocks-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -414,21 +417,33 @@ set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CX
 find_package(Threads REQUIRED)
 target_link_libraries(dcp-android-host-model-tests PRIVATE SDL3::Headers Threads::Threads)
 
-add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/runtime_imports.c src/dcp_touchscreen.c)
+add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/runtime_imports.c src/dcp_pad_owner.c
+    src/dcp_touchscreen.c src/touch_absolute.c src/guest_hook.c)
 target_include_directories(dcp-android-pad-tests PRIVATE src android/native)
 target_compile_options(dcp-android-pad-tests PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(dcp-android-pad-tests PRIVATE Threads::Threads)
+target_link_libraries(dcp-android-pad-tests PRIVATE Threads::Threads $<$<NOT:$<BOOL:${WIN32}>>:m>)
 
-# The Android package's crypto backend (launcher/crypto_portable.cpp): hashes, AES on every engine the CPU offers and
-# RSA, without a system library.
-add_executable(dcp-crypto-portable-tests EXCLUDE_FROM_ALL tests/crypto_portable_tests.cpp launcher/crypto_portable.cpp
-    src/net/crypto.cpp)
-target_include_directories(dcp-crypto-portable-tests PRIVATE src launcher gpu)
-target_compile_options(dcp-crypto-portable-tests PRIVATE -Wall -Wextra -Werror)
-set_target_properties(dcp-crypto-portable-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+# AudioOut conversion and the ring the Android AAudio sink plays from (tools/test.ps1 and tools/build.sh --test).
+add_executable(dcp-audio-frames-tests EXCLUDE_FROM_ALL tests/audio_frames_tests.c)
+target_include_directories(dcp-audio-frames-tests PRIVATE src)
+target_compile_options(dcp-audio-frames-tests PRIVATE -Wall -Wextra -Werror)
 if (WIN32)
-    target_link_libraries(dcp-crypto-portable-tests PRIVATE bcrypt)
+    target_link_libraries(dcp-audio-frames-tests PRIVATE Threads::Threads)
+else()
+    target_link_libraries(dcp-audio-frames-tests PRIVATE Threads::Threads m)
 endif()
+
+# launcher/crypto.h on the platform backend: CNG on Windows, OpenSSL elsewhere (also the Android package's).
+if (WIN32)
+    add_executable(dcp-crypto-tests EXCLUDE_FROM_ALL tests/crypto_tests.cpp launcher/crypto_win.cpp launcher/crypto_hmac.cpp)
+    target_link_libraries(dcp-crypto-tests PRIVATE bcrypt)
+else()
+    add_executable(dcp-crypto-tests EXCLUDE_FROM_ALL tests/crypto_tests.cpp launcher/crypto_openssl.cpp launcher/crypto_hmac.cpp)
+    target_link_libraries(dcp-crypto-tests PRIVATE OpenSSL::Crypto)
+endif()
+target_include_directories(dcp-crypto-tests PRIVATE launcher)
+target_compile_options(dcp-crypto-tests PRIVATE -Wall -Wextra)
+set_target_properties(dcp-crypto-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 
 # The pure parts of the crash report: module history, call site decoding, fault ownership and the startup phase
 # (tools/test.ps1); not part of the default build.

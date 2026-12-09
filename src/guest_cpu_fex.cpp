@@ -339,19 +339,39 @@ bool NoteGuestStop(HostThread& t, uint64_t exit_rsp) {
   return false;
 }
 
-void SetArguments(FEXCore::Core::CPUState& state, const uint64_t* args, unsigned count) {
+struct CallArgs {
+  const uint64_t* args;
+  unsigned count;
+  const uint64_t* xmm;
+  unsigned xmm_count;
+};
+
+// SysV: six integer arguments in registers, the rest at [entry rsp + 8] upwards; floats in xmm0.. by bit pattern.
+void SetArguments(FEXCore::Core::CPUState& state, const CallArgs& call, uint64_t entry_rsp) {
   static constexpr int regs[6] = {REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_R8, REG_R9};
-  for (unsigned i = 0; i < count && i < 6; ++i) state.gregs[regs[i]] = args[i];
+  for (unsigned i = 0; i < call.count && i < 6; ++i) state.gregs[regs[i]] = call.args[i];
+  for (unsigned i = 6; i < call.count; ++i)
+    std::memcpy(reinterpret_cast<void*>(entry_rsp + 8 * (i - 5)), &call.args[i], 8);
+  for (unsigned i = 0; i < call.xmm_count; ++i) {
+    state.xmm.sse.data[i][0] = call.xmm[i];
+    state.xmm.sse.data[i][1] = 0;
+  }
 }
 
-uint64_t CallOutermost(uintptr_t entry, const uint64_t* args, unsigned count, uint64_t rsp_top) {
+bool ValidCall(const CallArgs& call) {
+  return call.count <= GUEST_CALL_MAX_ARGS && call.xmm_count <= GUEST_CALL_MAX_XMM && (call.args || !call.count) &&
+         (call.xmm || !call.xmm_count);
+}
+
+uint64_t CallOutermost(uintptr_t entry, const CallArgs& call, uint64_t rsp_top) {
   HostThread& t = t_host;
   auto& state = t.fex->CurrentFrame->State;
-  // Leave 256 bytes below rsp_top so HandleSyscall's 80-byte stack-argument read stays inside mapped stack memory.
+  // Leave 256 bytes below rsp_top: room for the stack arguments, and HandleSyscall's 80-byte stack-argument read stays
+  // inside mapped stack memory.
   uint64_t rsp = ((rsp_top - 256) & ~uint64_t(15)) - 8;
   t.outer_exit_rsp = rsp + 8;
   std::memcpy(reinterpret_cast<void*>(rsp), &g_exit_hlt, 8); // return address: hlt
-  SetArguments(state, args, count);
+  SetArguments(state, call, rsp);
   state.gregs[REG_RSP] = rsp;
   state.rip = entry;
   t.depth = 1;
@@ -468,21 +488,25 @@ uintptr_t guest_host_function(const void* fn, const char* name) {
   return veneer;
 }
 
-uint64_t guest_call(uintptr_t entry, const uint64_t* args, unsigned count) {
-  if (g_halted.load() || g_init_state.load() != 1 || count > 6 || !EnsureThread()) return 0;
+uint64_t guest_call_xmm(uintptr_t entry, const uint64_t* args, unsigned count, const uint64_t* xmm, unsigned xmm_count) {
+  const CallArgs call {args, count, xmm, xmm_count};
+  if (g_halted.load() || g_init_state.load() != 1 || !ValidCall(call) || !EnsureThread()) return 0;
   HostThread& t = t_host;
   auto& state = t.fex->CurrentFrame->State;
   // 4 KiB above the guest rsp: natively such calls have the caller's frames above them.
-  if (t.depth == 0) return CallOutermost(entry, args, count, reinterpret_cast<uint64_t>(t.stack_top) - 4096);
+  if (t.depth == 0) return CallOutermost(entry, call, reinterpret_cast<uint64_t>(t.stack_top) - 4096);
   // Nested: a host function the guest called calls guest code. Keep the interrupted state.
   uint64_t saved_gregs[16];
   std::memcpy(saved_gregs, state.gregs, sizeof(saved_gregs));
   const uint64_t saved_rip = state.rip;
   auto saved_xmm = state.xmm;
-  SetArguments(state, args, count);
-  state.gregs[REG_RSP] = (state.gregs[REG_RSP] - 256) & ~uint64_t(15); // below the caller's frame
+  // Below the caller's frame. ExecuteJITCallback pushes its return address 16 bytes lower, so an rsp 8 past a 16-byte
+  // boundary gives the callee the SysV entry alignment (rsp + 8 a multiple of 16).
+  const uint64_t rsp = ((state.gregs[REG_RSP] - 256) & ~uint64_t(15)) - 8;
+  SetArguments(state, call, rsp - 16);
+  state.gregs[REG_RSP] = rsp;
   const uint64_t saved_callback_rsp = t.callback_rsp;
-  t.callback_rsp = state.gregs[REG_RSP] - 16; // ExecuteJITCallback stores its return address there
+  t.callback_rsp = rsp - 16; // ExecuteJITCallback stores its return address there
   ++t.depth;
   g_context->HandleCallback(t.fex, entry);
   --t.depth;
@@ -494,8 +518,13 @@ uint64_t guest_call(uintptr_t entry, const uint64_t* args, unsigned count) {
   return result;
 }
 
+uint64_t guest_call(uintptr_t entry, const uint64_t* args, unsigned count) {
+  return guest_call_xmm(entry, args, count, nullptr, 0);
+}
+
 uint64_t guest_call_on_stack(uintptr_t entry, const uint64_t* args, unsigned count, void* stack_top) {
-  if (g_halted.load() || g_init_state.load() != 1 || count > 6) return 0;
+  const CallArgs call {args, count, nullptr, 0};
+  if (g_halted.load() || g_init_state.load() != 1 || !ValidCall(call)) return 0;
   if (t_host.depth) {
     // A second ExecuteThread would replace FEX's ReturningStackLocation for the running outer call.
     std::fprintf(stderr, "Guest CPU (FEX): guest_call_on_stack refused inside a running guest call\n");
@@ -503,7 +532,7 @@ uint64_t guest_call_on_stack(uintptr_t entry, const uint64_t* args, unsigned cou
   }
   t_host.stack_top = static_cast<uint8_t*>(stack_top);
   if (!EnsureThread()) return 0;
-  return CallOutermost(entry, args, count, reinterpret_cast<uint64_t>(stack_top));
+  return CallOutermost(entry, call, reinterpret_cast<uint64_t>(stack_top));
 }
 
 void guest_set_gs_base(uint64_t base) {

@@ -14,6 +14,12 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef __ANDROID__
+#include <cerrno>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/file.h>
+#endif
 
 #include "dcp_launcher.h"
 
@@ -147,6 +153,37 @@ bool OtherProcessRunning(const std::filesystem::path& executable) {
     }
     CloseHandle(snapshot);
     return found;
+}
+#elif defined(__ANDROID__)
+bool OtherProcessRunning(const std::filesystem::path&) {
+    const char* file = std::getenv(kGameLockVariable);
+    const int fd = file && *file ? open(file, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) {
+        return false;
+    }
+    const bool held = flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    close(fd);
+    return held;
+}
+
+GameLock::GameLock(const std::filesystem::path& file) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    const int fd = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return;
+    }
+    fd_ = fd;
+}
+
+GameLock::~GameLock() {
+    if (fd_ >= 0) {
+        close(fd_);
+    }
 }
 #else
 bool OtherProcessRunning(const std::filesystem::path& executable) {

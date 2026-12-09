@@ -50,4 +50,14 @@ std::string system_ca_bundle(const std::function<bool(const std::string&)>& exis
     return {};
 }
 
+std::string system_ca_directory(const std::function<bool(const std::string&)>& exists) {
+    static constexpr const char* kDirectories[] = {
+        "/apex/com.android.conscrypt/cacerts", // Android 14+, updated with the Conscrypt module
+        "/system/etc/security/cacerts",
+    };
+    for (const char* directory : kDirectories)
+        if (exists(directory)) return directory;
+    return {};
+}
+
 } // namespace dcp::net

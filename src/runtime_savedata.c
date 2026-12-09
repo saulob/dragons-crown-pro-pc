@@ -6,6 +6,7 @@
  * Metadata lives beside the directory so the guest's own files are untouched. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "save_journal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #ifndef _WIN32
 #include <ftw.h>
@@ -66,7 +68,13 @@ _Static_assert(sizeof(SearchCond)==64 && sizeof(SearchResult)==56,"dir name sear
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
 static char title_id[16]="UNKNOWN";
-static struct { int used; char host[700], meta[700]; uint64_t blocks; } slots[SLOTS];
+#define JOURNAL_FILES 64
+static struct {
+    int used, writable, journal_count;
+    char host[700], meta[700];
+    uint64_t blocks;
+    uint32_t journaled[JOURNAL_FILES];
+} slots[SLOTS];
 static char memory_path[720];
 static uint64_t memory_size;
 static int32_t memory_user;
@@ -222,6 +230,61 @@ int runtime_savedata_protects(const char *host_path) {
     const int n=snprintf(campaign,sizeof(campaign),"%s/%s/",runtime_file_user_dir(),CAMPAIGN_SAVES);
     return n>0 && !strncmp(host_path,campaign,(size_t)n);
 }
+/* A mount, open or param write within this window keeps a read-write save busy: the steps of one save follow closely. */
+#define SAVE_SETTLE_MS 2000
+static atomic_llong save_activity_ms;
+static long long monotonic_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (long long)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static void note_save_activity(void) { atomic_store(&save_activity_ms,monotonic_ms()); }
+
+/* The save journal (Android, src/save_journal.h): files are written in place as on desktop; a mount that finds a journal
+ * (the process stopped mid-save) puts every recorded file back first. */
+static atomic_int journal_enabled;
+void runtime_savedata_set_journal(int enabled) { atomic_store(&journal_enabled,enabled!=0); }
+int runtime_savedata_journaling(void) { return atomic_load(&journal_enabled); }
+static void journal_rollback(const char *host, const char *meta) {
+    int restored=0;
+    const int failed=save_journal_recover(host,meta,&restored);
+    if (failed<0) return;
+    printf("Runtime: save data at %s was left mid-save: %d file(s) restored%s\n",host,restored,
+           failed ? ", some could not be, the journal is kept" : "");
+}
+int runtime_savedata_before_change(const char *host_path) {
+    if (!host_path) return 0;
+    int found=0;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<SLOTS && !found;++i) {
+        if (!slots[i].used || !slots[i].writable) continue;
+        const size_t n=strlen(slots[i].host);
+        if (strncmp(host_path,slots[i].host,n) || host_path[n]!='/' || !host_path[n+1]) continue;
+        found=1;
+        if (!atomic_load(&journal_enabled)) break;
+        const char *relative=host_path+n+1;
+        const uint32_t hash=save_journal_hash(relative);
+        int known=0;
+        for (int k=0;k<slots[i].journal_count;++k) known|=slots[i].journaled[k]==hash;
+        if (known) break;
+        char dir[760];
+        save_journal_dir(slots[i].meta,dir,sizeof(dir));
+        if (slots[i].journal_count==JOURNAL_FILES || make_dirs(dir) || save_journal_record(slots[i].meta,host_path,relative))
+            printf("Runtime: save journal unavailable for %s; this save is not protected against a stop\n",host_path);
+        else slots[i].journaled[slots[i].journal_count++]=hash;
+    }
+    pthread_mutex_unlock(&lock);
+    if (found) note_save_activity();
+    return found;
+}
+int runtime_savedata_busy(void) {
+    if (runtime_file_save_writes()>0) return 1;
+    int writable=0;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<SLOTS;++i) writable|=slots[i].used && slots[i].writable;
+    pthread_mutex_unlock(&lock);
+    return writable && monotonic_ms()-atomic_load(&save_activity_ms)<SAVE_SETTLE_MS;
+}
 
 /* A save's param (title, subtitle, date) for the save dialog; 0 when it exists. */
 int runtime_savedata_param(int32_t user, const char *dir, void *param) {
@@ -263,9 +326,12 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
         if (!slots[i].used && slot<0) slot=i;
     }
     if (slot<0) { pthread_mutex_unlock(&lock); return ERR_MOUNT_FULL; }
+    if (exists) journal_rollback(host,meta);
     if (!exists && (make_dirs(host) || make_dirs(meta))) { pthread_mutex_unlock(&lock); return ERR_INTERNAL; }
     if (!exists) { Param empty={0}; write_param(meta,&empty); }
     slots[slot].used=1;
+    slots[slot].writable=!(mode & MODE_RDONLY);
+    slots[slot].journal_count=0;
     slots[slot].blocks=blocks;
     snprintf(slots[slot].host,sizeof(slots[slot].host),"%s",host);
     snprintf(slots[slot].meta,sizeof(slots[slot].meta),"%s",meta);
@@ -280,6 +346,7 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
     pthread_mutex_unlock(&lock);
     printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
            exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "");
+    if (!(mode & MODE_RDONLY)) note_save_activity();
     return 0;
 }
 /* A failed mount is logged with its directory name (when the request named one), error and mode: otherwise a save
@@ -311,8 +378,19 @@ static ABI int32_t save_umount(const MountPoint *point) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
-    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; }
+    const int writable=slot>=0 && slots[slot].writable;
+    if (slot>=0) {
+        runtime_file_unmount(point->data);
+        if (writable && slots[slot].journal_count) {
+            runtime_file_sync_saves();
+            save_journal_clear(slots[slot].meta);
+        }
+        slots[slot].used=0;
+        slots[slot].writable=0;
+        slots[slot].journal_count=0;
+    }
     pthread_mutex_unlock(&lock);
+    if (writable) note_save_activity();
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
 #define BLOCK_SIZE 32768
@@ -357,6 +435,7 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     }
     write_param(slots[slot].meta,&p);
     pthread_mutex_unlock(&lock);
+    note_save_activity();
     return 0;
 bad:
     pthread_mutex_unlock(&lock);

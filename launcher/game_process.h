@@ -35,4 +35,22 @@ bool CreateGameProcess(const std::filesystem::path& executable, const std::vecto
 // True when another running process is this executable (the game started from it, or another launcher).
 bool OtherProcessRunning(const std::filesystem::path& executable);
 
+#ifdef __ANDROID__
+// Every Android app process is app_process64, so the game is told apart by a lock held while it boots and runs: the
+// file named by this variable, which OtherProcessRunning tests. The process may outlive the game, so the lock ends with
+// the boot.
+inline constexpr char kGameLockVariable[] = "DCP_ANDROID_GAME_LOCK";
+class GameLock {
+public:
+    explicit GameLock(const std::filesystem::path& file);
+    ~GameLock();
+    GameLock(const GameLock&) = delete;
+    GameLock& operator=(const GameLock&) = delete;
+    bool held() const { return fd_ >= 0; }
+
+private:
+    int fd_ = -1;
+};
+#endif
+
 } // namespace dcp

@@ -62,8 +62,17 @@ int dcp_game_load_check(const char *game_dir, char *report, size_t report_size);
  * real game entry point. Writes a structured boot/blocker report into `report`. 0 on clean guest exit(0), else -1. */
 int dcp_game_boot(const char *game_dir, char *report, size_t report_size);
 
-/* Requests cooperative cancellation of a running dcp_game_boot from another thread. */
+/* Requests cooperative cancellation of a running dcp_game_boot from another thread; a save in progress finishes first
+ * (bounded). Never blocks the caller. */
 void dcp_game_boot_cancel(void);
+
+/* Non-zero while the game may be writing a save. */
+int dcp_game_save_busy(void);
+/* The title menu's Exit Game, or any desktop close request: the cancel's save-aware stop, recorded as Exit Game so the
+ * game screen returns to the launcher. Nonzero for the first request. */
+int dcp_game_boot_request_exit(void);
+/* Nonzero once Exit Game ended (or is ending) the current boot. */
+int dcp_game_exit_requested(void);
 
 /* Non-zero once the video core tracks guest pages, so the fault handler asks it first (-Gpu builds). */
 int dcp_game_gpu_active(void);

@@ -529,6 +529,14 @@ void TestMaliG57Profile() {
     CHECK(r90.x == 0 && r90.y == 120 && r90.width == 1080 && r90.height == 1920);
     const Region r270 = OrientRegion(letterbox, realme_display, kTransformRotate270);
     CHECK(r270.x == 0 && r270.y == 121 && r270.width == 1080 && r270.height == 1920);
+    // A point maps as a zero-size region: the overlay's vertices follow the game picture.
+    for (const std::uint32_t t : {kTransformIdentity, kTransformRotate90, kTransformRotate180, kTransformRotate270}) {
+        const Region corner = OrientRegion(Region{100, 40, 0, 0}, realme_display, t);
+        const PointF p = OrientPoint(PointF{100.0f, 40.0f}, realme_display, t);
+        CHECK(p.x == float(corner.x) && p.y == float(corner.y));
+    }
+    const PointF top_left = OrientPoint(PointF{0.0f, 0.0f}, realme_display, kTransformRotate90);
+    CHECK(top_left.x == 1080.0f && top_left.y == 0.0f);
     CHECK(PreRotateMode(kTransformIdentity) == 0u && PreRotateMode(kTransformRotate90) == 1u &&
           PreRotateMode(kTransformRotate180) == 2u && PreRotateMode(kTransformRotate270) == 3u);
     CHECK(!SuboptimalNeedsRecreate(2161, 1080, kTransformRotate90, realme_display, kTransformRotate90));

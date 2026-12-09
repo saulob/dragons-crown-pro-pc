@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * The Android pad adapter through the guest's own imports (scePadInit, scePadOpen, scePadReadState) with the calls the
- * JNI bridge makes, without a physical controller. */
+ * JNI bridge makes, with simulated gamepads. */
 #include "../android/native/runtime_pad_android.c"
 
 #include <stdlib.h>
@@ -20,6 +20,15 @@ int runtime_user_player(int32_t user) {
     if (user < 1 || user > 4) return 0;
     return logged_in >> (user - 1) & 1 ? user : 0;
 }
+void runtime_user_login(int player) {
+    if (player >= 1 && player <= 4) logged_in |= 1u << (player - 1);
+}
+
+int dcpgpu_controller_rumble(void) { return 1; }
+void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
+int dcpgpu_overlay_captures_input(void) { return 0; }
+int exit_game_filter_accept(int accept_down) { (void)accept_down; return 0; }
+int exit_game_accept_east(void) { return 0; }
 
 static uint32_t (*list_input)(void);
 void dcpgpu_choice_set_input(uint32_t (*buttons)(void)) { list_input = buttons; }
@@ -30,6 +39,7 @@ typedef ABI int32_t (*PadGetHandle)(int32_t, int32_t, int32_t);
 typedef ABI int32_t (*PadReadState)(int32_t, PadData *);
 typedef ABI int32_t (*PadRead)(int32_t, PadData *, int32_t);
 typedef ABI int32_t (*PadInfo)(int32_t, ControllerInfo *);
+typedef ABI int32_t (*PadVibration)(int32_t, const uint8_t *);
 
 static PadReadState read_state;
 static PadRead read_buffered;
@@ -126,9 +136,11 @@ int main(void) {
     check((d.buttons & BTN_R2) && d.r2 == 255, "R2 reports full travel");
     runtime_pad_android_release();
 
-    runtime_pad_android_connected(1);
-    runtime_pad_android_key(DCP_AKEY_BUTTON_X, 1);
-    runtime_pad_android_axes(0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    const int32_t first_id[] = {10}, first_number[] = {1};
+    const uint64_t first_identity[] = {100};
+    runtime_pad_android_devices(first_id, first_identity, first_number, 1);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_X, 1);
+    runtime_pad_android_axes(10, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     press(BTN_CROSS, 255, -1);
     d = guest_read();
     check(d.buttons == (BTN_SQUARE | BTN_CROSS), "gamepad and on-screen buttons add up");
@@ -137,8 +149,8 @@ int main(void) {
     press(0, -1, -1);
     d = guest_read();
     check(d.buttons == BTN_SQUARE && d.left_x == 128, "releasing the on-screen controls keeps the gamepad's input");
-    runtime_pad_android_key(DCP_AKEY_BUTTON_X, 0);
-    runtime_pad_android_connected(0);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_X, 0);
+    runtime_pad_android_devices(NULL, NULL, NULL, 0);
     check(guest_read().connected == 1, "a removed gamepad leaves player 1 connected while the on-screen controls are on");
     runtime_pad_android_virtual_enabled(0);
     check(guest_read().connected == 0, "with neither, a gamepad that was removed reads disconnected, as on a PS4");
@@ -146,6 +158,78 @@ int main(void) {
 
     press(BTN_DOWN, -1, -1);
     check(list_input && (list_input() & BTN_DOWN), "the save list reads the on-screen controls");
+    runtime_pad_android_release();
+    settle();
+
+    /* A finger on the picture and another on the left stick at once: both reach the guest; a third finger on the picture
+     * is not followed. Without the game's hooks (no image here) the point stays the PS4 Touchpad point. */
+    const DcpTouchArea whole = {0.0f, 0.0f, 1.0f, 1.0f};
+    DcpTouchscreen *screen = dcp_touchscreen_global();
+    runtime_pad_android_direct_touch(1);
+    press(0, 0, 128);
+    dcp_touchscreen_down(screen, 7, whole, 0.25f, 0.5f, 1000000);
+    dcp_touchscreen_down(screen, 8, whole, 0.75f, 0.25f, 2000000);
+    d = guest_read();
+    uint16_t want_x = 0, want_y = 0;
+    dcp_touch_point(whole, 0.25f, 0.5f, &want_x, &want_y);
+    check(d.left_x == 0 && d.touch_count == 1 && d.touches[0].x == want_x && d.touches[0].y == want_y,
+          "the left stick and a finger on the picture work at the same time; only the first picture finger is followed");
+    dcp_touchscreen_motion(screen, 7, whole, 0.5f, 0.5f);
+    d = guest_read();
+    check(d.touch_count == 1 && d.touches[0].x > want_x, "the followed finger moves the contact");
+    runtime_pad_android_direct_touch(0);
+    d = guest_read();
+    check(d.touch_count == 1, "PS4 Touchpad keeps the contact while the finger stays");
+    runtime_pad_android_direct_touch(1);
+    dcp_touchscreen_cancel(screen, 7);
+    dcp_touchscreen_cancel(screen, 8);
+    runtime_pad_android_release();
+    d = guest_read();
+    check(d.touch_count == 0 && d.left_x == 128, "lifting every finger leaves nothing on the surface or the stick");
+
+    /* Local multiplayer, as src/runtime_pad.c: each gamepad takes a player and logs that player in; the game then opens
+     * that player's pad. A returning gamepad takes its player back. */
+    const int32_t five_ids[] = {10, 11, 12, 13, 14}, five_numbers[] = {1, 2, 3, 4, 0};
+    const uint64_t five_identities[] = {100, 200, 300, 400, 500};
+    runtime_pad_android_devices(five_ids, five_identities, five_numbers, 5);
+    check(logged_in == 0xf, "four gamepads log players 1-4 in");
+    check(runtime_pad_android_device(1) == 10 && runtime_pad_android_device(2) == 11 &&
+              runtime_pad_android_device(4) == 13 && runtime_pad_slot_human(1) && runtime_pad_player_of_instance(12) == 2,
+          "the gamepads take players in their Android controller order");
+    const int32_t second = open_pad(2, 0, 0, NULL);
+    check(second == 2, "user 2 opens pad handle 2 once logged in");
+    PadData two;
+    runtime_pad_android_key(11, DCP_AKEY_BUTTON_X, 1);
+    check(read_state(second, &two) == 0 && two.connected == 1 && two.buttons == BTN_SQUARE,
+          "player 2's gamepad drives player 2");
+    check((guest_read().buttons & BTN_SQUARE) == 0, "player 2's gamepad does not drive player 1");
+    runtime_pad_android_key(11, DCP_AKEY_BUTTON_X, 0);
+    runtime_pad_android_key(14, DCP_AKEY_BUTTON_X, 1);
+    check((guest_read().buttons & BTN_SQUARE) == 0 && read_state(second, &two) == 0 && two.buttons == 0,
+          "a fifth gamepad drives nobody");
+    runtime_pad_android_key(14, DCP_AKEY_BUTTON_X, 0);
+    runtime_pad_android_key(99, DCP_AKEY_BUTTON_X, 1);
+    check((guest_read().buttons & BTN_SQUARE) != 0, "a key from a device that is not a gamepad is player 1's");
+    runtime_pad_android_key(99, DCP_AKEY_BUTTON_X, 0);
+
+    PadVibration vibrate = (PadVibration)runtime_pad_resolve("scePadSetVibration");
+    const uint8_t motors[2] = {200, 50};
+    check(vibrate && vibrate(second, motors) == 0 && (runtime_pad_android_rumble(2) & 0xffff) == (200 << 8 | 50) &&
+              (runtime_pad_android_rumble(1) & 0xffff) == 0,
+          "a player's vibration reaches that player's gamepad only");
+
+    runtime_pad_android_devices(five_ids, five_identities, five_numbers, 4);
+    const int32_t without_second[] = {10, 12, 13}, without_numbers[] = {1, 3, 4};
+    const uint64_t without_identities[] = {100, 300, 400};
+    runtime_pad_android_devices(without_second, without_identities, without_numbers, 3);
+    check(read_state(second, &two) == 0 && two.connected == 0 && runtime_pad_android_device(2) == -1 &&
+              logged_in == 0xf,
+          "a removed gamepad leaves its player disconnected and logged in, as on a PS4");
+    const int32_t returned[] = {10, 21, 12, 13}, returned_numbers[] = {1, 0, 3, 4};
+    const uint64_t returned_identities[] = {100, 200, 300, 400};
+    runtime_pad_android_devices(returned, returned_identities, returned_numbers, 4);
+    check(runtime_pad_android_device(2) == 21 && read_state(second, &two) == 0 && two.connected == 1,
+          "a returning gamepad takes its player back");
 
     if (failures) {
         printf("FAIL  %d Android pad check(s) failed\n", failures);

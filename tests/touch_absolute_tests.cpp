@@ -599,6 +599,66 @@ void TestInstallAndHandler() {
     CheckControllerSwap(patched.memory.data(), kEngine);
 }
 
+constexpr uint64_t kFakeVeneer = 0x00007a7a7a7a7a70ull;
+uintptr_t FakeVeneer(const void* handler, const char*) { return handler ? uintptr_t(kFakeVeneer) : 0; }
+uintptr_t NoVeneer(const void*, const char*) { return 0; }
+
+size_t Occurrences(const uint8_t* from, const uint8_t* to, uint64_t value) {
+    uint8_t bytes[8];
+    std::memcpy(bytes, &value, 8);
+    size_t found = 0;
+    for (const uint8_t* at = from; (at = std::search(at, to, bytes, bytes + 8)) != to; ++at) ++found;
+    return found;
+}
+
+// Under a translator (Android FEX) a stub calls the handler's guest-callable veneer, never the host address; a handler
+// without one refuses the install and writes nothing.
+void TestTranslatedHandler() {
+    const Bytes image = MakeImage();
+    guest_hooks_set_handler_address(NoVeneer);
+    Patched refused = Prepare(image);
+    CHECK(touch_absolute_install(refused.memory.data(), refused.size, 0, "CUSA10454-1.00", refused.stubs,
+                                 touch_absolute_stub_bytes()) == 0);
+    CHECK(Untouched(refused, image));
+
+    guest_hooks_set_handler_address(FakeVeneer);
+    Patched patched = Prepare(image);
+    CHECK(touch_absolute_install(patched.memory.data(), patched.size, 0, "CUSA10454-1.00", patched.stubs,
+                                 touch_absolute_stub_bytes()) == 1);
+    const uint8_t* stubs_end = patched.stubs + touch_absolute_stub_bytes();
+    CHECK(Occurrences(patched.stubs, stubs_end, kFakeVeneer) == TOUCH_ABSOLUTE_SITES);
+    CHECK(Occurrences(patched.stubs, stubs_end, uint64_t(uintptr_t(touch_absolute_read_mode))) == 0);
+    guest_hooks_set_handler_address(nullptr);
+
+    Patched native = Prepare(image);
+    CHECK(touch_absolute_install(native.memory.data(), native.size, 0, "CUSA10454-1.00", native.stubs,
+                                 touch_absolute_stub_bytes()) == 1);
+    CHECK(Occurrences(native.stubs, native.stubs + touch_absolute_stub_bytes(),
+                      uint64_t(uintptr_t(touch_absolute_read_mode))) == TOUCH_ABSOLUTE_SITES);
+}
+
+// Android: the boot installs the same hooks through FEX veneers into stubs after the image, and the pad adapter maps and
+// reports only player 1's touchscreen contact, while Direct Touch is on.
+void TestAndroidWiring() {
+    const std::string boot = ReadSource("android/native/game_boot.c");
+    CHECK(boot.find("guest_hooks_set_handler_address(guest_host_function);") != std::string::npos);
+    CHECK(boot.find("touch_absolute_install(image, b.size, b.entry, active.build_label, hook_stubs, hook_bytes);") !=
+          std::string::npos);
+    CHECK(boot.find("runtime_low_map(image_bytes + hook_bytes, PROT_READ | PROT_WRITE)") != std::string::npos);
+    CHECK(boot.find("mprotect(hook_stubs, hook_bytes, PROT_READ | PROT_EXEC)") != std::string::npos);
+    CHECK(boot.find("touch_absolute_install(") < boot.find("mprotect(image, image_bytes, PROT_NONE)"));
+    const std::string pad = ReadSource("android/native/runtime_pad_android.c");
+    CHECK(pad.find("enum { TOUCHSCREEN_PAD = 1 };") != std::string::npos);
+    CHECK(pad.find("if (direct_touch) touch_absolute_remap(TOUCHSCREEN_PAD, &x, &y);") != std::string::npos);
+    CHECK(pad.find("touch_absolute_set_contact(direct_touch && screen.touch ? TOUCHSCREEN_PAD : 0);") != std::string::npos);
+    CHECK(pad.find("touch_absolute_remap") == pad.rfind("touch_absolute_remap"));
+    const size_t game_read = pad.find("if (game_read) {");
+    CHECK(game_read != std::string::npos && pad.find("touch_absolute_set_contact(direct_touch", game_read) != std::string::npos);
+    const std::string cmake = ReadSource("android/native/CMakeLists.txt");
+    CHECK(cmake.find("${root}/src/touch_absolute.c") != std::string::npos);
+    CHECK(cmake.find("${root}/src/guest_hook.c") != std::string::npos);
+}
+
 // The pad sampler maps only the touchscreen's contact and reports it on every read of player 1 (also while a menu holds
 // the input); controller touchpads and the trackpads never reach the remap; the loader installs the hooks only for
 // PS Vita Direct Touch on a supported build and the stub area follows.
@@ -763,6 +823,8 @@ int main() {
     TestRefusalsLeaveTheImageUntouched();
     TestOverlapAndStubs();
     TestInstallAndHandler();
+    TestTranslatedHandler();
+    TestAndroidWiring();
     TestWiring();
     TestRealImages();
     std::printf("touch absolute tests: %d checks, %d failures\n", g_checks, g_failures);

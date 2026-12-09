@@ -39,6 +39,7 @@ eboot.bin
 
 # Video core dependencies fetched by tools\build.ps1 (gpu\deps.txt); sirit, gcn, half and fonts are vendored
 /third_party/freetype/
+/third_party/libpng/
 /gpu/third_party/imgui/
 /gpu/third_party/magic_enum/
 /gpu/third_party/miniz/

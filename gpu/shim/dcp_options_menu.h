@@ -130,7 +130,9 @@ inline constexpr Choice kRenderers[] = {
     {"vulkan13", "Vulkan 1.3"},
     {"vulkan12", "Vulkan 1.2 (Experimental)"},
     {"vulkan11", "Vulkan 1.1 (Experimental)"},
+#ifndef __ANDROID__
     {"opengl", "OpenGL (Experimental)"},
+#endif
 #ifdef _WIN32
     {"d3d11", "Direct3D 11 (Experimental)"},
 #endif
@@ -418,9 +420,27 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     return {};
 }
 
-// Whether the running game build supports the setting; the menu shows no row for one it does not.
+// Rows whose backend the platform does not have. Android: no window modes or title bar and no mouse input route.
+constexpr bool OnPlatform(Id id) {
+#ifdef __ANDROID__
+    switch (id) {
+    case Id::DisplayMode:
+    case Id::FrameRateInTitle:
+    case Id::ResolutionInTitle:
+    case Id::MouseControls:
+    case Id::MousePointerMode:
+    case Id::MouseSensitivity: return false;
+    default: return true;
+    }
+#else
+    (void)id;
+    return true;
+#endif
+}
+
+// Whether the platform and the running game build support the setting; the menu shows no row for one they do not.
 inline bool Available(const Setting& setting, const DcpSettings::Values& v) {
-    return setting.feature == 0 || (v.features.load() & setting.feature) != 0;
+    return OnPlatform(setting.id) && (setting.feature == 0 || (v.features.load() & setting.feature) != 0);
 }
 
 // What the video core and the window read each frame. Only called for Live settings.

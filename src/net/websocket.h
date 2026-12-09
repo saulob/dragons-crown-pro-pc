@@ -23,6 +23,9 @@ bool parse_ws_url(const std::string& url, WsUrl& out, std::string* error);
 // The first of the Linux distributions' CA bundles that exists, or empty. The AppImage's OpenSSL only knows its build
 // prefix (/usr/local/ssl), which players' systems do not have.
 std::string system_ca_bundle(const std::function<bool(const std::string&)>& exists);
+// Without a bundle (Android): the first system directory of one PEM file per root certificate, or empty. Its file
+// names are not OpenSSL's hash names, so each file is loaded rather than the directory looked up.
+std::string system_ca_directory(const std::function<bool(const std::string&)>& exists);
 
 class WebSocket {
 public:

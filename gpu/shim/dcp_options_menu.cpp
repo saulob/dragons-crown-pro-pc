@@ -295,6 +295,9 @@ bool HandleInput(const CheatRows& cheats, const DcpOptions::PageList& pages, int
         pressed(ImGuiKey_DownArrow, true)) {
         state.row = dcp::menu::WrapIndex(state.row, row_count, 1);
     }
+    if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0.0f && row_count > 0) {
+        state.row = std::clamp(state.row - int(wheel), 0, row_count - 1);
+    }
     const std::vector<RowRef> rows = RowsOf(state.page, cheats);
     if (rows.empty()) {
         return false;

@@ -1,21 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Narrow Android bridges for desktop runtime dependencies that are not built on Android yet (GPU video core,
- * online play, desktop log lifecycle). Keeps desktop runtime_*.c shared without faking
+ * Narrow Android bridges for desktop runtime dependencies that are not built on Android (the desktop log lifecycle,
+ * and the video core in a package built without -Gpu). Keeps desktop runtime_*.c shared without faking
  * unsupported subsystems. */
 #include "dcpgpu.h"
 #include "dcp_android_log.h"
+#include "game_settings_android.h"
+#include "game_surface.h"
 #include "runtime.h"
 #include "runtime_log.h"
-#include "runtime_online.h"
 #include "runtime_videoout.h"
 
 #include <stdio.h>
-
-/* Offline-first on Android bring-up; online play stays disabled without faking network connectivity. */
-uintptr_t runtime_online_resolve(const char *name) { (void)name; return 0; }
-
-/* Boss Battle desktop hook is not active on Android bring-up. */
-int boss_battle_session_active(void) { return 0; }
 
 /* Desktop log hooks forwarded to stdio / Android session log. */
 void runtime_log_mark_clean_exit(void) {}
@@ -62,4 +57,19 @@ int dcpgpu_native_frames_allowed(void) { return 0; }
 void dcpgpu_native_frames_activate(int frames_per_tick) { (void)frames_per_tick; }
 int dcpgpu_vsync_enabled(void) { return 1; }
 void dcpgpu_present_counts(DcpPresentCounts *out) { if (out) *out = (DcpPresentCounts){0}; }
+
+void dcp_game_ui_finger(int action, int64_t finger, float x, float y) { (void)action; (void)finger; (void)x; (void)y; }
+void dcp_game_ui_key(int key) { (void)key; }
+int dcp_game_text_request(char *prompt, size_t prompt_size, char *initial, size_t initial_size) {
+    (void)prompt; (void)prompt_size; (void)initial; (void)initial_size; return 0;
+}
+void dcp_game_text_finish(const char *text, int accepted) { (void)text; (void)accepted; }
+
+/* The dcp.ini reader is the video core's; without it a boot keeps every desktop default. */
+void dcp_android_game_settings_read(const char *settings_file, DcpAndroidGameSettings *out) {
+    (void)settings_file;
+    if (!out) return;
+    *out = (DcpAndroidGameSettings){.experience_multiplier = 1, .movement_speed = 1, .damage_taken = 100,
+                                    .damage_multiplier = 1};
+}
 #endif

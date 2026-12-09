@@ -182,11 +182,38 @@ static const uint8_t k_host_loop[] = {
     0xb8, 0x01, 0x00, 0x00, 0x00,                         /* mov eax, 1 */
     0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3,
 };
+/* f(a0..a7, float x in xmm0, double y in xmm1), a6 and a7 on the stack: a0 + 2a1 + ... + 8a7 + 9(int)x + 10(int)y,
+ * plus (entry rsp & 15) << 40, which SysV makes 8. */
+static const uint8_t k_mixed_args[] = {
+    0x48, 0x89, 0xf8,                   /* mov rax, rdi */
+    0x48, 0x8d, 0x04, 0x70,             /* lea rax, [rax + rsi*2] */
+    0x48, 0x6b, 0xd2, 0x03,             /* imul rdx, rdx, 3 */
+    0x48, 0x01, 0xd0,                   /* add rax, rdx */
+    0x48, 0x8d, 0x04, 0x88,             /* lea rax, [rax + rcx*4] */
+    0x4d, 0x6b, 0xc0, 0x05,             /* imul r8, r8, 5 */
+    0x4c, 0x01, 0xc0,                   /* add rax, r8 */
+    0x4d, 0x6b, 0xc9, 0x06,             /* imul r9, r9, 6 */
+    0x4c, 0x01, 0xc8,                   /* add rax, r9 */
+    0x48, 0x8b, 0x54, 0x24, 0x08,       /* mov rdx, [rsp + 8] */
+    0x48, 0x6b, 0xd2, 0x07,             /* imul rdx, rdx, 7 */
+    0x48, 0x01, 0xd0,                   /* add rax, rdx */
+    0x48, 0x8b, 0x54, 0x24, 0x10,       /* mov rdx, [rsp + 16] */
+    0x48, 0x8d, 0x04, 0xd0,             /* lea rax, [rax + rdx*8] */
+    0xf3, 0x48, 0x0f, 0x2c, 0xd0,       /* cvttss2si rdx, xmm0 */
+    0x48, 0x6b, 0xd2, 0x09,             /* imul rdx, rdx, 9 */
+    0x48, 0x01, 0xd0,                   /* add rax, rdx */
+    0xf2, 0x48, 0x0f, 0x2c, 0xd1,       /* cvttsd2si rdx, xmm1 */
+    0x48, 0x6b, 0xd2, 0x0a,             /* imul rdx, rdx, 10 */
+    0x48, 0x01, 0xd0,                   /* add rax, rdx */
+    0x48, 0x89, 0xe2, 0x83, 0xe2, 0x0f, /* mov rdx, rsp ; and edx, 15 */
+    0x48, 0xc1, 0xe2, 0x28,             /* shl rdx, 40 */
+    0x48, 0x01, 0xd0, 0xc3,             /* add rax, rdx ; ret */
+};
 
 enum {
     R_INTEGER, R_CALLS, R_STACK, R_LOOP, R_SIGNED_MAX, R_INDIRECT, R_TRIPLE, R_MEMORY, R_DOUBLE, R_SSE41, R_AVX,
     R_MOVBE, R_LZCNT, R_BMI1, R_X87, R_CALL_HOST, R_CALL_HOST_FP, R_HLT, R_RDTSC, R_CPUID, R_XADD,
-    R_CLI, R_UNBALANCED, R_CALL_HOST_STACK, R_TLS_READ, R_RETURN_NOW, R_HOST_LOOP, R_COUNT
+    R_CLI, R_UNBALANCED, R_CALL_HOST_STACK, R_TLS_READ, R_RETURN_NOW, R_HOST_LOOP, R_MIXED_ARGS, R_COUNT
 };
 static const struct {
     const uint8_t *bytes;
@@ -208,6 +235,7 @@ static const struct {
     [R_TLS_READ] = {k_tls_read, sizeof(k_tls_read)},
     [R_RETURN_NOW] = {k_return_now, sizeof(k_return_now)},
     [R_HOST_LOOP] = {k_host_loop, sizeof(k_host_loop)},
+    [R_MIXED_ARGS] = {k_mixed_args, sizeof(k_mixed_args)},
 };
 
 enum { SLOT = 128, CODE_SIZE = 4096 };
@@ -309,6 +337,25 @@ static uint64_t GUEST_HOST_ABI host_nested(uint64_t a, uint64_t b) {
 static uint64_t GUEST_HOST_ABI host_sum10(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                                           uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9) {
     return a0 + a1 * 2 + a2 * 3 + a3 * 4 + a4 * 5 + a5 * 6 + a6 * 7 + a7 * 8 + a8 * 9 + a9 * 10;
+}
+static const uint64_t k_mixed_ints[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+static uint64_t mixed_call(void) {
+    const float x = 2.75f;
+    const double y = -3.5;
+    uint64_t xmm[2] = {0, 0};
+    memcpy(&xmm[0], &x, sizeof(x));
+    memcpy(&xmm[1], &y, sizeof(y));
+    return guest_call_xmm(g_entry[R_MIXED_ARGS], k_mixed_ints, 8, xmm, 2);
+}
+static uint64_t model_mixed(void) {
+    uint64_t sum = 0;
+    for (int i = 0; i < 8; ++i) sum += k_mixed_ints[i] * (uint64_t)(i + 1);
+    return sum + 9 * 2 + (uint64_t)(10 * -3) + (8ull << 40);
+}
+static uint64_t GUEST_HOST_ABI host_nested_mixed(uint64_t a, uint64_t b) {
+    (void)a;
+    (void)b;
+    return mixed_call();
 }
 static uint64_t GUEST_HOST_ABI host_return_now(uint64_t value) {
     guest_cpu_return_now(value);
@@ -504,6 +551,17 @@ static void test_calls(Report *r) {
     want = host_sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
     check(r, "guest -> host (10 args)", sum10 && got == want, "6 reg + 4 stack args: %llu (expected %llu)",
           (unsigned long long)got, (unsigned long long)want);
+
+    got = mixed_call();
+    g_faulted = guest_cpu_take_fault(&g_fault);
+    want = model_mixed();
+    check(r, "host -> guest (stack, xmm)", got == want, "8 int + float + double, entry alignment: %#llx (expected %#llx)",
+          (unsigned long long)got, (unsigned long long)want);
+    const uintptr_t nested_mixed = guest_host_function((const void *)host_nested_mixed, "host_nested_mixed");
+    got = nested_mixed ? run(R_CALL_HOST, nested_mixed, 0, 0) : 0;
+    check(r, "nested guest call (stack, xmm)", nested_mixed && got == want,
+          "guest -> host -> guest with stack and xmm arguments: %#llx (expected %#llx)", (unsigned long long)got,
+          (unsigned long long)want);
 
     if (guest_cpu_backend() == GUEST_CPU_NATIVE) {
         emit(r, SKIP, "guest TLS (gs/fs base)", "native execution: host owns fs/gs");

@@ -147,8 +147,12 @@ final class TouchControllerOverlay extends View {
         return true;
     }
 
+    /** In PS Vita Direct Touch the pointer sits a little above the finger, so the finger does not hide it. */
     private void surface(int action, int id, float px, float py, long time) {
-        if (getWidth() > 0 && getHeight() > 0) host.surface(action, id, px / getWidth(), py / getHeight(), time);
+        // The port's own menus take the finger where it is.
+        float lift = NativeBridge.nativeGameMenuOpen() ? 0 : settings.pointerLiftPx(getResources().getDisplayMetrics().density);
+        float lifted = py - lift;
+        if (getWidth() > 0 && getHeight() > 0) host.surface(action, id, px / getWidth(), lifted / getHeight(), time);
     }
 
     @Override

@@ -449,6 +449,10 @@ void TestOnlineVersion() {
     CHECK(platform_name(false, "Valve", "Jupiter") == "Steam Deck" && platform_name(false, "Valve", "Galileo") == "Steam Deck");
     CHECK(platform_name(false, "", "") == "Linux" && platform_name(false, "Valve", "Steam Machine") == "Linux");
     CHECK(platform_name(false, "LENOVO", "Jupiter") == "Linux" && platform_name(false, "valve", "jupiter") == "Linux");
+    // The Android package reports the lobby's Android category.
+    CHECK(ReadSource("src/net/online_version.cpp").find("static const std::string platform = \"Android\";") !=
+          std::string::npos);
+    CHECK(ReadSource("server/lobby/src/metrics.js").find("'Android'") != std::string::npos);
 #ifdef _WIN32
     CHECK(host_platform() == "Windows");
 #else
@@ -1108,6 +1112,14 @@ void TestSystemCaBundle() {
     const size_t bundle = posix.find("SSL_CTX_load_verify_locations(context, bundle.c_str(), nullptr);");
     CHECK(defaults != std::string::npos && bundle != std::string::npos && defaults < bundle &&
           posix.find("SSL_VERIFY_PEER") != std::string::npos && posix.find("SSL_set1_host") != std::string::npos);
+    // Android has no bundle: its per-certificate system directory, the updatable Conscrypt one first.
+    CHECK(system_ca_directory(only({})).empty());
+    CHECK(system_ca_directory(only({"/system/etc/security/cacerts"})) == "/system/etc/security/cacerts");
+    CHECK(system_ca_directory(only({"/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"})) ==
+          "/apex/com.android.conscrypt/cacerts");
+    const size_t directory = posix.find("LoadCaDirectory(context, system_ca_directory(");
+    CHECK(directory != std::string::npos && bundle < directory && directory < posix.find("SSL_VERIFY_PEER") &&
+          posix.find("SSL_CTX_load_verify_file(context, path.c_str())") != std::string::npos);
 }
 
 // Linux runs the same online, build and patch code as Windows: no host guard in it, the same sources in the game on

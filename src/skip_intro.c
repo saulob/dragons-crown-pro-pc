@@ -520,10 +520,12 @@ int skip_intro_install(unsigned char *image, uint64_t size, uint64_t entry, cons
     const uint64_t create = (uint64_t)(uintptr_t)(title + 5 + load_rel32(title + 1));
     unsigned char stub[SKIP_INTRO_STUB_BYTES];
     memset(stub, 0xcc, sizeof(stub));
-    const size_t redirect_length = skip_intro_build_redirect_stub(stub, (uint64_t)(uintptr_t)skip_intro_claim,
-                                                                  (uint64_t)(uintptr_t)skip_intro_redirected);
-    const size_t title_length = skip_intro_build_title_stub(stub + SKIP_INTRO_TITLE_STUB_AT,
-                                                            (uint64_t)(uintptr_t)skip_intro_title_reached, create);
+    const uint64_t claim = guest_hook_handler_address((const void *)skip_intro_claim, "skip intro claim");
+    const uint64_t redirected = guest_hook_handler_address((const void *)skip_intro_redirected, "skip intro redirected");
+    const uint64_t reached = guest_hook_handler_address((const void *)skip_intro_title_reached, "skip intro title");
+    if (!claim || !redirected || !reached) return unavailable(game, "no guest entry for the handlers");
+    const size_t redirect_length = skip_intro_build_redirect_stub(stub, claim, redirected);
+    const size_t title_length = skip_intro_build_title_stub(stub + SKIP_INTRO_TITLE_STUB_AT, reached, create);
     if (redirect_length > SKIP_INTRO_TITLE_STUB_AT || SKIP_INTRO_TITLE_STUB_AT + title_length > SKIP_INTRO_STUB_BYTES)
         return unavailable(game, "stub too large");
     memcpy(stubs, stub, sizeof(stub));

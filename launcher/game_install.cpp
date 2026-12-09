@@ -901,7 +901,8 @@ InstallResult InstallBasePackage(const fs::path& source, Package& package, const
     StagingGuard app0_guard(layout.app0_stage), image_guard(layout.image_stage);
 
     phase("Unpacking the game files...");
-    if (const PackageResult extracted = package.Extract(layout.app0_stage, hooks.progress); !extracted.ok()) {
+    if (const PackageResult extracted = package.Extract(layout.app0_stage, hooks.progress, hooks.file, hooks.extract);
+        !extracted.ok()) {
         return Failure(FromPackage(extracted.code), extracted.detail);
     }
     if (!WriteMarker(layout.app0_stage, source, 0, package.file_count(), build, "full")) {
@@ -1017,7 +1018,8 @@ InstallResult InstallUpdatePackage(const fs::path& source, Package& package, con
     }
     StagingGuard update_guard(update_dir);
     if (hooks.phase) hooks.phase("Unpacking the update...");
-    if (const PackageResult extracted = package.Extract(update_dir, hooks.progress); !extracted.ok()) {
+    if (const PackageResult extracted = package.Extract(update_dir, hooks.progress, hooks.file, hooks.extract);
+        !extracted.ok()) {
         return Failure(FromPackage(extracted.code), extracted.detail);
     }
     return InstallLayeredUpdate(source, update_dir, base, layout, hooks, builds, build, package.total_bytes(),
@@ -1179,6 +1181,11 @@ InstallResult StageUpdate(const fs::path& base_app0, const fs::path& update_dir,
     return OverlayUpdate(update_dir, staged_app0);
 }
 
+namespace {
+InstallResult InstallOpenedPackage(const fs::path& source, Package& package, const GameRoots& roots,
+                                   const InstallHooks& hooks, std::span<const GameBuild> builds);
+} // namespace
+
 InstallResult InstallGame(const fs::path& source, const GameRoots& roots, const InstallHooks& hooks,
                           std::span<const GameBuild> builds) {
     if (!SafeDestinationRoots(roots)) {
@@ -1230,6 +1237,12 @@ InstallResult InstallFromPackage(const fs::path& package_file, const GameRoots& 
     if (const PackageResult opened = package.Open(source); !opened.ok()) {
         return Failure(FromPackage(opened.code), opened.detail);
     }
+    return InstallOpenedPackage(source, package, roots, hooks, builds);
+}
+
+namespace {
+InstallResult InstallOpenedPackage(const fs::path& source, Package& package, const GameRoots& roots,
+                                   const InstallHooks& hooks, std::span<const GameBuild> builds) {
     const GameCheck identity = CheckPackageIdentity(package.sfo(), builds);
     if (identity.state != GameFileState::kValid) {
         if (identity.state == GameFileState::kDifferentVersion && package.LoadFiles().ok()) {
@@ -1259,6 +1272,37 @@ InstallResult InstallFromPackage(const fs::path& package_file, const GameRoots& 
     }
     return InstallBasePackage(source, package, loaded, layout, hooks, builds, build);
 }
+} // namespace
+
+InstallResult RestorePatchedArchives(const fs::path& app0) {
+    return RevertStagedPatches(app0);
+}
+
+#ifndef _WIN32
+InstallResult InstallPackageDescriptor(int fd, const std::string& name, const GameRoots& roots, const InstallHooks& hooks,
+                                       std::span<const GameBuild> builds) {
+    if (hooks.phase) {
+        hooks.phase("Checking the package...");
+    }
+    if (!SafeDestinationRoots(roots)) {
+        return Failure(InstallStatus::kForeignFolder, Utf8(roots.prepared) + " or " + Utf8(roots.image));
+    }
+    const InstallLock lock(roots);
+    if (!lock.held()) {
+        return BusyFailure();
+    }
+    FinishInterruptedInstalls(roots, builds);
+    Package package;
+    if (const PackageResult opened = package.OpenDescriptor(fd, name); !opened.ok()) {
+        return Failure(FromPackage(opened.code), opened.detail);
+    }
+    InstallResult result = InstallOpenedPackage(PathFromUtf8(name), package, roots, hooks, builds);
+    if (result.ok() && result.build && SitesOnlySearched(*result.build)) {
+        result.site_report = DescribeBuildSites(*OpenFolderSource(BuildPaths(roots, *result.build).app0), result.build->label);
+    }
+    return result;
+}
+#endif
 
 InstallResult InstallFromFolder(const fs::path& source_dir, const GameRoots& roots, const InstallHooks& hooks,
                                 std::span<const GameBuild> builds) {
@@ -1360,6 +1404,9 @@ InstallResult InstallFromFolder(const fs::path& source_dir, const GameRoots& roo
     size_t linked = 0;
     for (const SourceFile& file : files) {
         const fs::path from = source / file.relative, to = destination / file.relative;
+        if (hooks.file) {
+            hooks.file(Utf8(file.relative));
+        }
         fs::create_directories(to.parent_path(), ec);
         if (ec) {
             return Failure(InstallStatus::kWriteFailed, "cannot create " + Utf8(to.parent_path()) + ": " + ec.message());

@@ -398,3 +398,29 @@ target_link_libraries(dcp-game-install-tests PRIVATE dcp_launcher_core trg_launc
 target_compile_definitions(dcp-game-install-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 set_target_properties(dcp-game-install-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-game-install-tests PRIVATE -Wall -Wextra)
+
+# The Android game installation (android/native/install_session.cpp) over the desktop installer: stages, metadata of
+# every build, invalid packages, descriptors and 64-bit sizes, cancellation and failures that keep the installed game.
+set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp updater/update_paths.cpp)
+if (NOT WIN32)
+    list(APPEND DCP_ANDROID_INSTALL_TEST_SOURCES ${PROJECT_SOURCE_DIR}/android/native/game_import.cpp
+        ${PROJECT_SOURCE_DIR}/src/boot_tables.c)
+endif()
+add_executable(dcp-android-install-tests EXCLUDE_FROM_ALL ${DCP_ANDROID_INSTALL_TEST_SOURCES})
+target_include_directories(dcp-android-install-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
+target_link_libraries(dcp-android-install-tests PRIVATE dcp_launcher_core)
+target_compile_definitions(dcp-android-install-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+set_target_properties(dcp-android-install-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-android-install-tests PRIVATE -Wall -Wextra)
+
+# Package unpacking (pkg_extract.cpp, pkg_xts.h) over a synthetic fake package: AES-XTS against the earlier algorithm,
+# byte-identical output in the pipelined and sequential forms, cancellation, failures, statistics and timings.
+add_executable(dcp-pkg-extract-tests EXCLUDE_FROM_ALL ../tests/pkg_extract_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp)
+target_include_directories(dcp-pkg-extract-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
+target_link_libraries(dcp-pkg-extract-tests PRIVATE dcp_launcher_core)
+set_target_properties(dcp-pkg-extract-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-pkg-extract-tests PRIVATE -Wall -Wextra)

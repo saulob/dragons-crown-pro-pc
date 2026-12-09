@@ -34,6 +34,8 @@ final class TouchControlsTests {
         editing(new File(dir, "edit/controls.properties"));
         persistence(dir);
         screens(new File(dir, "none"));
+        cursorStick(new File(dir, "none"));
+        cursorSettings(dir);
     }
 
     private static void multitouch(File file) {
@@ -185,6 +187,62 @@ final class TouchControlsTests {
         s = TouchSettings.load(file);
         check(s.mode == TouchSettings.AUTO && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
                 && s.x("cross", 7) == 7, "bad values fall back or are clamped");
+    }
+
+    /** The right stick drives the game's pointer: radial, curved by the sensitivity, the edge still full deflection. */
+    private static void cursorStick(File file) {
+        TouchSettings settings = TouchSettings.load(file);
+        TouchLayout layout = reference(settings);
+        check(settings.cursorSensitivity == TouchSettings.DEFAULT_CURSOR_SENSITIVITY, "cursor sensitivity default");
+        layout.down(1, 960, 612);
+        layout.move(1, 960, 584);
+        TouchLayout.Pad pad = layout.pad();
+        check(pad.rx == 128 && pad.ry == 96, "at the default, half a deflection is a quarter of the pointer speed");
+        layout.move(1, 960, 556);
+        check(layout.pad().ry == 0, "the stick edge is still full deflection");
+        layout.move(1, 960, 400);
+        check(layout.pad().ry == 0 && layout.pad().rx == 128, "beyond the edge stays full deflection");
+        layout.move(1, 1016, 668);
+        pad = layout.pad();
+        check(pad.rx == 218 && pad.ry == 218, "a diagonal stays on the circle instead of both axes at full");
+        layout.move(1, 960.5f, 612);
+        check(layout.pad().rx == 128, "a tiny movement stays in the game's dead zone");
+        settings.cursorSensitivity = 100;
+        layout.move(1, 960, 584);
+        check(layout.pad().ry == 64, "100% is linear, as before");
+        settings.cursorSensitivity = 200;
+        check(layout.pad().ry == 37, "200% is faster near the centre");
+        settings.cursorSensitivity = 25;
+        layout.move(1, 960, 556);
+        check(layout.pad().ry == 0, "the lowest sensitivity still reaches full deflection");
+        layout.down(2, 320, 612);
+        layout.move(2, 348, 612);
+        check(layout.pad().lx == 191, "the left stick stays linear whatever the cursor sensitivity");
+        float[] centre = TouchLayout.cursorStick(0f, 0f, 50);
+        check(centre[0] == 0f && centre[1] == 0f, "a centred stick is neutral");
+        float[] nan = TouchLayout.cursorStick(Float.NaN, 0f, 50);
+        check(nan[0] == 0f && nan[1] == 0f, "an invalid position is neutral");
+    }
+
+    private static void cursorSettings(File dir) throws IOException {
+        File file = new File(dir, "cursor/controls.properties");
+        TouchSettings s = TouchSettings.load(file);
+        check(s.directTouch && s.pointerLiftDp == TouchSettings.DEFAULT_POINTER_LIFT_DP, "Direct Touch is on by default");
+        check(near(s.pointerLiftPx(2.75f), 66) && near(s.pointerLiftPx(1f), 24), "the pointer lift follows the density");
+        s.cursorSensitivity = 75;
+        s.directTouch = false;
+        s.pointerLiftDp = 40;
+        s.save();
+        s = TouchSettings.load(file);
+        check(s.cursorSensitivity == 75 && !s.directTouch && s.pointerLiftDp == 40, "cursor settings persist");
+        check(s.pointerLiftPx(3f) == 0f, "PS4 Touchpad has no lift");
+        Files.write(file.toPath(), "cursor_sensitivity=13\npointer_lift_dp=500\ndirect_touch=maybe\n"
+                .getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.cursorSensitivity == TouchSettings.MIN_CURSOR_SENSITIVITY && s.pointerLiftDp == TouchSettings.MAX_POINTER_LIFT_DP
+                && s.directTouch, "out-of-range cursor settings are clamped; only false turns Direct Touch off");
+        check(TouchSettings.cursorSensitivity(47) == 45 && TouchSettings.cursorSensitivity(999) == 200,
+                "the sensitivity moves in steps of 5 within 25..200");
     }
 
     private static void screens(File file) {

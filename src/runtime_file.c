@@ -51,7 +51,8 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 /* A game file the guest reads with byte ranges replaced and possibly past its end; the host file is never written. */
 typedef struct { uint64_t offset, size; const unsigned char *data; } OverlayPatch;
 typedef struct { char guest[512]; uint64_t length; OverlayPatch *patches; size_t count; } Overlay;
-typedef struct { int used, host; Listing *dir; size_t position; char path[512]; const Overlay *overlay; } File;
+/* save: open for writing inside a read-write save mount. */
+typedef struct { int used, host, save; Listing *dir; size_t position; char path[512]; const Overlay *overlay; } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 #define MAX_OVERLAYS 4
 static File files[MAX_FILES];
@@ -61,6 +62,15 @@ static size_t overlay_count;
 static size_t mount_count, opens, reads, writes, missing;
 static uint64_t bytes_read;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static int save_writes;
+int runtime_file_save_writes(void) { return __atomic_load_n(&save_writes,__ATOMIC_ACQUIRE); }
+void runtime_file_sync_saves(void) {
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<MAX_FILES;++i)
+        if (files[i].used && files[i].save && files[i].host>=0 && fsync(files[i].host))
+            printf("Runtime: save file %s could not be synced (errno=%d)\n",files[i].path,errno);
+    pthread_mutex_unlock(&lock);
+}
 
 int runtime_file_mount(const char *guest,const char *host) {
     pthread_mutex_lock(&lock);
@@ -305,6 +315,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if ((flags & (3|0x8|0x200|0x400|0x800)) && runtime_savedata_protects(path)) return -EACCES;
+    const int save=(flags & (3|0x8|0x200|0x400)) && !(flags & 0x20000) && runtime_savedata_before_change(path);
 #ifdef _WIN32
     /* Windows cannot open a directory as a CRT descriptor: directories are listings only. */
     (void)mode;
@@ -360,9 +371,10 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     int fd=-1;
     for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
     if (fd<0) { pthread_mutex_unlock(&lock); if (host>=0) close(host); free_listing(dir); return -EMFILE; }
-    files[fd]=(File){.used=1,.host=host,.dir=dir,.overlay=dir ? NULL : overlay_of(guest)};
+    files[fd]=(File){.used=1,.host=host,.save=save && !dir,.dir=dir,.overlay=dir ? NULL : overlay_of(guest)};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    if (files[fd].save) __atomic_add_fetch(&save_writes,1,__ATOMIC_ACQ_REL);
     pthread_mutex_unlock(&lock);
     return fd;
 }
@@ -371,10 +383,17 @@ static int64_t do_close(int fd) {
     pthread_mutex_lock(&lock);
     File *f=get(fd);
     if (!f) { pthread_mutex_unlock(&lock); return -EBADF; }
-    if (f->host>=0) close(f->host);
-    free_listing(f->dir);
+    const File closing=*f;
     *f=(File){0};
     pthread_mutex_unlock(&lock);
+    if (closing.host>=0) {
+        /* The save journal is committed at unmount: the file must be on disk by then. */
+        if (closing.save && runtime_savedata_journaling() && fsync(closing.host))
+            printf("Runtime: save file %s could not be synced (errno=%d)\n",closing.path,errno);
+        close(closing.host);
+    }
+    free_listing(closing.dir);
+    if (closing.save) __atomic_sub_fetch(&save_writes,1,__ATOMIC_ACQ_REL);
     return 0;
 }
 static int host_fd(int fd) {
@@ -575,6 +594,7 @@ static int64_t path_op(const char *guest,int op,int mode) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if (runtime_savedata_protects(path)) return -EACCES;
+    if (op==2) runtime_savedata_before_change(path);
     int r= op==0 ? mkdir(path,mode ? mode : 0755) : op==1 ? rmdir(path) : unlink(path);
     return r ? -errno : 0;
 }
@@ -585,6 +605,8 @@ static int64_t do_rename(const char *from,const char *to) {
     if (!e) e=translate(to,b,sizeof(b));
     if (e) return -e;
     if (runtime_savedata_protects(a) || runtime_savedata_protects(b)) return -EACCES;
+    runtime_savedata_before_change(a);
+    runtime_savedata_before_change(b);
 #ifdef _WIN32
     /* POSIX rename replaces an existing target; the CRT's fails. */
     return MoveFileExA(a,b,MOVEFILE_REPLACE_EXISTING) ? 0 : -compat_errno_from_win32(GetLastError());
@@ -607,6 +629,7 @@ static int64_t do_truncate(const char *guest,int64_t length) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if (runtime_savedata_protects(path)) return -EACCES;
+    runtime_savedata_before_change(path);
 #ifdef _WIN32
     int h=open(path,O_RDWR|O_BINARY);
     if (h<0) return -errno;
