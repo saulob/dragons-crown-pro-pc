@@ -29,8 +29,19 @@ std::string WithVersion(const char* format, const GameBuild& build) {
 
 } // namespace
 
-std::optional<InstallSelection> InstallSourceMenu(bool open, PackageKind kind) {
+std::optional<InstallSelection> InstallSourceMenu(bool open, PackageKind kind, const InstallSourceDialog* dialog) {
     const char* popup = kind == PackageKind::kUpdate ? "update_source" : "install_source";
+    if (dialog) {
+        const bool update = kind == PackageKind::kUpdate;
+        const MobileChoice choices[] = {{InstallSourceLabel(InstallSource::kPackage), ChoiceIcon::kFile},
+                                        {InstallSourceLabel(InstallSource::kFolder), ChoiceIcon::kFolder}};
+        const char* title = update ? "Install update" : dialog->reinstall ? "Reinstall game" : "Install game";
+        const char* text = update ? "Choose the update package (.pkg), or the folder it was extracted to."
+                                  : "Choose the game's PS4 package (.pkg), or the folder it was extracted to.";
+        const auto chosen = MobileChoiceDialog(popup, open, Tr(title), Tr(text), choices, dialog->style);
+        if (!chosen || *chosen == kDialogCancelled) return std::nullopt;
+        return InstallSelection{*chosen == 0 ? InstallSource::kPackage : InstallSource::kFolder, kind};
+    }
     const ImVec2 button_min = ImGui::GetItemRectMin(), button_max = ImGui::GetItemRectMax();
     if (open) ImGui::OpenPopup(popup);
     ImGui::SetNextWindowPos(ImVec2(button_min.x, button_max.y + 4.0f), ImGuiCond_Always);

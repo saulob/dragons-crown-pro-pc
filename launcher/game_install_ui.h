@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "install_source.h"
+#include "mobile_dialog.h"
 
 namespace dcp {
 
@@ -11,7 +12,13 @@ struct InstallSelection {
     PackageKind kind;
 };
 
-std::optional<InstallSelection> InstallSourceMenu(bool open, PackageKind kind);
+struct InstallSourceDialog {
+    MobileDialogStyle style;
+    bool reinstall = false;
+};
+
+// The source choice under the button just drawn: a popup menu, or the mobile modal when `dialog` is given.
+std::optional<InstallSelection> InstallSourceMenu(bool open, PackageKind kind, const InstallSourceDialog* dialog = nullptr);
 bool RemoveVersionButton();
 
 enum class RemoveVersionChoice { kNone, kConfirmed, kCancelled, kAcknowledged };

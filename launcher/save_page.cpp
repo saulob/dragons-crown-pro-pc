@@ -12,6 +12,7 @@
 #include "editor_model.h"
 #include "loading_view.h"
 #include "localization/ui_text.h"
+#include "mobile_dialog.h"
 #include "page_margin.h"
 #include "integrity_badge.h"
 #include "character_integrity.h"
@@ -408,6 +409,18 @@ void SavePage::DrawManagement(trg::Ui& ui, const DiscoveredSave* save) {
 void SavePage::DrawImportMenu(trg::Ui& ui, bool open, ImportMode mode) {
     const bool ps3 = mode == ImportMode::kPs3;
     const char* popup = ps3 ? "save_import_ps3_source" : "save_import_ps4_source";
+    if (kMobileDialogs) {
+        const MobileChoice choices[] = {{Tr("SAVE0.DAT or ZIP archive..."), ChoiceIcon::kFile},
+                                        {Tr("Folder containing SAVE0.DAT..."), ChoiceIcon::kFolder}};
+        const auto picked = MobileChoiceDialog(popup, open, Tr(ps3 ? "Import PS3 save" : "Import PS4 save"),
+                                               Tr("Choose the save file or ZIP archive, or the folder that holds SAVE0.DAT."),
+                                               choices, MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()));
+        if (picked && *picked != kDialogCancelled && hooks_.choose) {
+            hooks_.choose(*picked == 0 ? (ps3 ? SavePick::kImportPs3File : SavePick::kImportPs4File)
+                                       : (ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder));
+        }
+        return;
+    }
     const ImVec2 button_min = ImGui::GetItemRectMin(), button_max = ImGui::GetItemRectMax();
     if (open) ImGui::OpenPopup(popup); // every chooser, the launcher's own included, picks a file or a folder
     ImGui::SetNextWindowPos(ImVec2(button_min.x, button_max.y + 4.0f * ui.scale()), ImGuiCond_Always);

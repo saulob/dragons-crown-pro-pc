@@ -291,6 +291,11 @@ void CancelAndroidPick() {
     g.cancel_pick = true;
 }
 
+float AndroidDisplayDensity() {
+    std::scoped_lock lock(g.lock);
+    return g.density;
+}
+
 bool LauncherHost::Open(const HostOptions& options) {
     hidden_ = options.hidden;
     if (!OpenGl(failure_text_)) {

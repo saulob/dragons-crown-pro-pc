@@ -127,6 +127,11 @@ Select your Dragon's Crown Pro extracted update folder	Selecione a pasta extraí
 Select your Dragon's Crown Pro update package	Selecione o pacote de atualização de Dragon's Crown Pro
 Open the update folder with eboot.bin and sce_sys, then select it.	Abra a pasta da atualização com eboot.bin e sce_sys e selecione-a.
 Install update	Instalar atualização
+Install game	Instalar jogo
+Reinstall game	Reinstalar jogo
+Choose the game's PS4 package (.pkg), or the folder it was extracted to.	Escolha o pacote PKG do jogo para PS4 ou a pasta em que ele foi extraído.
+Choose the update package (.pkg), or the folder it was extracted to.	Escolha o pacote PKG da atualização ou a pasta em que ele foi extraído.
+Choose the save file or ZIP archive, or the folder that holds SAVE0.DAT.	Escolha o arquivo ou ZIP do save, ou a pasta que contém o SAVE0.DAT.
 Install update...	Instalar atualização...
 Installed versions	Versões instaladas
 Active version	Versão ativa

@@ -1196,7 +1196,8 @@ private:
         } else if (!ui.TaskProgress(install_)) {
             const bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
                                        : ui.AccentButton("Install game...");
-            if (const auto source = InstallSourceMenu(clicked, PackageKind::kBase)) {
+            const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), ready};
+            if (const auto source = InstallSourceMenu(clicked, PackageKind::kBase, kMobileDialogs ? &dialog : nullptr)) {
                 BrowseAndInstall(*source);
             }
         }
@@ -1208,7 +1209,8 @@ private:
             ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned() || CopyingPickedFolder());
             const bool clicked = ImGui::Button(Tr("Install update..."), ImVec2(-FLT_MIN, 0));
             ImGui::EndDisabled();
-            if (const auto source = InstallSourceMenu(clicked, PackageKind::kUpdate)) {
+            const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), false};
+            if (const auto source = InstallSourceMenu(clicked, PackageKind::kUpdate, kMobileDialogs ? &dialog : nullptr)) {
                 BrowseAndInstall(*source);
             }
         }

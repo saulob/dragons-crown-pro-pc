@@ -53,6 +53,8 @@ struct AndroidPick {
 AndroidPick TakeAndroidPick();
 // Stops the folder copy; the activity then reports kCancelled.
 void CancelAndroidPick();
+// The screen's density-independent pixel size in physical pixels; 0 when unknown.
+float AndroidDisplayDensity();
 #endif
 
 class LauncherHost {

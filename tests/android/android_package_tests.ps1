@@ -271,7 +271,7 @@ Test-Case ($launcherSources.Count -ge 60 -and $launcherAbsent.Count -eq 0) "Andr
 $pagesMissing = @($pageNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\$_.cpp")) })
 $updaterMissing = @($updaterNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\updater\$_.cpp")) })
 Test-Case ($pageNames.Count -ge 50 -and $pagesMissing.Count -eq 0 -and $updaterMissing.Count -eq 0) "Android launcher: every listed source exists $($pagesMissing + $updaterMissing -join ', ')"
-foreach ($page in @('home_page', 'online_page', 'leaderboard_page', 'trophy_page', 'editor_page', 'editor_inventory', 'save_page', 'incident_page', 'my_reports', 'game_install_ui', 'package_browser', 'update_config', 'launcher')) {
+foreach ($page in @('home_page', 'online_page', 'leaderboard_page', 'trophy_page', 'editor_page', 'editor_inventory', 'save_page', 'incident_page', 'my_reports', 'game_install_ui', 'mobile_dialog', 'package_browser', 'update_config', 'launcher')) {
     Test-Case ($pageNames -contains $page) "Android launcher: the $page page is the desktop one"
 }
 $launcherHost = Get-Content -LiteralPath (Join-Path $root 'android\native\launcher_host_android.cpp') -Raw
@@ -295,6 +295,14 @@ Test-Case ($launcherHost.Contains('kMobileBoost = 1.38f') -and $launcherHost.Con
 Test-Case ($launcherActivity.Contains('String gameLog = openGameLog();') -and $launcherActivity.Contains('getHistoricalProcessExitReasons(') -and
     $launcherActivity.Contains('SessionOutcome.format(') -and $launcherActivity.Contains('recoverOutcomes()')) 'Android logs: each game run gets its own log and an outcome from the system exit record'
 Test-Case ((Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchSettings.java') -Raw).Contains('DEFAULT_OPACITY = 0.6f')) 'Android touch: controls default to 60% opacity'
+
+# Source choices are one modal on Android only: the desktop keeps its popup menus.
+$mobileHeader = Get-Content -LiteralPath (Join-Path $root 'launcher\mobile_dialog.h') -Raw
+$launcherSource = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
+$saveSource = Get-Content -LiteralPath (Join-Path $root 'launcher\save_page.cpp') -Raw
+Test-Case ($mobileHeader -match '(?s)#ifdef __ANDROID__\s+inline constexpr bool kMobileDialogs = true;\s+#else\s+inline constexpr bool kMobileDialogs = false;' -and
+    ([regex]::Matches($launcherSource, 'InstallSourceMenu\(clicked, PackageKind::k\w+, kMobileDialogs \? &dialog : nullptr\)')).Count -eq 2 -and
+    $saveSource.Contains('if (kMobileDialogs) {') -and $launcherHost.Contains('float AndroidDisplayDensity()')) 'Android launcher: Install, Reinstall, Install update and the save imports use the mobile modal; the desktop keeps its popups'
 
 # The game menu has Exit Game only; external links go through the activity, never xdg-open.
 $javaDir = Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc'

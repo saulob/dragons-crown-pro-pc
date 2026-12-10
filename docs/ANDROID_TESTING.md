@@ -518,6 +518,21 @@ Nothing here has been run on a device yet.
 4. The game menu has Resume, Options, the controller settings and Exit Game; there is no Stop game. Exit Game returns to
    the launcher without a boot summary over the game.
 
+## Manual installation dialog test (physical ARM64 phone, AND-33)
+
+Nothing here has been run on a device yet.
+
+1. Home page: Install game (fresh install) and Reinstall game (game ready) open a centered dialog over a darkened
+   launcher with a title, a short text, "From PKG file..." (file icon), "From extracted folder..." (folder icon) and
+   Cancel. Install update opens the same dialog titled Install update.
+2. Tapping the dark area does nothing. Android Back and Cancel close it without changing the launcher or the install
+   state. A choice closes the dialog and opens the system file picker (PKG) or folder picker.
+3. In landscape the dialog fits the screen (it scrolls on a very short one) and stays clear of the cutout; every button
+   is easy to hit.
+4. Switch the launcher language to PT-BR: title, text and buttons are translated.
+5. Saves page: Import PS4 save and Import PS3 save open the same dialog ("SAVE0.DAT or ZIP archive...", "Folder containing
+   SAVE0.DAT...").
+
 ## Test device
 
 The development device is a Realme 10 (RMX3630): Android 14 (API 34), MediaTek MT6789 (Helio G99), Mali-G57 MC2 with

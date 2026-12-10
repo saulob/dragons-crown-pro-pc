@@ -441,6 +441,11 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
   goes through the same `trg::OpenUrl`: the launcher hands the address to its activity, which opens https pages with
   `ACTION_VIEW`. With no browser or app to take it, or an address that is not an https page (a log's path), a dialog
   shows the address with a Copy link button.
+- On Android the source choice of Install game, Reinstall game and Install update, and of the PS4 and PS3 save imports,
+  is a centered modal (`MobileChoiceDialog`, `launcher/mobile_dialog.cpp`) over a darkened launcher instead of the
+  desktop popup menu: a title, a short text, a full-width button per source with a file or folder icon, and Cancel, each at
+  least 48 dp high, kept inside the visible area. Back or Cancel closes it; a choice closes it before the system picker
+  opens. Windows, Linux and Steam Deck keep the popup menu. Setting dropdowns are unchanged.
 - The sidebar's Online entry shows the number of friend requests waiting (`trg::Page::badge`, patched in by
   `gpu/patches/trg-launcher/0004-sidebar-badge.patch`).
 

@@ -1060,6 +1060,93 @@ void TestInstallSourceMenus() {
     }
 }
 
+ImVec2 FindDialogButton(const HeadlessInstallUi& ui, const ImGuiWindow& window, const char* label) {
+    const ImGuiID id = const_cast<ImGuiWindow&>(window).GetID(label);
+    for (float y = window.Pos.y + 2; y < window.Pos.y + window.Size.y; y += 3) {
+        const ImVec2 point(window.Pos.x + window.Size.x * 0.5f, y);
+        ImGui::GetIO().AddMousePosEvent(point.x, point.y);
+        ui.Frames(2);
+        if (ImGui::GetCurrentContext()->HoveredId == id) return point;
+    }
+    return ImVec2(-1, -1);
+}
+
+void TestMobileInstallDialog() {
+    CHECK_EQ(TouchHeight(48.0f, 0.0f, 2.0f), 56.0f);
+    CHECK(TouchHeight(48.0f, 2.5f, 2.07f) * 2.07f >= 48.0f * 2.5f - 0.01f);
+    CHECK(TouchHeight(48.0f, 3.0f, 3.0f) >= 48.0f - 0.01f);
+    for (const char* language : {"english", "brazilian_portuguese"}) {
+        localization::SetActiveLanguage(language);
+        const bool portuguese = std::string(language) != "english";
+        HeadlessInstallUi ui;
+        const trg::Theme theme = trg::Theme::Midnight();
+        const trg::Fonts fonts;
+        for (const PackageKind kind : {PackageKind::kBase, PackageKind::kUpdate}) {
+            for (const bool reinstall : {false, true}) {
+                for (const ImVec2 viewport : {ImVec2(1000, 700), ImVec2(560, 300)}) {
+                    ImGui::GetIO().DisplaySize = viewport;
+                    const InstallSourceDialog dialog{{&theme, &fonts, 1.0f, TouchHeight(48.0f, 2.0f, 2.0f)}, reinstall};
+                    ImVec2 button;
+                    std::optional<InstallSelection> picked;
+                    int picks = 0;
+                    ui.draw = [&] {
+                        const bool clicked = ImGui::Button("Install", ImVec2(230, 0));
+                        button = HeadlessInstallUi::ItemCenter();
+                        if (const auto choice = InstallSourceMenu(clicked, kind, &dialog)) {
+                            picked = choice;
+                            ++picks;
+                        }
+                    };
+                    ui.Frames(3);
+                    const auto open_dialog = [&] {
+                        ui.Click(button);
+                        ui.Frames(3);
+                        CHECK(ui.Popup() && ui.Popup()->Window);
+                        return ui.Popup() ? ui.Popup()->Window : nullptr;
+                    };
+                    ImGuiWindow* window = open_dialog();
+                    if (!window) return;
+                    CHECK(window->Pos.x >= 0 && window->Pos.y >= 0 && window->Pos.x + window->Size.x <= viewport.x + 0.5f &&
+                          window->Pos.y + window->Size.y <= viewport.y + 0.5f);
+                    const char* package = InstallSourceLabel(InstallSource::kPackage);
+                    const char* folder = InstallSourceLabel(InstallSource::kFolder);
+                    CHECK(portuguese == (std::string(package) != "From PKG file..."));
+
+                    const ImVec2 outside(viewport.x - 2, 2);
+                    ui.Click(outside);
+                    CHECK(ui.Popup() && picks == 0);
+
+                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+                    ui.Frames(2);
+                    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+                    ui.Frames(2);
+                    CHECK(!ui.Popup() && picks == 0);
+
+                    window = open_dialog();
+                    if (!window) return;
+                    const ImVec2 cancel = FindDialogButton(ui, *window, Tr("Cancel"));
+                    CHECK(cancel.y > 0);
+                    ui.Click(cancel);
+                    CHECK(!ui.Popup() && picks == 0);
+
+                    for (const InstallSource source : {InstallSource::kPackage, InstallSource::kFolder}) {
+                        window = open_dialog();
+                        if (!window) return;
+                        const ImVec2 target =
+                            FindDialogButton(ui, *window, source == InstallSource::kPackage ? package : folder);
+                        CHECK(target.y > 0);
+                        ui.Click(target);
+                        CHECK(!ui.Popup() && picks == 1 && picked && picked->kind == kind && picked->source == source);
+                        picks = 0;
+                        picked.reset();
+                    }
+                }
+            }
+        }
+    }
+    localization::SetActiveLanguage("english");
+}
+
 void TestVersionRemovalDialog() {
     SyntheticEnv env;
     env.InstallSynthetic(kJp100, "gd", true, -30);
@@ -1273,6 +1360,7 @@ int main(int argc, char** argv) {
     dcp::TestHeadlessCommandsAndAuthorization();
     dcp::TestAllEightSupportedBuilds();
     dcp::TestInstallSourceMenus();
+    dcp::TestMobileInstallDialog();
     dcp::TestVersionRemovalDialog();
     dcp::TestRemovalRollback();
     dcp::TestIndividualVersionRemovalAndFallback();
