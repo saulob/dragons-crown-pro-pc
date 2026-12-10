@@ -1011,7 +1011,11 @@ private:
         c.branding.fade_into_page = false;
         c.branding.subtitle_color = kAccent;
         c.branding.subtitle_segments = {
+#ifdef __ANDROID__
+            {"ANDROID PORT   \xC2\xB7   ", ""},
+#else
             {"PC PORT   \xC2\xB7   ", ""},
+#endif
             {"v" DCP_PORT_VERSION "   \xC2\xB7   ", ""},
             {"BY SAULOB", kAuthorUrl},
         };

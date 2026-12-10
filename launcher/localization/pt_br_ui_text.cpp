@@ -77,6 +77,7 @@ This port, and where your files and settings live.	Este port e onde ficam seus a
 Enter  Play     Alt+F4  Quit     Ctrl+S  Save	Enter  Jogar     Alt+F4  Sair     Ctrl+S  Salvar
 Save keeps the launcher settings. Play saves them and starts the game.	Salvar guarda as configurações do launcher. Jogar salva e inicia o jogo.
 PC PORT   ·\s\s\s	PORT PARA PC   ·\s\s\s
+ANDROID PORT   ·\s\s\s	PORT PARA ANDROID   ·\s\s\s
 BY SAULOB	POR SAULOB
 Sponsor on GitHub	Patrocinar no GitHub
 Quit	Sair
