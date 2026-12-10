@@ -124,7 +124,7 @@ target_link_libraries(dcp_android PRIVATE png_static)
 # SDL host.cpp). TRG's curl downloads are http_android.cpp; the updater's ZIP reader uses the video core's miniz.
 set(launcher_pages
     file_browser headless install_source game_patches header_art home_art home_community home_portraits home_stats
-    incident_report leaderboard_model trophy_sync log_scrubber report_history online_client options page_icons paths
+    device_reports incident_report leaderboard_model trophy_sync log_scrubber report_history online_client options page_icons paths
     trophy_content save_edit inventory_data modifier_values item_catalog inventory_model save_import save_page_model
     save_sfo save_zip save_ps3 save_ps3_layout crypto_hmac sprite_render character_art editor_model appearance_runtime
     appearance_loader wizard_hood hp_override_runtime appearance_remote home_page incident_page launcher
@@ -141,6 +141,14 @@ target_sources(dcp_android PRIVATE ${launcher_pages} ${launcher_updater} launche
     ${gpu}/third_party/imgui/backends/imgui_impl_opengl3.cpp)
 set_property(SOURCE ${root}/launcher/launcher.cpp ${root}/launcher/update_config.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS DCP_PORT_VERSION="${PROJECT_VERSION}")
+# The Editor's appearance art (texture decode, region maps, sprite composition, BC7 re-encode) is per-pixel work that the
+# Debug build's -O0 made take minutes on a phone; optimized as the installer is.
+if (DCP_ANDROID_INSTALLER_OPT)
+    foreach (source appearance_custom appearance_loader appearance_runtime character_art fighter_bare_head game_mbs
+            game_texture sprite_render wizard_hood)
+        set_property(SOURCE ${root}/launcher/${source}.cpp APPEND PROPERTY COMPILE_OPTIONS ${DCP_ANDROID_INSTALLER_OPT})
+    endforeach()
+endif()
 set_property(SOURCE ${gpu}/third_party/imgui/backends/imgui_impl_opengl3.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS IMGUI_IMPL_OPENGL_ES3)
 set_property(SOURCE ${root}/third_party/trg-launcher/src/launcher.cpp ${root}/third_party/trg-launcher/src/headers.cpp

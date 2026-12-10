@@ -16,6 +16,7 @@ import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
 import { BATCH_MAX as BOSS_REPORT_MAX, BossTelemetry, HARDEST_MIN_SAMPLE, PERIODS as BOSS_PERIODS, TELEMETRY_FORMAT, TIMING_VERSION }
   from './boss_telemetry.js';
 import { STORY_ROLES, STORY_SEEN_PER_ROOM, StoryUsage, storyRole } from './story_usage.js';
+import { DEVICE_DIAGNOSTICS_FORMAT, DeviceDiagnostics, REPORT_BATCH_MAX as DEVICE_REPORT_MAX } from './device_diagnostics.js';
 import { COMMUNITY_TTL_MS, LEADERBOARDS_FORMAT, Leaderboards, NOT_PARTICIPATING, TROPHY_SET } from './leaderboards.js';
 
 export const PROTOCOL = 1;
@@ -300,6 +301,8 @@ export class Lobby {
     this.bossTelemetry = new BossTelemetry(host.sql, () => host.now(), this.leaderboards);
     if (!this.meta('boss_telemetry_since')) this.setMeta('boss_telemetry_since', host.now());
     if (!this.meta('leaderboards_since')) this.setMeta('leaderboards_since', host.now());
+    this.deviceDiagnostics = new DeviceDiagnostics(host.sql, () => host.now());
+    if (!this.meta('device_diagnostics_since')) this.setMeta('device_diagnostics_since', host.now());
     this.trackFailures = 0;
     this.comms = new CommsUsage(host.sql);
     if (!this.meta('comms_since')) this.setMeta('comms_since', host.now());
@@ -317,6 +320,9 @@ export class Lobby {
       bossReportAll: new RateLimiter(PROTECTION.bossReportAll),
       bossReportAccount: new RateLimiter(PROTECTION.bossReportAccount),
       bossReportAddress: new RateLimiter(PROTECTION.bossReportAddress),
+      deviceReportAll: new RateLimiter(PROTECTION.deviceReportAll),
+      deviceReportAccount: new RateLimiter(PROTECTION.deviceReportAccount),
+      deviceReportAddress: new RateLimiter(PROTECTION.deviceReportAddress),
       leaderboardAll: new RateLimiter(PROTECTION.leaderboardAll),
       leaderboardAccount: new RateLimiter(PROTECTION.leaderboardAccount),
       leaderboardAddress: new RateLimiter(PROTECTION.leaderboardAddress),
@@ -608,6 +614,7 @@ export class Lobby {
     this.bossPrunedAt = now;
     this.track(() => this.bossTelemetry.prune());
     this.track(() => this.leaderboards.prune());
+    this.track(() => this.deviceDiagnostics.prune());
   }
 
   // The next seat grace to end, and while anyone is connected the next usage sample.
@@ -846,6 +853,11 @@ export class Lobby {
       this.host.sql.run('UPDATE rooms SET story_seen = ? WHERE id = ?', JSON.stringify([...seen, att.account]), roomId);
       this.story.record(att.account, att.name, column);
     });
+  }
+
+  // The dashboard's Android section (device_diagnostics.js); only the token-checked admin route reaches it.
+  androidSummary(query) {
+    return { since: Number(this.meta('device_diagnostics_since')), ...this.deviceDiagnostics.summary(query) };
   }
 
   metricsHistory(days) {
@@ -1235,6 +1247,22 @@ export class Lobby {
     bossReportAddress.take(address, now);
   }
 
+  limitDeviceReport(att) {
+    if (this.exempt(att)) return;
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { deviceReportAll, deviceReportAccount, deviceReportAddress } = this.guards;
+    if (!deviceReportAll.allows('all', now) || !deviceReportAccount.allows(att.account, now) ||
+        !deviceReportAddress.allows(address, now)) {
+      this.diagnose('device_report_limited');
+      if (this.guards.rejects.take(`device_report|${att.account}`, now)) this.track(() => this.deviceDiagnostics.noteRefused('rate_limited'));
+      fail('limit', 'too many device reports');
+    }
+    deviceReportAll.take('all', now);
+    deviceReportAccount.take(att.account, now);
+    deviceReportAddress.take(address, now);
+  }
+
   // Reads only, but a ranking can scan many rows: one budget per account and address, and one for the whole lobby.
   limitLeaderboard(att) {
     if (this.exempt(att)) return;
@@ -1596,6 +1624,7 @@ const HANDLERS = {
         save_integrity: true, integrity_update: true, clean_online_required: this.cleanOnlineRequired,
         ...(att.combat_room ? { combat_room: true } : {}),
         boss_telemetry: TELEMETRY_FORMAT,
+        device_diagnostics: DEVICE_DIAGNOSTICS_FORMAT,
         leaderboards: LEADERBOARDS_FORMAT } };
   },
 
@@ -2048,6 +2077,18 @@ const HANDLERS = {
   // not kept with the counts. An identical repeat on the same connection is not counted again.
   // Shared Boss Battle results (boss_telemetry.js), from a game or a statistics-only (presence false) connection: always
   // the signed-in account's own. A telemetry failure answers `unavailable` and leaves the rest of the lobby untouched.
+  'device.report'(att, msg) {
+    if (!Array.isArray(msg.reports) || msg.reports.length < 1 || msg.reports.length > DEVICE_REPORT_MAX) fail('bad_request', 'reports');
+    this.limitDeviceReport(att);
+    try {
+      return { results: this.deviceDiagnostics.report(msg.reports) };
+    } catch (error) {
+      this.trackFailures += 1;
+      this.host.log(`lobby: device diagnostics error: ${error?.stack ?? error}`);
+      return fail('unavailable');
+    }
+  },
+
   'boss.report'(att, msg) {
     if (!Array.isArray(msg.events) || msg.events.length < 1 || msg.events.length > BOSS_REPORT_MAX) fail('bad_request', 'events');
     this.limitBossReport(att);

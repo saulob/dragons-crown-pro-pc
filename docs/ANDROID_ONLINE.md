@@ -30,7 +30,12 @@ Windows, Linux and Steam Deck players. There is no Android-only protocol, server
   `Linux` today), sent by `src/net/lobby_link.cpp`.
 
 The only required client change is that `platform_name` returns `Android` on Android. No other device information is
-sent, which matches the privacy statement in [ONLINE.md](ONLINE.md).
+sent unless the player turns on Share Device Diagnostics (Gameplay page, Off by default): then one report per game run
+goes to `device.report`, as [ONLINE.md](ONLINE.md) ("Share Device Diagnostics") describes. The game screen
+(`GameActivity`, `SessionStats.java`) keeps the run's summary in `files/telemetry/runs/` while it runs; the launcher
+(`LauncherActivity`, `DeviceReport.java`) turns it into a report when it records the run's outcome and queues it in
+`files/telemetry/pending/`; `launcher/device_reports.cpp` sends the queue from the launcher's process, or discards it
+when the option is off.
 
 ## Client components on Android
 
@@ -44,6 +49,7 @@ sent, which matches the privacy statement in [ONLINE.md](ONLINE.md).
 | Game RUDP | `src/runtime_rudp.cpp` | None expected |
 | Integrity, cheat lockout, character integrity | `src/runtime_integrity.c`, `src/runtime_cheats.cpp` and the rules in [ONLINE.md](ONLINE.md) ("Character integrity") | None: the same code and the same rules. Android must not weaken them. |
 | Telemetry, leaderboards, bug reports | as on the desktop | Platform `Android` only |
+| Share Device Diagnostics | `launcher/device_reports.cpp`, `SessionStats.java`, `DeviceReport.java` | Android only: device, driver and run reports (opt-in) |
 
 Android permissions needed: `INTERNET`, `ACCESS_NETWORK_STATE`, and `CHANGE_WIFI_MULTICAST_STATE` for UPnP discovery.
 Recent Android releases add local-network access controls for apps; whether UPnP discovery is affected on the target
@@ -60,9 +66,10 @@ Android version is checked in phase 11.
 
 ## Lifecycle
 
-When the app goes to the background the game pauses and stops sending (see
-[ANDROID_VULKAN.md](ANDROID_VULKAN.md), surface lifecycle). To other players this looks like a stalled peer, which
-the game and the existing session timeouts already handle on the desktop when a game window freezes. A foreground
+When the app goes to the background an online game is not paused: the session keeps its timeouts and only the picture
+and the audio stop (see [ANDROID_VULKAN.md](ANDROID_VULKAN.md), surface lifecycle). Android may still stop the
+process of a long-hidden app, which other players see as a stalled peer, as the existing session timeouts already handle on
+the desktop when a game window freezes. A foreground
 service to keep online sessions alive in the background is not proposed.
 
 ## Cross-architecture correctness
@@ -76,6 +83,14 @@ The translator executes the guest's SSE and AVX arithmetic with IEEE semantics, 
 bit for bit. x87 arithmetic is exact only if the translator keeps 80-bit precision; FEX has a reduced-precision x87
 option that must stay off unless phase 11 shows it harmless. Host code in the runtime is covered by the rules in
 [ANDROID_ARM64.md](ANDROID_ARM64.md) ("Host code portability").
+
+## Early Story Online on Android
+
+The setting is the desktop's: Off by default, in the launcher's Online page, Settings tab (Online play On), saved to
+`user/dcp.ini` and read by the game at its next start. Until it is On the game keeps its own behaviour: no online
+question after the Inn, and the native Castle Gate help ("Network Status", "Press OPTIONS to open Network Menu").
+With it On, Hydeland offers the online question and Triangle opens the Network Menu, with the hint "[Triangle] Open
+Network Menu" on the game's top help dialog. The startup log's `Early Story Online:` line says which value the game read.
 
 ## Tests (phase 11)
 

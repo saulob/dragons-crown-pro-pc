@@ -869,7 +869,7 @@ void TestLauncherParity() {
         "online_stun",
         "online_connection_test_port",
         "show_ping",
-        "show_in_lobby", "early_story_online", "share_boss_battle_statistics",
+        "show_in_lobby", "early_story_online", "share_boss_battle_statistics", "share_device_diagnostics",
         "leaderboards_notice", "leaderboard_participation",
         "dcp_japanese_npc_voices",
         "controller_exit_shortcut",
@@ -1583,9 +1583,15 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     DcpSettings::Values defaults;
     Check(defaults.exit_key == SDL_SCANCODE_F9 && defaults.controller_exit_shortcut,
           "Exit Game is F9 with the controller shortcut on by default");
-    Check(DcpOptions::ExitGameHotkeyText("F9", defaults.controller_exit_shortcut) == "F9  /  " + chord,
+    using DcpControllerLabels::Family;
+    Check(DcpOptions::ExitGameHotkeyText("F9", defaults.controller_exit_shortcut, Family::kPlayStation) == "F9  /  " + chord,
           "F1 lists the key and the controller chord while the shortcut is on");
-    Check(DcpOptions::ExitGameHotkeyText("F9", false) == "F9" && !Contains(DcpOptions::ExitGameHotkeyText("F9", false), "L1"),
+    Check(DcpOptions::ExitGameHotkeyText("F9", defaults.controller_exit_shortcut, Family::kXbox) == "F9  /  LB + RB + Menu",
+          "the Exit Game chord uses Xbox names with Xbox prompts");
+    Check(DcpOptions::ExitGameHotkeyText("", true, Family::kPlayStation) == chord,
+          "without a keyboard the line is only the controller chord");
+    Check(DcpOptions::ExitGameHotkeyText("F9", false, Family::kXbox) == "F9" &&
+              !Contains(DcpOptions::ExitGameHotkeyText("F9", false, Family::kXbox), "LB"),
           "F1 lists only the key while the controller shortcut is Off");
 
     const fs::path file = folder / "exit_game.ini";
@@ -1593,7 +1599,7 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     DcpSettings::Values saved;
     Check(DcpSettings::Read(file.string(), saved) && saved.exit_key == SDL_SCANCODE_PAUSE && !saved.controller_exit_shortcut,
           "a saved key and an Off shortcut are read");
-    Check(DcpOptions::ExitGameHotkeyText("Pause", saved.controller_exit_shortcut) == "Pause",
+    Check(DcpOptions::ExitGameHotkeyText("Pause", saved.controller_exit_shortcut, Family::kPlayStation) == "Pause",
           "a rebound key is shown instead of F9");
     WriteFile(file, "hotkey_exit_game = notakey\ncontroller_exit_shortcut = banana\n");
     DcpSettings::Values bad;
@@ -1614,10 +1620,13 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
           "the exit chord never opens the Options menu, and L3 + R3 still does with it held");
 
     const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
-    Check(Contains(menu, "{dcp::Tr(\"Exit Game\"), DcpOptions::ExitGameHotkeyText(KeyName(settings.exit_key), settings.controller_exit_shortcut)}"),
+    Check(Contains(menu, "or_off(DcpOptions::ExitGameHotkeyText(KeyText(settings.exit_key), settings.controller_exit_shortcut, family))"),
           "the Hotkeys list shows Exit Game from the saved key and the setting");
-    Check(Contains(menu, "{dcp::Tr(\"Options menu\"), KeyName(DcpOptions::kKey) + \"  /  L3 + R3\"}"),
-          "the Options menu chord line is unchanged");
+    Check(Contains(menu, "{dcp::Tr(\"Options menu\"), DcpOptions::OptionsMenuHotkeyText(KeyText(DcpOptions::kKey), family)}"),
+          "the Options menu chord line comes from the prompt family");
+    Check(DcpOptions::OptionsMenuHotkeyText("F1", Family::kPlayStation) == "F1  /  L3 + R3" &&
+              DcpOptions::OptionsMenuHotkeyText("F1", Family::kXbox) == "F1  /  LS + RS",
+          "the Options menu chord is named in both families");
     Check(Contains(menu, "constexpr uint32_t kChordButtons = (1u << SDL_GAMEPAD_BUTTON_LEFT_STICK) | (1u << SDL_GAMEPAD_BUTTON_RIGHT_STICK);"),
           "the Options menu chord is still L3 + R3");
     // The chord is fixed text: no setting row lets F1 edit it, and F1 has no row for the controller shortcut.
@@ -1629,9 +1638,13 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     // DCP-TWGQWK: Comms Wheel controller shortcut defaults to View / Back + D-pad Up, not bare D-pad Up.
     Check(defaults.comms_wheel_chord == dcp::comms::kDefaultControllerShortcut,
           "DCP-TWGQWK Comms Wheel controller shortcut defaults to safe chord");
-    Check(DcpOptions::CommsWheelHotkeyText("T", defaults.comms_wheel_chord) == "T  /  View / Back + D-pad Up",
+    Check(DcpOptions::CommsWheelHotkeyText("T", defaults.comms_wheel_chord, Family::kXbox) == "T  /  View + D-pad Up",
           "DCP-TWGQWK F1 shows keyboard key and default controller chord");
-    Check(DcpOptions::CommsWheelHotkeyText("T", dcp::comms::kControllerShortcutOff) == "T",
+    Check(DcpOptions::CommsWheelHotkeyText("T", defaults.comms_wheel_chord, Family::kPlayStation) == "T  /  Share + D-pad Up",
+          "the desktop names a DualShock's Back button Share");
+    Check(DcpOptions::CommsWheelHotkeyText("T", 1, Family::kXbox) == "T  /  LB + D-pad Up",
+          "a shoulder Comms Wheel chord uses the family's shoulder name");
+    Check(DcpOptions::CommsWheelHotkeyText("T", dcp::comms::kControllerShortcutOff, Family::kXbox) == "T",
           "DCP-TWGQWK F1 shows only keyboard key when controller shortcut is Off");
     WriteFile(file, "hotkey_comms_wheel = g\ncontroller_comms_wheel = off\n");
     DcpSettings::Values comms_saved;
@@ -1648,8 +1661,50 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     Check(DcpSettings::Read(file.string(), comms_bad) &&
               comms_bad.comms_wheel_chord == dcp::comms::kDefaultControllerShortcut,
           "DCP-TWGQWK invalid controller_comms_wheel falls back to safe default");
-    Check(Contains(menu, "{dcp::Tr(\"Comms Wheel\"), DcpOptions::CommsWheelHotkeyText(KeyName(settings.comms_key), settings.comms_wheel_chord)}"),
+    Check(Contains(menu, "or_off(DcpOptions::CommsWheelHotkeyText(KeyText(settings.comms_key), settings.comms_wheel_chord, family))"),
           "DCP-TWGQWK Options menu shows Comms Wheel key and controller shortcut");
+
+    Check(DcpControllerLabels::Resolve(true, false) == Family::kXbox &&
+              DcpControllerLabels::Resolve(true, true) == Family::kPlayStation &&
+              DcpControllerLabels::Resolve(false, false) == Family::kPlayStation,
+          "Xbox prompts follow the setting, and the on-screen controller alone is always PlayStation");
+    Check(DcpControllerLabels::Shortcut(Family::kXbox, "L1 + R1 + Options") == "LB + RB + Menu" &&
+              DcpControllerLabels::Shortcut(Family::kXbox, "Cross") == "A" &&
+              DcpControllerLabels::Shortcut(Family::kXbox, "D-pad Up") == "D-pad Up",
+          "a shortcut label renames only the buttons it knows");
+    const std::string ps_footer = DcpOptions::FooterHints(Family::kPlayStation, true);
+    const std::string xbox_footer = DcpOptions::FooterHints(Family::kXbox, true);
+    const std::string touch_footer = DcpOptions::FooterHints(Family::kPlayStation, false);
+    Check(Contains(ps_footer, "Cross  Change") && Contains(ps_footer, "[L1] [R1] / Q E") && Contains(ps_footer, "Circle / Esc") &&
+              !Contains(ps_footer, "LB"),
+          "the PlayStation footer names Cross, L1/R1 and Circle with the keys after them");
+    Check(Contains(xbox_footer, "A  Change") && Contains(xbox_footer, "[LB] [RB] / Q E") && Contains(xbox_footer, "B / Esc"),
+          "the Xbox footer names A, LB/RB and B");
+    Check(Contains(touch_footer, "D-pad  Select") && !Contains(touch_footer, "Esc") && !Contains(touch_footer, "Q E") &&
+              !Contains(touch_footer, "Arrows"),
+          "without a keyboard the footer names no keys");
+    Check(DcpOptions::ConfirmCancelHint("Controller: %s = OK, %s = cancel", Family::kXbox) == "Controller: A = OK, B = cancel" &&
+              DcpOptions::ConfirmCancelHint("Controller: %s = OK, %s = cancel", Family::kPlayStation) ==
+                  "Controller: Cross = OK, Circle = cancel",
+          "dialog hints name the confirm and cancel buttons of the family");
+    Check(DcpOptions::ConfirmHint("Press %s to run it.", Family::kXbox, true) == "Press A or Enter to run it." &&
+              DcpOptions::ConfirmHint("Press %s to run it.", Family::kPlayStation, false) == "Press Cross to run it.",
+          "online actions name the confirm button, and Enter only with a keyboard");
+    const std::string overlay = Source("gpu/shim/dcp_overlay.cpp");
+    Check(!Contains(overlay, "Cross (A)") && !Contains(overlay, "Circle (B)"),
+          "the overlay dialogs no longer mix both families' names");
+    Check(!Contains(menu, "[LB] [RB]") && !Contains(menu, " / A  "),
+          "the Options tabs and footer have no fixed Xbox names");
+    dcp::localization::SetActiveLanguage(dcp::kPortugueseBrazilKey);
+    Check(DcpOptions::FooterHints(Family::kPlayStation, false).find("Direcional  Selecionar") == 0 &&
+              Contains(DcpOptions::FooterHints(Family::kPlayStation, false), "Cruz  Alterar"),
+          "the touch footer is translated, button names included");
+    Check(DcpOptions::ConfirmCancelHint("D-pad: choose   %s: OK   %s: cancel", Family::kPlayStation) ==
+              "Direcional: escolher   Cruz: OK   Círculo: cancelar",
+          "the dialog hint is translated around the button names");
+    Check(DcpOptions::ConfirmHint("Press %s to copy it.", Family::kPlayStation, true) == "Pressione Cruz ou Enter para copiar.",
+          "the online action hint is translated");
+    dcp::localization::SetActiveLanguage("english");
     const std::string portuguese = Source("launcher/localization/pt_br_ui_text.cpp");
     Check(Contains(portuguese, "Exit Game\tSair do jogo\n"), "the Exit Game label is translated");
 }

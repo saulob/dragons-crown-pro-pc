@@ -67,7 +67,7 @@ final class NativeBridge {
     static native void nativePadVirtual(int buttons, int touchpad, int lx, int ly, int rx, int ry, int l2, int r2);
     /** Whether on-screen controls stand for player 1's controller. */
     static native void nativePadVirtualEnabled(boolean enabled);
-    /** PS Vita Direct Touch: the game's pointer follows a finger on the picture (when the build supports it). */
+    /** Direct Touch: the game's pointer follows a finger on the picture (when the build supports it). */
     static native void nativePadDirectTouch(boolean enabled);
     static final int TOUCH_DOWN = 0;
     static final int TOUCH_MOVE = 1;
@@ -86,6 +86,8 @@ final class NativeBridge {
     static native void nativeCancelGameBoot();
     /** True while the game may be writing a save; the process must not end before it finishes. */
     static native boolean nativeGameSaveBusy();
+    /** The game screen is stopped (true) or started again; an offline game waits in the background, an online one keeps running. */
+    static native void nativeGameBackground(boolean background);
     /** True once the title menu's Exit Game ended the boot; the game screen then returns to the launcher. */
     static native boolean nativeGameExitRequested();
     /** The port's menus (Options, cheats) or one of its dialogs hold the input. */
@@ -109,8 +111,14 @@ final class NativeBridge {
     /** The game screen's surface, or null after surfaceDestroyed; false when the renderer did not let go in time. */
     static native boolean nativeGameSurface(Surface surface);
     static native void nativeGameSurfaceVisible(boolean visible);
+    /** The screen's safe area in pixels of a width x height view: the overlay's corner panels stay inside it. */
+    static native void nativeGameSafeArea(int left, int top, int right, int bottom, int width, int height);
     /** Guest flips presented so far; 0 without the video core. */
     static native long nativeGameFrames();
+    /** {@link SessionStats#snapshot}'s input, or null before the video core runs. */
+    static native long[] nativeGameSnapshot();
+    /** The installed build's title ID, a newline and its label ("CUSA10454 1.00 USA (USA)"); "" when none. */
+    static native String nativeActiveGame(String gameDir);
 
     /** Called on the installing thread. */
     interface InstallListener {
@@ -146,6 +154,10 @@ final class NativeBridge {
     // The desktop launcher (video core builds only): every page, drawn on LauncherActivity's surface.
     /** Blocks until Play (1), Quit (0) or a failure (-1); {@code baseDir} holds assets/launcher. */
     static native int nativeLauncherRun(String gameDir, String baseDir);
+    /** The launcher's Share Device Diagnostics toggle (off by default). */
+    static native boolean nativeShareDeviceDiagnostics(String gameDir);
+    /** Sends the queued {@link DeviceReport}s in the background, or discards them with sharing off. */
+    static native void nativeSendDeviceReports(String gameDir);
     /** The launcher's surface, or null after surfaceDestroyed; false when it did not let go in time. */
     static native boolean nativeLauncherSurface(Surface surface);
     /** action 0 down, 1 move, 2 up, 3 cancel; x and y from 0 to 1 across the surface. */
@@ -173,4 +185,25 @@ final class NativeBridge {
     static native void nativeLauncherQuit();
     /** True while a launcher text field has the focus. */
     static native boolean nativeLauncherWantsText();
+    /** Ends the focused field's edit, keeping its text (never Escape, which reverts it). */
+    static native void nativeLauncherHideKeyboard();
+    /** The Android screen the launcher asked for, once (dcp::AndroidAction in launcher/host.h); 0 when none. */
+    static native int nativeLauncherAndroidAction();
+    /** The address the launcher asked to open (trg::OpenUrl), once; null when none. */
+    static native String nativeLauncherTakeLink();
+    /** The system picker's answer for the launcher (dcp::AndroidPick): a package descriptor it then owns. */
+    static native void nativeLauncherPickPackage(int fd);
+    /** A chosen folder's copy in the app, which the launcher installs from. */
+    static native void nativeLauncherPickFolder(String path);
+    static native void nativeLauncherPickProgress(long done, long total);
+    /** Nothing to install: cancelled, or failed with {@code detail} (English; the launcher translates it). */
+    static native void nativeLauncherPickEnded(boolean cancelled, String detail);
+    /** True once after the launcher's Cancel while a chosen folder is copied. */
+    static native boolean nativeLauncherPickCancelRequested();
+    static final int LAUNCHER_ACTION_IMPORT_PKG = 1;
+    static final int LAUNCHER_ACTION_IMPORT_FOLDER = 2;
+    static final int LAUNCHER_ACTION_RECOVERY = 3;
+
+    /** The surface pixels the system keyboard covers (0 when hidden) and the display density, for the launcher. */
+    static native void nativeLauncherLayout(int keyboardCovers, float density);
 }

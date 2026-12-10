@@ -487,6 +487,12 @@ extern "C" int dcpgpu_text_input_poll(char* out, uint64_t size) {
     return state;
 }
 
+extern "C" void dcpgpu_render_size(int* width, int* height) {
+    const auto& settings = DcpSettings::Get();
+    if (width) *width = settings.image_width.load(std::memory_order_relaxed);
+    if (height) *height = settings.image_height.load(std::memory_order_relaxed);
+}
+
 extern "C" void dcpgpu_set_diag_dir(const char* dir, const char* session_log_path) {
     Vulkan::PixelDiag::SetOutputDirectory(dir, session_log_path);
 }

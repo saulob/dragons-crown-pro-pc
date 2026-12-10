@@ -48,6 +48,10 @@ public final class AndroidDiagnosticsTests {
         }
         names();
         rotation(new File(scratch, "rotation"));
+        sizeCap(new File(scratch, "size"));
+        sessionHeaders(new File(scratch, "headers"));
+        sessionOutcomes();
+        tombstones();
         appendAndExport(new File(scratch, "export"));
         exportWithoutSession(new File(scratch, "missing"));
         environment(scratch);
@@ -63,6 +67,8 @@ public final class AndroidDiagnosticsTests {
         installSource(new File(scratch, "install"));
         driverPackages(new File(scratch, "drivers"));
         TouchControlsTests.run(new File(scratch, "touch"));
+        DeviceDiagnosticsTests.run(new File(scratch, "device"));
+        AndroidTextTests.run(new File(scratch, "text"));
         System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
         System.exit(failures == 0 ? 0 : 1);
     }
@@ -451,16 +457,188 @@ public final class AndroidDiagnosticsTests {
         File unrelated = new File(dir, "keep-me.txt");
         Files.write(unrelated.toPath(), new byte[] {1});
         File last = first;
-        for (int i = 0; i < 14; ++i) last = DiagnosticLog.openSession(dir);
-        check(last.getName().equals("dcp_android_015.log"), "numbering continues to 015");
+        int opened = DiagnosticLog.KEEP + 5;
+        for (int i = 1; i < opened; ++i) last = DiagnosticLog.openSession(dir);
+        check(DiagnosticLog.number(last.getName()) == opened, "numbering continues to " + opened);
         List<File> sessions = DiagnosticLog.sessions(dir);
         check(sessions.size() == DiagnosticLog.KEEP, "only the newest " + DiagnosticLog.KEEP + " sessions remain");
         check(sessions.get(0).equals(last), "sessions are newest first");
-        check(sessions.get(sessions.size() - 1).getName().equals("dcp_android_006.log"), "oldest kept is 006");
+        check(DiagnosticLog.number(sessions.get(sessions.size() - 1).getName()) == opened - DiagnosticLog.KEEP + 1,
+                "oldest kept is the KEEP-th newest");
         check(unrelated.isFile(), "files of other names are never deleted");
         File nested = new File(dir, "nested");
         check(nested.mkdir(), "nested directory created");
         check(DiagnosticLog.number(nested.getName()) == -1 && nested.isDirectory(), "directories are untouched");
+    }
+
+    private static void sizeCap(File dir) throws IOException {
+        byte[] kib = new byte[1024];
+        for (int i = 0; i < 6; ++i) Files.write(DiagnosticLog.openSession(dir, 4096).toPath(), kib);
+        List<File> sessions = DiagnosticLog.sessions(dir);
+        long total = 0;
+        for (File log : sessions) total += log.length();
+        check(total - sessions.get(0).length() <= 4096, "older sessions stay within the cap: " + total);
+        check(DiagnosticLog.number(sessions.get(0).getName()) == 6, "the newest session is kept");
+        check(DiagnosticLog.number(sessions.get(sessions.size() - 1).getName()) > 1, "the oldest sessions went first");
+        File big = DiagnosticLog.openSession(dir, 4096);
+        Files.write(big.toPath(), new byte[8192]);
+        File next = DiagnosticLog.openSession(dir, 4096);
+        check(big.isFile() && next.isFile(), "the two newest stay even when one alone exceeds the cap");
+    }
+
+    private static void sessionHeaders(File dir) throws IOException {
+        File launcher = DiagnosticLog.openSession(dir);
+        DiagnosticLog.writeLauncherHeader(launcher, "abc123");
+        File game = DiagnosticLog.openSession(dir);
+        DiagnosticLog.writeGameHeader(game, "abc123", launcher.getName(), 1_700_000_000_123L);
+        try (OutputStream out = new FileOutputStream(game, true)) {
+            out.write("12:00:00.000 [native] native library: /data/x/libdcp_android.so, build abc123, pid 5014\n"
+                    .getBytes(StandardCharsets.UTF_8));
+        }
+        String launcherHead = DiagnosticLog.head(launcher);
+        String gameHead = DiagnosticLog.head(game);
+        check(!DiagnosticLog.isGameSession(launcherHead), "a launcher session is not a game session");
+        check(launcherHead.contains("[session] launcher session " + launcher.getName() + ", build abc123"),
+                "launcher header: " + launcherHead);
+        check(DiagnosticLog.isGameSession(gameHead), "a game session is recognised");
+        check(gameHead.contains("launcher log " + launcher.getName()), "the game log names its launcher log");
+        check(DiagnosticLog.startedAt(gameHead) == 1_700_000_000_123L, "game start time read back");
+        check(DiagnosticLog.pid(gameHead) == 5014, "game pid read from the native library line");
+        check(DiagnosticLog.pid(launcherHead) == 0, "no pid before the native library line");
+        check(!DiagnosticLog.hasOutcome(DiagnosticLog.tail(game)), "no outcome yet");
+        DiagnosticLog.append(game, SessionOutcome.SOURCE, SessionOutcome.format(game.getName(), null, true, "", 12));
+        String tail = DiagnosticLog.tail(game);
+        check(DiagnosticLog.hasOutcome(tail), "outcome recorded");
+        check(tail.contains("[outcome] failed: no") && tail.contains("[outcome] result: ended normally"), "outcome lines: " + tail);
+    }
+
+    private static SessionOutcome.Exit exit(int reason, int status) {
+        SessionOutcome.Exit exit = new SessionOutcome.Exit();
+        exit.pid = 5014;
+        exit.reason = reason;
+        exit.status = status;
+        return exit;
+    }
+
+    private static void sessionOutcomes() {
+        check(SessionOutcome.failed(exit(SessionOutcome.REASON_CRASH_NATIVE, 4), false), "native crash failed");
+        check(SessionOutcome.result(exit(SessionOutcome.REASON_CRASH_NATIVE, 4), false).equals("native crash (SIGILL)"),
+                "native crash names its signal");
+        check(SessionOutcome.failed(exit(SessionOutcome.REASON_ANR, 0), false), "ANR failed");
+        check(SessionOutcome.failed(exit(SessionOutcome.REASON_LOW_MEMORY, 0), false), "low memory failed");
+        check(!SessionOutcome.failed(exit(SessionOutcome.REASON_USER_REQUESTED, 0), false), "a force stop is not a failure");
+        check(!SessionOutcome.failed(exit(SessionOutcome.REASON_EXIT_SELF, 0), true), "a normal exit is not a failure");
+        check(SessionOutcome.failed(exit(SessionOutcome.REASON_EXIT_SELF, 1), false), "an exit without a result failed");
+        check(!SessionOutcome.failed(exit(SessionOutcome.REASON_SIGNALED, 9), true), "killed after leaving is fine");
+        check(SessionOutcome.failed(null, false) && !SessionOutcome.failed(null, true), "no record: the game screen decides");
+        check(SessionOutcome.reasonName(99).equals("reason 99"), "unknown reason named by number");
+        SessionOutcome.Exit crashed = exit(SessionOutcome.REASON_CRASH_NATIVE, 4);
+        crashed.pssKb = 2_698 * 1024;
+        crashed.rssKb = 2_803 * 1024;
+        crashed.description = "crash\nsecond line";
+        String text = SessionOutcome.format("dcp_android_012.log", crashed, false, "", 95);
+        check(text.startsWith("session: dcp_android_012.log, pid 5014, 95 s\nfailed: yes\n"), "outcome header: " + text);
+        check(text.contains("memory at exit: pss 2698 MiB, rss 2803 MiB"), "memory at exit");
+        check(text.contains("\"crash\"") && !text.contains("second line"), "description cut to one line");
+        check(text.contains("no tombstone"), "a native crash without a tombstone says so");
+        SessionOutcome.Exit anr = exit(SessionOutcome.REASON_ANR, 0);
+        StringBuilder trace = new StringBuilder();
+        for (int i = 0; i < 1000; ++i) trace.append("line ").append(i).append('\n');
+        anr.trace = trace.toString().getBytes(StandardCharsets.UTF_8);
+        String anrText = SessionOutcome.format("s", anr, false, "", -1);
+        check(anrText.contains("ANR trace (first " + SessionOutcome.MOST_TRACE_BYTES), "ANR trace bounded");
+        check(anrText.length() < 2 * SessionOutcome.MOST_TRACE_BYTES, "ANR block stays small");
+    }
+
+    private static void varint(ByteArrayOutputStream out, long value) {
+        while ((value & ~0x7fL) != 0) {
+            out.write((int) ((value & 0x7f) | 0x80));
+            value >>>= 7;
+        }
+        out.write((int) value);
+    }
+
+    private static void number(ByteArrayOutputStream out, int field, long value) {
+        varint(out, (long) field << 3);
+        varint(out, value);
+    }
+
+    private static void bytes(ByteArrayOutputStream out, int field, byte[] value) {
+        varint(out, ((long) field << 3) | 2);
+        varint(out, value.length);
+        out.write(value, 0, value.length);
+    }
+
+    private static void text(ByteArrayOutputStream out, int field, String value) {
+        bytes(out, field, value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] tombstoneFrame(long relPc, String function, long offset, String file, String buildId) {
+        ByteArrayOutputStream f = new ByteArrayOutputStream();
+        number(f, 1, relPc);
+        number(f, 2, 0x7000_0000_0000L + relPc); // absolute pc, never shown
+        if (!function.isEmpty()) text(f, 4, function);
+        number(f, 5, offset);
+        text(f, 6, file);
+        text(f, 8, buildId);
+        return f.toByteArray();
+    }
+
+    private static byte[] tombstoneThread(int id, String name, byte[]... frames) {
+        ByteArrayOutputStream t = new ByteArrayOutputStream();
+        number(t, 1, id);
+        text(t, 2, name);
+        bytes(t, 3, new byte[] {0x0a, 0x02, 'x', '0'}); // registers, never shown
+        for (byte[] frame : frames) bytes(t, 4, frame);
+        ByteArrayOutputStream entry = new ByteArrayOutputStream();
+        number(entry, 1, id);
+        bytes(entry, 2, t.toByteArray());
+        return entry.toByteArray();
+    }
+
+    private static void tombstones() {
+        ByteArrayOutputStream signal = new ByteArrayOutputStream();
+        number(signal, 1, 4);
+        text(signal, 2, "SIGILL");
+        number(signal, 3, 1);
+        text(signal, 4, "ILL_ILLOPC");
+        number(signal, 8, 1);
+        number(signal, 9, 0x8000d1d90L);
+        ByteArrayOutputStream cause = new ByteArrayOutputStream();
+        text(cause, 1, "an illegal instruction");
+        ByteArrayOutputStream tomb = new ByteArrayOutputStream();
+        text(tomb, 2, "realme/fingerprint"); // never shown
+        number(tomb, 5, 5014);
+        number(tomb, 6, 5101);
+        bytes(tomb, 10, signal.toByteArray());
+        bytes(tomb, 15, cause.toByteArray());
+        bytes(tomb, 16, tombstoneThread(5014, "main",
+                tombstoneFrame(0x1000, "", 0, "/system/lib64/libc.so", "aa")));
+        bytes(tomb, 16, tombstoneThread(5101, "guest 0",
+                tombstoneFrame(0x8000d1d90L, "", 0, "<anonymous:8000000000>", ""),
+                tombstoneFrame(0x2c6dd94, "appearance_unit_weapon", 132,
+                        "/data/app/~~secret==/io.github.dragonscrownpropc-x==/lib/arm64/libdcp_android.so", "7f2b8dd4")));
+        text(tomb, 18, "logcat contents");
+        String summary = SessionOutcome.tombstoneSummary(tomb.toByteArray());
+        check(summary.startsWith("crash: signal 4 (SIGILL), code 1 (ILL_ILLOPC), fault address 0x8000d1d90\n"),
+                "tombstone signal line: " + summary);
+        check(summary.contains("cause: an illegal instruction"), "cause shown");
+        check(summary.contains("crash thread: guest 0 (tid 5101)"), "the crashing thread is chosen by tid");
+        check(summary.contains("#01 pc 0000000002c6dd94  libdcp_android.so (appearance_unit_weapon+132) (BuildId: 7f2b8dd4)"),
+                "frame with function, offset and build id");
+        check(!summary.contains("secret") && !summary.contains("/data/app"), "install paths are reduced to file names");
+        check(!summary.contains("libc.so") && !summary.contains("fingerprint") && !summary.contains("logcat"),
+                "other threads, the fingerprint and logs are not shown");
+        byte[] truncated = java.util.Arrays.copyOf(tomb.toByteArray(), 30);
+        check(SessionOutcome.tombstoneSummary(truncated).startsWith("crash details: the tombstone could not be read"),
+                "a truncated tombstone is reported, never thrown");
+        byte[] whole = tomb.toByteArray();
+        String cut = SessionOutcome.tombstoneSummary(java.util.Arrays.copyOf(whole, whole.length - 5));
+        check(cut.contains("the tombstone was cut short") && cut.contains("crash thread: guest 0 (tid 5101)"),
+                "a tombstone cut after the crashing thread keeps it: " + cut);
+        SessionOutcome.Exit crash = exit(SessionOutcome.REASON_CRASH_NATIVE, 4);
+        crash.trace = tomb.toByteArray();
+        check(SessionOutcome.format("s", crash, false, "", 3).contains("crash thread: guest 0"), "format includes the tombstone");
     }
 
     private static void appendAndExport(File dir) throws IOException {

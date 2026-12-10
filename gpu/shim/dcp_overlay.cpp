@@ -107,6 +107,10 @@ std::vector<DcpPng::Image> choice_pictures;
 std::vector<ImTextureData*> choice_textures, choice_retired;
 std::atomic<bool> choice_retiring{false};
 float base_scale = 1.0f;
+// The screen's safe area (cutout and rounded corners), in pixels of a view of safe_view's size.
+std::mutex safe_mutex;
+DcpOverlayBox::Insets safe_insets{};
+ImVec2 safe_view{};
 
 // Rate of the game's rendered frames for the FPS counter; the present interval drives the overlay itself.
 std::chrono::steady_clock::time_point last_present{}, last_game_frame{};
@@ -188,10 +192,18 @@ struct OverlayPanel {
 // `after`: a panel already in this corner; the new one goes next to it.
 OverlayPanel PlaceOverlayPanel(const char* text, int corner, const OverlayPanel* after = nullptr) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float size = ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f;
+    const float size =
+        ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f * DcpOverlayBox::kSizing.panel_scale;
     const ImVec2 text_size = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
-    const DcpOverlayBox::Rect work{viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
-                                   viewport->WorkPos.y + viewport->WorkSize.y};
+    DcpOverlayBox::Insets insets;
+    {
+        std::scoped_lock lock{safe_mutex};
+        insets = DcpOverlayBox::ScaleInsets(safe_insets, safe_view.x, safe_view.y, viewport->Size.x, viewport->Size.y);
+    }
+    const DcpOverlayBox::Rect work = DcpOverlayBox::Inset(
+        {viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
+         viewport->WorkPos.y + viewport->WorkSize.y},
+        insets, size * DcpOverlayBox::kSizing.corner_margin);
     if (after) {
         return {DcpOverlayBox::StackAfter(after->box, corner, text_size.x, text_size.y, size, work), size};
     }
@@ -582,8 +594,10 @@ void TextEntryBox() {
     ImGui::Text("%s_", text_entry_text.c_str());
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
+#ifndef __ANDROID__ // Android types through the system keyboard's own dialog
     ImGui::TextDisabled("%s", dcp::Tr("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel"));
-    ImGui::TextDisabled("%s", dcp::Tr("Controller: Cross (A) = OK, Circle (B) = cancel"));
+#endif
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("Controller: %s = OK, %s = cancel", DcpOptionsUi::PromptFamily()).c_str());
     ImGui::End();
 }
 
@@ -636,7 +650,12 @@ void ChoiceBox() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("%s", dcp::Tr("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel"));
+#ifdef __ANDROID__
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("D-pad: choose   %s: OK   %s: cancel", DcpOptionsUi::PromptFamily()).c_str());
+#else
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("Up/Down or D-pad: choose   Enter or %s: OK   Esc or %s: cancel",
+                                                            DcpOptionsUi::PromptFamily()).c_str());
+#endif
     ImGui::End();
 }
 
@@ -1021,7 +1040,7 @@ bool HandleMenuFinger(ImGuiIO& io, const SDL_Event& event) {
     if (phase == Phase::kDown ? !MenuOpen() || menu_finger.down : !DcpTouchPointer::Owns(menu_finger, id)) {
         return MenuOpen();
     }
-    DcpTouchPointer::Handle(menu_finger, io, phase, id, f.x, f.y, 1.0f / 24.0f); // a list row is about 1/24 of the height
+    DcpTouchPointer::Handle(menu_finger, io, phase, id, f.x, f.y);
     return true;
 }
 
@@ -1178,6 +1197,12 @@ void SetDisplayScale(float scale) {
     display_scale = scale > 0.0f ? scale : 1.0f;
 }
 
+void SetSafeArea(float left, float top, float right, float bottom, float view_width, float view_height) {
+    std::scoped_lock lock{safe_mutex};
+    safe_insets = {std::max(left, 0.0f), std::max(top, 0.0f), std::max(right, 0.0f), std::max(bottom, 0.0f)};
+    safe_view = ImVec2(view_width, view_height);
+}
+
 bool CapturesInput() {
     return cheat_open || options_open || text_entry_active || choice_active;
 }
@@ -1249,7 +1274,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     io.DisplaySize = ImVec2(float(width), float(height));
     io.DeltaTime = ms > 0.0f && ms < 1000.0f ? ms / 1000.0f : 1.0f / 60.0f;
     // UI scale follows the display height (1080p = 1).
-    const float scale = std::max(float(height) / 1080.0f, 0.75f);
+    const float scale = std::max(float(height) / 1080.0f, 0.75f) * DcpOverlayBox::kSizing.ui_scale;
     if (std::abs(scale - base_scale) > 0.01f) {
         ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(scale / base_scale);
@@ -1262,6 +1287,9 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     DcpTrophyOverlay::PrepareTextures();
     new_frame();
     ImGui::NewFrame();
+#ifdef __ANDROID__
+    DcpTouchPointer::Frame(menu_finger, ImGui::GetIO());
+#endif
     if (loading) {
         LoadingScreen();
     }

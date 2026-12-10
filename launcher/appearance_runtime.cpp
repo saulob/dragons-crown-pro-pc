@@ -215,7 +215,12 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
     std::vector<CustomInstance> planned;
     const auto user = saves.empty() ? std::filesystem::path{} : character_sync::UserRootOfSave(saves.front().save0_path);
     const character_sync::CharacterIds ids(user, saves);
-    if (!ids.ready()) return planned;
+    if (!ids.ready()) {
+        notes.push_back(std::to_string(store.entries().size()) + " saved look(s) left native: the character identities of " +
+                        std::to_string(saves.size()) + " save(s) could not be read");
+        return planned;
+    }
+    const size_t noted = notes.size();
     for (std::string& note : LegacyLookNotes(store)) notes.push_back(std::move(note));
     for (const DiscoveredSave& save : saves) {
         if (save.title_id != title_id || !save.model.valid()) continue;
@@ -276,6 +281,10 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
     std::vector<CustomInstance> result;
     for (size_t i = 0; i < planned.size(); ++i) {
         if (!dropped[i]) result.push_back(std::move(planned[i]));
+    }
+    if (result.empty() && !store.entries().empty() && notes.size() == noted) {
+        notes.push_back(std::to_string(store.entries().size()) + " saved look(s) match no character of " +
+                        std::to_string(saves.size()) + " " + std::string(title_id) + " save(s)");
     }
     return result;
 }

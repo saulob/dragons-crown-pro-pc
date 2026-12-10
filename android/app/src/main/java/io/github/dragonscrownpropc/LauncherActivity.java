@@ -2,21 +2,25 @@
 package io.github.dragonscrownpropc;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -42,6 +46,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * The desktop launcher on Android (-Gpu packages): every page of launcher/launcher.cpp, drawn by the native library on
@@ -52,19 +59,41 @@ import java.nio.file.Files;
 public final class LauncherActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "DCP";
     private static final int REQUEST_GAME = 1;
+    private static final int REQUEST_TOOLS = 2;
+    private static final int REQUEST_PICK_PACKAGE = 3;
+    private static final int REQUEST_PICK_FOLDER = 4;
+    // The poll may still see the field active for a frame after Hide keyboard ended its edit.
+    private static final long KEYBOARD_HIDE_GRACE_MS = 400;
     private static final long KEYBOARD_POLL_MS = 150;
     private static final String PREFERENCES = "launcher";
-    private static final String ASKED_ALL_FILES = "asked_all_files";
     private static final String[] PICTURES = {"header-art.png", "home_background.png", "sponsor-heart.png"};
+    private static final String GAME_LOG = "game_log";
+    private static final String GAME_STARTED = "game_started";
+    private static final String NATIVE_PROCESS = ":native";
+    // The tombstone reaches ApplicationExitInfo a moment after the exit record itself.
+    private static final long OUTCOME_WAIT_MS = 5_000;
+    private static final long OUTCOME_POLL_MS = 500;
+    private static final int MOST_EXIT_RECORDS = 16;
+    private static final int RECOVERED_SESSIONS = 8;
+    private static final Object OUTCOME_LOCK = new Object();
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable keyboardPoll = this::pollKeyboard;
+    private final ExecutorService copier = Executors.newSingleThreadExecutor();
+    private volatile GameImporter copying;
+    private android.app.AlertDialog linkError;
     private LauncherSurface surface;
     private TextView message;
+    private Button hideKeyboard;
+    private Button recovery;
+    private long keyboardHiddenAt;
+    private String gameBeforeTools;
+    private boolean restartAfterTools;
     private String log = "";
     private boolean ready;
     private boolean running;
     private boolean keyboardShown;
+    private int keyboardCovers;
     private float hatX;
     private float hatY;
 
@@ -72,10 +101,14 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         try {
-            log = DiagnosticLog.openSession(new File(getFilesDir(), "logs")).getAbsolutePath();
-        } catch (IOException e) {
+            File session = DiagnosticLog.openSession(logDir());
+            DiagnosticLog.writeLauncherHeader(session, BuildConfig.DCP_BUILD_FINGERPRINT);
+            DiagnosticLog.append(session, DeviceFacts.SOURCE, DeviceFacts.collect(this, getDisplay()));
+            log = session.getAbsolutePath();
+        } catch (IOException | RuntimeException e) {
             Log.w(TAG, "launcher: no session log", e);
         }
+        recoverOutcomes();
         WindowManager.LayoutParams window = getWindow().getAttributes();
         window.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(window);
@@ -91,19 +124,37 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         message.setVisibility(View.GONE);
         root.addView(message, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
-        Button setup = new Button(this);
-        setup.setText("Android setup");
-        setup.setAllCaps(false);
-        setup.setTextSize(11);
-        setup.setAlpha(0.75f);
-        setup.setOnClickListener(v -> openSetup());
-        root.addView(setup, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        hideKeyboard = new Button(this);
+        hideKeyboard.setAllCaps(false);
+        hideKeyboard.setMinHeight(dp(48));
+        hideKeyboard.setMinWidth(dp(120));
+        hideKeyboard.setVisibility(View.GONE);
+        hideKeyboard.setOnClickListener(v -> dismissKeyboard());
+        root.addView(hideKeyboard, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END));
+        recovery = new Button(this);
+        recovery.setAllCaps(false);
+        recovery.setMinHeight(dp(48));
+        recovery.setVisibility(View.GONE);
+        recovery.setOnClickListener(v -> openTools());
+        FrameLayout.LayoutParams recoveryPlace = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        recoveryPlace.bottomMargin = dp(32);
+        root.addView(recovery, recoveryPlace);
         setContentView(root);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+            Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            margins(surface, cutout.left, cutout.top, cutout.right, cutout.bottom);
+            margins(hideKeyboard, 0, 0, cutout.right + dp(8), Math.max(ime.bottom, cutout.bottom) + dp(8));
+            keyboardCovers = Math.max(0, ime.bottom - cutout.bottom);
+            sendLayout();
+            return insets;
+        });
         immersive();
 
         if (!BuildConfig.DCP_ANDROID_GPU) {
-            show("This package has no video core: the launcher needs a -Gpu build. Use Android setup.");
+            show("This package has no video core: the launcher needs a -Gpu build.");
             return;
         }
         String error = NativeWorkerService.ensureNative(this, log);
@@ -113,8 +164,29 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         ready = true;
         surface.getHolder().addCallback(this);
-        askAllFilesAccess();
         startLauncher();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * The launcher keeps clear of the display cutout. The system keyboard only overlaps it: the surface, and so the
+     * launcher's scale, stay as they are, and the launcher moves the edited line above the keyboard itself.
+     */
+    private static void margins(View view, int left, int top, int right, int bottom) {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
+        if (params.leftMargin == left && params.topMargin == top && params.rightMargin == right
+                && params.bottomMargin == bottom) {
+            return;
+        }
+        params.setMargins(left, top, right, bottom);
+        view.setLayoutParams(params);
+    }
+
+    private File logDir() {
+        return new File(getFilesDir(), "logs");
     }
 
     private String gamePath() {
@@ -158,9 +230,14 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
+    private void sendLayout() {
+        if (ready) NativeBridge.nativeLauncherLayout(keyboardCovers, getResources().getDisplayMetrics().density);
+    }
+
     private void startLauncher() {
         if (running) return;
         running = true;
+        sendLayout();
         message.setVisibility(View.GONE);
         String game = gamePath();
         String base = basePath();
@@ -177,67 +254,353 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         running = false;
         showKeyboard(false);
         if (isFinishing() || isDestroyed()) return;
-        if (result == 1) {
-            startActivityForResult(new Intent(this, GameActivity.class).putExtra(GameActivity.EXTRA_LOG, log)
+        File files = getFilesDir();
+        copier.execute(() -> GameImporter.removeSourceCopy(files));
+        if (restartAfterTools) {
+            restartAfterTools = false;
+            NativeWorkerService.mark(log, "launcher: reopened for the game the recovery tools installed");
+            startLauncher();
+        } else if (result == 1) {
+            String gameLog = openGameLog();
+            startActivityForResult(new Intent(this, GameActivity.class)
+                    .putExtra(GameActivity.EXTRA_LOG, gameLog.isEmpty() ? log : gameLog)
                     .putExtra(GameActivity.EXTRA_GAME, gamePath()), REQUEST_GAME);
         } else if (result == 0) {
             finish();
         } else {
-            show("The launcher could not start; the session log has the reason.\nAndroid setup is still available.");
+            show(AndroidText.of(gamePath()).t("The launcher could not start; the session log has the reason."));
+        }
+    }
+
+    /** Each game run gets its own session log, so a crash report holds that run only. Empty when none was made. */
+    private String openGameLog() {
+        try {
+            File game = DiagnosticLog.openSession(logDir());
+            long started = System.currentTimeMillis();
+            DiagnosticLog.writeGameHeader(game, BuildConfig.DCP_BUILD_FINGERPRINT, new File(log).getName(), started);
+            DiagnosticLog.append(game, DeviceFacts.SOURCE, DeviceFacts.collect(this, getDisplay()));
+            getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                    .putString(GAME_LOG, game.getAbsolutePath()).putLong(GAME_STARTED, started).commit();
+            NativeWorkerService.mark(log, "game session log: " + game.getName());
+            return game.getAbsolutePath();
+        } catch (IOException | RuntimeException e) {
+            NativeWorkerService.mark(log, "game session log not created (" + e.getMessage() + "); the game writes here");
+            return "";
         }
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_TOOLS) {
+            toolsClosed();
+            return;
+        }
+        if (request == REQUEST_PICK_PACKAGE || request == REQUEST_PICK_FOLDER) {
+            Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) NativeBridge.nativeLauncherPickEnded(true, "");
+            else if (request == REQUEST_PICK_PACKAGE) pickedPackage(uri);
+            else pickedFolder(uri);
+            return;
+        }
         if (request != REQUEST_GAME) return;
         String text = data != null ? data.getStringExtra(GameActivity.EXTRA_RESULT) : null;
-        NativeWorkerService.mark(log, "game ended: " + (text != null ? text : "without a result (its process ended)"));
+        boolean clean = data != null && data.getBooleanExtra(GameActivity.EXTRA_CLEAN, false);
+        String ended = "game ended: " + (text != null ? text : "without a result (its process ended)");
+        NativeWorkerService.mark(log, ended);
+        // Kept in preferences: the system may have recreated this process while the game ran.
+        SharedPreferences preferences = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        String gameLog = preferences.getString(GAME_LOG, "");
+        long started = preferences.getLong(GAME_STARTED, 0);
+        preferences.edit().remove(GAME_LOG).remove(GAME_STARTED).apply();
+        if (!gameLog.isEmpty() && new File(gameLog).isFile()) {
+            NativeWorkerService.mark(gameLog, ended);
+            File game = new File(gameLog);
+            Display display = getDisplay();
+            new Thread(() -> recordOutcome(game, started, clean, text, display), "dcp-session-outcome").start();
+        }
         if (ready) startLauncher();
     }
 
-    private void openSetup() {
-        startActivity(new Intent(this, DevLauncherActivity.class).putExtra(DevLauncherActivity.EXTRA_SETUP, true));
+    /** What the system recorded about the game's process, for the "[outcome]" lines; bounded wait for the tombstone. */
+    private void recordOutcome(File game, long started, boolean clean, String gameResult, Display display) {
+        int pid = DiagnosticLog.pid(DiagnosticLog.head(game));
+        long deadline = SystemClock.elapsedRealtime() + OUTCOME_WAIT_MS;
+        SessionOutcome.Exit exit;
+        while (true) {
+            exit = findExit(pid, started);
+            boolean waitingForTombstone = exit != null && exit.reason == SessionOutcome.REASON_CRASH_NATIVE
+                    && exit.trace == null;
+            if ((exit != null && !waitingForTombstone) || SystemClock.elapsedRealtime() >= deadline) break;
+            try {
+                Thread.sleep(OUTCOME_POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        long seconds = started > 0 ? ((exit != null && exit.timestamp > 0 ? exit.timestamp : System.currentTimeMillis())
+                - started) / 1000 : -1;
+        if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, clean, gameResult, seconds))) {
+            queueReport(game, started, exit, clean, gameResult, seconds, display);
+            sendReports();
+        }
+    }
+
+    /** True only for the call that wrote it: a session's outcome, and so its report, is recorded once. */
+    private static boolean writeOutcome(File game, String outcome) {
+        synchronized (OUTCOME_LOCK) {
+            if (DiagnosticLog.hasOutcome(DiagnosticLog.tail(game))) return false;
+            try {
+                DiagnosticLog.append(game, SessionOutcome.SOURCE, outcome);
+                return true;
+            } catch (IOException e) {
+                Log.w(TAG, "cannot write the outcome of " + game.getName(), e);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Share Device Diagnostics: the run's report, queued with its outcome; with sharing off nothing is queued. The run's
+     * summary is removed either way.
+     */
+    private void queueReport(File game, long started, SessionOutcome.Exit exit, boolean clean, String gameResult,
+                             long seconds, Display display) {
+        File statsFile = SessionStats.fileFor(getFilesDir(), game.getName());
+        SessionStats stats = SessionStats.read(statsFile);
+        try {
+            if (!BuildConfig.DCP_ANDROID_GPU || !NativeBridge.nativeShareDeviceDiagnostics(gamePath())) {
+                NativeWorkerService.mark(log, "device diagnostics: report of " + game.getName()
+                        + " skipped (Share Device Diagnostics is off)");
+                return;
+            }
+            String outcome = DeviceReport.outcome(exit, clean, gameResult, stats != null ? stats.freezes : 0);
+            File record = new File(new File(gamePath(), "user"), DeviceReport.GPU_RECORD);
+            String id = DeviceReport.newId();
+            String json = DeviceReport.json(id, System.currentTimeMillis(),
+                    DeviceReport.device(DeviceFacts.values(this, display)),
+                    DeviceReport.graphics(DeviceReport.gpuRecord(record, started), stats),
+                    DeviceReport.game(stats, BuildConfig.DCP_BUILD_FINGERPRINT,
+                            DeviceReport.fexVersion(NativeBridge.nativeBuildInfo())),
+                    DeviceReport.session(outcome, exit, stats, seconds));
+            DeviceReport.queue(getFilesDir(), id, json);
+            NativeWorkerService.mark(log, "device diagnostics: report of " + game.getName() + " queued (" + outcome + ")");
+        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
+            NativeWorkerService.mark(log, "device diagnostics: report of " + game.getName() + " not queued (" + e + ")");
+        } finally {
+            if (statsFile.isFile() && !statsFile.delete()) Log.w(TAG, "cannot remove " + statsFile.getName());
+            File dir = statsFile.getParentFile();
+            if (dir != null) SessionStats.trim(dir);
+        }
+    }
+
+    private void sendReports() {
+        if (!BuildConfig.DCP_ANDROID_GPU) return;
+        try {
+            NativeBridge.nativeSendDeviceReports(gamePath());
+        } catch (UnsatisfiedLinkError e) {
+            Log.w(TAG, "device diagnostics: no sender in this build", e);
+        }
+    }
+
+    /**
+     * Game sessions that ended while this process was gone (the whole app was ended, or the launcher was recreated)
+     * get their outcome now; a session whose process has no exit record yet is still running and is left alone.
+     */
+    private void recoverOutcomes() {
+        File dir = logDir();
+        Display display = getDisplay();
+        new Thread(() -> {
+            int looked = 0;
+            for (File game : DiagnosticLog.sessions(dir)) {
+                if (++looked > RECOVERED_SESSIONS) break;
+                String head = DiagnosticLog.head(game);
+                if (!DiagnosticLog.isGameSession(head) || DiagnosticLog.hasOutcome(DiagnosticLog.tail(game))) continue;
+                long started = DiagnosticLog.startedAt(head);
+                SessionOutcome.Exit exit = findExit(DiagnosticLog.pid(head), started);
+                if (exit == null) continue;
+                long seconds = started > 0 && exit.timestamp > started ? (exit.timestamp - started) / 1000 : -1;
+                String result = "unknown (the launcher was not running when the game ended)";
+                if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, false, result, seconds)))
+                    queueReport(game, started, exit, false, result, seconds, display);
+            }
+            sendReports();
+        }, "dcp-session-recovery").start();
+    }
+
+    /** The newest exit record of the game's process: by pid when the game logged it, else the first ":native" exit. */
+    private SessionOutcome.Exit findExit(int pid, long started) {
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        if (manager == null) return null;
+        List<ApplicationExitInfo> records;
+        try {
+            records = manager.getHistoricalProcessExitReasons(getPackageName(), pid, MOST_EXIT_RECORDS);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        for (ApplicationExitInfo info : records) {
+            if (info.getTimestamp() < started) continue;
+            if (pid > 0 ? info.getPid() != pid : !info.getProcessName().endsWith(NATIVE_PROCESS)) continue;
+            return exit(info);
+        }
+        return null;
+    }
+
+    private static SessionOutcome.Exit exit(ApplicationExitInfo info) {
+        SessionOutcome.Exit exit = new SessionOutcome.Exit();
+        exit.pid = info.getPid();
+        exit.reason = info.getReason();
+        exit.status = info.getStatus();
+        exit.timestamp = info.getTimestamp();
+        exit.pssKb = info.getPss();
+        exit.rssKb = info.getRss();
+        exit.description = info.getDescription() == null ? "" : info.getDescription();
+        if (exit.reason == SessionOutcome.REASON_CRASH_NATIVE || exit.reason == SessionOutcome.REASON_ANR) {
+            int most = exit.reason == SessionOutcome.REASON_ANR ? SessionOutcome.MOST_TRACE_BYTES * 2
+                    : SessionOutcome.MOST_TOMBSTONE_BYTES;
+            try (InputStream in = info.getTraceInputStream()) {
+                if (in != null) exit.trace = SessionOutcome.readAll(in, most);
+            } catch (IOException | RuntimeException e) {
+                exit.trace = null;
+            }
+        }
+        return exit;
+    }
+
+    private void openTools() {
+        gameBeforeTools = activeGame();
+        NativeWorkerService.mark(log, "launcher: opening the recovery tools");
+        startActivityForResult(new Intent(this, DevLauncherActivity.class).putExtra(DevLauncherActivity.EXTRA_SETUP, true),
+                REQUEST_TOOLS);
+    }
+
+    private String activeGame() {
+        try {
+            return NativeBridge.nativeActiveGame(gamePath());
+        } catch (UnsatisfiedLinkError e) {
+            return "";
+        }
+    }
+
+    /** The launcher reads the installed game as it opens: one the tools installed or replaced reopens it. */
+    private void toolsClosed() {
+        String now = activeGame();
+        if (!ready || now.equals(gameBeforeTools)) return;
+        NativeWorkerService.mark(log, "launcher: the installed game changed in the recovery tools");
+        if (running) {
+            restartAfterTools = true;
+            NativeBridge.nativeLauncherQuit();
+        } else {
+            startLauncher();
+        }
+    }
+
+    private void pollAndroidAction() {
+        int action = NativeBridge.nativeLauncherAndroidAction();
+        if (action == NativeBridge.LAUNCHER_ACTION_IMPORT_PKG) {
+            pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+                    REQUEST_PICK_PACKAGE);
+        } else if (action == NativeBridge.LAUNCHER_ACTION_IMPORT_FOLDER) {
+            pick(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_PICK_FOLDER);
+        } else if (action == NativeBridge.LAUNCHER_ACTION_RECOVERY) {
+            openTools();
+        }
+        GameImporter importer = copying;
+        if (importer != null && NativeBridge.nativeLauncherPickCancelRequested()) importer.cancel();
+        openRequestedLink();
+    }
+
+    private void openRequestedLink() {
+        String target = NativeBridge.nativeLauncherTakeLink();
+        if (target == null || target.isEmpty()) return;
+        boolean web = LinkTarget.isWebLink(target);
+        NativeWorkerService.mark(log, "launcher: opening " + (web ? "a web link" : "an address that is not a web link"));
+        if (linkError != null && linkError.isShowing()) linkError.dismiss();
+        linkError = ExternalLink.open(this, target, AndroidText.of(gamePath()));
+        if (linkError != null) NativeWorkerService.mark(log, "launcher: the link was not opened");
+    }
+
+    /** The system picker grants read access to the one document or folder chosen; no storage permission is needed. */
+    private void pick(Intent intent, int request) {
+        try {
+            startActivityForResult(intent, request);
+        } catch (ActivityNotFoundException e) {
+            NativeBridge.nativeLauncherPickEnded(false, "No file picker is available on this device.");
+        }
+    }
+
+    /** The launcher's installer reads the package through this descriptor; it is never copied. */
+    private void pickedPackage(Uri uri) {
+        try {
+            ParcelFileDescriptor document = getContentResolver().openFileDescriptor(uri, "r");
+            if (document == null) {
+                NativeBridge.nativeLauncherPickEnded(false, "The selected package cannot be opened.");
+                return;
+            }
+            long size = document.getStatSize();
+            if (size < 0) {
+                document.close();
+                NativeBridge.nativeLauncherPickEnded(false, "The selected package can only be streamed by the app that"
+                        + " offers it. Copy it to the device's storage and select it there.");
+                return;
+            }
+            NativeWorkerService.mark(log, "launcher: package chosen with the Android picker, " + size + " bytes");
+            NativeBridge.nativeLauncherPickPackage(document.detachFd());
+            document.close();
+        } catch (IOException | SecurityException e) {
+            NativeWorkerService.mark(log, "launcher: the chosen package cannot be opened (" + e.getClass().getSimpleName() + ")");
+            NativeBridge.nativeLauncherPickEnded(false, "The selected package cannot be opened.");
+        }
+    }
+
+    /** A folder has no path the installer can read: it is copied into the app first, and installed from there. */
+    private void pickedFolder(Uri tree) {
+        GameImporter importer = new GameImporter(getContentResolver(), getFilesDir(),
+                progress -> NativeBridge.nativeLauncherPickProgress(progress.done(), progress.total()));
+        copying = importer;
+        NativeBridge.nativeLauncherPickProgress(0, 0);
+        NativeWorkerService.mark(log, "launcher: folder chosen with the Android picker, copying it into the app");
+        copier.execute(() -> {
+            String[] failure = {""};
+            File copy = importer.copyFolder(tree, failure);
+            copying = null;
+            NativeWorkerService.mark(log, "launcher: folder copy " + (copy != null ? "ready"
+                    : failure[0].isEmpty() ? "cancelled" : "failed: " + failure[0]));
+            if (copy != null) NativeBridge.nativeLauncherPickFolder(copy.getAbsolutePath());
+            else NativeBridge.nativeLauncherPickEnded(failure[0].isEmpty(), failure[0]);
+        });
     }
 
     private void show(String text) {
         message.setText(text);
         message.setVisibility(View.VISIBLE);
+        recovery.setText(AndroidText.of(gamePath()).t("Open recovery tools"));
+        recovery.setVisibility(View.VISIBLE);
         NativeWorkerService.mark(log, "launcher: " + text);
-    }
-
-    /** The launcher's game file browser reads shared storage, which needs all-files access; asked once. */
-    private void askAllFilesAccess() {
-        if (Environment.isExternalStorageManager()) return;
-        SharedPreferences preferences = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
-        if (preferences.getBoolean(ASKED_ALL_FILES, false)) return;
-        preferences.edit().putBoolean(ASKED_ALL_FILES, true).apply();
-        new AlertDialog.Builder(this)
-                .setTitle("Game files on this device")
-                .setMessage("To install the game from a PKG or folder in your device's storage, the launcher's file"
-                        + " browser needs \"All files access\". Without it, use Android setup to import the game"
-                        + " through the system file picker.")
-                .setPositiveButton("Allow", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (RuntimeException e) {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                    }
-                })
-                .setNegativeButton("Not now", null)
-                .show();
     }
 
     private void pollKeyboard() {
         if (!running) return;
-        showKeyboard(NativeBridge.nativeLauncherWantsText());
+        boolean wanted = NativeBridge.nativeLauncherWantsText()
+                && SystemClock.elapsedRealtime() - keyboardHiddenAt >= KEYBOARD_HIDE_GRACE_MS;
+        showKeyboard(wanted);
+        pollAndroidAction();
         main.postDelayed(keyboardPoll, KEYBOARD_POLL_MS);
+    }
+
+    /** Hide keyboard and Back: the field's edit ends with what was typed kept, and its focus is released. */
+    private void dismissKeyboard() {
+        keyboardHiddenAt = SystemClock.elapsedRealtime();
+        if (ready && running) NativeBridge.nativeLauncherHideKeyboard();
+        showKeyboard(false);
     }
 
     private void showKeyboard(boolean show) {
         if (show == keyboardShown) return;
         keyboardShown = show;
+        hideKeyboard.setText(AndroidText.of(gamePath()).t("Hide keyboard"));
+        hideKeyboard.setVisibility(show ? View.VISIBLE : View.GONE);
         InputMethodManager input = getSystemService(InputMethodManager.class);
         if (input == null) return;
         if (show) {
@@ -302,7 +665,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
                 NativeBridge.nativeLauncherTouch(1, event.getPointerId(i), event.getX(i) / width, event.getY(i) / height);
             return true;
         }
-        int phase = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN ? 0
+        int phase = action == MotionEvent.ACTION_DOWN ? 4 : action == MotionEvent.ACTION_POINTER_DOWN ? 0
                 : action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP ? 2
                 : action == MotionEvent.ACTION_CANCEL ? 3 : -1;
         if (phase < 0) return false;
@@ -392,12 +755,16 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         return true;
     }
 
-    /** Back closes the launcher's open popup, as Escape does on the desktop; its Quit button ends it. */
+    /**
+     * Back first hides the keyboard, keeping the text; otherwise it closes the launcher's open popup, as Escape does on
+     * the desktop. It never ends the launcher: its Quit button does.
+     */
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (ready && running) {
-            NativeBridge.nativeLauncherBack();
+            if (keyboardShown) dismissKeyboard();
+            else NativeBridge.nativeLauncherBack();
             return;
         }
         super.onBackPressed();
@@ -406,6 +773,10 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     @Override
     protected void onDestroy() {
         main.removeCallbacks(keyboardPoll);
+        if (linkError != null) linkError.dismiss();
+        GameImporter importer = copying;
+        if (importer != null) importer.cancel();
+        copier.shutdown();
         if (ready && running) NativeBridge.nativeLauncherQuit();
         super.onDestroy();
     }

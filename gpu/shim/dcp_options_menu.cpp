@@ -2,14 +2,17 @@
 #include "dcp_options_ui.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
 #include "dcp_accent.h"
 #include "dcp_options_menu.h"
 #include "dcp_options_online.h"
+#include "dcp_overlay_box.h"
 #include "localization/ui_text.h"
 #include "dcp_ping.h"
 #include "dcp_mouse.h"
@@ -19,9 +22,28 @@
 #include "ai_cooking.h"
 #include "imgui.h"
 
+#ifdef __ANDROID__
+extern "C" int32_t runtime_pad_android_device(int player);
+#endif
+
 namespace DcpOptionsUi {
 
+DcpControllerLabels::Family PromptFamily() {
+#ifdef __ANDROID__
+    const bool on_screen_controller_only = runtime_pad_android_device(1) < 0;
+#else
+    const bool on_screen_controller_only = false;
+#endif
+    return DcpControllerLabels::Resolve(DcpSettings::Get().xbox_prompts, on_screen_controller_only);
+}
+
 namespace {
+
+using Labels = DcpControllerLabels::Button;
+
+std::string ButtonName(Labels button) {
+    return DcpOptions::ButtonText(PromptFamily(), button);
+}
 
 using DcpOptions::Page;
 
@@ -38,7 +60,12 @@ constexpr char kArrowRight[] = "\xE2\x80\xBA";
 
 const ImVec4 kPanel(0.03f, 0.04f, 0.09f, 0.94f);
 const ImVec4 kDim(0.64f, 0.66f, 0.76f, 1.0f);
+// Dims the game behind the open menu; Android keeps more of it visible under the larger panel.
+#ifdef __ANDROID__
+const ImVec4 kShade(0.0f, 0.0f, 0.0f, 0.45f);
+#else
 const ImVec4 kShade(0.0f, 0.0f, 0.0f, 0.55f);
+#endif
 const ImVec4 kWarn(0.95f, 0.72f, 0.30f, 1.0f);
 
 struct PadChord {
@@ -81,15 +108,29 @@ std::string KeyName(int scancode) {
     return name && *name ? name : "-";
 }
 
+// The keyboard is the desktop's; Android is played by touch or controller, so its hints name controller buttons only.
+std::string KeyText(int scancode) {
+    return kKeyboardHints ? KeyName(scancode) : std::string();
+}
+
 std::vector<Info> Hotkeys() {
     const auto& settings = DcpSettings::Get();
-    return {{dcp::Tr("Options menu"), KeyName(DcpOptions::kKey) + "  /  L3 + R3"},
-            {dcp::Tr("Cheats menu"), KeyName(settings.menu_key)},
-            {dcp::Tr("Display mode"), KeyName(settings.window_mode_key)},
-            {dcp::Tr("Comms Wheel"), DcpOptions::CommsWheelHotkeyText(KeyName(settings.comms_key), settings.comms_wheel_chord)},
-            {dcp::Tr("Exit Game"), DcpOptions::ExitGameHotkeyText(KeyName(settings.exit_key), settings.controller_exit_shortcut)},
-            {dcp::Tr("Frame counter"), KeyName(DcpPing::kFpsKey)},
-            {dcp::Tr("Ping (Online Play)"), KeyName(DcpPing::kPingKey)}};
+    const DcpControllerLabels::Family family = PromptFamily();
+    const auto or_off = [](std::string text) { return text.empty() ? std::string(dcp::Tr("Off")) : text; };
+    std::vector<Info> rows{{dcp::Tr("Options menu"), DcpOptions::OptionsMenuHotkeyText(KeyText(DcpOptions::kKey), family)}};
+    if (kKeyboardHints) {
+        rows.push_back({dcp::Tr("Cheats menu"), KeyName(settings.menu_key)});
+        rows.push_back({dcp::Tr("Display mode"), KeyName(settings.window_mode_key)});
+    }
+    rows.push_back({dcp::Tr("Comms Wheel"),
+                    or_off(DcpOptions::CommsWheelHotkeyText(KeyText(settings.comms_key), settings.comms_wheel_chord, family))});
+    rows.push_back({dcp::Tr("Exit Game"),
+                    or_off(DcpOptions::ExitGameHotkeyText(KeyText(settings.exit_key), settings.controller_exit_shortcut, family))});
+    if (kKeyboardHints) {
+        rows.push_back({dcp::Tr("Frame counter"), KeyName(DcpPing::kFpsKey)});
+        rows.push_back({dcp::Tr("Ping (Online Play)"), KeyName(DcpPing::kPingKey)});
+    }
+    return rows;
 }
 
 bool Offered(const DcpOptions::Setting& setting) {
@@ -161,10 +202,13 @@ std::string TranslateLines(const std::string& text) {
 }
 
 std::string TranslateOnlineHelp(const std::string& text) {
-    for (const std::string tail : {" Press A or Enter to run it.", " Press A or Enter to copy it."}) {
+    constexpr std::pair<const char*, const char*> kTails[] = {{" Press A or Enter to run it.", "Press %s to run it."},
+                                                               {" Press A or Enter to copy it.", "Press %s to copy it."}};
+    for (const auto& [tail, format] : kTails) {
         const size_t at = text.find(tail);
         if (at != std::string::npos) {
-            return dcp::Tr(text.substr(0, at)) + " " + dcp::Tr(tail.substr(1)) + DcpOptions::TranslateTestLines(text.substr(at + tail.size()));
+            return dcp::Tr(text.substr(0, at)) + " " + DcpOptions::ConfirmHint(format, PromptFamily(), kKeyboardHints) +
+                   DcpOptions::TranslateTestLines(text.substr(at + std::strlen(tail)));
         }
     }
     return dcp::Tr(text);
@@ -193,8 +237,9 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     case Kind::Info: return {};
     case Kind::Online: return TranslateOnlineHelp(online_rows[row.index].help);
     case Kind::TrophyTest:
-        return dcp::Tr("Shows a sample notification and its sound. Left and right choose the grade; A or Enter shows "
-                       "it. Nothing is unlocked or saved.");
+        return DcpOptions::ConfirmHint("Shows a sample notification and its sound. Left and right choose the grade; %s "
+                                       "shows it. Nothing is unlocked or saved.",
+                                       PromptFamily(), kKeyboardHints);
     }
     return {};
 }
@@ -319,7 +364,7 @@ bool HandleInput(const CheatRows& cheats, const DcpOptions::PageList& pages, int
 }
 
 void DrawTabs(const DcpOptions::PageList& pages, int page_index, const ImVec4& accent, float em) {
-    ImGui::TextColored(kDim, "%s[LB]", kArrowLeft);
+    ImGui::TextColored(kDim, "%s[%s]", kArrowLeft, ButtonName(Labels::kL1).c_str());
     for (size_t i = 0; i < pages.count; ++i) {
         ImGui::SameLine(0.0f, em * 0.9f);
         const bool selected = int(i) == page_index;
@@ -339,7 +384,7 @@ void DrawTabs(const DcpOptions::PageList& pages, int page_index, const ImVec4& a
         ImGui::PopStyleColor();
     }
     ImGui::SameLine(0.0f, em * 0.9f);
-    ImGui::TextColored(kDim, "[RB]%s", kArrowRight);
+    ImGui::TextColored(kDim, "[%s]%s", ButtonName(Labels::kR1).c_str(), kArrowRight);
 }
 
 void DrawRows(const std::vector<RowRef>& rows, int visible, const CheatRows& cheats, const ImVec4& accent,
@@ -459,10 +504,7 @@ void DrawFooter(const ImVec4& accent, float line) {
         ImGui::TextColored(accent, "%s", dcp::Tr(state.status).c_str());
     }
     ReserveSpace(line * kFooterOptionalLines, ImGui::GetCursorPosY() - start_y);
-    const std::string hints = std::string(dcp::Tr("D-pad / Arrows  Select")) + "     " + kArrowLeft + " " +
-                              kArrowRight + " / A  " + dcp::Tr("Change") + "     [LB] [RB] / Q E  " +
-                              dcp::Tr("Page") + "     B / Esc  " + dcp::Tr("Back");
-    ImGui::TextColored(kDim, "%s", hints.c_str());
+    ImGui::TextColored(kDim, "%s", DcpOptions::FooterHints(PromptFamily(), kKeyboardHints).c_str());
 }
 
 void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_index, float em, float scales) {
@@ -497,7 +539,8 @@ void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_i
     const float row_height = RowHeight(em);
     const float chrome = em * 0.8f * 2.0f + title_height + line + separator + note_capacity + separator +
                          help_capacity + line * (kFooterOptionalLines + 1.0f);
-    const int fit = int((io.DisplaySize.y - em * 2.0f - chrome) / (row_height + style.ItemSpacing.y));
+    const float top = io.DisplaySize.y * DcpOverlayBox::kSizing.menu_top;
+    const int fit = int((io.DisplaySize.y - top - em * 2.0f - chrome) / (row_height + style.ItemSpacing.y));
     const int visible = std::clamp(fit, kMinVisibleRows, int(max_rows));
     const float height = chrome + float(visible) * row_height + style.ItemSpacing.y * float(visible - 1);
 
@@ -506,7 +549,7 @@ void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_i
     state.first = dcp::menu::ScrollToShow(state.row, state.first, visible, int(rows.size()));
 
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, ImGui::GetColorU32(kShade));
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, top + (io.DisplaySize.y - top) * 0.5f), ImGuiCond_Always,
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
     if (!state.focused) {
@@ -556,7 +599,8 @@ Result Frame(const CheatRows& cheats) {
     const ImGuiIO& io = ImGui::GetIO();
     const ImGuiStyle& style = ImGui::GetStyle();
     const float scales = std::max(style.FontScaleMain * style.FontScaleDpi, 0.01f);
-    const float em = std::max(ImGui::GetFontSize(), io.DisplaySize.y * kFontShareOfHeight);
+    const float em =
+        std::max(ImGui::GetFontSize(), io.DisplaySize.y * kFontShareOfHeight * DcpOverlayBox::kSizing.ui_scale);
     const DcpOptions::PageList pages = DcpOptions::VisiblePages(cheats.online_play());
     const int recovered = DcpOptions::RecoverPage(pages, state.page);
     if (pages.pages[size_t(recovered)] != state.page) {

@@ -66,6 +66,13 @@ size_t startup_save_hook_stub_bytes(void) {
     return guest_hook_stub_size();
 }
 
+int startup_save_hook_wanted(uint64_t size, uint64_t entry) {
+    for (size_t i = 0; i < STARTUP_SAVE_RECORD_COUNT; ++i) {
+        if (size == startup_save_records[i].image.size && entry == startup_save_records[i].image.entry) return 1;
+    }
+    return 0;
+}
+
 int startup_save_hook_install(uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs, size_t stubs_size) {
     for (size_t i = 0; i < STARTUP_SAVE_RECORD_COUNT; ++i) {
         const StartupSaveRecord *record = &startup_save_records[i];

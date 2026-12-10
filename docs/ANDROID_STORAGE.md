@@ -244,18 +244,20 @@ the space used by layered builds; the launcher reports the space needed before s
   puts the previous files back before the game reads them. The journal's index is removed first when committing, and
   only after every save file still open is synced, so a finished save is never rolled back. The launcher puts back a
   stopped save the same way before it reads saves (not while the game runs). Desktop builds do not journal.
-- **Stopping the game on Android**: Stop game and leaving the game screen first wait, for at most five seconds, for a
+- **Stopping the game on Android**: Exit Game and leaving the game screen first wait, for at most five seconds, for a
   save the game is writing to finish; the wait runs off the UI thread. A save in progress is logged
   (`game boot: stop waits for the save in progress`). The game still saves only at its own save points (the Inn
   character select, stage results): progress after the last save point is lost when the game stops, as on a PS4.
 
 ## Logs and reports
 
-- The numbered game log is written to `<app files>/logs` as on the desktop and mirrored to logcat with a fixed tag.
+- Each game run writes its own numbered log to `<app files>/logs` and mirrors it to logcat with a fixed tag; the
+  launcher closes it with the run's outcome from the system's exit record ([ANDROID_TESTING.md](ANDROID_TESTING.md),
+  "Diagnostic log and export").
 - The in-app bug report sends the same data as on the desktop ([ONLINE.md](ONLINE.md), "Bug reports"), with the
   platform reported as `Android`.
 - The desktop crash dump (a Windows minidump) has no Android equivalent an app can produce; Android writes its own
-  tombstones, which an app cannot read. The runtime's own fault report (guest registers from the translator, module
+  tombstones, which an app reads only through its own exit records, and often not at all. The runtime's own fault report (guest registers from the translator, module
   and call site) is written to the log instead (see [ANDROID_ARM64.md](ANDROID_ARM64.md), "Signals and faults").
 
 ## What is not used

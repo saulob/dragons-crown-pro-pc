@@ -1130,8 +1130,10 @@ static uint32_t advertised_location(uint32_t location, uint32_t type) {
     return (uint32_t)(uint16_t)regs.rax;
 }
 
+/* A player in no room: the world fixtures seat their lone player as a guest, which these town tests must not. */
 static void room_world(int own_step, int answer_yes) {
     shortcut_world(own_step, answer_yes);
+    early_story_session_reset();
     early_story_note_own_step(own_step);
     early_story_online_set_room_wish(fake_room_wish);
     room_wish_calls = 0;
@@ -1155,6 +1157,102 @@ static int released_to_the_game;
 static void GUEST_HOOK_ABI releasing_wish(uint64_t director) {
     (void)director;
     released_to_the_game = town_left_to_the_game();
+}
+
+typedef uint64_t(GUEST_HOOK_ABI *SixArguments)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static uintptr_t watched_functions[4];
+static int watched_seen[4], translated_calls;
+
+/* A translator's guest call adapter (Android FEX) that runs the fake game functions natively and records them. */
+static uint64_t forwarding_call(uintptr_t function, const uint64_t *args, unsigned count) {
+    ++translated_calls;
+    for (int i = 0; i < 4; ++i)
+        if (watched_functions[i] && watched_functions[i] == function) watched_seen[i] = 1;
+    uint64_t a[6] = {0};
+    for (unsigned i = 0; i < count && i < 6; ++i) a[i] = args[i];
+    return ((SixArguments)function)(a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+static void watch_translated(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
+    const uintptr_t functions[4] = {a, b, c, d};
+    memcpy(watched_functions, functions, sizeof(functions));
+    memset(watched_seen, 0, sizeof(watched_seen));
+    translated_calls = 0;
+    guest_hooks_set_guest_call(forwarding_call);
+}
+
+static void test_host_room_wish(void);
+
+/* The online threshold selector and the room wish are game code: under a translator they reach the adapter. */
+static void test_translated_game_calls(void) {
+    watch_translated((uintptr_t)fake_select, (uintptr_t)fake_room_wish, 0, 0);
+    test_original_threshold_handler();
+    test_host_room_wish();
+    guest_hooks_set_guest_call(NULL);
+    CHECK(watched_seen[0] && watched_seen[1] && translated_calls > 0);
+}
+
+/* Only the session's current membership keeps a town room for a guest, whatever the guest's own setting and story. */
+static void test_seated_guest_lifecycle(void) {
+    static const int kSteps[] = {0, 20, EARLY_STORY_ORIGINAL_STEP - 1, EARLY_STORY_ORIGINAL_STEP, 50, 60};
+    for (size_t i = 0; i < sizeof(kSteps) / sizeof(*kSteps); ++i) {
+        room_world(kSteps[i], 1);
+        early_story_set_hosting(0);
+        CHECK(!early_story_seated_guest() && town_left_to_the_game());
+        join_room(0, -1);
+        CHECK(early_story_seated_guest() && town_keeps_rooms());
+        early_story_session_reset();
+        CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    }
+
+    /* the host's story room ends with its owner: the guest stays in the room, its own story is back, the room is kept */
+    room_world(0, 1);
+    early_story_set_hosting(0);
+    join_room(0, 0);
+    CHECK(early_story_story_room_guest() && early_story_visiting() && town_keeps_rooms());
+    early_story_session_owner_changed(0);
+    CHECK(!early_story_story_room_guest() && !early_story_visiting() && early_story_seated_guest() && town_keeps_rooms());
+    early_story_session_reset();
+    CHECK(!early_story_visiting() && town_left_to_the_game());
+
+    /* the guest becomes the owner: it is the host of a room the game does not keep in town */
+    room_world(50, 1);
+    early_story_set_hosting(0);
+    join_room(0, -1);
+    early_story_session_owner_changed(1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    early_story_session_reset();
+
+    /* a guest whose own setting is on follows the same rule, and ends with the room */
+    room_world(0, 1);
+    join_room(0, -1);
+    CHECK(early_story_seated_guest() && town_keeps_rooms());
+    early_story_session_reset();
+    CHECK(town_left_to_the_game());
+
+    /* a normal host and a guest of a Boss Battle room: the game's own wish */
+    room_world(50, 1);
+    early_story_set_hosting(0);
+    join_room(1, -1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    early_story_session_reset();
+    join_room(0, -1);
+    early_story_session_room_handoff(0, 1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    early_story_session_reset();
+
+    /* an inactive feature ends the session; arming it again seats nobody, only a new join does */
+    room_world(50, 1);
+    early_story_set_hosting(0);
+    join_room(0, -1);
+    early_story_set_active(0);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    early_story_set_active(1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    join_room(0, -1);
+    CHECK(early_story_seated_guest() && town_keeps_rooms());
+    early_story_session_reset();
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
 }
 
 static void test_host_room_wish(void) {
@@ -1225,7 +1323,7 @@ static void test_host_room_wish(void) {
     CHECK(room_wish_calls == 0 && !early_story_access_ready() && town_left_to_the_game());
 
     /* a guest seated in a story room keeps it in town too, an early guest or one past the unlock with the setting off;
-     * a normal room, or the end of the session, leaves the town to the game */
+     * the end of the session leaves the town to the game */
     room_world(0, 1);
     early_story_set_hosting(0);
     join_room(0, 0);
@@ -1237,11 +1335,32 @@ static void test_host_room_wish(void) {
     join_room(0, 0);
     CHECK(early_story_visiting() && town_keeps_rooms());
     early_story_session_reset();
+
+    /* Canaan Temple: a guest of a normal room, setting off, past the unlock, follows its host into a town building. Its
+     * own wish must keep the room as the host's does, or its game leaves the room as it enters. Owning the room, a
+     * Boss Battle room, or no room at all leaves the town to the game. */
+    room_world(EARLY_STORY_ORIGINAL_STEP, 1);
+    early_story_set_hosting(0);
     join_room(0, -1);
-    CHECK(!early_story_story_room_guest() && town_left_to_the_game());
-    join_room(1, 0);
-    CHECK(!early_story_story_room_guest());
+    CHECK(!early_story_story_room_guest() && !early_story_visiting() && early_story_seated_guest() &&
+          town_keeps_rooms());
+    early_story_session_owner_changed(1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
     early_story_session_reset();
+    join_room(1, 0);
+    CHECK(!early_story_story_room_guest() && !early_story_seated_guest() && town_left_to_the_game());
+    early_story_session_room_handoff(0, 1);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    join_room(0, -1);
+    network_access_set_room_wish(releasing_wish);
+    CHECK(network_access_release_room(1) && released_to_the_game && town_keeps_rooms());
+    network_access_set_room_wish(fake_room_wish);
+    early_story_set_active(0);
+    CHECK(!early_story_seated_guest() && town_left_to_the_game());
+    early_story_set_active(1);
+    early_story_session_reset();
+
+    test_seated_guest_lifecycle();
 
     /* the room info friends read: an early host anywhere in town reads as being at the Castle Gate */
     room_world(0, 1);
@@ -1950,6 +2069,31 @@ static void test_source_wiring(void) {
         CHECK(!strstr(loader, "early_story_requested && runtime_online_active()"));
     }
     if (options) CHECK(!strstr(options, "early_story"));
+    /* the desktop loader and the Android boot read the one setting with the one source and log the same line */
+    char *android_patches = read_text("android/native/game_patches_android.c");
+    CHECK(android_patches && loader);
+    if (android_patches && loader) {
+        CHECK(strstr(loader, "early_story_online_log_configuration(early_story_requested,dcp_early_story_online_source(settings_file)"));
+        CHECK(strstr(android_patches, "dcp_early_story_online_source(plan->settings_file)") &&
+              strstr(android_patches, "early_story_online_log_configuration(dcp_early_story_online(plan->settings_file)"));
+        CHECK(strstr(android_patches, "early_story_set_hosting(dcp_early_story_online(plan->settings_file))"));
+        CHECK(!strstr(android_patches, "early_story_set_hosting(1)") && !strstr(android_patches, "early_story_set_hosting(0)"));
+    }
+    free(android_patches);
+    {
+        char line[320];
+        early_story_online_describe_configuration(line, sizeof(line), 0, "default", 1, NULL);
+        CHECK(!strcmp(line, "Early Story Online: setting off (default), Online Play on, effective off; Hydeland prompt not "
+                            "eligible: the Early Story Online setting is off"));
+        early_story_online_describe_configuration(line, sizeof(line), 1, "persisted", 1, NULL);
+        CHECK(!strcmp(line, "Early Story Online: setting on (persisted), Online Play on, effective on; Hydeland prompt "
+                            "eligible once the town accepts input"));
+        early_story_online_describe_configuration(line, sizeof(line), 1, "environment", 0, "Online Play is not active");
+        CHECK(!strcmp(line, "Early Story Online: setting on (environment), Online Play off, effective off; Hydeland prompt "
+                            "not eligible: Online Play is not active"));
+        early_story_online_describe_configuration(line, sizeof(line), 1, NULL, 1, "its hooks were not installed");
+        CHECK(strstr(line, "setting on (default)") && strstr(line, "not eligible: its hooks were not installed"));
+    }
     /* Triangle is the one logical button: Xbox Y, PlayStation Triangle and the Q key all reach it before the filter */
     char *pad = read_text("src/runtime_pad.c");
     char *keys = read_text("src/dcp_keys.c");
@@ -2109,6 +2253,7 @@ int main(void) {
     test_network_shortcut();
     test_shortcut_hint();
     test_host_room_wish();
+    test_translated_game_calls();
     test_host_record_capture();
     test_story_session_lifetime();
     test_step_five_transition();

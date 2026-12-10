@@ -12,6 +12,7 @@
 #include "guest_cpu.h"
 #include "runtime.h"
 #include "runtime_cheats.h"
+#include "runtime_online.h"
 #include "startup_phase.h"
 #include "touch_absolute.h"
 #include "trophies/trophy_runtime.h"
@@ -118,6 +119,10 @@ static __thread sigjmp_buf g_native_jmp;
 static volatile int g_gpu_active = 0;
 
 int dcp_game_gpu_active(void) { return g_gpu_active; }
+
+static _Atomic uint64_t g_last_pss_kib;
+
+uint64_t dcp_game_last_pss_kib(void) { return atomic_load_explicit(&g_last_pss_kib, memory_order_relaxed); }
 
 void dcp_record_gpu_milestone(const char *text) {
     if (!text || !text[0]) return;
@@ -296,9 +301,41 @@ typedef struct {
     int stop;
 } Heartbeat;
 
+/* Resident versus reserved memory of this process in MiB: VmSize is address space the guest and the driver reserve,
+ * Rss* is what is actually held, Pss the share charged to this process. */
+static void log_process_memory(void) {
+    static const char *const kKeys[] = {"VmSize", "VmRSS", "RssAnon", "RssFile", "RssShmem"};
+    uint64_t kib[5] = {0};
+    uint64_t pss_kib = 0;
+    FILE *status = fopen("/proc/self/status", "r");
+    if (status) {
+        char line[160];
+        while (fgets(line, sizeof(line), status)) {
+            for (size_t i = 0; i < 5; ++i) {
+                const size_t n = strlen(kKeys[i]);
+                if (strncmp(line, kKeys[i], n) == 0 && line[n] == ':') kib[i] = strtoull(line + n + 1, NULL, 10);
+            }
+        }
+        fclose(status);
+    }
+    FILE *rollup = fopen("/proc/self/smaps_rollup", "r");
+    if (rollup) {
+        char line[160];
+        while (fgets(line, sizeof(line), rollup)) {
+            if (strncmp(line, "Pss:", 4) == 0) pss_kib = strtoull(line + 4, NULL, 10);
+        }
+        fclose(rollup);
+    }
+    atomic_store_explicit(&g_last_pss_kib, pss_kib, memory_order_relaxed);
+    dcp_log("game boot memory: reserved %" PRIu64 " MiB | resident %" PRIu64 " MiB (anon %" PRIu64 ", file %" PRIu64
+            ", shmem %" PRIu64 "), pss %" PRIu64 " MiB",
+            kib[0] >> 10, kib[1] >> 10, kib[2] >> 10, kib[3] >> 10, kib[4] >> 10, pss_kib >> 10);
+}
+
 static void *heartbeat_main(void *arg) {
     Heartbeat *hb = (Heartbeat *)arg;
     int threads_dumped = 0;
+    unsigned beats = 0;
     pthread_mutex_lock(&hb->lock);
     while (!hb->stop) {
         struct timespec ts;
@@ -343,6 +380,7 @@ static void *heartbeat_main(void *arg) {
                 "files=%zu opened / %zu reads (%.1f MiB), last='%s' (%.1f s ago)",
                 phase, started ? "yes" : "no", t_active, t_created, f_opens, f_reads,
                 (double)f_bytes / (double)(1u << 20), milestone, (double)since_ms / 1000.0);
+        if (++beats % 6 == 0) log_process_memory();
         if (!threads_dumped && started && since_ms >= 15000) {
             threads_dumped = 1;
             char summary[768];
@@ -620,6 +658,8 @@ static void *cancel_after_save(void *arg) {
 
 int dcp_game_save_busy(void) { return runtime_savedata_busy(); }
 
+int dcp_game_background_blocked(void) { return runtime_online_active() || runtime_savedata_busy(); }
+
 /* Android's Exit Game: the stop a cancel makes, after any save in progress, instead of the desktop's process exit, so
  * the game screen returns to the launcher. */
 int dcp_game_boot_request_exit(void) {
@@ -688,6 +728,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     char user_dir[4200];
     snprintf(user_dir, sizeof(user_dir), "%s/user", game_dir ? game_dir : ".");
     ensure_dir(user_dir);
+    char gpu_record[4300];
+    snprintf(gpu_record, sizeof(gpu_record), "%s/gpu_runtime.txt", user_dir);
+    setenv("DCP_GPU_RUNTIME_RECORD", gpu_record, 1);
     char settings_file[4300];
     snprintf(settings_file, sizeof(settings_file), "%s/dcp.ini", user_dir);
     static DcpAndroidPatchPlan plan;

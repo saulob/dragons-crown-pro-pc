@@ -109,6 +109,7 @@ test('malformed reports are refused and store nothing', () => {
     { description: '' }, { description: '   \n ' }, { description: 12 }, { description: undefined },
     { log_text: '' }, { log_text: ' \n' }, { log_text: null },
     { log_file: '../../secret.ini' }, { log_file: 'dragons_crown_pro_042.log.bak' }, { log_file: 'last_run.log' },
+    { log_file: 'dcp_android_01.log' }, { log_file: 'dcp_android_042.log.bak' }, { log_file: 'dcp_androidx_042.log' },
     { cusa: 'CUSA1' }, { cusa: 'PPSA01234' }, { launcher_version: '' }, { launcher_version: '<b>1</b>' },
     { operating_system: '' }, { log_clipped: true }, { log_clipped: 'maybe' }, { game_build: 7 },
     { account_name: 'smuggled' }, { hostname: 'smuggled' },
@@ -475,9 +476,18 @@ test('the log download is the stored log, byte for byte, as text/plain under a s
   assert.ok(!/[\r\n/\\;]/.test(attached.slice('attachment; filename="'.length, -1)));
 
   assert.equal(logDownloadName({ ticket: 'DCP-ABC234', log_file: 'dragons_crown_pro_007.log' }), 'DCP-ABC234-dragons_crown_pro_007.log');
+  assert.equal(logDownloadName({ ticket: 'DCP-ABC234', log_file: 'dcp_android_012.log' }), 'DCP-ABC234-dcp_android_012.log');
   assert.equal(logDownloadName({ ticket: 'DCP-ABC234', log_file: '../../x"\r\nSet-Cookie: a=b' }), 'DCP-ABC234.log');
   assert.equal(logDownloadName({ ticket: 'DCP-ABC234', log_file: '' }), 'DCP-ABC234.log');
   assert.equal(logDownloadName({ ticket: 'x"\r\ny', log_file: 'dragons_crown_pro_007.log' }), 'dragons-crown-pro-report.log');
+});
+
+test('an Android game session log is filed under its own name', () => {
+  const env = makeLobby();
+  const answer = file(greeted(env), { log_file: 'dcp_android_012.log', operating_system: 'Android 14 (API 34)' });
+  assert.ok(isTicket(answer.ticket), JSON.stringify(answer));
+  const stored = env.host.sql.get('SELECT log_file, operating_system FROM incidents WHERE ticket = ?', answer.ticket);
+  assert.deepEqual({ ...stored }, { log_file: 'dcp_android_012.log', operating_system: 'Android 14 (API 34)' });
 });
 
 test('a report keeps its log in the Worker database and stays downloadable after a restart of the object', async () => {
@@ -657,12 +667,12 @@ test('the admin page has a Dashboard tab with every existing section and a Bugs 
 test('sign-in loads the report list once for the Bugs count; opening the Bugs tab loads it again, and the Dashboard never polls it', async () => {
   const env = makeLobby();
   const page = await adminPage(env);
-  assert.deepEqual(paths(page), ['/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/summary']);
+  assert.deepEqual(paths(page), ['/admin/api/android?days=30', '/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/summary']);
   assert.equal(page.get('view-dashboard').hidden, false);
   assert.equal(page.get('c-online').textContent, '0');
 
   await openBugs(page);
-  assert.deepEqual(paths(page), ['/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/incidents', '/admin/api/summary']);
+  assert.deepEqual(paths(page), ['/admin/api/android?days=30', '/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/incidents', '/admin/api/summary']);
   assert.equal(page.get('view-dashboard').hidden, true);
   assert.equal(page.get('view-bugs').hidden, false);
   assert.equal(page.get('tab-bugs').attrs['aria-selected'], 'true');
@@ -1808,7 +1818,7 @@ test('a reload in the same tab signs in again from the kept token, on the same t
   first.get('remember').checked = true;
   first.get('login').fire('submit');
   await first.settle();
-  assert.deepEqual(paths(first), ['/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/summary']);
+  assert.deepEqual(paths(first), ['/admin/api/android?days=30', '/admin/api/history?days=30', '/admin/api/incidents', '/admin/api/summary']);
   await openBugs(first);
   assert.equal(first.store.get(VIEW_KEY), 'bugs');
 
@@ -2753,4 +2763,51 @@ test('C7D4M: a dump left behind by a report that aged out is removed with its ch
   assert.equal(file(greeted(env)).code, 'ok');
   assert.equal(env.lobby.incidents.dump(kept.ticket), null);
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM incident_dump_chunks').n, 0);
+});
+
+const ANDROID_CRASH_LOG = [
+  '22:13:33.823 [session] game session dcp_android_014.log',
+  '22:14:47.158 [outcome] failed: yes',
+  '22:14:47.158 [outcome] result: native crash (SIGILL)',
+  '22:14:47.158 [outcome] crash: signal 4 (SIGILL), code 1 (ILL_ILLOPC), fault address 0x8000bd540',
+  '22:14:47.158 [outcome] crash thread: RenderDLThread (tid 9417)',
+  '22:14:47.158 [outcome]   #00 pc 00000000000b5540  <anonymous:800008000>',
+  '22:14:47.158 [outcome]   #01 pc 0000000002bfbec4  libdcp_android.so (dcp::online::pump()+492)',
+  '',
+].join('\n');
+
+const crashFacts = (page) => {
+  const nodes = page.get('bug-facts').find((n) => n.tag === 'dt' || n.tag === 'dd');
+  const facts = {};
+  for (let i = 0; i + 1 < nodes.length; i += 2) facts[nodes[i].textContent] = nodes[i + 1].textContent;
+  return facts;
+};
+
+test('AND-28: an Android log that records a crash is shown as one, with no crash file invented', async () => {
+  const env = makeLobby();
+  const filed = file(greeted(env), { operating_system: 'Android 14 (API 34)', log_file: 'dcp_android_014.log',
+    log_text: ANDROID_CRASH_LOG });
+  assert.equal(filed.code, 'ok');
+  assert.equal(env.lobby.incidentForAdmin(filed.ticket).dump_status, 'none');
+  const page = await adminPage(env);
+  await openBugs(page);
+  await clickTicket(page, filed.ticket);
+  const facts = crashFacts(page);
+  assert.equal(facts['Crash report'], 'No separate crash file; the log records the crash');
+  assert.equal(facts['Crash category'], 'native crash (SIGILL)');
+  assert.equal(facts.Signal, 'signal 4 (SIGILL), code 1 (ILL_ILLOPC), fault address 0x8000bd540');
+  assert.equal(facts['Crash thread'], 'RenderDLThread (tid 9417)');
+  assert.ok(facts.Backtrace.startsWith('#00 pc 00000000000b5540') && facts.Backtrace.includes('dcp::online::pump()+492'));
+  assert.equal(page.get('bug-download-dump').hidden, true);
+});
+
+test('AND-28: a desktop log without an outcome record keeps No crash report and no crash facts', async () => {
+  const env = makeLobby();
+  const filed = file(greeted(env), { log_text: 'Runtime: guest thread created\n[outcome] result: normal exit\n' });
+  const page = await adminPage(env);
+  await openBugs(page);
+  await clickTicket(page, filed.ticket);
+  const facts = crashFacts(page);
+  assert.equal(facts['Crash report'], 'No crash report');
+  assert.ok(!('Crash category' in facts) && !('Backtrace' in facts));
 });

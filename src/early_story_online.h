@@ -145,6 +145,12 @@ int early_story_online_hooks(const uint8_t *image, uint64_t size, const DcpEarly
 int early_story_online_install(uint8_t *image, uint64_t size, uint64_t entry, const DcpEarlyStorySites *sites,
                                uint8_t *stubs, size_t stubs_size);
 
+/* One startup line: the setting and where it came from, Online Play, the effective value and why the Hydeland prompt
+ * is or is not eligible. `unavailable` is why the hooks are not installed, or NULL. */
+void early_story_online_log_configuration(int configured, const char *source, int online_play, const char *unavailable);
+void early_story_online_describe_configuration(char *out, size_t size, int configured, const char *source,
+                                               int online_play, const char *unavailable);
+
 #ifdef __cplusplus
 }
 #endif

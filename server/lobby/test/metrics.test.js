@@ -7,6 +7,7 @@ import { COUNTRY_HEADER, handleAdmin, internalMetricsRoute, tokenMatches, withEd
 import { PROTECTION } from '../src/abuse.js';
 import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from '../src/admin_page.js';
 import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
+import { DEVICE_DIAGNOSTICS_TABLES } from '../src/device_diagnostics.js';
 import { LEADERBOARDS_TABLES } from '../src/leaderboards.js';
 import { Lobby } from '../src/lobby.js';
 import { SAMPLE_MS, countryCode, metricsDay, percentChange, platformBit, platformCategory, platformMix, sampleBucket } from '../src/metrics.js';
@@ -238,16 +239,16 @@ test('analytics tables hold no names, accounts, addresses, Friend Codes or room 
   assert.ok(dump.includes('"BR"') && dump.includes('Windows'));
 });
 
-test('no per-session or per-player analytics table exists; story_users, the shared Boss Battle results and the leaderboards are the named exceptions, empty without use', () => {
+test('no per-session or per-player analytics table exists; story_users, the shared Boss Battle results, the leaderboards and the shared device diagnostics are the named exceptions, empty without use', () => {
   const env = makeLobby();
   online(env);
   const tables = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
     .map((r) => r.name).sort();
-  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
+  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
     'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);
-  for (const table of [...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES]) assert.equal(env.host.sql.get(`SELECT COUNT(*) AS n FROM ${table}`).n, 0, table);
+  for (const table of [...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES]) assert.equal(env.host.sql.get(`SELECT COUNT(*) AS n FROM ${table}`).n, 0, table);
   const forbidden = /account|name|ip|port|code|friend|room_id|session_id|user|device|machine|hash|city|lat|lon|postal/;
   for (const table of tables.filter((t) => t.startsWith('metrics_'))) {
     for (const { name } of env.host.sql.all(`PRAGMA table_info(${table})`)) {
@@ -501,7 +502,7 @@ test('a metrics database from before the lifecycle columns keeps its rows and ga
 });
 
 test('the dashboard page reads only its metrics and report endpoints and shows the new sections', () => {
-  assert.deepEqual([...ADMIN_JS.matchAll(/api\('([^']+)/g)].map((m) => m[1]).sort(), ['/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/summary']);
+  assert.deepEqual([...ADMIN_JS.matchAll(/api\('([^']+)/g)].map((m) => m[1]).sort(), ['/admin/api/android?', '/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/summary']);
   assert.equal([...ADMIN_JS.matchAll(/fetch\(/g)].length, 1);
   for (const heading of ['Period comparison', 'Multiplayer activity', 'Historical activity', 'Connection health',
     'Abuse protection', 'Platforms and countries']) assert.ok(ADMIN_HTML.includes(heading), heading);
@@ -780,6 +781,24 @@ test('a member who leaves and rejoins, or resumes, does not add a room or change
   assert.deepEqual(dimension(env, 'platform_mix'), { 'Windows+Android': 1 });
 });
 
+test('a room with every platform keeps its whole mix, and counts once as Android with a PC', () => {
+  const env = makeLobby({ log: () => {} });
+  playRoom(env, ['Android', 'Steam Deck', 'Linux', 'Windows'], { relay: true });
+  const t = today(env);
+  assert.deepEqual([t.rooms_cross_platform, t.rooms_android, t.rooms_android_cross, t.rooms_android_pc, t.rooms_android_relayed],
+    [1, 1, 1, 1, 1]);
+  assert.deepEqual(dimension(env, 'platform_mix'), { 'Windows+Linux+Steam Deck+Android': 1 });
+});
+
+test('a client that reports no platform plays with Android and counts as Other, never as a PC', () => {
+  const env = makeLobby({ log: () => {} });
+  const { joins } = playRoom(env, ['Android', undefined]);
+  assert.equal(joins[0].code, 'ok');
+  const t = today(env);
+  assert.deepEqual([t.rooms_cross_platform, t.rooms_android, t.rooms_android_cross, t.rooms_android_pc], [1, 1, 1, 0]);
+  assert.deepEqual(dimension(env, 'platform_mix'), { 'Android+Other': 1 });
+});
+
 test('a platform that left before the room closed still counts toward its mix', () => {
   const env = makeLobby({ log: () => {} });
   const { players, created } = playRoom(env, ['Windows', 'Android'], { leave: false });
@@ -867,4 +886,26 @@ test('the dashboard shows Android platform cards and the used-relay wording, fro
   assert.ok(ADMIN_JS.includes('PC \\u2194 Android rooms'));
   assert.ok(ADMIN_HTML.includes('id="platform-cards"') && ADMIN_HTML.includes('id="d-mix"'));
   assert.ok(!/Relay transport/i.test(ADMIN_JS));
+});
+
+test('every Android mix the dashboard lists is counted under its full name, with direct and relayed rooms apart', () => {
+  const env = makeLobby({ log: () => {} });
+  playRoom(env, ['Android', 'Android']);
+  playRoom(env, ['Windows', 'Android'], { relay: true });
+  playRoom(env, ['Linux', 'Android']);
+  playRoom(env, ['Steam Deck', 'Android'], { relay: true });
+  playRoom(env, ['Windows', 'Linux', 'Steam Deck', 'Android']);
+  playRoom(env, ['Windows', 'Linux']);
+  const history = env.lobby.metricsHistory(1);
+  const mixes = Object.fromEntries(history.dimensions.platform_mix.map((m) => [m.value, m.count]));
+  assert.deepEqual(mixes, { Android: 1, 'Windows+Android': 1, 'Linux+Android': 1, 'Steam Deck+Android': 1,
+    'Windows+Linux+Steam Deck+Android': 1, 'Windows+Linux': 1 });
+  const t = history.totals;
+  assert.equal(t.rooms_with_guest, 6);
+  assert.equal(t.rooms_relayed, 2);
+  assert.equal(t.rooms_with_guest - t.rooms_relayed, 4);
+  assert.deepEqual([t.rooms_android, t.rooms_android_cross, t.rooms_android_pc, t.rooms_android_relayed, t.rooms_cross_platform],
+    [5, 4, 4, 2, 5]);
+  assert.equal(dimension(env, 'platform').Linux, 3);
+  assert.equal(dimension(env, 'platform').Android, 6);
 });

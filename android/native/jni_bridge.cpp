@@ -3,6 +3,9 @@
 #include <jni.h>
 
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <link.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <string.h>
@@ -40,6 +43,7 @@
 #include "game_process.h"
 // runtime_memory.c: set around a speculative guest read of the renderer.
 extern "C" __thread sigjmp_buf* runtime_fault_recover;
+extern "C" int runtime_online_play_enabled(void);
 #endif
 
 #ifndef DCP_ANDROID_VERSION
@@ -55,6 +59,52 @@ extern "C" __thread sigjmp_buf* runtime_fault_recover;
 #endif
 
 namespace {
+
+struct BuildIdSearch {
+    const void* base;
+    std::string hex;
+};
+
+// The GNU build-id of this library, as tombstones and ndk-stack name it, so a log without a tombstone can be symbolicated.
+std::string LibraryBuildId() {
+    Dl_info self{};
+    if (!dladdr(reinterpret_cast<void*>(&LibraryBuildId), &self) || !self.dli_fbase) return "unknown";
+    BuildIdSearch search{self.dli_fbase, {}};
+    dl_iterate_phdr(
+        [](dl_phdr_info* info, size_t, void* data) {
+            auto* wanted = static_cast<BuildIdSearch*>(data);
+            const ElfW(Ehdr)* header = nullptr;
+            for (int i = 0; i < info->dlpi_phnum; ++i) {
+                if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_offset == 0)
+                    header = reinterpret_cast<const ElfW(Ehdr)*>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+            }
+            if (header != wanted->base) return 0;
+            for (int i = 0; i < info->dlpi_phnum; ++i) {
+                const ElfW(Phdr)& note = info->dlpi_phdr[i];
+                if (note.p_type != PT_NOTE) continue;
+                const auto* at = reinterpret_cast<const uint8_t*>(info->dlpi_addr + note.p_vaddr);
+                const uint8_t* end = at + note.p_memsz;
+                while (at + sizeof(ElfW(Nhdr)) <= end) {
+                    const auto* n = reinterpret_cast<const ElfW(Nhdr)*>(at);
+                    const uint8_t* name = at + sizeof(ElfW(Nhdr));
+                    const uint8_t* desc = name + ((n->n_namesz + 3) & ~3u);
+                    if (desc + n->n_descsz > end) break;
+                    if (n->n_type == NT_GNU_BUILD_ID && n->n_namesz == 4 && memcmp(name, "GNU", 4) == 0) {
+                        char digits[3];
+                        for (uint32_t b = 0; b < n->n_descsz; ++b) {
+                            snprintf(digits, sizeof(digits), "%02x", desc[b]);
+                            wanted->hex += digits;
+                        }
+                        return 1;
+                    }
+                    at = desc + ((n->n_descsz + 3) & ~3u);
+                }
+            }
+            return 1;
+        },
+        &search);
+    return search.hex.empty() ? "unknown" : search.hex;
+}
 
 // FIPS-197 appendix C.1 through launcher/crypto.h, both directions: logged before an install.
 bool AesKnownAnswer() {
@@ -264,6 +314,8 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeIn
     }
     dcp_log("native library: Dragon's Crown Pro PC %s (Android %s, experimental), build %s, pid %d", DCP_ANDROID_VERSION,
             kAbi, DCP_BUILD_FINGERPRINT, static_cast<int>(getpid()));
+    static const std::string build_id = LibraryBuildId();
+    dcp_log("native library: BuildId %s", build_id.c_str());
     dcp_log("guest CPU backend: %s", guest_cpu_backend_name());
     return Java(env, dcp_log_path());
 }
@@ -554,6 +606,26 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameS
     dcp_game_surface_set_visible(visible ? 1 : 0);
 }
 
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameSafeArea(JNIEnv*, jclass, jint left,
+                                                                                         jint top, jint right,
+                                                                                         jint bottom, jint width,
+                                                                                         jint height) {
+#ifdef DCP_ANDROID_GPU
+    dcp_game_set_safe_area(left, top, right, bottom, width, height);
+#else
+    (void)left, (void)top, (void)right, (void)bottom, (void)width, (void)height;
+#endif
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameBackground(JNIEnv*, jclass,
+                                                                                          jboolean background) {
+#ifdef DCP_ANDROID_GPU
+    dcp_game_set_background(background ? 1 : 0);
+#else
+    (void)background;
+#endif
+}
+
 JNIEXPORT jlong JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameFrames(JNIEnv*, jclass) {
 #ifdef DCP_ANDROID_GPU
     if (dcp_game_gpu_active()) {
@@ -563,6 +635,36 @@ JNIEXPORT jlong JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGame
     }
 #endif
     return 0;
+}
+
+// The run summary's sample of the game screen: render width, render height, Online Play (1 or 0), the last measured
+// PSS in KiB, then the frame-time buckets; null before the video core runs.
+JNIEXPORT jlongArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameSnapshot(JNIEnv* env, jclass) {
+#ifdef DCP_ANDROID_GPU
+    if (dcp_game_gpu_active()) {
+        uint64_t buckets[32] = {};
+        const size_t count = dcpgpu_frame_times(buckets, sizeof(buckets) / sizeof(buckets[0]));
+        int width = 0, height = 0;
+        dcpgpu_render_size(&width, &height);
+        std::vector<jlong> values = {width, height, runtime_online_play_enabled() ? 1 : 0,
+                                     static_cast<jlong>(dcp_game_last_pss_kib())};
+        for (size_t i = 0; i < count; ++i) values.push_back(static_cast<jlong>(buckets[i]));
+        jlongArray out = env->NewLongArray(static_cast<jsize>(values.size()));
+        if (out) env->SetLongArrayRegion(out, 0, static_cast<jsize>(values.size()), values.data());
+        return out;
+    }
+#else
+    (void)env;
+#endif
+    return nullptr;
+}
+
+// The installed build's title ID and label ("" when none is installed), for the run's log and report.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeActiveGame(JNIEnv* env, jclass,
+                                                                                         jstring game_dir) {
+    DcpActiveGame active{};
+    if (dcp_game_active_info(String(env, game_dir).c_str(), &active) != 0) return Java(env, "");
+    return Java(env, std::string(active.title_id) + "\n" + active.build_label);
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCancelGameBoot(JNIEnv*, jclass) {

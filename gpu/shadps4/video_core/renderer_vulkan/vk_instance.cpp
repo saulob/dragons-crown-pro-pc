@@ -27,6 +27,13 @@
 
 #include <vk_mem_alloc.h>
 
+#ifdef __ANDROID__
+#include <filesystem>
+#include <fstream>
+
+#include "vulkan_driver.h"
+#endif
+
 namespace Vulkan {
 
 namespace {
@@ -1295,6 +1302,24 @@ void Instance::CreateAllocator() {
     }
 }
 
+#ifdef __ANDROID__
+// The launcher shows what this process really runs on, not what the system driver would report.
+static void WriteRuntimeRecord(const std::string& model, const std::string& driver, const std::string& version,
+                               const std::string& api, std::string_view profile, std::string_view requested) {
+    const char* path = std::getenv("DCP_GPU_RUNTIME_RECORD");
+    if (!path || !*path) return;
+    const std::string temp = std::string(path) + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out << "device=" << model << "\ndriver=" << driver << "\nversion=" << version << "\napi=" << api << "\nturnip="
+            << dcp_vulkan_driver_is_turnip() << "\nprofile=" << profile << "\nrequested=" << requested << "\n";
+        if (!out) return;
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+}
+#endif
+
 void Instance::CollectDeviceParameters() {
     vk::PhysicalDeviceDriverProperties driver{};
     if (device_info.EffectiveVersion() >= VulkanCompat::Api12 ||
@@ -1319,6 +1344,10 @@ void Instance::CollectDeviceParameters() {
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Extensions: {}", extensions);
     fmt::print("GPU: Vulkan device {} ({}, Vulkan {})\n", model_name, driver_name, api_version);
     std::fflush(stdout);
+#ifdef __ANDROID__
+    WriteRuntimeRecord(model_name, driver_name, driver_version, api_version, VulkanCompat::ProfileKey(compat.profile),
+                       VulkanCompat::ProfileKey(request.profile));
+#endif
 }
 
 void Instance::CollectPhysicalMemoryInfo() {

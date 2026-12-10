@@ -455,7 +455,7 @@ fails when the desktop loader gains one the table does not classify. The boot re
 patches applied, the ones wanted but unavailable, the desktop features Android lacks, audio backend, Direct Touch,
 save folder and graphics driver.
 
-Exit Game stops the boot as Stop game does, after any save in progress, and the game screen returns to the launcher.
+Exit Game stops the boot after any save in progress, and the game screen returns to the launcher.
 It is the title row, the game menu's Exit Game entry and the controller exit shortcut (L1 + R1 + Options held for two
 seconds on one player's gamepad, when Controller Exit Shortcut is on), all through `dcpgpu_request_close` as on the
 desktop. The Comms Wheel opens from its controller shortcut on player 1's gamepad or the on-screen controls (View/Back
@@ -474,15 +474,24 @@ Packages with the video core (`-Gpu`) open the desktop launcher (`launcher/launc
 uses), not an Android rewrite. `LauncherActivity` runs it in its own `:launcher` process on EGL and OpenGL ES 3
 (`android/native/launcher_host_android.cpp`, Dear ImGui's GLES 3 backend), with touch, the system keyboard, a
 physical keyboard and gamepad navigation. Play starts `GameActivity`; when the game ends the launcher opens again.
+On a phone the launcher is drawn about 15% larger than before, bounded by the screen density. The system keyboard
+does not resize the launcher: the scale stays and the edited field is moved above the keyboard.
 Android-only code is limited to the host, input, the HTTPS backend (`android/native/http_android.cpp`, OpenSSL over
 sockets with the system CA directory, the same contract as TRG's downloads) and lifecycle. The pages are the
 desktop's: Home and Community, Online (Online Play, name, lobby and friends), Leaderboards, Trophies, Character editor
 and Inventory, Saves (backups, import, export, restore), game files and versions, Settings, Bug reports and Updates.
 Launcher rows hidden on Android are platform rows only (window mode and size, monitor, renderer and graphics card,
-keyboard, mouse and touchscreen bindings), listed in `tests/android/android_package_tests.ps1`. The updater reports a
-new release; on Android the APK is installed by the user. Installing from a folder outside the app needs All files
-access, which the launcher asks for once. The previous development screen is "Android setup", a button in the
-launcher's corner.
+frame rate and resolution in the window title, keyboard, mouse and touchscreen bindings, keyboard footer hints), listed in `tests/android/android_package_tests.ps1`. The updater reports a
+new release; on Android the APK is installed by the user. The Play page's **Game files** row installs through the
+system picker, without All files access: **Install game...**, **Reinstall game...** and **Install update...** each
+offer a PKG file or an extracted folder. A PKG is read through the descriptor the picker grants; a folder is first
+copied into the app (with progress and **Cancel** in the same row) and installed from that copy, which is removed when
+the launcher closes. Installed versions are managed on the same page. **About > Recovery tools** (also offered when the
+launcher cannot start) opens the Android recovery screen: installed game information and check, device diagnostics,
+the Vulkan capability report and log export; it installs nothing. The development screen exists only in packages built
+without `-Gpu`. A **Hide keyboard** button sits above the soft keyboard; Back hides the keyboard first, keeping the
+typed text, and otherwise goes back. The Android screens, the touch menu and the install progress follow the launcher
+language (English or Português (Brasil)); the game text and voice languages are separate settings.
 
 The launcher sees a running game through `<game>/user/.game-running`, locked while the game boots and runs. Before it
 reads saves, it puts back any save a stopped game left mid-save (the same journal code the game's mount uses), so a
@@ -527,6 +536,11 @@ save it shows, backs up or replaces is never half-written and a replacement is n
 - **Direct memory pool.** 5056 MiB of `memfd` backing plus a 1 GiB flexible span, with hole punching
   (`fallocate(FALLOC_FL_PUNCH_HOLE)`). Bionic exposes `memfd_create` from API 30. Physical use is lower than the
   reservation, but the phone's free memory and the low-memory killer decide whether it survives; untested.
+- **Measured memory.** Every sixth heartbeat (30 s) the game log gets a `game boot memory` line: reserved address space
+  (`VmSize`, mostly the guest range and driver reservations, not memory in use), resident memory split into anonymous,
+  file-backed and shared (`VmRSS`, `RssAnon`, `RssFile`, `RssShmem`) and `Pss`. A figure near 3 GB in a task manager is
+  usually resident plus shared graphics memory; read these lines to tell guest memory, the translator's JIT and the
+  driver apart before changing any cache size. The game screen also logs the system's trim requests.
 - **Translator memory.** The FEX JIT needs writable and then executable anonymous memory. Android permits this for an
   app's own anonymous mappings; SELinux forbids executable file-backed writable mappings (`execmod`), which an
   in-process JIT does not need. Untested on the device.

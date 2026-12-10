@@ -336,6 +336,8 @@ void CaptureImage(const Instance& instance, Scheduler& scheduler, DcpPixelDiag::
         } else if (stage == DcpPixelDiag::Stage::SwapchainPrePresent) {
             g_final_non_black.fetch_add(1, std::memory_order_relaxed);
             DCP_GPU_MILESTONE("non-black final presentation image detected");
+            std::scoped_lock lock{g_mutex};
+            g_schedule.StopAfterVisibleFrame();
         }
     }
 

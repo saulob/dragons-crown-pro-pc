@@ -655,6 +655,43 @@ static void test_hint_owners(void) {
     network_hint_configure(NULL);
 }
 
+typedef uint64_t(GUEST_HOOK_ABI *SixArguments)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static uintptr_t watched_functions[4];
+static int watched_seen[4], translated_calls;
+
+/* A translator's guest call adapter (Android FEX) that runs the fake game functions natively and records them. */
+static uint64_t forwarding_call(uintptr_t function, const uint64_t *args, unsigned count) {
+    ++translated_calls;
+    for (int i = 0; i < 4; ++i)
+        if (watched_functions[i] && watched_functions[i] == function) watched_seen[i] = 1;
+    uint64_t a[6] = {0};
+    for (unsigned i = 0; i < count && i < 6; ++i) a[i] = args[i];
+    return ((SixArguments)function)(a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+static void watch_translated(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
+    const uintptr_t functions[4] = {a, b, c, d};
+    memcpy(watched_functions, functions, sizeof(functions));
+    memset(watched_seen, 0, sizeof(watched_seen));
+    translated_calls = 0;
+    guest_hooks_set_guest_call(forwarding_call);
+}
+
+/* The hint's create, text, refresh, show and hide are game code: under a translator each reaches the adapter. */
+static void test_hint_translated(void) {
+    const uint64_t manager = hint_world();
+    watch_translated((uintptr_t)hint_create, (uintptr_t)hint_set_text, (uintptr_t)hint_refresh, (uintptr_t)hint_show);
+    network_hint_show(NETWORK_HINT_EARLY_STORY, manager);
+    const int shown = network_hint_shown_by(NETWORK_HINT_EARLY_STORY) && hint_creates == 1 && hint_shows == 1;
+    const int show_calls = translated_calls;
+    watched_functions[0] = (uintptr_t)hint_hide;
+    network_hint_hide(NETWORK_HINT_EARLY_STORY);
+    guest_hooks_set_guest_call(NULL);
+    CHECK(shown && show_calls == 4 && watched_seen[1] && watched_seen[2] && watched_seen[3]);
+    CHECK(watched_seen[0] && hint_hides == 1 && translated_calls == 5);
+    network_hint_configure(NULL);
+}
+
 static void test_early_story_hint(void) {
     const uint64_t manager = hint_world();
 
@@ -895,6 +932,7 @@ int main(void) {
     test_network_menu_request();
     test_menu_quarantine();
     test_early_story_hint();
+    test_hint_translated();
     test_hint_owners();
     test_room_before_start();
     test_friend_join();

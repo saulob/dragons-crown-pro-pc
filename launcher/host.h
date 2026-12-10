@@ -33,6 +33,28 @@ struct HostOptions {
 // A message box of the system itself, for when no renderer opens. Independent of SDL's renderers and of Vulkan.
 void ShowNativeError(const std::string& title, const std::string& text);
 
+#ifdef __ANDROID__
+// Screens of the Android app itself, opened by LauncherActivity (it polls NativeBridge.nativeLauncherAndroidAction).
+// kImportPackage and kImportFolder open the system picker; its answer arrives through TakeAndroidPick.
+enum class AndroidAction { kNone = 0, kImportPackage = 1, kImportFolder = 2, kRecovery = 3 };
+void RequestAndroidAction(AndroidAction action);
+
+// The system picker's answer. A package is an open descriptor the launcher then owns; a folder is first copied into the
+// app (kCopying, done of total bytes) and installed from that copy.
+struct AndroidPick {
+    enum class State { kNone, kCopying, kPackage, kFolder, kCancelled, kFailed };
+    State state = State::kNone;
+    int fd = -1;
+    std::string path;
+    std::string detail;
+    uint64_t done = 0, total = 0;
+};
+// A finished answer once, then kNone; kCopying until the copy ends.
+AndroidPick TakeAndroidPick();
+// Stops the folder copy; the activity then reports kCancelled.
+void CancelAndroidPick();
+#endif
+
 class LauncherHost {
 public:
     LauncherHost() = default;

@@ -437,6 +437,10 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
   default browser when activated, and nothing else: no request is made to show it, it never takes the Enter default
   from PLAY, and the footer button is left out when the window is too narrow to fit it beside the hint text. It is
   patched into TRG Launcher by `gpu/patches/trg-launcher/0003-sponsor-link.patch`.
+- On Android every external link (author, Sponsor on GitHub, repository, documentation, releases, the Bug Report links)
+  goes through the same `trg::OpenUrl`: the launcher hands the address to its activity, which opens https pages with
+  `ACTION_VIEW`. With no browser or app to take it, or an address that is not an https page (a log's path), a dialog
+  shows the address with a Copy link button.
 - The sidebar's Online entry shows the number of friend requests waiting (`trg::Page::badge`, patched in by
   `gpu/patches/trg-launcher/0004-sidebar-badge.patch`).
 
@@ -455,6 +459,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
 | Gameplay | AI Companion Cooking | at once |
 | Gameplay | Share Boss Battle Statistics (launcher only) | the next game start |
+| Gameplay | Share Device Diagnostics (Android only, launcher only) | the next game start |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
 | Trophies | Trophy Notifications, Notification Position, Duration, Size, Sound and Volume; Test Trophy Notification (Bronze, Silver, Gold, Platinum or All Four, a sample card that unlocks nothing) | at once |
@@ -903,6 +908,10 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   community server in the background (docs/ONLINE.md, Boss Battle statistics); Off sends no statistics and discards
   results still waiting at the next game start. These statistics never rank: public rankings come from Online Play
   (Leaderboards). Not part of the F1 Options menu.
+- **Share Device Diagnostics** (Gameplay page, Android only, after the Boss Battle rows): Off by default
+  (`share_device_diagnostics`), independent of Online Play. On, the app sends one anonymous report after each game run:
+  the device, GPU and Vulkan driver, frame rate and frame-time figures, memory and how the run ended (docs/ONLINE.md,
+  Share Device Diagnostics). Off discards reports not sent yet. Bug reports are separate. Not part of the F1 Options menu.
 - **Enable Boss Battle** (Gameplay page, after Unlock Gallery): Off by default (`enable_boss_battle`). On, the
   Dragon's Haven Inn menu gains a Boss Battle row after Report adventurers; Off leaves the Inn menu as the game has it.
   The row opens the Boss Battle screen on the game's own Options page: Fight All at the top (selectable; the twenty

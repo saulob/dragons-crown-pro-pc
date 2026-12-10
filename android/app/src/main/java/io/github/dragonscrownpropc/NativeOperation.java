@@ -96,13 +96,19 @@ final class NativeOperation {
 
     /** What the progress panel shows once an install has ended, so it never stays on the last stage it reached. */
     static String installHeadline(Outcome how, String text) {
-        if (how == Outcome.CANCELLED) return "Cancelled; the previous installation is unchanged";
-        if (how != Outcome.COMPLETED) return "Failed: " + how.text + "; the previous installation is unchanged";
+        return installHeadline(how, text, AndroidText.ENGLISH);
+    }
+
+    static String installHeadline(Outcome how, String text, AndroidText t) {
+        if (how == Outcome.CANCELLED) return t.t("Cancelled; the previous installation is unchanged");
+        if (how != Outcome.COMPLETED) {
+            return String.format(Locale.ROOT, t.t("Failed: %s; the previous installation is unchanged"), how.text);
+        }
         switch (firstLine(text)) {
-            case RESULT_INSTALLED: return "Installed";
-            case RESULT_ALREADY_INSTALLED: return "Already installed";
-            case RESULT_CANCELLED: return "Cancelled; the previous installation is unchanged";
-            default: return "Failed; the previous installation is unchanged";
+            case RESULT_INSTALLED: return t.t("Installed");
+            case RESULT_ALREADY_INSTALLED: return t.t("Already installed");
+            case RESULT_CANCELLED: return t.t("Cancelled; the previous installation is unchanged");
+            default: return t.t("Failed; the previous installation is unchanged");
         }
     }
 

@@ -13,13 +13,13 @@ import java.util.Set;
 /** The on-screen controller without Android types: geometry in layout units, fingers and the pad state they produce. */
 final class TouchLayout {
     static final String[] NAMES = {
-        "l2", "l1", "share", "touchpad", "options", "r1", "r2",
+        "l2", "l1", "padmenu", "start", "r1", "r2",
         "up", "left", "right", "down", "triangle", "circle", "cross", "square",
         "leftstick", "l3", "r3", "rightstick"
     };
-    /** Positions on the reference's 1280x720 canvas; "share" mirrors "options". */
+    /** Positions on the reference's 1280x720 canvas. */
     private static final float[][] DEFAULT = {
-        {87, 105}, {213, 105}, {507, 105}, {640, 105}, {773, 105}, {1067, 105}, {1193, 105},
+        {87, 105}, {213, 105}, {550, 128}, {730, 128}, {1067, 105}, {1193, 105},
         {160, 395}, {90, 465}, {230, 465}, {160, 535},
         {1120, 405}, {1190, 475}, {1120, 545}, {1050, 475},
         {320, 612}, {420, 614}, {860, 614}, {960, 612}
@@ -35,9 +35,11 @@ final class TouchLayout {
     static final int TOUCHPAD_NONE = 0, TOUCHPAD_LEFT = 1, TOUCHPAD_RIGHT = 2;
 
     static final float MIN_SIZE = 0.6f, MAX_SIZE = 2f, SIZE_STEP = 1.1f;
-    private static final float STICK_RANGE = 56, DPAD_DEAD = 22;
-    static final float MENU_X = 640, MENU_Y = 36, MENU_RADIUS = 24;
+    private static final float STICK_RANGE = 56, DPAD_DEAD = 22, CURSOR_JITTER = 0.06f;
+    static final float MENU_X = 640, MENU_Y = 46, MENU_RADIUS = 34;
     static final float BAR_TOP = 9, BAR_BOTTOM = 62;
+    /** START and MENU are larger than the shoulder buttons. */
+    static final float WIDE_HALF_WIDTH = 72, WIDE_HALF_HEIGHT = 32;
     static final float[] BAR_RESET = {358, 458}, BAR_MINUS = {468, 538}, BAR_DONE = {548, 732}, BAR_PLUS = {742, 812};
 
     static final class Pad {
@@ -115,9 +117,10 @@ final class TouchLayout {
 
     static boolean stick(String name) { return name.equals("leftstick") || name.equals("rightstick"); }
 
+    static boolean wide(String name) { return name.equals("start") || name.equals("padmenu"); }
+
     static boolean rectangle(String name) {
-        return name.equals("l1") || name.equals("l2") || name.equals("r1") || name.equals("r2")
-                || name.equals("touchpad") || name.equals("options") || name.equals("share");
+        return name.equals("l1") || name.equals("l2") || name.equals("r1") || name.equals("r2") || wide(name);
     }
 
     private static float clamp(float v, float low, float high) {
@@ -141,7 +144,8 @@ final class TouchLayout {
         for (String name : NAMES) {
             float px = x(name), py = y(name), s = size(name);
             boolean inside = rectangle(name)
-                    ? Math.abs(x - px) < (name.equals("touchpad") ? 72 : 62) * s && Math.abs(y - py) < 38 * s
+                    ? Math.abs(x - px) < (wide(name) ? WIDE_HALF_WIDTH + 10 : 62) * s
+                            && Math.abs(y - py) < (wide(name) ? WIDE_HALF_HEIGHT + 8 : 38) * s
                     : distance(x, y, px, py) < (stick(name) ? 70 : name.equals("l3") || name.equals("r3") ? 39 : 48) * s;
             if (inside && distance(x, y, px, py) < best) {
                 best = distance(x, y, px, py);
@@ -209,7 +213,12 @@ final class TouchLayout {
         return false;
     }
 
-    void release() { fingers.clear(); }
+    /** True when a finger was still held. */
+    boolean release() {
+        boolean held = !fingers.isEmpty();
+        fingers.clear();
+        return held;
+    }
 
     /** -1..1 as the pad's byte. */
     static int axis(float v) { return Math.max(0, Math.min(255, Math.round((v + 1f) * 127.5f))); }
@@ -217,16 +226,16 @@ final class TouchLayout {
     private static float unitRange(float v) { return Math.max(-1f, Math.min(1f, v)); }
 
     /**
-     * The right stick moves the game's hand pointer, whose speed follows the deflection: a linear, per-axis stick reached
-     * full speed after a few millimetres. The deflection is radial (diagonals no longer exceed the circle) and follows a
-     * curve whose exponent is 100 / sensitivity, so the stick edge is still full deflection at any sensitivity and lower
-     * values keep small movements slow.
+     * The right stick moves the game's hand pointer, whose speed follows the deflection. The deflection is radial
+     * (diagonals never exceed the circle), ignores a small jitter around the centre and grows linearly to the stick
+     * edge; the sensitivity is the share of the game's full pointer speed the edge reaches, so it limits the fastest
+     * movement and not only how the response curves.
      */
     static float[] cursorStick(float dx, float dy, int sensitivity) {
         float distance = (float) Math.hypot(dx, dy);
-        if (!(distance > 0f)) return new float[] {0f, 0f};
-        float exponent = 100f / TouchSettings.cursorSensitivity(sensitivity);
-        float deflection = (float) Math.pow(Math.min(1f, distance), exponent);
+        if (!(distance > CURSOR_JITTER)) return new float[] {0f, 0f};
+        float travel = Math.min(1f, (distance - CURSOR_JITTER) / (1f - CURSOR_JITTER));
+        float deflection = travel * TouchSettings.cursorSensitivity(sensitivity) / 100f;
         return new float[] {dx / distance * deflection, dy / distance * deflection};
     }
 
@@ -270,9 +279,8 @@ final class TouchLayout {
             pad.buttons |= bit(name);
             if (name.equals("l2")) pad.l2 = 255;
             if (name.equals("r2")) pad.r2 = 255;
-            /* SHARE is the desktop's Back button (left-side click); TOUCH is a right-side click. */
-            if (name.equals("share") && pad.touchpad == TOUCHPAD_NONE) pad.touchpad = TOUCHPAD_LEFT;
-            if (name.equals("touchpad")) pad.touchpad = TOUCHPAD_RIGHT;
+            /* MENU is the desktop's Back / gamepad Select: the touchpad button, a left-side click. */
+            if (name.equals("padmenu")) pad.touchpad = TOUCHPAD_LEFT;
         }
         return pad;
     }
@@ -287,7 +295,7 @@ final class TouchLayout {
             case "r1": return R1;
             case "r2": return R2;
             case "r3": return R3;
-            case "options": return OPTIONS;
+            case "start": return OPTIONS;
             case "up": return UP;
             case "down": return DOWN;
             case "left": return LEFT;

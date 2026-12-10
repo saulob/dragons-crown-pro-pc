@@ -782,6 +782,91 @@ void TestHooks() {
     g_remote = nullptr;
 }
 
+// The game's seat lookup without record_of_unit, as in the shipped game: the unit's virtual 0xd0 returns the game,
+// whose party holds the seats. On Android (FEX) that virtual is x86-64 code and must go through the guest call adapter;
+// a direct call was the SIGILL in appearance_unit_weapon.
+struct VtableGame {
+    std::vector<uint8_t> game = std::vector<uint8_t>(0x100, 0);
+    std::vector<uint8_t> seats = std::vector<uint8_t>(0xa8 + 4 * 0x23b0, 0);
+    std::vector<uint8_t> vtable = std::vector<uint8_t>(0x100, 0);
+    std::vector<uint8_t> unit = std::vector<uint8_t>(0xb00, 0);
+};
+VtableGame* g_vtable_game = nullptr;
+int g_direct_game_of = 0;
+std::vector<uintptr_t> g_adapter_calls;
+
+uint64_t GUEST_HOOK_ABI GameOfUnit(uint64_t unit) {
+    ++g_direct_game_of;
+    return unit == FakeSeat::Address(g_vtable_game->unit) ? FakeSeat::Address(g_vtable_game->game) : 0;
+}
+
+uint64_t TranslatedCall(uintptr_t function, const uint64_t* args, unsigned count) {
+    g_adapter_calls.push_back(function);
+    if (function == uintptr_t(&GameOfUnit) && count == 1)
+        return args[0] == FakeSeat::Address(g_vtable_game->unit) ? FakeSeat::Address(g_vtable_game->game) : 0;
+    if (function == uintptr_t(&FakeWeaponName) && count == 2)
+        return uint64_t(uintptr_t(FakeWeaponName(int(int32_t(args[0])), uint32_t(args[1]))));
+    return 0;
+}
+
+void TestSeatLookupTranslated() {
+    VtableGame world;
+    g_vtable_game = &world;
+    const uint64_t seats = FakeSeat::Address(world.seats), game_of = uint64_t(uintptr_t(&GameOfUnit));
+    std::memcpy(world.game.data() + 0x80, &seats, 8);
+    std::memcpy(world.vtable.data() + 0xd0, &game_of, 8);
+    const uint64_t vtable = FakeSeat::Address(world.vtable);
+    std::memcpy(world.unit.data(), &vtable, 8);
+    const int32_t slot = 1;
+    std::memcpy(world.unit.data() + 0xa70, &slot, 4);
+    world.unit[0xcb] = 0;
+    world.unit[0xcc] = 0;
+    uint8_t* record = world.seats.data() + 0xa8 + slot * 0x23b0;
+    record[APPEARANCE_RECORD_CLASS] = 0;
+    record[APPEARANCE_RECORD_COLOR] = 0;
+    std::memset(record + APPEARANCE_RECORD_IDENTITY, 0x5a, APPEARANCE_IDENTITY_BYTES);
+
+    AppearanceInstance mine{};
+    std::memset(mine.identity, 0x5a, sizeof(mine.identity));
+    std::snprintf(mine.entry, sizeof(mine.entry), "PLAYER/FIGHTER00_D1C01_BBBBBBBB.FTX");
+    std::snprintf(mine.weapons[0].entry, sizeof(mine.weapons[0].entry), "PLAYER/FIGHTER00_ARMS01_BBBBBBBB.FTX");
+    std::snprintf(mine.weapons[0].native, sizeof(mine.weapons[0].native), "%s",
+                  WeaponAtlasName(CharacterClass(0), WeaponTexturesOf(CharacterClass(0))[0]).c_str());
+    appearance_hooks_set_instances(&mine, 1);
+    appearance_hooks_set_online(nullptr, nullptr, nullptr);
+    appearance_hooks_set_record_of_unit(nullptr);
+    appearance_hooks_set_weapon_names(FakeWeaponName, FakeShieldName);
+
+    g_direct_game_of = 0;
+    g_adapter_calls.clear();
+    guest_hooks_set_guest_call(TranslatedCall);
+    GuestRegs regs{};
+    regs.rax = FakeSeat::Address(world.unit);
+    regs.rdi = 0;
+    regs.rsi = 0;
+    appearance_unit_weapon(&regs);
+    const std::string weapon = regs.skip ? reinterpret_cast<const char*>(uintptr_t(regs.rax)) : "native";
+    guest_hooks_set_guest_call(nullptr);
+    CHECK(g_direct_game_of == 0);
+    CHECK(!g_adapter_calls.empty() && g_adapter_calls.front() == uintptr_t(&GameOfUnit));
+    CHECK(weapon == mine.weapons[0].entry);
+
+    // Natively the same lookup is the plain call, once: the party is cached after it.
+    appearance_hooks_set_record_of_unit(nullptr);
+    for (int i = 0; i < 2; ++i) {
+        GuestRegs atlas{};
+        atlas.rax = FakeSeat::Address(world.unit);
+        appearance_unit_atlas(&atlas);
+        CHECK(atlas.skip && std::string(reinterpret_cast<const char*>(uintptr_t(atlas.rax))) == mine.entry);
+    }
+    CHECK(g_direct_game_of == 1);
+
+    appearance_hooks_set_instances(nullptr, 0);
+    appearance_hooks_set_record_of_unit(nullptr);
+    appearance_hooks_set_weapon_names(nullptr, nullptr);
+    g_vtable_game = nullptr;
+}
+
 // Session to textures to hooks, as the loader wires them: B draws A's look in A's seat.
 void TestEndToEnd() {
     FakeTextures fake;
@@ -825,6 +910,7 @@ int main() {
     TestLateJoinAndReconnect();
     TestRemoteLooks();
     TestHooks();
+    TestSeatLookupTranslated();
     TestEndToEnd();
     std::printf("appearance online tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

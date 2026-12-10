@@ -68,6 +68,8 @@ void dcp_game_boot_cancel(void);
 
 /* Non-zero while the game may be writing a save. */
 int dcp_game_save_busy(void);
+/* Non-zero while the game must keep running in the background: an online session or an unsettled save. */
+int dcp_game_background_blocked(void);
 /* The title menu's Exit Game, or any desktop close request: the cancel's save-aware stop, recorded as Exit Game so the
  * game screen returns to the launcher. Nonzero for the first request. */
 int dcp_game_boot_request_exit(void);
@@ -76,6 +78,9 @@ int dcp_game_exit_requested(void);
 
 /* Non-zero once the video core tracks guest pages, so the fault handler asks it first (-Gpu builds). */
 int dcp_game_gpu_active(void);
+
+/* The proportional set size the boot heartbeat last measured, in KiB; 0 before the first measurement. */
+uint64_t dcp_game_last_pss_kib(void);
 
 /* Async-signal-safe fault annotator for unresolved data-import traps and boot image offsets. */
 size_t dcp_game_boot_describe_fault(int sig, void *info, void *context, char *out, size_t size);

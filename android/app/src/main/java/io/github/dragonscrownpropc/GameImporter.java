@@ -150,6 +150,67 @@ final class GameImporter {
         }
     }
 
+    /**
+     * The launcher's installer reads a chosen game or update folder from this copy in the app's storage. Null when
+     * nothing was copied: {@code failure[0]} says why, or is empty when the copy was cancelled.
+     */
+    File copyFolder(Uri tree, String[] failure) {
+        removeEarlierStaging();
+        InstallSource.Node root;
+        try {
+            root = scan(tree);
+        } catch (InterruptedIOException e) {
+            return null;
+        } catch (IOException e) {
+            failure[0] = "The selected folder cannot be read: " + e.getMessage();
+            return null;
+        } catch (SecurityException e) {
+            failure[0] = "The selected folder cannot be read.";
+            return null;
+        }
+        InstallSource.Node game = InstallSource.findGameFolder(root);
+        if (game == null) {
+            failure[0] = "No game found: select an extracted PS4 game or update folder (eboot.bin and sce_sys/param.sfo).";
+            return null;
+        }
+        long payload = game.totalBytes();
+        long available = filesDir.getUsableSpace();
+        if (!InstallSource.enoughSpace(payload, available)) {
+            failure[0] = "Not enough free space: " + InstallProgress.bytes(InstallSource.requiredBytes(payload))
+                    + " needed, " + InstallProgress.bytes(available) + " free. Nothing was written.";
+            return null;
+        }
+        File staging;
+        try {
+            staging = privateChild(SOURCE_COPY);
+            deleteTree(staging);
+        } catch (IOException e) {
+            failure[0] = e.getMessage();
+            return null;
+        }
+        File copy = new File(staging, "game");
+        copyTotal = payload;
+        copied = 0;
+        try {
+            copyTree(tree, game, copy, "");
+            NativeBridge.nativeLog("install source: copied " + InstallProgress.bytes(copied) + " into the app");
+            return copy;
+        } catch (IOException e) {
+            if (!(e instanceof InterruptedIOException)) failure[0] = "Copying the folder failed: " + e.getMessage();
+            removeSourceCopy(filesDir);
+            return null;
+        }
+    }
+
+    /** The launcher's folder copy; the installed game links its files, so removing it frees no installed file. */
+    static void removeSourceCopy(File filesDir) {
+        try {
+            deleteTree(privateChild(filesDir, SOURCE_COPY));
+        } catch (IOException e) {
+            NativeBridge.nativeLog("install source: the app's copy could not be removed: " + e.getMessage());
+        }
+    }
+
     private String nativeInstall(int fd, String name, String source, boolean prepared, boolean reinstall) {
         if (cancelled) return result(CANCELLED, "install cancelled before it started; nothing was changed");
         String[] outcome = NativeBridge.nativeInstallGame(fd, name, source, gameDir(filesDir).getAbsolutePath(), prepared,
@@ -207,6 +268,10 @@ final class GameImporter {
 
     /** A direct child of the app's files directory, by a fixed name: the only places this class deletes. */
     private File privateChild(String name) throws IOException {
+        return privateChild(filesDir, name);
+    }
+
+    private static File privateChild(File filesDir, String name) throws IOException {
         File base = filesDir.getCanonicalFile();
         File child = new File(base, name).getCanonicalFile();
         if (!base.equals(child.getParentFile()) || name.isEmpty() || name.contains("/") || name.startsWith(".")) {

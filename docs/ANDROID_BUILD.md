@@ -55,7 +55,7 @@ android/
   app/src/main/AndroidManifest.xml
   app/src/main/java/io/github/dragonscrownpropc/
     LauncherActivity.java      the desktop launcher (every page), own :launcher process, -Gpu packages
-    DevLauncherActivity.java   Android setup (diagnostics, self-tests, game install, export); first screen without -Gpu
+    DevLauncherActivity.java   recovery tools with -Gpu (game check, diagnostics, log export); development screen without -Gpu
     VulkanSmokeActivity.java   manual Vulkan smoke test (landscape)
     GameImporter.java          game install in the worker: PKG descriptor, folder copy, cancel
     InstallProgress.java       install stages and progress text (plain Java, tested on a desktop JDK)

@@ -22,7 +22,7 @@ void runtime_pad_android_axes(int32_t device, float lx, float ly, float rx, floa
 /* PS4 button bits, touchpad side (0, 1 left, 2 right), stick axes 0..255 or -1 while untouched, triggers 0..255. */
 void runtime_pad_android_virtual(uint32_t buttons, int touchpad, int lx, int ly, int rx, int ry, int l2, int r2);
 void runtime_pad_android_virtual_enabled(int enabled);
-/* PS Vita Direct Touch (on by default): a finger on the game picture places the game's own pointer under it, where the
+/* Direct Touch (on by default): a finger on the game picture places the game's own pointer under it, where the
  * installed build supports it; otherwise the touchscreen is a PS4 touchpad. */
 void runtime_pad_android_direct_touch(int enabled);
 void runtime_pad_android_release(void);

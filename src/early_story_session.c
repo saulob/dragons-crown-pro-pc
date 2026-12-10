@@ -74,6 +74,10 @@ int early_story_story_room_guest(void) {
            atomic_load(&room_host_step) != EARLY_STORY_NO_STEP;
 }
 
+int early_story_seated_guest(void) {
+    return atomic_load(&active_flag) && atomic_load(&role) == EARLY_STORY_ROLE_GUEST;
+}
+
 void early_story_session_reset(void) {
     atomic_store(&handed_back_room, 0);
     atomic_store(&role, EARLY_STORY_ROLE_NONE);

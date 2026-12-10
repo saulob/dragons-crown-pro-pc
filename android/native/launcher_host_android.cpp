@@ -10,25 +10,31 @@
 #include <jni.h>
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "dcp_android_log.h"
 #include "dcp_launcher.h"
 #include "dcp_touch_pointer.h"
+#include "device_reports.h"
 #include "game_import.h"
 #include "game_process.h"
 #include "imgui_impl_opengl3.h"
+#include "trg/platform.h"
 
 // launcher.cpp maps SDL key events for the Controls page's keyboard rows, which Android does not show.
 ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode) {
@@ -39,12 +45,19 @@ namespace {
 
 constexpr float kDesignWidth = 1280.0f; // the desktop launcher's default window, scaled up to fill the screen
 constexpr float kDesignHeight = 720.0f;
+constexpr float kMobileBoost = 1.38f;
+constexpr float kMinLogicalWidth = 900.0f;
+constexpr float kMinLogicalHeight = 520.0f;
+// On a tablet the fitted scale outgrows Android's own text size; this keeps it near it.
+constexpr float kMostDensityScale = 1.15f;
+constexpr float kKeyboardMargin = 12.0f;
 
 struct Input {
-    enum Type { kFinger, kText, kKey, kBack, kFocus };
+    enum Type { kFinger, kText, kKey, kBack, kFocus, kHideKeyboard };
     explicit Input(Type kind) : type(kind) {}
     Type type;
     DcpTouchPointer::Phase phase = DcpTouchPointer::Phase::kDown;
+    bool first = false; // the gesture's first finger: no other can still be down
     int64_t finger = 0;
     float x = 0.0f, y = 0.0f;
     std::string text;
@@ -61,9 +74,23 @@ struct Shared {
     bool running = false;
     bool quit = false;
     bool wants_text = false;
+    int android_action = 0; // dcp::AndroidAction, taken by the activity's poll
+    dcp::AndroidPick pick;
+    std::deque<std::string> links; // trg::OpenUrl, taken by the activity's poll
+    bool cancel_pick = false;
+    int keyboard_covers = 0;
+    float density = 0.0f;
     std::deque<Input> input;
 };
 Shared g;
+
+std::string String(JNIEnv* env, jstring text) {
+    const char* utf8 = text ? env->GetStringUTFChars(text, nullptr) : nullptr;
+    if (!utf8) return {};
+    std::string out(utf8);
+    env->ReleaseStringUTFChars(text, utf8);
+    return out;
+}
 
 struct Gl {
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -76,6 +103,14 @@ struct Gl {
     std::vector<GLuint> textures;
     DcpTouchPointer::Finger finger;
     double last_frame = 0.0;
+    float density = 0.0f;
+    // The edited line's bottom (ImGui's IME data, logical units) and how far the frame is moved up to show it.
+    bool caret_shown = false;
+    float caret_bottom = 0.0f;
+    float pan = 0.0f;
+    bool drop_text_focus = false;
+    // Logged as the launcher closes, to tell a lost touch from a touch never received.
+    uint32_t downs = 0, lifts = 0, cancels = 0, stale = 0, ignored = 0;
 };
 Gl gl;
 
@@ -83,10 +118,27 @@ double Seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// A phone is held close: the fitted scale grows by kMobileBoost, but never past the smallest layout the pages are built
+// for. Only the whole surface counts: the system keyboard overlaps it and never changes the scale.
 float Scale() {
     if (gl.width <= 0 || gl.height <= 0) return 1.0f;
-    const float scale = std::min(gl.width / kDesignWidth, gl.height / kDesignHeight);
+    const float fitted = std::min(gl.width / kDesignWidth, gl.height / kDesignHeight);
+    const float largest = std::min(gl.width / kMinLogicalWidth, gl.height / kMinLogicalHeight);
+    float scale = std::max(fitted, std::min(fitted * kMobileBoost, largest));
+    if (gl.density > 0.0f) scale = std::max(fitted, std::min(scale, gl.density * kMostDensityScale));
     return scale < 1.0f ? 1.0f : scale;
+}
+
+void KeepImeData(ImGuiContext*, ImGuiViewport*, ImGuiPlatformImeData* data) {
+    gl.caret_shown = data->WantVisible;
+    gl.caret_bottom = data->InputPos.y + data->InputLineHeight;
+}
+
+// Logical units the frame moves up so the edited line sits above the keyboard; 0 without one.
+float KeyboardPan(int covers, float scale) {
+    if (covers <= 0 || !gl.caret_shown || gl.height <= 0) return 0.0f;
+    const float visible = (gl.height - covers) / scale;
+    return std::clamp(gl.caret_bottom + kKeyboardMargin - visible, 0.0f, covers / scale);
 }
 
 void DropSurface() {
@@ -166,11 +218,24 @@ void CloseGl() {
 void Feed(const Input& in) {
     ImGuiIO& io = ImGui::GetIO();
     switch (in.type) {
-    case Input::kFinger:
-        if (in.phase == DcpTouchPointer::Phase::kDown ? gl.finger.down : !DcpTouchPointer::Owns(gl.finger, in.finger))
+    case Input::kFinger: {
+        // A finger whose lift never arrived (the surface or the focus went away first) would block every later touch.
+        if (in.first && gl.finger.down) {
+            ++gl.stale;
+            DcpTouchPointer::Handle(gl.finger, io, DcpTouchPointer::Phase::kCanceled, gl.finger.id, gl.finger.x, gl.finger.y);
+        }
+        if (in.phase == DcpTouchPointer::Phase::kDown ? gl.finger.down : !DcpTouchPointer::Owns(gl.finger, in.finger)) {
+            ++gl.ignored;
             return;
-        DcpTouchPointer::Handle(gl.finger, io, in.phase, in.finger, in.x, in.y, 1.0f / 18.0f);
+        }
+        gl.downs += in.phase == DcpTouchPointer::Phase::kDown;
+        gl.lifts += in.phase == DcpTouchPointer::Phase::kUp;
+        gl.cancels += in.phase == DcpTouchPointer::Phase::kCanceled;
+        // The finger touches the frame as it was drawn, moved up by the pan.
+        const float y = io.DisplaySize.y > 0.0f ? in.y + gl.pan / io.DisplaySize.y : in.y;
+        DcpTouchPointer::Handle(gl.finger, io, in.phase, in.finger, in.x, y);
         return;
+    }
     case Input::kText: io.AddInputCharactersUTF8(in.text.c_str()); return;
     case Input::kKey:
         io.AddKeyEvent(in.key, true);
@@ -180,7 +245,14 @@ void Feed(const Input& in) {
         io.AddKeyEvent(ImGuiKey_Escape, true);
         io.AddKeyEvent(ImGuiKey_Escape, false);
         return;
-    case Input::kFocus: io.AddFocusEvent(in.focused); return;
+    case Input::kFocus:
+        if (!in.focused && gl.finger.down) {
+            ++gl.cancels;
+            DcpTouchPointer::Handle(gl.finger, io, DcpTouchPointer::Phase::kCanceled, gl.finger.id, gl.finger.x, gl.finger.y);
+        }
+        io.AddFocusEvent(in.focused);
+        return;
+    case Input::kHideKeyboard: gl.drop_text_focus = true; return;
     }
 }
 
@@ -201,6 +273,24 @@ void ShowNativeError(const std::string& title, const std::string& text) {
     dcp_log("launcher: %s: %s", title.c_str(), text.c_str());
 }
 
+void RequestAndroidAction(AndroidAction action) {
+    std::scoped_lock lock(g.lock);
+    g.android_action = static_cast<int>(action);
+    if (action == AndroidAction::kImportPackage || action == AndroidAction::kImportFolder) g.cancel_pick = false;
+}
+
+AndroidPick TakeAndroidPick() {
+    std::scoped_lock lock(g.lock);
+    AndroidPick pick = g.pick;
+    if (pick.state != AndroidPick::State::kCopying) g.pick = AndroidPick{};
+    return pick;
+}
+
+void CancelAndroidPick() {
+    std::scoped_lock lock(g.lock);
+    g.cancel_pick = true;
+}
+
 bool LauncherHost::Open(const HostOptions& options) {
     hidden_ = options.hidden;
     if (!OpenGl(failure_text_)) {
@@ -212,6 +302,7 @@ bool LauncherHost::Open(const HostOptions& options) {
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    ImGui::GetPlatformIO().Platform_SetImeDataFn = KeepImeData;
     if (!ImGui_ImplOpenGL3_Init("#version 300 es")) {
         failure_text_ = "The launcher's OpenGL ES 3 renderer did not start.";
         Close();
@@ -225,6 +316,8 @@ void LauncherHost::Show() {}
 
 void LauncherHost::Close() {
     if (imgui_) {
+        dcp_log("launcher: touches down %u, lifted %u, canceled %u, stale released %u, ignored %u", gl.downs, gl.lifts,
+                gl.cancels, gl.stale, gl.ignored);
         for (GLuint texture : gl.textures) glDeleteTextures(1, &texture);
         gl.textures.clear();
         ImGui_ImplOpenGL3_Shutdown();
@@ -260,7 +353,14 @@ bool LauncherHost::WaitForFrame() {
 
 void LauncherHost::BeginFrame() {
     ImGuiIO& io = ImGui::GetIO();
+    int covers = 0;
+    {
+        std::scoped_lock lock(g.lock);
+        covers = g.keyboard_covers;
+        gl.density = g.density;
+    }
     const float scale = Scale();
+    gl.pan = KeyboardPan(covers, scale);
     io.DisplaySize = ImVec2(gl.width / scale, gl.height / scale);
     io.DisplayFramebufferScale = ImVec2(scale, scale);
     const double now = Seconds();
@@ -268,6 +368,12 @@ void LauncherHost::BeginFrame() {
     gl.last_frame = now;
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
+    // Hiding the keyboard ends the edit without Escape, which would revert the field: what was typed stays.
+    if (gl.drop_text_focus) {
+        gl.drop_text_focus = false;
+        if (ImGui::GetActiveID() != 0 && io.WantTextInput) ImGui::ClearActiveID();
+    }
+    DcpTouchPointer::Frame(gl.finger, io);
 }
 
 void LauncherHost::EndFrame(const ImVec4& clear, const char*) {
@@ -279,7 +385,9 @@ void LauncherHost::EndFrame(const ImVec4& clear, const char*) {
     glViewport(0, 0, gl.width, gl.height);
     glClearColor(clear.x, clear.y, clear.z, clear.w);
     glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    ImDrawData* draw = ImGui::GetDrawData();
+    if (draw) draw->DisplayPos.y += gl.pan;
+    ImGui_ImplOpenGL3_RenderDrawData(draw);
     if (!eglSwapBuffers(gl.display, gl.surface)) {
         dcp_log("launcher: present failed (error %#x); waiting for a new surface", eglGetError());
         DropSurface();
@@ -320,6 +428,17 @@ void LauncherHost::DestroyTexture(ImTextureID texture) {
 
 } // namespace dcp
 
+// The launcher's one external-link seam; the activity opens the address (ACTION_VIEW) on its own thread.
+void trg::OpenUrl(const std::string& url) {
+    constexpr size_t kMaxLength = 2048, kMaxQueued = 8;
+    std::string link = url.substr(0, kMaxLength);
+    for (char& c : link) {
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) c = '?';
+    }
+    std::scoped_lock lock(g.lock);
+    if (g.links.size() < kMaxQueued) g.links.push_back(std::move(link));
+}
+
 extern "C" {
 
 // The launcher for the installed game in `game_dir`; blocks until Play (1), Quit (0) or an error (-1).
@@ -348,11 +467,15 @@ JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
     config.user_dir = user_dir.c_str();
     config.settings_file = settings.c_str();
     config.logs_dir = logs.c_str();
+    const std::string running_log = dcp_log_path();
+    config.log_file = running_log.empty() ? nullptr : running_log.c_str();
     config.force_show = 1;
+    dcp::device_reports::StartDelivery(std::filesystem::path(game_path).parent_path(), settings, user_dir);
     {
         std::scoped_lock lock(g.lock);
         g.running = true;
         g.quit = false;
+        g.android_action = 0;
         g.input.clear();
     }
     dcp_log("launcher: opening for %s (%s)", game_path.c_str(), installed ? active.build_label : "no game installed");
@@ -382,13 +505,14 @@ JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeL
                                                                                                          : JNI_FALSE;
 }
 
-// action: 0 down, 1 move, 2 up, 3 cancel; x and y in 0..1 of the surface.
+// action: 0 down, 1 move, 2 up, 3 cancel, 4 the gesture's first finger down; x and y in 0..1 of the surface.
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTouch(JNIEnv*, jclass, jint action,
                                                                                          jint finger, jfloat x,
                                                                                          jfloat y) {
-    if (action < 0 || action > 3) return;
+    if (action < 0 || action > 4) return;
     Input in{Input::kFinger};
-    in.phase = static_cast<DcpTouchPointer::Phase>(action);
+    in.first = action == 4;
+    in.phase = in.first ? DcpTouchPointer::Phase::kDown : static_cast<DcpTouchPointer::Phase>(action);
     in.finger = finger;
     in.x = x;
     in.y = y;
@@ -443,6 +567,108 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
 JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherWantsText(JNIEnv*, jclass) {
     std::scoped_lock lock(g.lock);
     return g.running && g.wants_text ? JNI_TRUE : JNI_FALSE;
+}
+
+// Ends the edit of the focused text field, keeping its text; the activity then hides the system keyboard.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherHideKeyboard(JNIEnv*, jclass) {
+    {
+        std::scoped_lock lock(g.lock);
+        g.wants_text = false;
+    }
+    Queue(Input{Input::kHideKeyboard});
+}
+
+// The Android screen the launcher asked for (dcp::AndroidAction), once; 0 when none.
+JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherAndroidAction(JNIEnv*, jclass) {
+    std::scoped_lock lock(g.lock);
+    const int action = g.running ? g.android_action : 0;
+    g.android_action = 0;
+    return action;
+}
+
+// The address the launcher asked to open (trg::OpenUrl), once; null when none.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeLink(JNIEnv* env, jclass) {
+    std::string link;
+    {
+        std::scoped_lock lock(g.lock);
+        if (g.links.empty()) return nullptr;
+        link = std::move(g.links.front());
+        g.links.pop_front();
+    }
+    return env->NewStringUTF(link.c_str());
+}
+
+// The picker's answer (dcp::AndroidPick): a package's descriptor, which the launcher then owns, or a folder's copy.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickPackage(JNIEnv*, jclass, jint fd) {
+    std::scoped_lock lock(g.lock);
+    if (g.pick.fd >= 0) close(g.pick.fd);
+    g.pick = dcp::AndroidPick{};
+    g.pick.state = dcp::AndroidPick::State::kPackage;
+    g.pick.fd = fd;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickFolder(JNIEnv* env, jclass,
+                                                                                              jstring path) {
+    std::scoped_lock lock(g.lock);
+    g.pick = dcp::AndroidPick{};
+    g.pick.state = dcp::AndroidPick::State::kFolder;
+    g.pick.path = String(env, path);
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickProgress(JNIEnv*, jclass,
+                                                                                                jlong done, jlong total) {
+    std::scoped_lock lock(g.lock);
+    g.pick.state = dcp::AndroidPick::State::kCopying;
+    g.pick.done = static_cast<uint64_t>(std::max<jlong>(done, 0));
+    g.pick.total = static_cast<uint64_t>(std::max<jlong>(total, 0));
+}
+
+// Nothing to install: cancelled, or failed with `detail`.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickEnded(JNIEnv* env, jclass,
+                                                                                             jboolean cancelled,
+                                                                                             jstring detail) {
+    std::scoped_lock lock(g.lock);
+    g.pick = dcp::AndroidPick{};
+    g.pick.state = cancelled ? dcp::AndroidPick::State::kCancelled : dcp::AndroidPick::State::kFailed;
+    g.pick.detail = String(env, detail);
+}
+
+// True once after the launcher's Cancel during a folder copy.
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickCancelRequested(JNIEnv*, jclass) {
+    std::scoped_lock lock(g.lock);
+    const bool cancel = g.cancel_pick;
+    g.cancel_pick = false;
+    return cancel ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherLayout(JNIEnv*, jclass, jint keyboard_covers,
+                                                                                          jfloat density) {
+    {
+        std::scoped_lock lock(g.lock);
+        g.keyboard_covers = std::max(0, static_cast<int>(keyboard_covers));
+        g.density = density > 0.0f && density < 16.0f ? density : 0.0f;
+    }
+    g.changed.notify_all();
+}
+
+// Share Device Diagnostics, read from the game's dcp.ini as the launcher's toggle writes it.
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeShareDeviceDiagnostics(JNIEnv* env, jclass,
+                                                                                                     jstring game_dir) {
+    const char* game = env->GetStringUTFChars(game_dir, nullptr);
+    const std::string settings = std::string(game ? game : "") + "/user/dcp.ini";
+    if (game) env->ReleaseStringUTFChars(game_dir, game);
+    return dcp_share_device_diagnostics(settings.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Sends the queued run reports in the background (or discards them with sharing off); returns at once.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeSendDeviceReports(JNIEnv* env, jclass,
+                                                                                            jstring game_dir) {
+    const char* game = env->GetStringUTFChars(game_dir, nullptr);
+    const std::string game_path = game ? game : "";
+    if (game) env->ReleaseStringUTFChars(game_dir, game);
+    if (game_path.empty()) return;
+    dcp::device_reports::StartDelivery(std::filesystem::path(game_path).parent_path(), game_path + "/user/dcp.ini",
+                                       game_path + "/user");
 }
 
 } // extern "C"

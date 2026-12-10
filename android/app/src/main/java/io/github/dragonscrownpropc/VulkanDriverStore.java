@@ -120,6 +120,27 @@ final class VulkanDriverStore {
         }
     }
 
+    /**
+     * Packages with the video core choose the driver automatically: a Turnip or system choice saved by an earlier build
+     * is reset to Auto (an imported package stays). Null when nothing changed, else what was reset.
+     */
+    static String resetManualSelection(Context context) {
+        if (!BuildConfig.DCP_ANDROID_GPU) return null;
+        String[] selected = selection(context);
+        if (AUTO.equals(selected[0])) return null;
+        try {
+            select(context, AUTO, selected[1]);
+            return "the saved " + selected[0] + " selection was reset to Auto";
+        } catch (IOException e) {
+            return "the saved " + selected[0] + " selection is ignored (not rewritten: " + e.getMessage() + ")";
+        }
+    }
+
+    /** The request this process applies: always Auto with the video core, the development screen's choice without. */
+    static String effectiveRequest(Context context) {
+        return BuildConfig.DCP_ANDROID_GPU ? AUTO : selection(context)[0];
+    }
+
     /** For the launcher. */
     static String summary(Context context) {
         String[] selected = selection(context);
@@ -150,7 +171,8 @@ final class VulkanDriverStore {
      * selection to the native side. libadrenotools requires its hooks in the app's native library directory.
      */
     static String apply(Context context) {
-        String request = selection(context)[0];
+        String reset = resetManualSelection(context);
+        String request = effectiveRequest(context);
         String[] bundled = fields(null, "");
         String generations = "";
         String[] imported = fields(null, "");
@@ -175,7 +197,8 @@ final class VulkanDriverStore {
                 imported = fields(pkg, error == null ? "" : error);
             }
         }
-        return NativeBridge.nativeVulkanDriver(request, context.getApplicationInfo().nativeLibraryDir, bundled,
+        String result = NativeBridge.nativeVulkanDriver(request, context.getApplicationInfo().nativeLibraryDir, bundled,
                 generations, imported);
+        return reset == null ? result : result + " (" + reset + ")";
     }
 }

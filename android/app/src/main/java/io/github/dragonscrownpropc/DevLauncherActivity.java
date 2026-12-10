@@ -27,15 +27,16 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Android setup and development tools. Packages with the video core open the desktop launcher (LauncherActivity)
- * instead, which reaches this screen through its Android setup button. Opening it runs no native code: this process never loads libdcp_android.so. Every native
- * operation is a button that runs in the ":native" worker process (NativeWorkerService, VulkanSmokeActivity), so a
- * crash there is reported here and the next operation can still run.
+ * Recovery tools and, without the video core, the development screen. Packages with the video core open the launcher
+ * (LauncherActivity) instead, which installs the game itself and opens this screen only for Recovery tools. This process never
+ * loads libdcp_android.so: every native operation runs in the ":native" worker process (NativeWorkerService,
+ * VulkanSmokeActivity), so a crash there is reported here and the next operation can still run.
  */
 public final class DevLauncherActivity extends Activity {
     static final String EXTRA_SETUP = "setup";
@@ -72,6 +73,7 @@ public final class DevLauncherActivity extends Activity {
     private String logError = "";
     private String facts = "";
     private ExecutionEnvironment.Kind environment = ExecutionEnvironment.Kind.UNKNOWN;
+    private AndroidText text = AndroidText.ENGLISH;
     private long smokeStartedAt;
     private long gameStartedAt;
 
@@ -111,6 +113,41 @@ public final class DevLauncherActivity extends Activity {
         column.setPadding(pad, pad, pad, pad);
         scroll.addView(column);
 
+        if (BuildConfig.DCP_ANDROID_GPU) {
+            recoveryControls(column);
+        } else {
+            developmentControls(column);
+        }
+        setContentView(scroll);
+        refreshControls();
+    }
+
+    /** Packages with the video core: what the launcher cannot do for itself, in the launcher's language. */
+    private void recoveryControls(LinearLayout column) {
+        text = AndroidText.of(gamePath());
+        TextView title = new TextView(this);
+        title.setText(text.t("Recovery tools"));
+        title.setTextSize(20);
+        column.addView(title);
+        TextView about = new TextView(this);
+        about.setText(text.t("Check and diagnose the game outside the launcher. Each action runs in a separate process."));
+        column.addView(about);
+        status = monospace(column);
+        installView = monospace(column);
+        installView.setVisibility(View.GONE);
+        cancel = addButton(column, text.t("Cancel the running operation"), v -> cancelRunning());
+        addAction(column, text.t("Installed game information"), v -> runNative(NativeOperation.OP_GAME_INFO, gamePath()));
+        addGameAction(column, text.t("Check installed game"), v -> runNative(NativeOperation.OP_GAME_CHECK, gamePath()));
+        addAction(column, text.t("Device diagnostics"), v -> runNative(NativeOperation.OP_DEVICE, getFilesDir().getAbsolutePath()));
+        addAction(column, text.t("Vulkan capability report"), v -> runNative(NativeOperation.OP_VULKAN, ""));
+        addButton(column, text.t("Export diagnostic log"), v -> exportLog());
+        addButton(column, text.t("Back to the launcher"), v -> finish());
+        details = monospace(column);
+        monospace(column).setText(facts);
+    }
+
+    /** Packages without the video core: the development screen, the only one they have. */
+    private void developmentControls(LinearLayout column) {
         TextView title = new TextView(this);
         title.setText("Dragon's Crown Pro PC\nAndroid development build (experimental)");
         title.setTextSize(20);
@@ -149,13 +186,11 @@ public final class DevLauncherActivity extends Activity {
         addButton(column, "Export diagnostic log", v -> exportLog());
         details = monospace(column);
         details.setText("Ready. Each button runs one operation; native ones run in a separate process.");
-        setContentView(scroll);
         refreshDriver();
-        refreshControls();
     }
 
     private void refreshDriver() {
-        driverView.setText(VulkanDriverStore.summary(this));
+        if (driverView != null) driverView.setText(VulkanDriverStore.summary(this));
     }
 
     /** Auto uses the bundled Turnip where it applies; Turnip never falls back; the system driver is the vendor's. */
@@ -248,15 +283,15 @@ public final class DevLauncherActivity extends Activity {
     private void refreshControls() {
         main.removeCallbacks(tick);
         boolean busy = busy();
-        String text = worker.status();
-        status.setText(text.isEmpty() ? "Idle" : text);
-        cancel.setEnabled(busy && !text.startsWith("Replacing"));
-        cancel.setText(text.startsWith("Cancelling") ? "Stop the operation now" : "Cancel the running operation");
+        String running = worker.status();
+        status.setText(running.isEmpty() ? this.text.t("Idle") : running);
+        cancel.setEnabled(busy && !running.startsWith("Replacing"));
+        cancel.setText(this.text.t(running.startsWith("Cancelling") ? "Stop the operation now" : "Cancel the running operation"));
         for (Button button : actions) button.setEnabled(!busy);
         boolean installed = InstallSource.hasInstalledBuild(GameImporter.gameDir(getFilesDir()));
         for (Button button : gameActions) button.setEnabled(!busy && installed);
         if (installProgress != null) {
-            installView.setText(installProgress.text(installOp, SystemClock.elapsedRealtime() - installStartedAt));
+            installView.setText(installProgress.text(installOp, SystemClock.elapsedRealtime() - installStartedAt, text));
         }
         if (busy) main.postDelayed(tick, 1000);
     }
@@ -362,17 +397,18 @@ public final class DevLauncherActivity extends Activity {
     /** Reinstall runs the whole installation again; the installed build stays until the new one is ready. */
     private void offerReinstall(Uri uri, String build) {
         if (isFinishing() || isDestroyed() || busy()) return;
-        String name = build.isEmpty() ? "This build" : build;
+        String name = build.isEmpty() ? text.t("This build") : build;
         new AlertDialog.Builder(this)
-                .setTitle("Already installed")
-                .setMessage(name + " is already installed and ready.\n\nReinstall extracts and prepares the whole package"
-                        + " again, which takes several minutes. The current installation stays in place until the new"
-                        + " one is complete and verified; a failed or cancelled reinstall leaves it unchanged.")
-                .setPositiveButton("Reinstall", (d, w) -> {
+                .setTitle(text.t("Already installed"))
+                .setMessage(String.format(Locale.ROOT, text.t("%s is already installed and ready.\n\nReinstall extracts and"
+                        + " prepares the whole package again, which takes several minutes. The current installation stays"
+                        + " in place until the new one is complete and verified; a failed or cancelled reinstall leaves"
+                        + " it unchanged."), name))
+                .setPositiveButton(text.t("Reinstall"), (d, w) -> {
                     record("reinstall confirmed for " + name);
                     install(NativeOperation.OP_REINSTALL_PKG, uri);
                 })
-                .setNegativeButton("Keep the installation", null)
+                .setNegativeButton(text.t("Keep the installation"), null)
                 .show();
     }
 
@@ -522,8 +558,9 @@ public final class DevLauncherActivity extends Activity {
             @Override
             public void done(String name, NativeOperation.Outcome outcome, String text) {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                installView.setText(InstallProgress.finished(name, NativeOperation.installHeadline(outcome, text),
-                        SystemClock.elapsedRealtime() - installStartedAt));
+                installView.setText(InstallProgress.finished(name, NativeOperation.installHeadline(outcome, text,
+                        DevLauncherActivity.this.text), SystemClock.elapsedRealtime() - installStartedAt,
+                        DevLauncherActivity.this.text));
                 installProgress = null;
                 if (outcome == NativeOperation.Outcome.COMPLETED) {
                     int end = text.indexOf('\n');
@@ -545,7 +582,8 @@ public final class DevLauncherActivity extends Activity {
             public void progress(String name, InstallProgress progress) {
                 if (installProgress == null) return;
                 installProgress = progress;
-                installView.setText(progress.text(name, SystemClock.elapsedRealtime() - installStartedAt));
+                installView.setText(progress.text(name, SystemClock.elapsedRealtime() - installStartedAt,
+                        DevLauncherActivity.this.text));
             }
         });
         refreshControls();

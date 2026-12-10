@@ -426,6 +426,9 @@ static void test_records_are_explicit_per_build(void) {
     CHECK(startup_save_records[3].step_offset == 0x4ddbb0 && startup_save_records[3].save_offset == 0x81a20 &&
           startup_save_records[3].accept_offset == 0x8bb50 && startup_save_records[3].image.size == 0x11f8060 &&
           startup_save_records[3].image.entry == 0x54c6a0);
+    for (size_t i = 0; i < STARTUP_SAVE_RECORD_COUNT; ++i)
+        CHECK(startup_save_hook_wanted(startup_save_records[i].image.size, startup_save_records[i].image.entry));
+    CHECK(!startup_save_hook_wanted(0x11e8060, 0x54a801) && !startup_save_hook_wanted(0x1000000, 0x54a800));
 }
 
 static void test_each_listed_build_installs_its_own_record(void) {

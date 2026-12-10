@@ -280,7 +280,7 @@ it and again before each load, a new version replaces the old one only after it 
 is reused.
 
 **Selection** (`android/native/vulkan_driver.cpp`, `vulkan_driver_policy.h`):
-- **Auto** (default): the bundled Turnip when the KGSL chip id belongs to an enabled generation and the Android version
+- **Auto** (the only policy in packages built with `-Gpu`; an older manual Turnip or System choice is reset to Auto, keeping an imported package): the bundled Turnip when the KGSL chip id belongs to an enabled generation and the Android version
   suffices; otherwise the system driver, with the reason in the log. Imported packages are not used.
 - **Turnip**: the imported package when there is one, else the bundled one. When it cannot be used the boot stops with
   the reason; there is no fallback.
@@ -426,3 +426,8 @@ It needs git, python3-venv, bison, flex, glslangValidator, pkg-config, ninja and
 The existing renderer log lines (`Renderer: ...`, `GPU: Vulkan compatibility: ...`, the probe line per card) are kept
 and also mirrored to logcat. The Qualcomm draw diagnostics added for issue #84 already activate on vendor `0x5143`
 and apply to Adreno phones unchanged. A comparable Mali diagnostic is added only if Mali shows rendering faults.
+
+The pixel diagnostics (`PixelDiag` lines and the `diag` PNGs next to the logs) sample the guest, post-process and
+final images at 1, 5, 15 and 30 s. Each sample waits for the GPU and encodes PNGs on the render thread, which showed
+as 0.7-0.9 s frame gaps; once the final image of a sample has visible content the remaining samples are skipped. A
+black screen still gets all four.

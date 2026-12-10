@@ -15,15 +15,28 @@ import java.util.Properties;
 final class TouchSettings {
     static final int AUTO = 0, ON = 1, OFF = 2;
     static final float MIN_OPACITY = 0.2f, MAX_OPACITY = 1f, MIN_SCALE = 0.7f, MAX_SCALE = 1.3f;
-    /** Percent, as the desktop's mouse_pointer_sensitivity range. */
-    static final int MIN_CURSOR_SENSITIVITY = 25, MAX_CURSOR_SENSITIVITY = 200, CURSOR_SENSITIVITY_STEP = 5,
-            DEFAULT_CURSOR_SENSITIVITY = 50;
-    /** How far above the finger the pointer sits in PS Vita Direct Touch, in density-independent pixels. */
+    static final float DEFAULT_OPACITY = 0.6f;
+    /** Percent of the game's full pointer speed the right stick reaches at its edge. */
+    static final int MIN_CURSOR_SENSITIVITY = 10, MAX_CURSOR_SENSITIVITY = 100, CURSOR_SENSITIVITY_STEP = 5,
+            DEFAULT_CURSOR_SENSITIVITY = 30;
+    /**
+     * Layout 2: START and MENU replace SHARE, TOUCH and OPTIONS; cursor sensitivity 30% is the default. Version 3: the
+     * default opacity is 60%, and an opacity the player picks is marked as chosen, so no later default replaces it.
+     */
+    private static final int DEFAULTS_VERSION = 3;
+    private static final float VERSION_1_DEFAULT_OPACITY = 1f;
+    private static final float VERSION_2_DEFAULT_OPACITY = 0.8f;
+    private static final int OLD_DEFAULT_CURSOR_SENSITIVITY = 50;
+    private static final String OPACITY_CHOSEN = "opacity_chosen";
+    private static final String[] OBSOLETE_CONTROLS = {"share", "touchpad", "options"};
+    /** How far above the finger the pointer sits in Direct Touch, in density-independent pixels. */
     static final int MIN_POINTER_LIFT_DP = 0, MAX_POINTER_LIFT_DP = 64, DEFAULT_POINTER_LIFT_DP = 24;
     private static final String LAYOUT = "layout.";
 
     int mode = AUTO;
-    float opacity = 1f;
+    float opacity = DEFAULT_OPACITY;
+    /** True once the player set the opacity; a new default never replaces it. */
+    boolean opacityChosen;
     float scale = 1f;
     boolean floatingStick;
     int cursorSensitivity = DEFAULT_CURSOR_SENSITIVITY;
@@ -46,19 +59,50 @@ final class TouchSettings {
         }
         String mode = s.values.getProperty("mode", "auto");
         s.mode = mode.equals("on") ? ON : mode.equals("off") ? OFF : AUTO;
-        s.opacity = range(s.number("opacity", 1f), MIN_OPACITY, MAX_OPACITY);
+        s.opacity = range(s.number("opacity", DEFAULT_OPACITY), MIN_OPACITY, MAX_OPACITY);
+        s.opacityChosen = "true".equals(s.values.getProperty(OPACITY_CHOSEN));
         s.scale = range(s.number("scale", 1f), MIN_SCALE, MAX_SCALE);
         s.floatingStick = "true".equals(s.values.getProperty("floating_stick"));
         s.cursorSensitivity = cursorSensitivity(Math.round(s.number("cursor_sensitivity", DEFAULT_CURSOR_SENSITIVITY)));
         s.directTouch = !"false".equals(s.values.getProperty("direct_touch"));
+        s.migrate();
         s.pointerLiftDp = Math.round(range(s.number("pointer_lift_dp", DEFAULT_POINTER_LIFT_DP), MIN_POINTER_LIFT_DP,
                 MAX_POINTER_LIFT_DP));
         return s;
     }
 
+    /**
+     * Versions 1 and 2 saved their defaults as if chosen: the default of the version that wrote the file becomes the
+     * current one, once. Any other value, such as 80% saved by version 1, was the player's choice and stays.
+     */
+    private void migrate() {
+        int version = Math.round(number("defaults_version", 0f));
+        if (version >= DEFAULTS_VERSION) return;
+        float oldDefault = version < 2 ? VERSION_1_DEFAULT_OPACITY : VERSION_2_DEFAULT_OPACITY;
+        if (!opacityChosen && values.getProperty("opacity") != null) {
+            if (opacity == oldDefault) opacity = DEFAULT_OPACITY;
+            else opacityChosen = true;
+        }
+        if (version < 2) {
+            if (cursorSensitivity == OLD_DEFAULT_CURSOR_SENSITIVITY) cursorSensitivity = DEFAULT_CURSOR_SENSITIVITY;
+            for (String name : OBSOLETE_CONTROLS) {
+                for (String kind : new String[] {"x.", "y.", "s."}) values.remove(LAYOUT + kind + name);
+            }
+        }
+        values.setProperty("defaults_version", Integer.toString(DEFAULTS_VERSION));
+    }
+
+    /** The Opacity slider: the player's own value, kept across later default changes. */
+    void chooseOpacity(float value) {
+        opacity = range(value, MIN_OPACITY, MAX_OPACITY);
+        opacityChosen = true;
+    }
+
     void save() throws IOException {
         values.setProperty("mode", mode == ON ? "on" : mode == OFF ? "off" : "auto");
         values.setProperty("opacity", Float.toString(opacity));
+        if (opacityChosen) values.setProperty(OPACITY_CHOSEN, "true");
+        else values.remove(OPACITY_CHOSEN);
         values.setProperty("scale", Float.toString(scale));
         values.setProperty("floating_stick", Boolean.toString(floatingStick));
         values.setProperty("cursor_sensitivity", Integer.toString(cursorSensitivity(cursorSensitivity)));
@@ -86,7 +130,7 @@ final class TouchSettings {
         return Math.max(MIN_CURSOR_SENSITIVITY, Math.min(MAX_CURSOR_SENSITIVITY, stepped));
     }
 
-    /** The pointer's lift above the finger in pixels; none outside PS Vita Direct Touch. */
+    /** The pointer's lift above the finger in pixels; none outside Direct Touch. */
     float pointerLiftPx(float density) {
         return directTouch ? pointerLiftDp * Math.max(0f, density) : 0f;
     }
@@ -123,7 +167,10 @@ final class TouchSettings {
                 Float.toString(range(value, TouchLayout.MIN_SIZE, TouchLayout.MAX_SIZE)));
     }
 
+    /** The default places and sizes, and the default opacity. */
     void resetLayout() {
+        opacity = DEFAULT_OPACITY;
+        opacityChosen = false;
         values.stringPropertyNames().stream().filter(k -> k.startsWith(LAYOUT)).forEach(values::remove);
     }
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from '../src/admin_page.js';
+import { MIN_SAMPLE, readSummaryQuery } from '../src/device_diagnostics.js';
 import { metricsDay } from '../src/metrics.js';
 import { ROOM, makeLobby } from './harness.js';
 
@@ -95,6 +96,7 @@ async function dashboard(env, days) {
     status: 200,
     json: async () => (path.startsWith('/admin/api/incidents') ? env.lobby.incidentList()
       : path.startsWith('/admin/api/summary') ? env.lobby.metricsSummary()
+      : path.startsWith('/admin/api/android') ? env.lobby.androidSummary(readSummaryQuery(new URL(path, 'https://x').searchParams))
       : env.lobby.metricsHistory(Number(new URL(path, 'https://x').searchParams.get('days')))),
   });
   const storage = { getItem: () => 'token', setItem() {}, removeItem() {} };
@@ -365,8 +367,8 @@ test('missing host figures leave that block empty without breaking the others', 
   assert.deepEqual(cards, ['Parties reported2', 'Average party size3.00', 'With repeated classes2 · 100%']);
 });
 
-test('the dashboard reads only its metrics and report endpoints, with no extra request for parties', () => {
-  assert.deepEqual([...ADMIN_JS.matchAll(/api\('([^']+)/g)].map((m) => m[1]).sort(), ['/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/summary']);
+test('the dashboard reads only its metrics and report endpoints, the Android section and no extra request for parties', () => {
+  assert.deepEqual([...ADMIN_JS.matchAll(/api\('([^']+)/g)].map((m) => m[1]).sort(), ['/admin/api/android?', '/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/summary']);
   assert.equal([...ADMIN_JS.matchAll(/fetch\(/g)].length, 1);
   assert.ok(!/innerHTML|eval\(|new Function/.test(ADMIN_JS));
 });
@@ -690,4 +692,97 @@ test('Combat Statistics shows exact totals, classes and batch answers by reason'
   assert.ok(reasons.indexOf('Character not clean (Save Integrity)') < reasons.indexOf('Invalid batch (format or fields)'));
   assert.ok(page.get('cb-note').textContent.includes(new Date(now).toISOString()));
   assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+const androidReport = (n, fields = {}) => ({
+  id: n.toString(16).padStart(32, '0'), format: 1, age_ms: 0, version: '1.7.0', share: true,
+  device: { android: '14', api: 34, manufacturer: 'realme', model: 'RMX3630', ram_mib: 5630 },
+  graphics: { vulkan_device: 'Mali-G57 MC2', driver: 'system', driver_version: 'v1.r38p1', vulkan_version: '1.1.177' },
+  session: { outcome: 'normal', duration_s: 600, foreground_s: 600, frames: 18000, rss_peak_mib: 2800,
+    frame_ms: [0, 0, 0, 0, 0, 18000, 0, 0, 0, 0, 0, 0, 0, 0] },
+  ...fields,
+});
+
+function shareAndroid(env, reports) {
+  for (let i = 0; i < reports.length; i += 2) {
+    env.advance(120_000);
+    const client = env.connect(`198.51.100.${10 + i}`);
+    assert.equal(client.hello({ presence: false, version: '1.7.0', platform: 'Android', online_protocol: 1 }).code, 'ok');
+    assert.equal(client.call('device.report', { reports: reports.slice(i, i + 2) }).code, 'ok');
+  }
+}
+
+test('the Android Devices section follows Online Integrity and offers period and filter selectors', () => {
+  const integrity = ADMIN_HTML.indexOf('>Online Integrity<');
+  const android = ADMIN_HTML.indexOf('>Android Devices<');
+  assert.ok(integrity > 0 && integrity < android && android < ADMIN_HTML.indexOf('>Historical activity<'));
+  for (const id of ['ad-days', 'ad-version', 'ad-android', 'ad-gpu', 'ad-driver', 'ad-model']) {
+    assert.ok(ADMIN_HTML.includes(`<select id="${id}">`), id);
+    assert.ok(ADMIN_HTML.includes(`<label for="${id}">`), id);
+  }
+});
+
+test('with no Android report the section says so and shows no NaN or undefined', async () => {
+  const env = makeLobby();
+  const page = await dashboard(env, 30);
+  assert.ok(page.get('ad-note').textContent.includes('Share Device Diagnostics'));
+  assert.ok(page.get('ad-models').textContent.includes('No run in this selection.'));
+  assert.ok(page.get('ad-d-model').textContent.includes('No data yet'));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('Android figures show their sample sizes and withhold comparisons from too few runs', async () => {
+  const env = makeLobby();
+  const reports = [];
+  for (let i = 1; i <= MIN_SAMPLE; i++) reports.push(androidReport(i));
+  reports.push(androidReport(100, { device: { android: '13', manufacturer: 'motorola', model: 'Edge30' },
+    session: { outcome: 'native_crash', signal: 4, duration_s: 30 } }));
+  shareAndroid(env, reports);
+  const page = await dashboard(env, 30);
+  const rowsOf = (id) => page.get(id).find((n) => n.tag === 'tr').map((r) => r.children.map((c) => c.textContent));
+  const models = rowsOf('ad-models');
+  assert.deepEqual(models[0].slice(0, 5), ['Device', 'Runs', 'Crash Rate', 'Abnormal Rate', 'Average FPS']);
+  const realme = models.find((r) => r[0] === 'RMX3630');
+  assert.equal(realme[1], String(MIN_SAMPLE));
+  assert.equal(realme[4], '30');
+  assert.equal(realme[6], '33.4 ms');
+  assert.equal(realme[11], String(MIN_SAMPLE));
+  const edge = models.find((r) => r[0] === 'Edge30');
+  assert.deepEqual([edge[1], edge[2], edge[4], edge[11]], ['1', '–', '–', '0 (too few)']);
+  const outcomes = rowsOf('ad-outcomes');
+  assert.deepEqual(outcomes.find((r) => r[0] === 'Native crash'), ['Native crash', '1', '17%']);
+  assert.ok(page.get('ad-d-crash').textContent.includes('sigill'));
+  assert.ok(page.get('ad-d-ram').textContent.includes('Unavailable') && page.get('ad-d-ram').textContent.includes('4 to 6 GB'));
+  assert.deepEqual(page.get('ad-model').children.map((o) => o.value), ['', 'RMX3630', 'Edge30']);
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('a filter selection reloads the section with only the matching runs', async () => {
+  const env = makeLobby();
+  shareAndroid(env, [androidReport(1), androidReport(2, { device: { android: '13', model: 'Edge30' } })]);
+  const page = await dashboard(env, 30);
+  page.get('ad-android').value = '13';
+  page.get('ad-android').fire('change');
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  const runs = page.get('ad-cards').find((n) => n.hasClass('card'))[0].textContent;
+  assert.equal(runs, 'Android Runs1');
+  assert.equal(page.get('ad-android').value, '13');
+  assert.deepEqual(page.get('ad-android').children.map((o) => o.value).sort(), ['', '13', '14']);
+});
+
+test('platform mixes are listed in a table under their complete names, with direct and relayed rooms', async () => {
+  const env = makeLobby();
+  putDay(env, 0, { rooms_closed: 5, rooms_with_guest: 5, rooms_relayed: 2, party_total: 12, rooms_cross_platform: 4, rooms_android: 4 });
+  putDimension(env, 'platform_mix', 'Windows+Linux+Steam Deck+Android', 1);
+  putDimension(env, 'platform_mix', 'Steam Deck+Android', 2);
+  putDimension(env, 'platform_mix', 'Android', 1);
+  putDimension(env, 'platform_mix', 'Windows+Linux', 1);
+  const page = await dashboard(env, 30);
+  const rows = page.get('d-mix').find((n) => n.tag === 'tr').map((r) => r.children.map((c) => c.textContent));
+  assert.deepEqual(rows[0], ['Platforms in a room', 'Rooms', 'Share']);
+  assert.ok(rows.some((r) => r[0] === 'Windows + Linux + Steam Deck + Android' && r[1] === '1'));
+  assert.ok(rows.some((r) => r[0] === 'Steam Deck + Android' && r[2] === '40%'));
+  const cards = page.get('platform-cards').find((n) => n.hasClass('card')).map((c) => c.textContent);
+  assert.ok(cards.includes('Rooms that stayed direct3 · 60%'));
+  assert.ok(cards.includes('Rooms that used relay2 · 40%'));
 });

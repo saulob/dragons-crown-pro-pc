@@ -198,6 +198,12 @@ $bootSource = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boo
 $padSource = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_pad_android.c') -Raw
 Test-Case ($bootSource.Contains('guest_hooks_set_guest_call(guest_call)') -and $bootSource.Contains('guest_hooks_set_handler_address(guest_host_function)')) 'Android parity: hooks reach host handlers and game functions through FEX'
 Test-Case ($patchesBody.Contains('exit_game_set_handler(dcp_game_boot_request_exit)') -and $padSource.Contains('exit_game_filter_accept(')) 'Android parity: Exit Game stops the boot after saves and hides its accept press'
+# AND-29: Triangle opens the Network Menu as on the desktop; the overlay's corner panels keep inside the safe area.
+Test-Case ($padSource.Contains('network_shortcut_pad_filter((d->buttons & BTN_TRIANGLE) != 0)') -and $padSource.Contains('network_menu_pad_hold(d->buttons != 0)') -and
+    $nativeCmake.Contains('${root}/src/network_access.c')) 'Android parity: the Network Menu shortcut filters Triangle as the desktop pad does'
+$jniBridge = Get-Content -LiteralPath (Join-Path $root 'android\native\jni_bridge.cpp') -Raw
+Test-Case ($gameActivity.Contains('NativeBridge.nativeGameSafeArea(area.left, area.top, area.right, area.bottom, width, height);') -and
+    $jniBridge.Contains('NativeBridge_nativeGameSafeArea(') -and $jniBridge.Contains('dcp_game_set_safe_area(left, top, right, bottom, width, height);')) 'Android display: the cutout and rounded corners reach the overlay'
 
 # Settings access: an Options row hidden on Android is either a platform difference or a named port gap.
 $optionsHeader = Get-Content -LiteralPath (Join-Path $root 'gpu\shim\dcp_options_menu.h') -Raw
@@ -280,12 +286,94 @@ Test-Case ($nativeCmakeFull.Contains('platform.cpp ${root}/third_party/trg-launc
 Test-Case ($android -match '(?s)target_include_directories\(dcp_android SYSTEM PRIVATE \$\{DCP_ANDROID_GPU_HEADERS\}\)') 'Android launcher: the launcher sources see the staged SDL3 headers'
 Test-Case ($launcherHost.Contains('setenv(dcp::kGameLockVariable,') -and $jniSource.Contains('const dcp::GameLock running(') -and
     (Get-Content -LiteralPath (Join-Path $root 'launcher\game_process.cpp') -Raw).Contains('flock(fd, LOCK_EX | LOCK_NB)')) 'Android launcher: a running game is seen through its boot-scoped lock'
+$launcherActivity = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\LauncherActivity.java') -Raw
+Test-Case ($launcherActivity.Contains('margins(surface, cutout.left, cutout.top, cutout.right, cutout.bottom)') -and
+    $launcherActivity -notmatch 'ime\.bottom\s*\+' -and $launcherActivity.Contains('NativeBridge.nativeLauncherLayout(keyboardCovers,') -and
+    $launcherHost.Contains('Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherLayout') -and $launcherHost.Contains('Platform_SetImeDataFn = KeepImeData') -and
+    $launcherHost.Contains('draw->DisplayPos.y += gl.pan')) 'Android launcher: the keyboard never resizes the launcher surface; the edited line is panned above it'
+Test-Case ($launcherHost.Contains('kMobileBoost = 1.38f') -and $launcherHost.Contains('gl.density * kMostDensityScale')) 'Android launcher: the phone scale grows, bounded by the screen density'
+Test-Case ($launcherActivity.Contains('String gameLog = openGameLog();') -and $launcherActivity.Contains('getHistoricalProcessExitReasons(') -and
+    $launcherActivity.Contains('SessionOutcome.format(') -and $launcherActivity.Contains('recoverOutcomes()')) 'Android logs: each game run gets its own log and an outcome from the system exit record'
+Test-Case ((Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchSettings.java') -Raw).Contains('DEFAULT_OPACITY = 0.6f')) 'Android touch: controls default to 60% opacity'
+
+# The game menu has Exit Game only; external links go through the activity, never xdg-open.
+$javaDir = Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc'
+$touchMenu = Get-Content -LiteralPath (Join-Path $javaDir 'TouchMenu.java') -Raw
+$gameActivityText = Get-Content -LiteralPath (Join-Path $javaDir 'GameActivity.java') -Raw
+Test-Case ($touchMenu -notmatch 'stopGame|Stop game' -and $gameActivityText -notmatch 'stopGame\(\)' -and $touchMenu.Contains('host.exitGame()') -and
+    $gameActivityText.Contains('NativeBridge.UI_KEY_EXIT_GAME') -and $gameActivityText.Contains('nativeGameExitRequested()')) 'Android game menu: Stop game is gone, Exit Game stays the one way out'
+$externalLink = Get-Content -LiteralPath (Join-Path $javaDir 'ExternalLink.java') -Raw
+Test-Case ($launcherHost.Contains('void trg::OpenUrl(const std::string& url)') -and $launcherHost.Contains('Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeLink') -and
+    (Get-Content -LiteralPath (Join-Path $javaDir 'NativeBridge.java') -Raw).Contains('static native String nativeLauncherTakeLink()') -and $nativeCmakeFull.Contains('OpenUrl=OpenUrlWithXdgOpen') -and
+    $launcherActivity.Contains('NativeBridge.nativeLauncherTakeLink()') -and $launcherActivity.Contains('ExternalLink.open(this,') -and
+    $externalLink.Contains('Intent.ACTION_VIEW') -and $externalLink.Contains('ActivityNotFoundException') -and $externalLink.Contains('"Copy link"') -and
+    $externalLink.Contains('LinkTarget.isWebLink(target)')) 'Android launcher: every trg::OpenUrl link reaches the activity, opens with ACTION_VIEW and shows a copyable error when no app takes it'
+
+# Share Device Diagnostics: opt-in, one report per recorded outcome, sent by the launcher's process.
+$nativeBridge = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\NativeBridge.java') -Raw
+foreach ($method in @('nativeGameSnapshot', 'nativeActiveGame')) {
+    Test-Case ($nativeBridge.Contains(" $method(") -and $jniSource.Contains("NativeBridge_$method(")) "Android diagnostics: $method is declared and exported"
+}
+foreach ($method in @('nativeShareDeviceDiagnostics', 'nativeSendDeviceReports')) {
+    Test-Case ($nativeBridge.Contains(" $method(") -and $launcherHost.Contains("NativeBridge_$method(")) "Android diagnostics: $method is declared and exported"
+}
+Test-Case ($pageNames -contains 'device_reports' -and $launcherHost.Contains('dcp::device_reports::StartDelivery(')) 'Android diagnostics: the launcher sends queued run reports'
+Test-Case ([regex]::IsMatch($launcherActivity, '(?s)if \(writeOutcome\(game, SessionOutcome\.format\([^;]*\)\)\)\s*\{\s*queueReport\(') -and
+    [regex]::IsMatch($launcherActivity, '(?s)if \(writeOutcome\(game, SessionOutcome\.format\([^;]*\)\)\)\s*queueReport\(') -and
+    $launcherActivity.Contains('if (DiagnosticLog.hasOutcome(DiagnosticLog.tail(game))) return false;')) 'Android diagnostics: a run is reported only by the call that records its outcome'
+Test-Case ($launcherActivity.Contains('!NativeBridge.nativeShareDeviceDiagnostics(gamePath())) {') -and $launcherActivity.Contains('skipped (Share Device Diagnostics is off)') -and
+    $activitySource.Contains('!NativeBridge.nativeShareDeviceDiagnostics(game)) return;')) 'Android diagnostics: nothing is measured or queued with sharing off'
+Test-Case ($activitySource.Contains('stats.freeze();') -and $activitySource.Contains('stats.pressure();') -and $activitySource.Contains('SessionStats.write(statsFile, stats)')) 'Android diagnostics: the game screen keeps the run summary'
+
+# Matching2 callbacks are guest code: under FEX a direct host call is SIGILL (DCP-5JY3GN).
+$matching2 = Get-Content -LiteralPath (Join-Path $root 'src\runtime_matching2.cpp') -Raw
+Test-Case (-not [regex]::IsMatch($matching2, '\{\s*cb\(') -and ([regex]::Matches($matching2, 'guest_hook_invoke\(cb,')).Count -ge 6) 'Android online: every Matching2 game callback is entered through guest_hook_invoke'
+
+# AND-28: the driver is automatic, Android setup is gone from the header, the keyboard hides without losing text.
+$java = Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc'
+$launcherCpp = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
+$driverStore = Get-Content -LiteralPath (Join-Path $java 'VulkanDriverStore.java') -Raw
+Test-Case (-not $launcherCpp.Contains('AndroidGraphicsRows') -and -not $launcherCpp.Contains('android_driver_selection_') -and
+    $driverStore.Contains('String reset = resetManualSelection(context);') -and $driverStore.Contains('String request = effectiveRequest(context);') -and
+    $driverStore.Contains('BuildConfig.DCP_ANDROID_GPU ? AUTO : selection(context)[0]')) 'Android display: no Vulkan driver row; a saved manual driver is reset to Auto'
+Test-Case (-not $launcherActivity.Contains('Android setup') -and -not $launcherActivity.Contains('openSetup') -and
+    $launcherCpp.Contains('RequestAndroidAction(AndroidAction::kRecovery)') -and
+    $devLauncher.Contains('if (BuildConfig.DCP_ANDROID_GPU) {') -and $devLauncher.Contains('recoveryControls(column)')) 'Android launcher: the recovery tools are reached from the launcher pages'
+# AND-29: Install, Reinstall and Install update use the system picker from the Game files row, without All files access.
+$recovery = $devLauncher.Substring($devLauncher.IndexOf('private void recoveryControls('), $devLauncher.IndexOf('private void developmentControls(') - $devLauncher.IndexOf('private void recoveryControls('))
+Test-Case (-not $launcherCpp.Contains('AndroidPickerRow') -and -not $launcherCpp.Contains('"Android file picker"') -and
+    [regex]::IsMatch($launcherCpp, '(?s)#ifdef __ANDROID__\s*if \(CopyingPickedFolder\(\)\) \{.*?RequestAndroidPick\(source, kind\);\s*return;\s*#endif') -and
+    $launcherCpp.Contains('InstallPackageDescriptor(descriptor->fd, Utf8(source), roots, hooks)') -and
+    $launcherCpp.Contains('StartInstall(replace_source_, PackageKind::kUpdate, true, replace_descriptor_);') -and
+    $launcherActivity.Contains('new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_PICK_FOLDER') -and
+    $launcherActivity.Contains('NativeBridge.nativeLauncherPickPackage(document.detachFd());') -and
+    -not $launcherActivity.Contains('askAllFilesAccess') -and -not $launcherActivity.Contains('ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION') -and
+    -not $launcherActivity.Contains('DevLauncherActivity.ACTION_IMPORT') -and -not $devLauncher.Contains('EXTRA_ACTION') -and
+    -not $recovery.Contains('pickPackage') -and -not $recovery.Contains('pickFolder')) 'Android launcher: every Game files install uses the system picker; the recovery tools install nothing'
+foreach ($method in @('nativeLauncherHideKeyboard', 'nativeLauncherAndroidAction', 'nativeLauncherPickPackage', 'nativeLauncherPickFolder',
+                      'nativeLauncherPickProgress', 'nativeLauncherPickEnded', 'nativeLauncherPickCancelRequested')) {
+    Test-Case ($nativeBridge.Contains(" $method(") -and $launcherHost.Contains("NativeBridge_$method(")) "Android launcher: $method is declared and exported"
+}
+Test-Case ([regex]::IsMatch($launcherActivity, '(?s)if \(keyboardShown\) dismissKeyboard\(\);\s*else NativeBridge\.nativeLauncherBack\(\);') -and
+    $launcherHost.Contains('ImGui::ClearActiveID()') -and $launcherActivity.Contains('t("Hide keyboard")')) 'Android launcher: Back and Hide keyboard end the edit without Escape, keeping the text'
+Test-Case ($launcherHost.Contains('if (in.first && gl.finger.down)') -and $launcherActivity.Contains('action == MotionEvent.ACTION_DOWN ? 4')) 'Android launcher: a first finger releases one whose lift never arrived'
+$androidText = Get-Content -LiteralPath (Join-Path $java 'AndroidText.java') -Raw
+$keys = @{}
+foreach ($m in [regex]::Matches($androidText, 'm\.put\("((?:[^"\\]|\\.)*)",')) { $keys[$m.Groups[1].Value] = $true }
+$missing = @()
+foreach ($name in @('TouchMenu.java', 'TouchControllerOverlay.java', 'GameActivity.java', 'LauncherActivity.java', 'DevLauncherActivity.java', 'InstallProgress.java', 'NativeOperation.java')) {
+    $source = Get-Content -LiteralPath (Join-Path $java $name) -Raw
+    foreach ($m in [regex]::Matches($source, '\bt\("((?:[^"\\]|\\.)*)"\)')) {
+        if (-not $keys.ContainsKey($m.Groups[1].Value)) { $missing += "$name`: $($m.Groups[1].Value)" }
+    }
+}
+Test-Case ($missing.Count -eq 0) "Android text: every localized Android string has a Portuguese (Brazil) row$(if ($missing) { ' (missing: ' + ($missing -join '; ') + ')' })"
 
 # Launcher settings: a launcher row hidden on Android is a platform difference with a stated reason, never a shared one.
 $launcherText = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
 $launcherGated = @([regex]::Matches($launcherText, '(?s)#ifndef __ANDROID__ //[^\n]*\n(.*?)#endif') | ForEach-Object { $_.Groups[1].Value }) -join "`n"
 $gatedRows = @([regex]::Matches($launcherGated, 'ui\.(?!Help\b|SetStatus\b)\w+\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-$launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics card', 'Keyboard', 'Keyboard defaults', 'Keyboard controls', 'Mouse', 'Touchscreen', 'Port hotkeys')
+$launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics card', 'Keyboard', 'Keyboard defaults', 'Keyboard controls', 'Mouse', 'Touchscreen', 'Port hotkeys', 'Frame rate in title', 'Render resolution in title')
 $unexplainedRows = @($gatedRows | Where-Object { $launcherHiddenAllowed -notcontains $_ })
 Test-Case ($gatedRows.Count -ge 5 -and $unexplainedRows.Count -eq 0) "Android launcher: every launcher row hidden on Android is a platform difference $($unexplainedRows -join ', ')"
 Test-Case (-not [regex]::IsMatch($launcherGated, 'Online|Trophies|Boss Battle|Cooking|Ultrawide|CameraRows|VSync|Controller shortcuts|Comms|Leaderboard|Language')) 'Android launcher: Online Play and the shared settings are never hidden'
@@ -305,6 +393,24 @@ foreach ($installer in @('install_custom_appearance', 'install_character_overrid
 }
 $appearanceHooks = Get-Content -LiteralPath (Join-Path $root 'src\appearance_hooks.c') -Raw
 Test-Case ($appearanceHooks.Contains('GUEST_CALL(const char *, weapon_names[weapon],') -and $pageNames -contains 'wizard_hood' -and $pageNames -contains 'appearance_runtime') 'Android parity: appearance hooks call the game through FEX and the appearance runtime is built'
+
+# Game functions and game virtuals called from shared handlers are x86-64 code: under FEX a plain call is SIGILL
+# (the appearance_unit_weapon crash). Every one of them goes through GUEST_CALL or guest_hook_call.
+$guestCallSites = [ordered]@{
+    'src\appearance_hooks.c'   = '\bgame_of\s*\('
+    'src\hp_override_hooks.c'  = '\bgame_of\s*\('
+    'src\early_story_online.c' = '\b(select|room_wish)\s*\('
+    'src\network_hint.c'       = 'functions\.(create|text|hide|refresh)\s*\(|\)\)\s*\(\s*window\b'
+    'src\system_type_hook.c'   = '\bset_text\s*\('
+    'src\voice_hooks.c'        = '\bacquire\s*\('
+    'src\comms_bridge.cpp'     = '\bg\.show\s*\('
+}
+$directGuestCalls = [System.Collections.Generic.List[string]]::new()
+foreach ($site in $guestCallSites.GetEnumerator()) {
+    $source = (Get-Content -LiteralPath (Join-Path $root $site.Key) -Raw) -replace '(?s)/\*.*?\*/|//[^\n]*', '' -replace 'GUEST_CALL\([^,]+,\s*', ''
+    foreach ($match in [regex]::Matches($source, $site.Value)) { $directGuestCalls.Add("$($site.Key): $($match.Value)") }
+}
+Test-Case ($directGuestCalls.Count -eq 0) "Android parity: shared handlers call game functions through the guest-call adapter $($directGuestCalls -join '; ')"
 
 # Shortcuts: the Comms Wheel and Exit Game from a gamepad and from the touch menu, through the desktop actions.
 $touchMenu = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchMenu.java') -Raw

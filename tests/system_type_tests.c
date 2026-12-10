@@ -62,6 +62,26 @@ static void TestHandler(void) {
     CHECK(regs.skip == 0 && set_widget == 0);
 }
 
+static uintptr_t translated_function;
+static uint64_t TranslatedCall(uintptr_t function, const uint64_t *args, unsigned count) {
+    translated_function = function;
+    if (function == (uintptr_t)SetText && count == 2) return SetText(args[0], (const char *)(uintptr_t)args[1]);
+    return 0;
+}
+
+/* Under a translator (Android FEX) the card's set-text is game code and goes through the guest call adapter. */
+static void TestHandlerTranslated(void) {
+    system_type_set_functions(TextOf, SetText);
+    set_widget = 0;
+    translated_function = 0;
+    guest_hooks_set_guest_call(TranslatedCall);
+    GuestRegs regs = Regs(SYSTEM_TYPE_PS4_RECORD, "Alice");
+    system_type_hook(&regs);
+    guest_hooks_set_guest_call(NULL);
+    CHECK(regs.skip == 1 && translated_function == (uintptr_t)SetText && set_widget == 0x5b0);
+    system_type_set_functions(NULL, NULL);
+}
+
 static size_t Differing(const uint8_t *a, const uint8_t *b, uint64_t size) {
     size_t n = 0;
     for (uint64_t i = 0; i < size; ++i) n += a[i] != b[i];
@@ -183,6 +203,7 @@ static void TestRealImages(void) {
 
 int main(void) {
     TestHandler();
+    TestHandlerTranslated();
     TestSynthetic();
     TestRealImages();
     system_type_set_functions(NULL, NULL);

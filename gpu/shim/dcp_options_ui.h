@@ -5,7 +5,18 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "dcp_controller_labels.h"
+
 namespace DcpOptionsUi {
+
+#ifdef __ANDROID__
+inline constexpr bool kKeyboardHints = false;
+#else
+inline constexpr bool kKeyboardHints = true;
+#endif
+
+// The family the port's overlays name buttons in (dcp_controller_labels.h), read each frame.
+DcpControllerLabels::Family PromptFamily();
 
 struct CheatRowView {
     const char* label;

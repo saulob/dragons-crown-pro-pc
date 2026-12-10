@@ -19,6 +19,8 @@
 #include <sys/resource.h>
 #endif
 #include "common/assert.h"
+#include "dcp_background.h"
+#include "dcp_frame_histogram.h"
 #include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
 #include "dcp_present.h"
@@ -65,6 +67,10 @@ extern "C" void dcpgpu_present_counts(DcpPresentCounts* out) {
     out->shown = Libraries::VideoOut::g_flips_shown.load(std::memory_order_relaxed);
     out->repeats = Libraries::VideoOut::g_repeats.load(std::memory_order_relaxed);
     out->frame_wait_ns = DcpPresent::g_progress.frame_wait_ns.load(std::memory_order_relaxed);
+}
+
+extern "C" size_t dcpgpu_frame_times(uint64_t* buckets, size_t count) {
+    return DcpFrameHistogram::session.Snapshot(buckets, count);
 }
 
 namespace Libraries::VideoOut {
@@ -381,9 +387,17 @@ void VideoOutDriver::ReportFrameRate() {
     static u64 frames;
     static u64 last_taken, last_shown, last_repeats;
     const auto now = Clock::now();
+    const double interval_ms = std::chrono::duration<double, std::milli>(now - last).count();
     if (count < kMaxIntervals) {
-        intervals[count++] = std::chrono::duration<double, std::milli>(now - last).count();
+        intervals[count++] = interval_ms;
     }
+    // Only intervals wholly on screen: a frame that spans the game screen being hidden is not a stall.
+    static bool was_hidden;
+    const bool hidden = DcpBackground::background.load(std::memory_order_acquire);
+    if (!hidden && !was_hidden) {
+        DcpFrameHistogram::session.Add(interval_ms);
+    }
+    was_hidden = hidden;
     last = now;
     ++frames;
     const double window = std::chrono::duration<double>(now - window_start).count();
@@ -885,6 +899,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+    bool background_paused = false;
     while (!token.stop_requested()) {
         timer.Start();
         DcpStartupWatch::Mark(DcpStartupWatch::Vblank);
@@ -900,6 +915,18 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             limiter = DcpFramePacing::FrameLimiter{repeat_cadence(), tick_start};
         }
         const auto tick_deadline = tick_start + vblank_period;
+
+        // Backgrounded offline: no flip is taken, so the guest waits on its flip and the simulation, renderer and
+        // audio stop spending the battery; the first tick back restarts the repeat cadence.
+        if (DcpBackground::Paused()) {
+            background_paused = true;
+            timer.End();
+            continue;
+        }
+        if (background_paused) {
+            background_paused = false;
+            limiter = DcpFramePacing::FrameLimiter{repeat_cadence(), tick_start};
+        }
 
         if (DebugState.IsGuestThreadsPaused()) {
             DrawLastFrame();

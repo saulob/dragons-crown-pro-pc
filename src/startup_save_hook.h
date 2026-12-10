@@ -37,6 +37,9 @@ void GUEST_HOOK_ABI startup_save_step_hook(GuestRegs *regs);
 
 size_t startup_save_hook_stub_bytes(void);
 
+/* 1 when the image is one of the record builds: the other builds create their first save without the hook. */
+int startup_save_hook_wanted(uint64_t size, uint64_t entry);
+
 /* 1 when the image is a record's build and every verified byte matches; 0 otherwise, the image untouched. */
 int startup_save_hook_install(uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs, size_t stubs_size);
 

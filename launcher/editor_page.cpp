@@ -243,8 +243,8 @@ void EditorPage::ApplyChanges(trg::Ui& ui) {
         KeepSearchMatchingSavedItem();
         if (edit_ && selected_save_ >= 0) saves_[selected_save_] = edit_->save();
         if (looks_changed) {
-            std::printf("Editor appearance: saved %zu look(s), store %s\n", custom_saved_.entries().size(),
-                        CustomStoreStateName(custom_saved_.report().state));
+            std::printf("Editor appearance: saved %zu look(s) to %s\n", custom_saved_.entries().size(),
+                        custom_saved_.path().string().c_str());
             if (!custom_saved_.report().copy.empty()) {
                 std::printf("Editor appearance: the original store was kept as %s\n", custom_saved_.report().copy.string().c_str());
             }
@@ -821,6 +821,11 @@ void EditorPage::DrawCharacterEditor(trg::Ui& ui) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().warn_dot);
         ImGui::TextUnformatted(Tr("Unable to load appearance"));
         ImGui::PopStyleColor();
+        if (!appearance_error_.empty()) ui.Help(appearance_error_.c_str());
+        if (ImGui::Button(Tr("Retry"))) {
+            RequestAppearance();
+            return;
+        }
     }
     ui.Help(Tr("Gameplay edits affect competitive Leaderboards, but do not prevent normal or online play."));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tr(kEditedCharacterPlayHelp));
@@ -1038,7 +1043,18 @@ void EditorPage::RequestAppearance() {
     const CharacterView* character = SelectedCharacter();
     if (!save || !character || !nav_.RequestAppearance()) return;
     appearance_failed_ = false;
+    appearance_error_.clear();
+    appearance_started_ = ImGui::GetTime();
     appearance_job_ = AppearanceJob{art_root_, save->save0_path, selected_slot_, selected_character_, character->klass, 0};
+}
+
+// The job cannot be stopped: a failed or cancelled wait leaves it to finish, and Retry waits for it before starting anew.
+void EditorPage::FailAppearance(std::string error) {
+    std::printf("Editor: appearance could not be loaded: %s\n", error.c_str());
+    appearance_job_.reset();
+    nav_.FinishAppearance(false);
+    appearance_failed_ = true;
+    appearance_error_ = std::move(error);
 }
 
 bool EditorPage::AppearanceJobCurrent() const {
@@ -1051,6 +1067,18 @@ bool EditorPage::AppearanceJobCurrent() const {
 }
 
 void EditorPage::DrawAppearanceLoading(trg::Ui& ui) {
+    const double waited = ImGui::GetTime() - appearance_started_;
+    if (waited >= kAppearanceTimeoutSeconds) {
+        FailAppearance("the character art was not ready after " + std::to_string(int(kAppearanceTimeoutSeconds)) + " s");
+        return;
+    }
+    if (waited >= kAppearanceSlowSeconds) {
+        ui.Help(TrValue("Still preparing the character art (" + std::to_string(int(waited)) + " s)...").c_str());
+        if (ImGui::Button(Tr("Cancel"))) {
+            FailAppearance("cancelled");
+            return;
+        }
+    }
     DrawLoadingView(ui, "Loading appearance...");
     // The work starts only after this frame has been drawn with the loading state.
     AdvanceAppearanceLoad();
@@ -1088,9 +1116,7 @@ void EditorPage::CollectAppearanceLoad() {
         nav_.FinishAppearance(true);
         return;
     }
-    std::printf("Editor: appearance could not be loaded: %s\n", prepared.error.c_str());
-    nav_.FinishAppearance(false);
-    appearance_failed_ = true;
+    FailAppearance(prepared.error);
 }
 
 std::optional<CustomKey> EditorPage::CurrentKey() const {

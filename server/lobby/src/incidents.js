@@ -45,7 +45,8 @@ export const INCIDENT_LIMITED = {
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const ENVELOPE = new Set(['op', 'seq']);
-const LOG_FILE = /^dragons_crown_pro_[0-9]{3,10}\.log$/;
+// Desktop logs, and Android's per-run logs (android DiagnosticLog.java), which have no crash dump.
+const LOG_FILE = /^(?:dragons_crown_pro|dcp_android)_[0-9]{3,10}\.log$/;
 const DUMP_KEYS = new Set(['dump_file', 'dump_bytes']);
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 const CUSA = /^(?:CUSA[0-9]{5})?$/;

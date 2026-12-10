@@ -1,6 +1,7 @@
 /* Interface between the loader/runtime and the video core (shadPS4-derived, gpu/shim/dcpgpu.cpp). */
 #ifndef DCPGPU_H
 #define DCPGPU_H
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -108,6 +109,11 @@ typedef struct {
     uint64_t frame_wait_ns; /* time the GPU thread waited for a free presentation frame */
 } DcpPresentCounts;
 void dcpgpu_present_counts(DcpPresentCounts *out);
+/* This run's presented-frame intervals in the buckets of gpu/shim/dcp_frame_histogram.h, while the game screen was
+ * shown; returns how many buckets were copied. */
+size_t dcpgpu_frame_times(uint64_t *buckets, size_t count);
+/* The game image size the presenter last drew (the internal render resolution); 0 x 0 before the first frame. */
+void dcpgpu_render_size(int *width, int *height);
 
 typedef struct {
     uint64_t draw_calls;

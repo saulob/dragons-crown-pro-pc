@@ -424,7 +424,7 @@ int voice_pin_bank(int index, void *manager, ResourceAcquire acquire) {
     const char *name = voice_pin_bank_name(index, language == DCP_VOICE_ENGLISH);
     pinned_bank[index] = 1;
     pinning = 1;
-    void *resource = acquire(manager, name);
+    void *resource = GUEST_CALL(void *, acquire, manager, name);
     pinning = 0;
     if (!resource) pinned_bank[index] = 0;
     else printf("Voice Language: keeping %s loaded\n", name);

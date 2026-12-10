@@ -90,6 +90,8 @@ inline constexpr char kEnableBossBattleKey[] = "enable_boss_battle";
 inline constexpr char kAiCompanionCookingKey[] = "ai_companion_cooking";
 // Share Boss Battle Statistics (src/boss_battle_telemetry.h): Off by default, independent of Online Play.
 inline constexpr char kShareBossBattleStatisticsKey[] = "share_boss_battle_statistics";
+// Share Device Diagnostics (Android): one anonymous report per finished game run; Off by default.
+inline constexpr char kShareDeviceDiagnosticsKey[] = "share_device_diagnostics";
 // The controller chord that toggles Character Highlight for the player its controller drives (src/character_highlight_core.h).
 inline constexpr char kControllerCharacterHighlightKey[] = "controller_character_highlight";
 // The controller shortcut that opens the Comms Wheel in online rooms (src/dcp_comms.h).

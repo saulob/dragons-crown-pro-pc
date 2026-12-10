@@ -50,6 +50,9 @@ void RenderOpenGL(u32 width, u32 height);
 
 /// The window's display content scale (DPI): the cheat menu grows with it.
 void SetDisplayScale(float scale);
+/// The screen's safe area in pixels of a view_width x view_height view (Android: cutout and rounded corners); the
+/// corner panels stay inside it.
+void SetSafeArea(float left, float top, float right, float bottom, float view_width, float view_height);
 
 /// The cheat menu or a game dialog is shown: the game's input is held neutral.
 bool CapturesInput();

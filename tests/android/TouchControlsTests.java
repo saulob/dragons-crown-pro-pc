@@ -36,6 +36,22 @@ final class TouchControlsTests {
         screens(new File(dir, "none"));
         cursorStick(new File(dir, "none"));
         cursorSettings(dir);
+        migration(dir);
+        safeArea();
+    }
+
+    private static void safeArea() {
+        SafeArea square = SafeArea.of(0, 0, 0, 0, new int[] {0, 0, 0, 0});
+        check(square.equals(new SafeArea(0, 0, 0, 0)), "a square screen without a cutout has no safe-area insets");
+        SafeArea notch = SafeArea.of(96, 0, 0, 0, new int[] {0, 0, 0, 0});
+        check(notch.left == 96 && notch.top == 0 && notch.right == 0, "a landscape cutout insets only its own side");
+        SafeArea rounded = SafeArea.of(0, 0, 0, 0, new int[] {100, 100, 100, 100});
+        check(rounded.left == 30 && rounded.top == 30 && rounded.right == 30 && rounded.bottom == 30,
+                "rounded corners inset each side by 30% of the radius");
+        SafeArea both = SafeArea.of(110, 0, 0, 0, new int[] {101, 0, 0, 40});
+        check(both.left == 110 && both.top == 31 && both.right == 0 && both.bottom == 12,
+                "a side takes the larger of its cutout and its corners, rounded up");
+        check(new SafeArea(-5, 0, 0, 0).left == 0, "negative insets are clamped");
     }
 
     private static void multitouch(File file) {
@@ -58,8 +74,9 @@ final class TouchControlsTests {
         layout.down(3, 960, 612);
         layout.move(3, 960, 556);
         pad = layout.pad();
-        check(pad.rx == 128 && pad.ry == 0 && pad.lx == 0, "both sticks work together");
-        layout.release();
+        check(pad.rx == 128 && pad.ry == 89 && pad.lx == 0, "both sticks work together");
+        check(layout.release(), "releasing reports fingers that were still held");
+        check(!layout.release(), "and nothing once they are gone, so a new first finger is never a stale lift");
         pad = layout.pad();
         check(pad.buttons == 0 && pad.lx == -1 && pad.rx == -1 && pad.l2 == 0 && pad.touchpad == 0 && layout.owner(1) == null,
                 "cancelling releases every finger");
@@ -82,13 +99,18 @@ final class TouchControlsTests {
         TouchLayout.Pad pad = layout.pad();
         check(pad.buttons == (TouchLayout.L2 | TouchLayout.R2) && pad.l2 == 255 && pad.r2 == 255, "triggers report full travel");
         layout.release();
-        layout.down(1, 507, 105);
-        check(layout.pad().touchpad == TouchLayout.TOUCHPAD_LEFT, "SHARE is a left-side touchpad click");
+        layout.down(1, 550, 128);
+        check(layout.pad().touchpad == TouchLayout.TOUCHPAD_LEFT && layout.pad().buttons == 0,
+                "MENU is the touchpad button, a left-side click like the desktop's Back and a gamepad's Select");
         layout.release();
-        layout.down(1, 640, 105);
-        check(layout.pad().touchpad == TouchLayout.TOUCHPAD_RIGHT, "TOUCH is a right-side touchpad click");
+        layout.down(1, 730, 128);
+        check(layout.pad().buttons == TouchLayout.OPTIONS && layout.pad().touchpad == TouchLayout.TOUCHPAD_NONE,
+                "START is the Options button");
         layout.release();
-        float[][] at = {{213, 105}, {1067, 105}, {773, 105}, {420, 614}, {860, 614}, {1120, 405}, {1190, 475}, {1050, 475}};
+        for (String old : new String[] {"share", "touchpad", "options"}) {
+            check(!java.util.Arrays.asList(TouchLayout.NAMES).contains(old), old + " is no longer a control");
+        }
+        float[][] at = {{213, 105}, {1067, 105}, {730, 128}, {420, 614}, {860, 614}, {1120, 405}, {1190, 475}, {1050, 475}};
         int[] bits = {TouchLayout.L1, TouchLayout.R1, TouchLayout.OPTIONS, TouchLayout.L3, TouchLayout.R3,
                 TouchLayout.TRIANGLE, TouchLayout.CIRCLE, TouchLayout.SQUARE};
         for (int i = 0; i < at.length; i++) {
@@ -105,11 +127,11 @@ final class TouchControlsTests {
         TouchLayout.Pad pad = layout.pad();
         check(pad.buttons == 0 && pad.lx == -1 && pad.touchpad == 0, "the surface presses nothing on the controller");
         layout.release();
-        check(TouchLayout.MENU.equals(layout.down(1, 640, 36)), "the menu button");
+        check(TouchLayout.MENU.equals(layout.down(1, 640, 46)), "the menu button");
         layout.release();
         layout.showControls(false);
         check(TouchLayout.SURFACE.equals(layout.down(1, 1120, 545)), "hidden controls take no finger");
-        check(TouchLayout.MENU.equals(layout.down(2, 640, 36)), "the menu stays reachable while hidden");
+        check(TouchLayout.MENU.equals(layout.down(2, 640, 46)), "the menu stays reachable while hidden");
         layout.showControls(true);
         check(layout.owner(1) == null, "showing or hiding releases the fingers");
 
@@ -164,13 +186,14 @@ final class TouchControlsTests {
     private static void persistence(File dir) throws IOException {
         File file = new File(dir, "settings/controls.properties");
         TouchSettings s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.AUTO && s.opacity == 1f && s.scale == 1f && !s.floatingStick, "defaults");
+        check(s.mode == TouchSettings.AUTO && s.opacity == 0.6f && !s.opacityChosen && s.scale == 1f && !s.floatingStick,
+                "defaults");
         check(s.controlsVisible(false) && !s.controlsVisible(true), "Auto shows the controls without a gamepad");
         s.mode = TouchSettings.ON;
         check(s.controlsVisible(true), "On always shows them");
         s.mode = TouchSettings.OFF;
         check(!s.controlsVisible(false), "Off never does");
-        s.opacity = 0.5f;
+        s.chooseOpacity(0.5f);
         s.scale = 1.2f;
         s.floatingStick = true;
         s.position("l1", 10, 20);
@@ -180,41 +203,42 @@ final class TouchControlsTests {
         check(s.mode == TouchSettings.OFF && s.opacity == 0.5f && s.scale == 1.2f && s.floatingStick
                 && s.x("l1", 0) == 10 && s.y("l1", 0) == 20, "settings persist");
         s.resetLayout();
-        check(s.x("l1", 213) == 213 && s.mode == TouchSettings.OFF && s.opacity == 0.5f,
-                "reset clears only the layout");
-        Files.write(file.toPath(), ("mode=sideways\nopacity=9\nscale=NaN\nlayout.s.cross=50\nlayout.x.cross=abc\n")
+        check(s.x("l1", 213) == 213 && s.mode == TouchSettings.OFF && s.opacity == 0.6f && !s.opacityChosen,
+                "reset clears the layout and restores the default opacity");
+        Files.write(file.toPath(), ("defaults_version=2\nmode=sideways\nopacity=9\nscale=NaN\nlayout.s.cross=50\nlayout.x.cross=abc\n")
                 .getBytes(StandardCharsets.UTF_8));
         s = TouchSettings.load(file);
         check(s.mode == TouchSettings.AUTO && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
                 && s.x("cross", 7) == 7, "bad values fall back or are clamped");
     }
 
-    /** The right stick drives the game's pointer: radial, curved by the sensitivity, the edge still full deflection. */
+    /** The right stick drives the game's pointer: radial, linear, and the sensitivity is the speed the edge reaches. */
     private static void cursorStick(File file) {
         TouchSettings settings = TouchSettings.load(file);
         TouchLayout layout = reference(settings);
-        check(settings.cursorSensitivity == TouchSettings.DEFAULT_CURSOR_SENSITIVITY, "cursor sensitivity default");
+        check(settings.cursorSensitivity == 30 && TouchSettings.DEFAULT_CURSOR_SENSITIVITY == 30, "cursor sensitivity default");
         layout.down(1, 960, 612);
         layout.move(1, 960, 584);
         TouchLayout.Pad pad = layout.pad();
-        check(pad.rx == 128 && pad.ry == 96, "at the default, half a deflection is a quarter of the pointer speed");
+        check(pad.rx == 128 && pad.ry == 110, "at 30%, half a deflection is 14% of the pointer speed");
         layout.move(1, 960, 556);
-        check(layout.pad().ry == 0, "the stick edge is still full deflection");
+        check(layout.pad().ry == 89, "the stick edge reaches only 30% of the full speed");
         layout.move(1, 960, 400);
-        check(layout.pad().ry == 0 && layout.pad().rx == 128, "beyond the edge stays full deflection");
+        check(layout.pad().ry == 89 && layout.pad().rx == 128, "beyond the edge stays at the edge speed");
         layout.move(1, 1016, 668);
         pad = layout.pad();
-        check(pad.rx == 218 && pad.ry == 218, "a diagonal stays on the circle instead of both axes at full");
+        check(pad.rx == 155 && pad.ry == 155, "a diagonal stays on the circle instead of both axes at full");
         layout.move(1, 960.5f, 612);
-        check(layout.pad().rx == 128, "a tiny movement stays in the game's dead zone");
+        check(layout.pad().rx == 128, "a tiny movement stays neutral");
         settings.cursorSensitivity = 100;
         layout.move(1, 960, 584);
-        check(layout.pad().ry == 64, "100% is linear, as before");
-        settings.cursorSensitivity = 200;
-        check(layout.pad().ry == 37, "200% is faster near the centre");
-        settings.cursorSensitivity = 25;
+        check(layout.pad().ry == 68, "100% is linear in the deflection");
         layout.move(1, 960, 556);
-        check(layout.pad().ry == 0, "the lowest sensitivity still reaches full deflection");
+        check(layout.pad().ry == 0, "100% reaches the full speed at the edge");
+        settings.cursorSensitivity = 10;
+        check(layout.pad().ry == 115, "the lowest sensitivity caps the edge at 10%");
+        float slow = TouchLayout.cursorStick(0f, -1f, 20)[1], fast = TouchLayout.cursorStick(0f, -1f, 60)[1];
+        check(near(-slow * 100, 20) && near(-fast * 100, 60), "the edge speed is the sensitivity");
         layout.down(2, 320, 612);
         layout.move(2, 348, 612);
         check(layout.pad().lx == 191, "the left stick stays linear whatever the cursor sensitivity");
@@ -222,6 +246,58 @@ final class TouchControlsTests {
         check(centre[0] == 0f && centre[1] == 0f, "a centred stick is neutral");
         float[] nan = TouchLayout.cursorStick(Float.NaN, 0f, 50);
         check(nan[0] == 0f && nan[1] == 0f, "an invalid position is neutral");
+    }
+
+    /** Files saved by earlier versions hold the old defaults as if chosen; they move to the new ones exactly once. */
+    private static void migration(File dir) throws IOException {
+        File file = new File(dir, "migrate/controls.properties");
+        file.getParentFile().mkdirs();
+        Files.write(file.toPath(), ("opacity=1.0\ncursor_sensitivity=50\nlayout.x.share=11\nlayout.y.touchpad=12\n"
+                + "layout.s.options=1.5\nlayout.x.l1=10\nlayout.y.l1=20\n").getBytes(StandardCharsets.UTF_8));
+        TouchSettings s = TouchSettings.load(file);
+        check(s.opacity == 0.6f && s.cursorSensitivity == 30, "untouched version 1 defaults become 60% and 30%");
+        check(s.x("l1", 0) == 10 && s.y("l1", 0) == 20, "other customised positions are kept");
+        check(s.x("share", -1) == -1 && s.y("touchpad", -1) == -1 && s.size("options") == 1f,
+                "the obsolete SHARE, TOUCH and OPTIONS entries are dropped");
+        s.save();
+        s.chooseOpacity(1f);
+        s.cursorSensitivity = 50;
+        s.save();
+        s = TouchSettings.load(file);
+        check(s.opacity == 1f && s.cursorSensitivity == 50, "a value chosen after the migration is kept");
+        Files.write(file.toPath(), "opacity=0.6\ncursor_sensitivity=75\n".getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.6f && s.cursorSensitivity == 75, "customised values are kept");
+        s.chooseOpacity(0.3f);
+        s.resetLayout();
+        check(s.opacity == 0.6f && !s.opacityChosen, "Reset Layout restores the default opacity");
+
+        Files.write(file.toPath(), "defaults_version=2\nopacity=0.8\ncursor_sensitivity=50\n".getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.6f && !s.opacityChosen && s.cursorSensitivity == 50,
+                "version 2's untouched 80% becomes 60%; its 50% sensitivity was chosen and stays");
+        Files.write(file.toPath(), "defaults_version=2\nopacity=0.7\n".getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.7f && s.opacityChosen, "a version 2 value other than its default was chosen and stays");
+        Files.write(file.toPath(), "opacity=0.8\n".getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.8f && s.opacityChosen, "80% saved by version 1, whose default was 100%, was chosen and stays");
+        s.save();
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.8f && s.opacityChosen, "a chosen 80% stays 80% after it is saved again");
+        s.chooseOpacity(0.8f);
+        s.save();
+        String saved = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        check(saved.contains("opacity_chosen=true") && saved.contains("defaults_version=3"), "a chosen opacity is marked in the file");
+        s.resetLayout();
+        s.save();
+        saved = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        check(!saved.contains("opacity_chosen") && TouchSettings.load(file).opacity == 0.6f, "Reset Layout forgets the choice");
+        Files.write(file.toPath(), "defaults_version=3\nopacity=0.6\n".getBytes(StandardCharsets.UTF_8));
+        check(!TouchSettings.load(file).opacityChosen, "the current default is not a choice");
+        Files.write(file.toPath(), "cursor_sensitivity=50\n".getBytes(StandardCharsets.UTF_8));
+        s = TouchSettings.load(file);
+        check(s.opacity == 0.6f && !s.opacityChosen, "an old file without an opacity takes the default, not a choice");
     }
 
     private static void cursorSettings(File dir) throws IOException {
@@ -236,13 +312,13 @@ final class TouchControlsTests {
         s = TouchSettings.load(file);
         check(s.cursorSensitivity == 75 && !s.directTouch && s.pointerLiftDp == 40, "cursor settings persist");
         check(s.pointerLiftPx(3f) == 0f, "PS4 Touchpad has no lift");
-        Files.write(file.toPath(), "cursor_sensitivity=13\npointer_lift_dp=500\ndirect_touch=maybe\n"
+        Files.write(file.toPath(), "cursor_sensitivity=3\npointer_lift_dp=500\ndirect_touch=maybe\n"
                 .getBytes(StandardCharsets.UTF_8));
         s = TouchSettings.load(file);
         check(s.cursorSensitivity == TouchSettings.MIN_CURSOR_SENSITIVITY && s.pointerLiftDp == TouchSettings.MAX_POINTER_LIFT_DP
                 && s.directTouch, "out-of-range cursor settings are clamped; only false turns Direct Touch off");
-        check(TouchSettings.cursorSensitivity(47) == 45 && TouchSettings.cursorSensitivity(999) == 200,
-                "the sensitivity moves in steps of 5 within 25..200");
+        check(TouchSettings.cursorSensitivity(47) == 45 && TouchSettings.cursorSensitivity(999) == 100,
+                "the sensitivity moves in steps of 5 within 10..100");
     }
 
     private static void screens(File file) {
@@ -250,7 +326,7 @@ final class TouchControlsTests {
         TouchLayout layout = new TouchLayout(settings);
         layout.viewport(2400, 1080, 0, 0, 0, 0);
         check(near(layout.x("leftstick"), 320) && near(layout.width() - layout.x("cross"), 160)
-                && near(layout.x("touchpad"), layout.width() / 2), "20:9 keeps each group at its edge");
+                && near((layout.x("padmenu") + layout.x("start")) / 2, layout.width() / 2), "20:9 keeps each group at its edge");
         layout.viewport(2400, 1080, 100, 0, 0, 0);
         check("leftstick".equals(layout.down(1, 100 + 320 * layout.unit(), 612 * layout.unit())),
                 "a display cutout shifts the controls clear of it");

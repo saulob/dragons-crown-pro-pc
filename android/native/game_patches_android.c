@@ -71,7 +71,7 @@ static const DcpAndroidFeature kFeatures[] = {
     SHARED("exit_game_hook_install_located", "Exit Game"),
     SHARED("endgame_unlocks_install", "Unlock Labyrinth and Ultimate Tower"),
     SHARED("kraken_fix_install", "Kraken fix"),
-    SHARED("touch_absolute_install", "PS Vita Direct Touch"),
+    SHARED("touch_absolute_install", "Direct Touch"),
     SHARED("native_frames_install", "Native frames above 60 FPS"),
     SHARED("install_advanced_camera", "Advanced Camera"),
     SHARED("ai_cooking_install", "AI Companion Cooking"),
@@ -667,9 +667,9 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
         if (ok) applied(out, "Cheats");
         else unavailable(out, "Cheats", located.cheats || !plan->features_by_signature ? "hooks refused" : located.cheat_failure);
     }
-    if (known) {
+    if (known && startup_save_hook_wanted(size, entry)) {
         if (startup_save_hook_install(image, size, entry, REGION(DCP_PATCH_STARTUP_SAVE))) applied(out, "Startup save");
-        else unavailable(out, "Startup save", "no verified record for this build, or its bytes differ");
+        else unavailable(out, "Startup save", "the verified bytes differ");
     }
     if (plan->region_bytes[DCP_PATCH_SKIP_INTRO]) {
         if (skip_intro_install(image, size, entry, key, 1, REGION(DCP_PATCH_SKIP_INTRO))) applied(out, "Skip Intro");
@@ -715,15 +715,24 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
         else if (party_hook_install_located(image, size, entry, &party_sites, REGION(DCP_PATCH_PARTY)))
             party_hook_add_unit_listener(character_highlight_observe_local_unit);
     }
+    const char *town_unavailable = !known ? "the build is not supported" : "Online Play is not active";
     if (plan->region_bytes[DCP_PATCH_EARLY_STORY]) {
-        if (!town_located) unavailable(out, "Early Story Online", town_failure);
-        else if (early_story_online_install(image, size, entry, &town_sites, REGION(DCP_PATCH_EARLY_STORY))) {
+        town_unavailable = NULL;
+        if (!town_located) {
+            unavailable(out, "Early Story Online", town_failure);
+            town_unavailable = town_failure;
+        } else if (early_story_online_install(image, size, entry, &town_sites, REGION(DCP_PATCH_EARLY_STORY))) {
             early_story_set_hosting(dcp_early_story_online(plan->settings_file));
             applied(out, "Early Story Online");
+        } else {
+            town_unavailable = "its hooks were not installed";
         }
     } else if (known && dcp_early_story_online(plan->settings_file)) {
         printf("Early Story Online: off, Online Play is not active\n");
     }
+    early_story_online_log_configuration(dcp_early_story_online(plan->settings_file),
+                                         dcp_early_story_online_source(plan->settings_file), plan->online_play,
+                                         town_unavailable);
 #endif
     /* The loader's Boss Battle: Hydeland's town sites give the lead character selector. */
     boss_battle_set_enabled(s->boss_battle);
@@ -771,8 +780,8 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
 #endif
     /* Direct Touch is the Android touchscreen's own mode; its hooks only answer while the screen owns a contact. */
     if (touch_absolute_install(image, size, entry, key, REGION(DCP_PATCH_TOUCH)))
-        applied(out, "PS Vita Direct Touch");
-    else unavailable(out, "PS Vita Direct Touch", "sites not verified, PS4 Touchpad");
+        applied(out, "Direct Touch");
+    else unavailable(out, "Direct Touch", "sites not verified, PS4 Touchpad");
     const int frames = dcpgpu_native_frames_target();
     native_frames_set_timing(NULL, NULL);
     if (known && frames > 1) {

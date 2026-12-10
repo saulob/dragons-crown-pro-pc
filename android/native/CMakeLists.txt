@@ -187,6 +187,9 @@ set_property(SOURCE ${root}/src/net/online_version.cpp APPEND PROPERTY COMPILE_D
 # Third-party: the desktop builds it as C++17 (trg_core); C++20 makes path::u8string() a std::u8string.
 set_property(SOURCE ${root}/third_party/trg-launcher/src/platform.cpp ${root}/third_party/trg-launcher/src/settings.cpp
     APPEND PROPERTY COMPILE_OPTIONS -std=c++17)
+# Android has no xdg-open: launcher_host_android.cpp defines trg::OpenUrl for the activity, so this file's copy is renamed.
+set_property(SOURCE ${root}/third_party/trg-launcher/src/platform.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    OpenUrl=OpenUrlWithXdgOpen)
 target_include_directories(dcp_android PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${root}/src ${root}/launcher ${root}/gpu/shim
     ${root}/gpu ${root}/third_party/trg-launcher/include)
 target_compile_definitions(dcp_android PRIVATE DCP_ANDROID_VERSION="${PROJECT_VERSION}" DCP_NO_SDL=1

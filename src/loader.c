@@ -1333,13 +1333,18 @@ int main(int argc, char **argv) {
                                            exit_game_stub_bytes);
         } else printf("Exit Game: unavailable, %s\n",exit_game_failure);
     }
+    const char *early_story_unavailable=!known_build?"the build is not supported":!runtime_online_active()?"Online Play is not active":NULL;
     if (known_build && runtime_online_active()) {
-        if (!early_story_located) printf("Early Story Online: not active, %s\n",early_story_failure);
-        else if (early_story_online_install(image,size,entry,&early_story_sites,
+        if (!early_story_located) {
+            printf("Early Story Online: not active, %s\n",early_story_failure);
+            early_story_unavailable=early_story_failure;
+        } else if (early_story_online_install(image,size,entry,&early_story_sites,
                                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area,
                                             early_story_stub_area))
             early_story_set_hosting(early_story_requested);
+        else early_story_unavailable="its hooks were not installed";
     } else if (known_build && early_story_requested) printf("Early Story Online: off, Online Play is not active\n");
+    early_story_online_log_configuration(early_story_requested,dcp_early_story_online_source(settings_file),online_play,early_story_unavailable);
     boss_battle_set_enabled(dcp_enable_boss_battle(settings_file));
     boss_battle_set_save_guard(runtime_savedata_isolate,runtime_savedata_release);
     boss_battle_record_configure(user_dir);

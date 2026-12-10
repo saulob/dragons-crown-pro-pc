@@ -113,6 +113,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.japanese_menu_buttons = ParseBool(value, v.japanese_menu_buttons);
     } else if (key == "controller_rumble") {
         v.controller_rumble = ParseBool(value, v.controller_rumble);
+    } else if (key == "controller_prompts") {
+        v.xbox_prompts = value == "xbox";
     } else if (key == "controller_exit_shortcut") {
         v.controller_exit_shortcut = ParseBool(value, v.controller_exit_shortcut);
     } else if (key == "mouse_pointer_sensitivity") {

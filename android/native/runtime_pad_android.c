@@ -9,6 +9,7 @@
 #include "dcpgpu.h"
 #include "dcp_touchscreen.h"
 #include "exit_game_hook.h"
+#include "network_access.h"
 #include "pad_android_map.h"
 #include "runtime_pad_android.h"
 #include "runtime_pad_rumble.h"
@@ -290,7 +291,7 @@ void runtime_pad_android_direct_touch(int enabled) {
     pthread_mutex_unlock(&lock);
     if (!enabled) touch_absolute_set_contact(0);
     if (changed)
-        printf("Runtime: touchscreen %s\n", enabled ? (touch_absolute_ready() ? "PS Vita Direct Touch" : "PS Vita Direct Touch "
+        printf("Runtime: touchscreen %s\n", enabled ? (touch_absolute_ready() ? "Direct Touch" : "Direct Touch "
                "requested; this build uses PS4 Touchpad") : "PS4 Touchpad");
 }
 
@@ -373,6 +374,13 @@ static int comms_open_request;
 
 void runtime_pad_android_comms_open(void) { __atomic_store_n(&comms_open_request, 1, __ATOMIC_RELEASE); }
 
+/* As src/runtime_pad.c: the Network Menu shortcut keeps player 1's Triangle while it is armed, and after the Network
+ * Menu closes the buttons stay hidden until released. */
+static void apply_network_shortcut(PadData *d) {
+    if (network_shortcut_pad_filter((d->buttons & BTN_TRIANGLE) != 0)) d->buttons &= ~BTN_TRIANGLE;
+    if (network_menu_pad_hold(d->buttons != 0)) d->buttons = 0;
+}
+
 #ifdef DCP_ANDROID_GPU
 /* src/runtime_pad.c's Comms Wheel step for player 1: the wheel is modal and owns D-pad Up, the right stick, Cross and
  * Circle while open. Player 1's Select (the touchpad click) is the desktop's Back button. */
@@ -419,6 +427,7 @@ static void game_read(int32_t handle, int slot, PadData *out) {
         neutral(out);
         hold_after_capture = 1;
     } else {
+        apply_network_shortcut(out);
 #ifdef DCP_ANDROID_GPU
         apply_comms_wheel(out);
 #endif

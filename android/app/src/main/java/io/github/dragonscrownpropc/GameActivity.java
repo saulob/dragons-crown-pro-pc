@@ -3,6 +3,7 @@ package io.github.dragonscrownpropc;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.hardware.input.InputManager;
@@ -15,9 +16,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.RoundedCorner;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -33,6 +37,8 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,6 +53,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     static final String EXTRA_LOG = "log";
     static final String EXTRA_GAME = "game";
     static final String EXTRA_RESULT = "result";
+    /** True when the player ended the game (Exit Game or the game menu's stop), not a failure or a watchdog. */
+    static final String EXTRA_CLEAN = "clean";
     private static final long FIRST_FRAME_LIMIT_MS = 180_000;
     // A stop first lets a save in progress finish (up to 5 s natively), then drains the guest threads (up to 5 s).
     private static final long STOP_LIMIT_MS = 15_000;
@@ -55,6 +63,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static final long SAVE_EXIT_LIMIT_MS = 6_000;
     private static final long SAVE_POLL_MS = 100;
     private static final long TEXT_POLL_MS = 200;
+    private static final long HEARTBEAT_MS = 60_000;
+    private static final long STALL_MS = 15_000;
+    private static final long STATS_MS = 15_000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable watch = this::watch;
@@ -69,16 +80,28 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private boolean booting;
     private long bootStartedAt;
     private long stopRequestedAt;
+    private boolean clean;
+    private boolean foreground;
+    private long lastFrames;
+    private long lastFrameAt;
+    private long lastHeartbeatAt;
+    private long stallLoggedAt;
+    private final SessionStats stats = new SessionStats();
+    private File statsFile;
+    private long statsWrittenAt;
     private SurfaceView surface;
+    private SafeArea safeArea = new SafeArea(0, 0, 0, 0);
     private TextView report;
     private ScrollView reportScroll;
     private TouchSettings touchSettings;
     private TouchControllerOverlay touch;
-    private AlertDialog menu;
+    private Dialog menu;
     private boolean gamepad;
     private Boolean touchApplied;
     private AudioManager audio;
     private AudioFocusRequest audioFocus;
+    /** ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, whose constant is deprecated. */
+    private static final int TRIM_RUNNING_LOW = 10;
 
     private final TouchControllerOverlay.Host touchHost = new TouchControllerOverlay.Host() {
         @Override
@@ -136,6 +159,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
         ready = true;
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            safeArea = safeAreaOf(insets);
+            sendSafeArea(view.getWidth(), view.getHeight());
+            return insets;
+        });
         touchSettings = TouchSettings.load(new File(new File(getFilesDir(), "touch"), "controls.properties"));
         touch = new TouchControllerOverlay(this, touchSettings, touchHost);
         root.addView(touch, root.indexOfChild(reportScroll), new FrameLayout.LayoutParams(
@@ -227,7 +255,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void showMenu() {
         if (!ready || result != null || (menu != null && menu.isShowing())) return;
         releaseInput();
-        menu = TouchMenu.show(this, touchSettings, new TouchMenu.Host() {
+        AndroidText text = AndroidText.of(game);
+        touch.language(text);
+        menu = TouchMenu.show(this, touchSettings, text, new TouchMenu.Host() {
             @Override
             public void options() {
                 NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_OPTIONS);
@@ -250,11 +280,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             }
 
             @Override
-            public void stopGame() {
-                requestStop("game menu");
-            }
-
-            @Override
             public boolean commsWheelAvailable() {
                 return NativeBridge.nativeCommsWheelAvailable();
             }
@@ -262,6 +287,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             @Override
             public void commsWheel() {
                 NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_COMMS_WHEEL);
+            }
+
+            @Override
+            public void touchpadRight() {
+                touch.tapTouchpadRight();
             }
 
             @Override
@@ -346,6 +376,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         booting = true;
         bootStartedAt = SystemClock.elapsedRealtime();
+        lastFrameAt = bootStartedAt;
+        lastHeartbeatAt = bootStartedAt;
+        startStats();
         NativeWorkerService.mark(log, "BEGIN " + NativeOperation.OP_GAME_BOOT + " (game screen)");
         new Thread(null, () -> {
             String text = NativeBridge.nativeGameBoot(game);
@@ -354,6 +387,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             runOnUiThread(() -> {
                 booting = false;
                 if (exitGame) {
+                    clean = true;
                     result = text;
                     leave();
                 } else {
@@ -399,9 +433,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             answered[0] = true;
             NativeBridge.nativeTextInputFinish(value, accepted);
         };
-        textEntry = new AlertDialog.Builder(this).setTitle(prompt.isEmpty() ? "Enter text" : prompt).setView(field)
-                .setPositiveButton("OK", (d, which) -> finish.accept(field.getText().toString(), true))
-                .setNegativeButton("Cancel", (d, which) -> finish.accept(null, false))
+        AndroidText language = AndroidText.of(game);
+        textEntry = new AlertDialog.Builder(this).setTitle(prompt.isEmpty() ? language.t("Enter text") : prompt)
+                .setView(field)
+                .setPositiveButton(language.t("OK"), (d, which) -> finish.accept(field.getText().toString(), true))
+                .setNegativeButton(language.t("Cancel"), (d, which) -> finish.accept(null, false))
                 .setOnDismissListener(d -> finish.accept(null, false))
                 .create();
         field.setOnEditorActionListener((view, action, event) -> {
@@ -429,7 +465,72 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             leave();
             return;
         }
+        heartbeat(now);
         handler.postDelayed(watch, WATCH_MS);
+    }
+
+    /**
+     * Only writes to the session log, so a freeze without a crash still leaves a trace for the Bug Report; it never
+     * stops the game.
+     */
+    private void heartbeat(long now) {
+        long frames = NativeBridge.nativeGameFrames();
+        if (frames != lastFrames) {
+            if (stallLoggedAt != 0) {
+                NativeWorkerService.mark(log, "game screen: frames resumed after " + (now - lastFrameAt) / 1000
+                        + " s without a new frame");
+                stallLoggedAt = 0;
+            }
+            lastFrames = frames;
+            lastFrameAt = now;
+        } else if (foreground && frames > 0 && stallLoggedAt == 0 && now - lastFrameAt >= STALL_MS) {
+            stallLoggedAt = now;
+            stats.freeze();
+            NativeWorkerService.mark(log, "game screen: no new frame for " + (now - lastFrameAt) / 1000
+                    + " s in the foreground (" + frames + " frames so far, rss " + residentMiB() + " MiB)");
+        }
+        if (now - lastHeartbeatAt >= HEARTBEAT_MS) {
+            lastHeartbeatAt = now;
+            NativeWorkerService.mark(log, "heartbeat: " + (now - bootStartedAt) / 1000 + " s, " + frames
+                    + " frames, rss " + residentMiB() + " MiB, " + (foreground ? "foreground" : "background"));
+        }
+        if (now - statsWrittenAt >= STATS_MS) writeStats(now);
+    }
+
+    /** The run's build and driver selection, kept with its summary for the Share Device Diagnostics report. */
+    private void startStats() {
+        if (log.isEmpty() || !BuildConfig.DCP_ANDROID_GPU || !NativeBridge.nativeShareDeviceDiagnostics(game)) return;
+        statsFile = SessionStats.fileFor(getFilesDir(), new File(log).getName());
+        String[] active = NativeBridge.nativeActiveGame(game).split("\n", 2);
+        stats.build(active[0], active.length > 1 ? active[1] : "");
+        stats.driverConfigured = VulkanDriverStore.effectiveRequest(this);
+        stats.update(bootStartedAt, 0, foreground);
+        writeStats(bootStartedAt);
+    }
+
+    /** Bounded and cheap: a few hundred bytes renamed into place every STATS_MS, at pauses and at the end. */
+    private void writeStats(long now) {
+        if (statsFile == null) return;
+        statsWrittenAt = now;
+        stats.update(now, NativeBridge.nativeGameFrames(), foreground);
+        stats.rss(residentMiB());
+        stats.snapshot(NativeBridge.nativeGameSnapshot());
+        try {
+            SessionStats.write(statsFile, stats);
+        } catch (IOException | RuntimeException e) {
+            NativeWorkerService.mark(log, "game screen: run summary not written (" + e.getMessage() + ")");
+            statsFile = null;
+        }
+    }
+
+    private static long residentMiB() {
+        try {
+            String[] fields = new String(Files.readAllBytes(Paths.get("/proc/self/statm")), StandardCharsets.US_ASCII)
+                    .trim().split(" ");
+            return Long.parseLong(fields[1]) * Os.sysconf(OsConstants._SC_PAGESIZE) >> 20;
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
     }
 
     /** Null when the Java code and the native library come from the same build. */
@@ -464,7 +565,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             releaseInput();
             touch.setVisibility(View.GONE);
         }
-        report.setText(text + "\n\nBack returns to the launcher.");
+        report.setText(text + "\n\n" + AndroidText.of(game).t("Back returns to the launcher."));
         reportScroll.setVisibility(View.VISIBLE);
     }
 
@@ -476,7 +577,29 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         publish(holder);
+        sendSafeArea(width, height);
         boot();
+    }
+
+    private static SafeArea safeAreaOf(WindowInsets insets) {
+        android.graphics.Insets cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+        int[] radii = new int[4];
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            int[] corners = {RoundedCorner.POSITION_TOP_LEFT, RoundedCorner.POSITION_TOP_RIGHT,
+                    RoundedCorner.POSITION_BOTTOM_RIGHT, RoundedCorner.POSITION_BOTTOM_LEFT};
+            for (int i = 0; i < corners.length; i++) {
+                RoundedCorner corner = insets.getRoundedCorner(corners[i]);
+                radii[i] = corner == null ? 0 : corner.getRadius();
+            }
+        }
+        return SafeArea.of(cutout.left, cutout.top, cutout.right, cutout.bottom, radii);
+    }
+
+    /** The surface fills the view, so the overlay keeps its corner panels inside the same safe area. */
+    private void sendSafeArea(int width, int height) {
+        if (!ready || width <= 0 || height <= 0) return;
+        SafeArea area = safeArea;
+        NativeBridge.nativeGameSafeArea(area.left, area.top, area.right, area.bottom, width, height);
     }
 
     private void publish(SurfaceHolder holder) {
@@ -499,7 +622,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        foreground = true;
+        if (booting) writeStats(SystemClock.elapsedRealtime());
         if (!ready) return;
+        touch.language(AndroidText.of(game));
         NativeBridge.nativeGameSurfaceVisible(true);
         boolean focus = audio == null
                 || audio.requestAudioFocus(audioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
@@ -509,7 +635,30 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (ready && level >= TRIM_RUNNING_LOW) {
+            NativeWorkerService.mark(log, "memory: the system asks to trim (level " + level + ")");
+            stats.pressure();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (ready) NativeBridge.nativeGameBackground(false);
+    }
+
+    @Override
+    protected void onStop() {
+        if (ready) NativeBridge.nativeGameBackground(true);
+        super.onStop();
+    }
+
+    @Override
     protected void onPause() {
+        foreground = false;
+        if (booting) writeStats(SystemClock.elapsedRealtime());
         releaseInput();
         if (ready) {
             NativeBridge.nativeGameSurfaceVisible(false);
@@ -532,7 +681,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void leave() {
-        setResult(RESULT_OK, new Intent().putExtra(EXTRA_RESULT, result == null ? "no result" : result));
+        if (ready) writeStats(SystemClock.elapsedRealtime());
+        setResult(RESULT_OK, new Intent().putExtra(EXTRA_RESULT, result == null ? "no result" : result)
+                .putExtra(EXTRA_CLEAN, clean));
         finish();
     }
 

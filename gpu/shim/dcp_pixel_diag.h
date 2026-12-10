@@ -307,6 +307,12 @@ public:
         return next_slot_;
     }
 
+    /// Each sample stalls the render thread on a readback and a PNG encode; once the
+    /// presented image is visible the later samples cannot explain a black screen.
+    void StopAfterVisibleFrame() noexcept {
+        next_slot_ = kSampleSeconds.size();
+    }
+
 private:
     std::size_t next_slot_ = 0;
     std::uint32_t pngs_written_ = 0;

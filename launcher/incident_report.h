@@ -19,7 +19,12 @@
 
 namespace dcp {
 
+// Android keeps a launcher log and one log per game run, so it lists more to reach as many runs.
+#ifdef __ANDROID__
+inline constexpr size_t kMostGameLogs = 10;
+#else
 inline constexpr size_t kMostGameLogs = 5;
+#endif
 inline constexpr size_t kFewestDescriptionCharacters = 10;
 inline constexpr size_t kMostDescriptionCharacters = 500;
 // Twice the largest log of 79 real sessions (33 KB). A log with 64 KiB of line breaks still fits the lobby's frame once
@@ -34,6 +39,9 @@ inline constexpr size_t kDumpChunkBytes = 64 * 1024;
 // session that reused the log's number is older than that.
 inline constexpr int kDumpPairingSeconds = 120;
 inline constexpr int kDumpUploadAttempts = 3;
+
+// The facts block a clipped Android log keeps from its start (session, device, GPU and runtime lines).
+inline constexpr size_t kMostSessionFactsBytes = 8 * 1024;
 
 // How far a session got: kGameStarted left the launcher for the game, kGameplay reached the game's own code.
 enum class LogActivity { kLauncher, kGameStarted, kGameplay };
@@ -60,6 +68,9 @@ struct GameLog {
     // The session ended in a crash: its own dump exists beside it. `crash_problem` is whether that dump can be sent.
     std::optional<CrashDump> crash;
     DumpProblem crash_problem = DumpProblem::kMissing;
+    // From an Android game session's "[outcome]" lines (android SessionOutcome.java); desktop logs have none.
+    bool failed = false;
+    std::string outcome;
 
     bool Crashed() const { return crash.has_value(); }
     bool CanAttachCrash() const { return crash.has_value() && crash_problem == DumpProblem::kNone; }
@@ -70,7 +81,10 @@ struct GameLog {
 std::vector<GameLog> FindGameLogs(const std::filesystem::path& folder, const std::filesystem::path& running_log,
                                   size_t most = kMostGameLogs);
 
-// "dragons_crown_pro_003.dmp" for "dragons_crown_pro_003.log"; empty for any other name.
+// "dragons_crown_pro_NNN.log" (desktop) or "dcp_android_NNN.log" (Android).
+bool IsGameLogName(std::string_view name);
+
+// "dragons_crown_pro_003.dmp" for "dragons_crown_pro_003.log"; empty for any other name, Android logs included.
 std::string DumpNameOf(std::string_view log_name);
 
 // Whether `dump` may go with `log`: the log's own name with .dmp, beside it, a regular file written in the log's session, of a
@@ -80,7 +94,8 @@ DumpProblem CheckCrashDump(const GameLog& log, const std::filesystem::path& dump
 // The default of the "Attach crash report" box for a selected log.
 bool DefaultAttachCrashReport(const GameLog& log);
 
-// The log a report is most likely about: the newest that started the game, not this launcher's own session.
+// The log a report is most likely about: the newest Android game session that failed, else the newest that started the
+// game, not this launcher's own session.
 size_t DefaultGameLog(const std::vector<GameLog>& logs);
 
 // English, for Tr; nullptr for kNone.
@@ -109,7 +124,7 @@ struct ReportFacts {
     std::string operating_system;
 };
 
-// "Windows 11 (build 26200)", "Steam Deck: SteamOS 3.6".
+// "Windows 11 (build 26200)", "Steam Deck: SteamOS 3.6", "Android 14 (API 34)".
 std::string OperatingSystemText();
 
 struct IncidentField {
@@ -128,6 +143,18 @@ struct IncidentPackage {
 
 // The end of `text`, at most `most` bytes, starting on a whole line.
 std::string LastBytes(std::string_view text, size_t most);
+
+// An Android session's own facts ("[session]", "[device]" and the native GPU, memory and runtime lines) from the start
+// of its log, at most kMostSessionFactsBytes; empty for a desktop log.
+std::string SessionFacts(std::string_view head);
+
+// The "[outcome] failed:" and "result:" lines of an Android game session's end.
+struct SessionEnd {
+    bool recorded = false;
+    bool failed = false;
+    std::string result;
+};
+SessionEnd ReadSessionEnd(std::string_view tail);
 
 // Scrubs the log's text and bounds it. nullopt when the log cannot be read or holds nothing. With `attach_crash_dump` the log's
 // own dump goes along when it can; the dump is read from the file again when it is sent, never kept in memory.

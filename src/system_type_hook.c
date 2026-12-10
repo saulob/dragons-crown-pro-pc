@@ -92,7 +92,7 @@ void GUEST_HOOK_ABI system_type_hook(GuestRegs *regs) {
     if ((uint32_t)regs->rsi != SYSTEM_TYPE_PS4_RECORD || !text_of || !set_text || !regs->r12) return;
     const char *text = text_of((const char *)(uintptr_t)regs->r12);
     if (!text) return;
-    set_text(regs->rdi, text);
+    GUEST_CALL(uint64_t, set_text, regs->rdi, text);
     regs->skip = 1;
 }
 

@@ -127,6 +127,33 @@ GuestHookStatus guest_hooks_install(uint8_t *image, uint64_t size, uint64_t entr
 
 #ifdef __cplusplus
 }
+
+#include <type_traits>
+
+/* A guest argument as SysV passes it: pointers as addresses, integers zero-extended from their own width (the callee
+ * reads only that width, as from a 32-bit register). */
+template <typename T>
+inline uint64_t guest_hook_arg(T value) {
+    if constexpr (std::is_pointer_v<T>) {
+        return (uint64_t)(uintptr_t)value;
+    } else {
+        static_assert(std::is_integral_v<T> || std::is_enum_v<T>, "integer or pointer arguments only");
+        return (uint64_t)(std::make_unsigned_t<std::conditional_t<std::is_enum_v<T>, uint64_t, T>>)value;
+    }
+}
+
+/* Calls a game callback the host runtime holds (a void function of integer and pointer arguments): the plain call
+ * natively; under a translator it is guest code and must be entered through guest_hook_call, never called directly. */
+template <typename Fn, typename... Args>
+inline void guest_hook_invoke(Fn fn, Args... args) {
+    static_assert(sizeof...(Args) <= 16, "at most 16 integer arguments");
+    if (!guest_hook_translated()) {
+        fn(args...);
+        return;
+    }
+    const uint64_t values[sizeof...(Args) + 1] = {guest_hook_arg(args)..., 0};
+    guest_hook_call((uintptr_t)fn, values, (unsigned)sizeof...(Args));
+}
 #endif
 
 #endif

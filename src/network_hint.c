@@ -30,7 +30,7 @@ static int show_is_the_games(uint64_t window) {
 static void hide_shown(void) {
     if (!owner_shown) return;
     owner_shown = 0;
-    if (window_of(shown_ui) == shown_window) functions.hide(shown_window);
+    if (window_of(shown_ui) == shown_window) GUEST_CALL(void, functions.hide, shown_window);
 }
 
 void network_hint_configure(const NetworkHintFunctions *game) {
@@ -53,14 +53,15 @@ void network_hint_show(NetworkHintOwner owner, uint64_t manager) {
     if (!functions.create || !functions.text || !functions.hide || !functions.refresh) return;
     const uint64_t ui = guest_u64(manager + NETWORK_HINT_MANAGER_UI);
     if (!ui || (owner_shown && shown_ui == ui && window_of(ui) == shown_window)) return;
-    const uint64_t window = functions.create(ui, 0);
+    const uint64_t window = GUEST_CALL(uint64_t, functions.create, ui, 0);
     if (!window || (functions.verify_show && !show_is_the_games(window))) {
         failed = 1;
         return;
     }
-    functions.text(window, NETWORK_HINT_MESSAGE, portuguese_text ? NETWORK_HINT_GLYPH NETWORK_HINT_TEXT_PT : NETWORK_HINT_GLYPH NETWORK_HINT_TEXT_EN);
-    functions.refresh(window + NETWORK_HINT_TEXT_OBJECT);
-    ((NetworkHintShowFn)(uintptr_t)show_method(window))(window, -1, 0);
+    const char *const text = portuguese_text ? NETWORK_HINT_GLYPH NETWORK_HINT_TEXT_PT : NETWORK_HINT_GLYPH NETWORK_HINT_TEXT_EN;
+    GUEST_CALL(void, functions.text, window, NETWORK_HINT_MESSAGE, text);
+    GUEST_CALL(void, functions.refresh, window + NETWORK_HINT_TEXT_OBJECT);
+    GUEST_CALL(void, (NetworkHintShowFn)(uintptr_t)show_method(window), window, -1, 0);
     shown_window = window;
     shown_ui = ui;
     owner_shown = (int)owner;

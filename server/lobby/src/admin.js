@@ -2,6 +2,7 @@
 // lobby may count, which only the edge sets. No Cloudflare import, so Node runs it in the tests.
 import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from './admin_page.js';
 import { dumpDownloadName, isTicket, logDownloadName, readStatusChange } from './incidents.js';
+import { SUMMARY_MAX_DAYS, readSummaryQuery, summaryQueryString } from './device_diagnostics.js';
 import { HISTORY_MAX_DAYS, countryCode } from './metrics.js';
 import { sha256Hex } from './sha256.js';
 
@@ -65,6 +66,7 @@ const METHODS = { incident: ['GET', 'DELETE'], incident_status: ['POST'] };
 function adminApi(pathname) {
   if (pathname === '/admin/api/summary') return { name: 'summary' };
   if (pathname === '/admin/api/history') return { name: 'history' };
+  if (pathname === '/admin/api/android') return { name: 'android' };
   if (pathname === INCIDENTS_PATH) return { name: 'incidents' };
   if (pathname.startsWith(`${INCIDENTS_PATH}/`)) {
     const [ticket, rest, ...more] = pathname.slice(INCIDENTS_PATH.length + 1).split('/');
@@ -109,6 +111,11 @@ export async function handleAdmin(request, env, metrics, log = () => {}) {
   }
   if (api.ticket !== undefined && !isTicket(api.ticket)) return json({ error: 'bad_request', detail: 'invalid report id' }, 400);
   let days = null;
+  let android = null;
+  if (api.name === 'android') {
+    android = readSummaryQuery(url.searchParams);
+    if (android === null) return json({ error: 'bad_request', detail: `days must be 1 to ${SUMMARY_MAX_DAYS}; filters are short text` }, 400);
+  }
   if (api.name === 'history') {
     days = historyDays(url.searchParams);
     if (days === null) return json({ error: 'bad_request', detail: `days must be 1 to ${HISTORY_MAX_DAYS}` }, 400);
@@ -116,6 +123,7 @@ export async function handleAdmin(request, env, metrics, log = () => {}) {
   try {
     if (api.name === 'summary') return json(await metrics.summary());
     if (api.name === 'history') return json(await metrics.history(days));
+    if (api.name === 'android') return json(await metrics.android(summaryQueryString(android)));
     if (api.name === 'incidents') return json(await metrics.incidents());
     if (api.name === 'incident_status') return await saveIncidentStatus(request, api.ticket, metrics);
     if (request.method === 'DELETE') {
@@ -144,6 +152,10 @@ export function internalMetricsRoute(request) {
   const url = new URL(request.url);
   if (url.pathname === '/metrics/summary') return { kind: 'summary' };
   if (url.pathname === '/metrics/showcase') return { kind: 'showcase' };
+  if (url.pathname === '/metrics/android') {
+    const query = readSummaryQuery(url.searchParams);
+    return query === null ? { kind: 'bad_request' } : { kind: 'android', query };
+  }
   if (url.pathname === '/metrics/history') {
     const days = historyDays(url.searchParams);
     return days === null ? { kind: 'bad_request' } : { kind: 'history', days };

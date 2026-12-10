@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <span>
@@ -16,28 +17,81 @@
 
 #include "advanced_camera_settings.h"
 #include "dcp_comms.h"
+#include "dcp_controller_labels.h"
 #include "dcp_graphics.h"
 #include "dcp_keys.h"
 #include "dcp_menu_input.h"
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
 #include "dcp_voice.h"
+#include "localization/ui_text.h"
 
 namespace DcpOptions {
 
 inline constexpr int kKey = SDL_SCANCODE_F1;
 inline constexpr char kTitle[] = "OPTIONS";
 
-// The Controls page's Exit Game line: the saved key, and the controller chord while that shortcut is on. Read only.
-inline std::string ExitGameHotkeyText(const std::string& key, bool controller_shortcut) {
-    return controller_shortcut ? key + "  /  L1 + R1 + Options" : key;
+// A Controls page line: the saved key (empty where there is no keyboard) and the controller chord (empty when off).
+inline std::string HotkeyLine(const std::string& key, const std::string& chord) {
+    if (key.empty() || chord.empty()) {
+        return key.empty() ? chord : key;
+    }
+    return key + "  /  " + chord;
 }
 
-inline std::string CommsWheelHotkeyText(const std::string& key, int controller_shortcut) {
+// The Controls page's Exit Game line: the saved key, and the controller chord while that shortcut is on. Read only.
+inline std::string ExitGameHotkeyText(const std::string& key, bool controller_shortcut,
+                                      DcpControllerLabels::Family family) {
+    return HotkeyLine(key, controller_shortcut ? DcpControllerLabels::Shortcut(family, "L1 + R1 + Options") : "");
+}
+
+inline std::string CommsWheelHotkeyText(const std::string& key, int controller_shortcut,
+                                        DcpControllerLabels::Family family) {
     if (controller_shortcut == dcp::comms::kControllerShortcutOff) {
         return key;
     }
-    return key + "  /  " + dcp::comms::ControllerShortcutAt(controller_shortcut).label;
+    return HotkeyLine(key, DcpControllerLabels::Shortcut(family, dcp::comms::ControllerShortcutAt(controller_shortcut).label));
+}
+
+inline std::string OptionsMenuHotkeyText(const std::string& key, DcpControllerLabels::Family family) {
+    return HotkeyLine(key, DcpControllerLabels::Shortcut(family, "L3 + R3"));
+}
+
+// A button's name as the overlays print it: the PlayStation words are translated, the letters and L1/LB are not.
+inline std::string ButtonText(DcpControllerLabels::Family family, DcpControllerLabels::Button button) {
+    return dcp::Tr(DcpControllerLabels::Name(family, button));
+}
+
+// The menu's navigation line; the keyboard keys follow the controller buttons where there is a keyboard.
+inline std::string FooterHints(DcpControllerLabels::Family family, bool keyboard) {
+    using DcpControllerLabels::Button;
+    const std::string left = "\xE2\x80\xB9", right = "\xE2\x80\xBA";
+    const auto keys = [keyboard](const char* text) { return keyboard ? std::string(" / ") + text : std::string(); };
+    return std::string(dcp::Tr(keyboard ? "D-pad / Arrows  Select" : "D-pad  Select")) + "     " + left + " " + right +
+           " / " + ButtonText(family, Button::kSouth) + "  " + dcp::Tr("Change") + "     [" +
+           ButtonText(family, Button::kL1) + "] [" + ButtonText(family, Button::kR1) + "]" + keys("Q E") + "  " +
+           dcp::Tr("Page") + "     " + ButtonText(family, Button::kEast) + keys("Esc") + "  " + dcp::Tr("Back");
+}
+
+// A dialog hint whose translated format names the confirm button, then the cancel button.
+inline std::string ConfirmCancelHint(const char* format, DcpControllerLabels::Family family) {
+    using DcpControllerLabels::Button;
+    const std::string ok = ButtonText(family, Button::kSouth), cancel = ButtonText(family, Button::kEast);
+    char text[256];
+    std::snprintf(text, sizeof(text), dcp::Tr(format), ok.c_str(), cancel.c_str());
+    return text;
+}
+
+// The translated format with one argument: the confirm button, then Enter where there is a keyboard.
+inline std::string ConfirmHint(const char* format, DcpControllerLabels::Family family, bool keyboard) {
+    std::string ok = ButtonText(family, DcpControllerLabels::Button::kSouth);
+    char text[256];
+    if (keyboard) {
+        std::snprintf(text, sizeof(text), dcp::Tr("%s or Enter"), ok.c_str());
+        ok = text;
+    }
+    std::snprintf(text, sizeof(text), dcp::Tr(format), ok.c_str());
+    return text;
 }
 
 enum class Page { Display, Graphics, Gameplay, Trophies, Online, Controls, Cheats };
@@ -92,7 +146,11 @@ constexpr const char* PageName(Page page) {
 constexpr const char* PageNote(Page page) {
     switch (page) {
     case Page::Display:
+#ifdef __ANDROID__
+        return "The Vulkan driver is chosen automatically: Turnip on supported Adreno GPUs, otherwise the system driver.";
+#else
         return "Window size, Monitor and Graphics card are launcher-only: change them before pressing Play.";
+#endif
     case Page::Graphics:
         return "Renderer, render resolution and texture filtering apply after a restart.";
     case Page::Gameplay:

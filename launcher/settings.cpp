@@ -77,6 +77,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kEnableBossBattleKey, "0"},
     {kAiCompanionCookingKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
+    {kShareDeviceDiagnosticsKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},
@@ -618,6 +619,12 @@ extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {
     return settings.GetBool(kShareBossBattleStatisticsKey, false) ? 1 : 0;
 }
 
+extern "C" int dcp_share_device_diagnostics(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kShareDeviceDiagnosticsKey, false) ? 1 : 0;
+}
+
 extern "C" int dcp_leaderboards_publish(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
@@ -630,14 +637,26 @@ extern "C" unsigned dcp_endgame_unlocks(const char* settings_file) {
     return (settings.GetBool(kUnlockLabyrinthKey, false) ? 1u : 0u) | (settings.GetBool(kUnlockUltimateTowerKey, false) ? 2u : 0u);
 }
 
+static int ForcedEarlyStoryOnline() {
+    const char* forced = std::getenv("DCP_EARLY_STORY_ONLINE");
+    if (!forced || !*forced) return -1;
+    if (!std::strcmp(forced, "1") || !std::strcmp(forced, "on") || !std::strcmp(forced, "true")) return 1;
+    if (!std::strcmp(forced, "0") || !std::strcmp(forced, "off") || !std::strcmp(forced, "false")) return 0;
+    return -1;
+}
+
 extern "C" int dcp_early_story_online(const char* settings_file) {
     using namespace dcp;
-    if (const char* forced = std::getenv("DCP_EARLY_STORY_ONLINE"); forced && *forced) {
-        if (!std::strcmp(forced, "1") || !std::strcmp(forced, "on") || !std::strcmp(forced, "true")) return 1;
-        if (!std::strcmp(forced, "0") || !std::strcmp(forced, "off") || !std::strcmp(forced, "false")) return 0;
-    }
+    if (const int forced = ForcedEarlyStoryOnline(); forced >= 0) return forced;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kEarlyStoryOnlineKey, false) ? 1 : 0;
+}
+
+extern "C" const char* dcp_early_story_online_source(const char* settings_file) {
+    using namespace dcp;
+    if (ForcedEarlyStoryOnline() >= 0) return "environment";
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.Get(kEarlyStoryOnlineKey).empty() ? "default" : "persisted";
 }
 
 extern "C" unsigned dcp_skip_offers(const char* settings_file) {

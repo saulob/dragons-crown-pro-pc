@@ -3,6 +3,9 @@
 // choice and the gamepad mapping.
 #define DCP_TROPHY_AUDIO 0
 
+#include "android_gpu_record.h"
+#include "dcp_background.h"
+#include "dcp_touch_gesture.h"
 #include "game_surface_model.h"
 #include "pad_android_map.h"
 #include "vulkan_driver_policy.h"
@@ -366,7 +369,105 @@ static void pad_cases() {
           "pad: hat axes are the D-pad");
 }
 
+static void touch_gesture_cases() {
+    using namespace DcpTouchGesture;
+    check(TapDistance(1333.0f, 600.0f) == 12.0f && TapDistance(300.0f, 200.0f) == 8.0f, "tap distance is 2% of the short side, at least 8");
+
+    Surroundings page;
+    page.scroll_y = true;
+    Decision down = Decide(2.0f, 30.0f, page);
+    check(down.mode == Mode::kScroll && down.axes.y && !down.axes.x, "a vertical drag scrolls a scrollable page");
+    check(Decide(30.0f, 2.0f, page).mode == Mode::kPointer, "a horizontal drag where only vertical scrolling exists is a pointer drag (sliders)");
+    check(Decide(0.0f, 30.0f, Surroundings{}).mode == Mode::kPointer, "nothing scrollable: a drag is a pointer drag");
+
+    Surroundings table = page;
+    table.scroll_x = true;
+    Decision diagonal = Decide(25.0f, 30.0f, table);
+    check(diagonal.mode == Mode::kScroll && diagonal.axes.x && diagonal.axes.y, "a diagonal drag scrolls both axes when both can");
+    Decision sideways = Decide(40.0f, 4.0f, table);
+    check(sideways.mode == Mode::kScroll && sideways.axes.x && !sideways.axes.y, "a horizontal drag scrolls horizontally");
+
+    Surroundings bar = page;
+    bar.keeps_pointer = true;
+    check(Decide(0.0f, 40.0f, bar).mode == Mode::kPointer, "a scrollbar or an edited text field keeps the pointer drag");
+
+    Velocity velocity;
+    velocity.Add(0.0f, 0.0f, 10.0);
+    velocity.Add(0.0f, 20.0f, 10.016);
+    velocity.Add(0.0f, 20.0f, 10.032);
+    check(velocity.y > 800.0f && velocity.y < 1300.0f && velocity.Flings(10.05), "a steady drag has the finger's speed");
+    check(!velocity.Flings(10.3), "a finger that rested before lifting does not coast");
+
+    Fling fling;
+    fling.Start(0.0f, 100.0f, Axes{false, true});
+    check(!fling.active, "a slow release does not coast");
+    fling.Start(0.0f, 2000.0f, Axes{false, true});
+    check(fling.active && fling.y == 2000.0f && fling.x == 0.0f, "a fast release coasts on its axis");
+    fling.Start(500.0f, 2000.0f, Axes{false, true});
+    check(fling.x == 0.0f, "an axis the scroll did not use is dropped");
+    fling.Start(0.0f, 99999.0f, Axes{false, true});
+    check(fling.y == Fling::kMaxSpeed, "the speed is capped");
+    float dx = 0.0f, dy = 0.0f, travelled = 0.0f;
+    int frames = 0;
+    fling.Start(0.0f, 2000.0f, Axes{false, true});
+    while (fling.active && frames < 600) {
+        fling.Step(1.0f / 60.0f, &dx, &dy);
+        travelled += dy;
+        ++frames;
+    }
+    check(!fling.active && frames > 20 && frames < 300, "a coast ends by itself");
+    check(travelled > 400.0f && travelled < 700.0f, "and travels about speed over friction");
+
+    fling.Start(0.0f, 2000.0f, Axes{false, true});
+    check(fling.Visible(), "a fast coast takes the finger that stops it");
+    int slow_frames = 0;
+    while (fling.active && fling.Visible() && slow_frames < 600) {
+        fling.Step(1.0f / 60.0f, &dx, &dy);
+        ++slow_frames;
+    }
+    check(fling.active && !fling.Visible(), "a coast that looks stopped lets the next finger tap");
+}
+
+static bool g_keep_running = false;
+static int keep_running() { return g_keep_running ? 1 : 0; }
+
+static void background_cases() {
+    check(!DcpBackground::Paused(), "background: the foreground never pauses");
+    DcpBackground::background.store(true);
+    check(DcpBackground::Paused(), "background: offline without a probe pauses");
+    DcpBackground::must_run.store(keep_running);
+    check(DcpBackground::Paused(), "background: nothing blocking pauses");
+    g_keep_running = true;
+    check(!DcpBackground::Paused(), "background: an online session or a save in progress keeps it running");
+    g_keep_running = false;
+    DcpBackground::background.store(false);
+    check(!DcpBackground::Paused(), "background: returning to the foreground resumes");
+    DcpBackground::must_run.store(nullptr);
+}
+
+static void gpu_record_cases() {
+    using namespace dcp;
+    const AndroidGpuRecord none = android_gpu::Parse("");
+    check(!none.known && android_gpu::RanOn(none).empty(), "gpu record: empty text claims nothing");
+    check(!android_gpu::SelectionDiffers(none, "turnip\n"), "gpu record: no run means no mismatch");
+
+    const AndroidGpuRecord turnip = android_gpu::Parse("device=Turnip Adreno (TM) 642L\ndriver=Mesa 26.3.1\napi=1.3.335\nturnip=1\n");
+    check(turnip.known && turnip.turnip && turnip.api == "1.3.335", "gpu record: fields parsed");
+    check(android_gpu::RanOn(turnip) == "Turnip (Mesa 26.3.1)", "gpu record: ran on Turnip");
+    check(!android_gpu::SelectionDiffers(turnip, "turnip\n") && !android_gpu::SelectionDiffers(turnip, "auto\n"), "gpu record: Turnip matches turnip and auto");
+    check(android_gpu::SelectionDiffers(turnip, "system\n"), "gpu record: system selection differs from a Turnip run");
+
+    const AndroidGpuRecord system = android_gpu::Parse("device=Mali-G68\r\ndriver=v1.r44p0\r\napi=1.1.0\r\nturnip=0\r\n");
+    check(system.known && !system.turnip && android_gpu::RanOn(system) == "System (v1.r44p0)", "gpu record: CRLF system run");
+    check(android_gpu::SelectionDiffers(system, "turnip"), "gpu record: Turnip selection differs from a system run");
+    check(std::string(android_gpu::ConfiguredLabel("garbage\n")) == "Auto" && std::string(android_gpu::ConfiguredLabel("")) == "Auto",
+          "gpu record: unknown selection reads as Auto");
+}
+
 int main() {
+    background_cases();
+    gpu_record_cases();
+    touch_gesture_cases();
     trophy_sound_cases();
     driver_cases();
     pad_cases();

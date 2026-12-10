@@ -161,6 +161,13 @@ Test-Case ($logged.Launcher -eq '20261207-120000-4c4915a1+local') 'build: the la
 Test-Case ($logged.Check -like 'build 20261207-120000-4c4915a1+local: Java code and native library*') 'build: the worker''s Java and native check'
 $logged = Get-LoggedBuild @('12:00:00.000 [worker 7] build MISMATCH: Java code 20261207-120000-aaaaaaaa, native library none (a native library older than the fingerprint)')
 Test-Case ($logged.Check -like 'build MISMATCH: Java code 20261207-120000-aaaaaaaa*' -and -not $logged.Launcher) 'build: a mismatch is reported'
+$logged = Get-LoggedBuild @(
+    '20:03:01.504 [worker 3656] BEGIN native library load',
+    '20:03:01.516 [native] native library: Dragon''s Crown Pro PC 1.7.0 (Android arm64-v8a, experimental), build 20261209-224754-cf78f120+local, pid 3656',
+    '20:03:01.518 [worker 3656] build 20261209-224754-cf78f120+local: Java code and native library are from the same build')
+Test-Case ($logged.Launcher -eq '20261209-224754-cf78f120+local' -and $logged.Check -like 'build 20261209-224754-cf78f120+local: Java code*') 'build: the shared launcher''s native library line'
+$logged = Get-LoggedBuild @('20:05:15.040 [session] game session 12, build 20261209-224754-cf78f120+local, launcher log dcp_android_011.log')
+Test-Case ($logged.Launcher -eq '20261209-224754-cf78f120+local') 'build: a game session header'
 $logged = Get-LoggedBuild @('23:32:12.639 [launcher] Dragon''s Crown Pro PC 1.7.0-android-dev (Android arm64-v8a, experimental)')
 Test-Case (-not $logged.Launcher -and -not $logged.Check) 'build: a log from before fingerprints records none'
 Test-Case ((Get-BaseApkPath "package:/data/app/~~a1==/io.github.dragonscrownpropc.dev-b2==/base.apk`n") -eq '/data/app/~~a1==/io.github.dragonscrownpropc.dev-b2==/base.apk') 'installed APK: the base APK path from pm path'

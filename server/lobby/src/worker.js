@@ -97,6 +97,7 @@ export class LobbyObject extends DurableObject {
     if (metrics?.kind === 'summary') return Response.json(this.lobby.metricsSummary());
     if (metrics?.kind === 'showcase') return Response.json(this.lobby.showcase());
     if (metrics?.kind === 'history') return Response.json(this.lobby.metricsHistory(metrics.days));
+    if (metrics?.kind === 'android') return Response.json(this.lobby.androidSummary(metrics.query));
     if (metrics) return new Response('Bad request', { status: 400 });
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return new Response('Not found', { status: 404 });
     const ip = request.headers.get('CF-Connecting-IP') ?? '';
@@ -159,6 +160,7 @@ export default {
       return handleAdmin(request, env, {
         summary: () => internal('/metrics/summary'),
         history: (days) => internal(`/metrics/history?days=${days}`),
+        android: (query) => internal(`/metrics/android?${query}`),
         incidents: () => internal('/incidents'),
         incident: (ticket) => report(`/incidents/${ticket}`),
         setIncidentStatus: (ticket, change) => report(`/incidents/${ticket}/status`, { method: 'POST', body: JSON.stringify(change) }),

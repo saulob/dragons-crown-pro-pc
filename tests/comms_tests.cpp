@@ -585,6 +585,35 @@ static void TestBridgeRefusal() {
     g_accept = true;
 }
 
+static uintptr_t g_translated_function;
+static uint64_t TranslatedCall(uintptr_t function, const uint64_t* args, unsigned count) {
+    g_translated_function = function;
+    if (count == 1 && function == reinterpret_cast<uintptr_t>(&FakeShow)) {
+        FakeShow(args[0]);
+    }
+    return 0;
+}
+
+// Under a translator (Android FEX) the balloon is game code: it must reach the guest call adapter.
+static void TestBridgeTranslated() {
+    comms_text_set_language("english", 0);
+    comms_bridge_attach(FakeShow, FakeClock);
+    FakeUnit unit;
+    FakeOwner owner;
+    MakeUnit(unit, owner, 3, true);
+    g_now = 300000;
+    g_accept = true;
+    g_shown.clear();
+    g_texts.clear();
+    g_translated_function = 0;
+    guest_hooks_set_guest_call(TranslatedCall);
+    comms_bridge_show(3, 2);
+    comms_bridge_unit_tick(Address(&unit));
+    guest_hooks_set_guest_call(nullptr);
+    CHECK(g_translated_function == reinterpret_cast<uintptr_t>(&FakeShow));
+    CHECK(g_shown.size() == 1 && g_shown[0] == Address(&owner) && g_texts.size() == 1);
+}
+
 static void TestTextHookOnlyDuringShow() {
     GuestRegs regs;
     std::memset(&regs, 0, sizeof(regs));
@@ -839,6 +868,7 @@ int main() {
     TestUsage();
     TestBridgeSlots();
     TestBridgeRefusal();
+    TestBridgeTranslated();
     TestTextHookOnlyDuringShow();
     TestLocateSynthetic();
     TestInstallSynthetic();

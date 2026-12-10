@@ -21,6 +21,7 @@
 #include "boss_battle_online.h"
 #include "early_story_session.h"
 #include "fake_stun.h"
+#include "guest_hook.h"
 #include "net/lobby_link.h"
 #include "net/online_version.h"
 #include "net/peer_socket.h"
@@ -1089,8 +1090,58 @@ void TestStoryGuest(const std::string& url, const fs::path& base, uint16_t ctx, 
 
 } // namespace
 
+struct GuestCallRecord {
+    uintptr_t function = 0;
+    std::vector<uint64_t> args;
+};
+std::vector<GuestCallRecord> g_guest_calls;
+
+uint64_t RecordGuestCall(uintptr_t function, const uint64_t* args, unsigned count) {
+    g_guest_calls.push_back({function, std::vector<uint64_t>(args, args + count)});
+    return 0;
+}
+
+int g_native_calls = 0;
+void SYSV NativeContext(uint16_t, uint16_t event, uint8_t, int32_t error, void*) {
+    g_native_calls += event == 0x6f02 && error == -1;
+}
+
+// Matching2's game callbacks are guest code: under a translator they must reach guest_hook_call with SysV argument
+// widths, and natively stay a direct call (Windows, Linux, Steam Deck).
+void TestGuestCallbackRouting() {
+    using ContextCallback = void(SYSV*)(uint16_t, uint16_t, uint8_t, int32_t, void*);
+    using RequestCallback = void(SYSV*)(uint16_t, uint32_t, uint16_t, int32_t, const void*, void*);
+    using SignalingCallback = void(SYSV*)(uint16_t, uint64_t, uint16_t, uint16_t, int32_t, void*);
+    const ContextCallback context = NativeContext;
+    guest_hook_invoke(context, uint16_t(1), uint16_t(0x6f02), uint8_t(0), int32_t(-1), static_cast<void*>(nullptr));
+    CHECK(g_native_calls == 1 && g_guest_calls.empty());
+
+    guest_hooks_set_guest_call(RecordGuestCall);
+    int marker = 0;
+    guest_hook_invoke(context, uint16_t(1), uint16_t(0x6f02), uint8_t(0), int32_t(-1), static_cast<void*>(&marker));
+    const auto request = reinterpret_cast<RequestCallback>(uintptr_t(0x800010000));
+    guest_hook_invoke(request, uint16_t(1), uint32_t(7), uint16_t(0x0102), int32_t(0), static_cast<const void*>(nullptr),
+                      static_cast<void*>(&marker));
+    const auto signaling = reinterpret_cast<SignalingCallback>(uintptr_t(0x800020000));
+    guest_hook_invoke(signaling, uint16_t(1), uint64_t(0x1122334455667788), uint16_t(3), uint16_t(0x5102),
+                      int32_t(0), static_cast<void*>(nullptr));
+    guest_hooks_set_guest_call(nullptr);
+    CHECK(g_native_calls == 1 && g_guest_calls.size() == 3);
+    if (g_guest_calls.size() == 3) {
+        const uint64_t arg = uint64_t(reinterpret_cast<uintptr_t>(&marker));
+        CHECK(g_guest_calls[0].function == reinterpret_cast<uintptr_t>(context) &&
+              g_guest_calls[0].args == std::vector<uint64_t>({1, 0x6f02, 0, 0xffffffffull, arg}));
+        CHECK(g_guest_calls[1].function == 0x800010000 && g_guest_calls[1].args == std::vector<uint64_t>({1, 7, 0x0102, 0, 0, arg}));
+        CHECK(g_guest_calls[2].function == 0x800020000 &&
+              g_guest_calls[2].args == std::vector<uint64_t>({1, 0x1122334455667788ull, 3, 0x5102, 0, 0}));
+    }
+    guest_hook_invoke(context, uint16_t(1), uint16_t(0x6f02), uint8_t(0), int32_t(-1), static_cast<void*>(nullptr));
+    CHECK(g_native_calls == 2 && g_guest_calls.size() == 3);
+}
+
 int main(int argc, char** argv) {
     g_main_thread = std::this_thread::get_id();
+    TestGuestCallbackRouting();
     const char* url = std::getenv("DCP_TEST_LOBBY");
     if (!url || !*url) {
         std::printf("skipped: set DCP_TEST_LOBBY to a running development lobby\n");

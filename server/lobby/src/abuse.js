@@ -16,6 +16,10 @@ export const PROTECTION = {
   bossReportAll: { burst: 200, perSecond: 2 },
   bossReportAccount: { burst: 10, perSecond: 1 / 30 },
   bossReportAddress: { burst: 30, perSecond: 1 / 10 },
+  // A report is one finished game run; a client sends its backlog, at most 10 reports, when the launcher opens.
+  deviceReportAll: { burst: 100, perSecond: 1 },
+  deviceReportAccount: { burst: 4, perSecond: 1 / 60 },
+  deviceReportAddress: { burst: 12, perSecond: 1 / 20 },
   // A page, a filter, Find Me or Refresh is one read; the launcher never polls.
   leaderboardAll: { burst: 400, perSecond: 20 },
   leaderboardAccount: { burst: 40, perSecond: 1 },

@@ -374,6 +374,29 @@ static void TestBankLifetime(void) {
     voice_hooks_configure(DCP_VOICE_DEFAULT, kAll);
 }
 
+static uintptr_t translated_function;
+static uint64_t TranslatedCall(uintptr_t function, const uint64_t *args, unsigned count) {
+    translated_function = function;
+    if (function != (uintptr_t)FakeAcquire || count != 2) return 0;
+    return (uint64_t)(uintptr_t)FakeAcquire((void *)(uintptr_t)args[0], (const char *)(uintptr_t)args[1]);
+}
+
+/* Under a translator (Android FEX) the bank acquire is game code and goes through the guest call adapter. */
+static void TestPinTranslated(void) {
+    int manager = 0;
+    voice_pin_reset();
+    memset(fake_refs, 0, sizeof(fake_refs));
+    acquire_calls = 0;
+    translated_function = 0;
+    voice_hooks_configure(DCP_VOICE_JAPANESE, kAll);
+    guest_hooks_set_guest_call(TranslatedCall);
+    CHECK(voice_pin_bank(0, &manager, FakeAcquire) == 1);
+    guest_hooks_set_guest_call(NULL);
+    CHECK(translated_function == (uintptr_t)FakeAcquire && acquire_calls == 1 && voice_pinned_mask() == 1);
+    voice_pin_reset();
+    voice_hooks_configure(DCP_VOICE_DEFAULT, kAll);
+}
+
 /* DCP-EBJ9GG: model the actor's acquire-by-name/release-by-handle and CampObj's twelve scene-owned ACBs.
  * The family numbers and cue counts are from the archive headers. Keep the fixture independent of the router. */
 enum { kClasses = 6, kSeats = 4, kLocalBankCount = kClasses * 2 };
@@ -725,6 +748,7 @@ int main(void) {
     TestNarrator();
     TestPinNames();
     TestBankLifetime();
+    TestPinTranslated();
     TestPartyVoiceDcpEbj9gg();
     TestTelemetryCounts();
     TestInstall();

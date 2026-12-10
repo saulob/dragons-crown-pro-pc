@@ -199,7 +199,7 @@ void comms_bridge_unit_tick(uint64_t unit) {
     }
     g.consumed = false;
     g.showing_owner = owner;
-    g.show(owner);
+    guest_hook_call(reinterpret_cast<uintptr_t>(g.show), &owner, 1);
     g.showing_owner = 0;
     if (g.consumed) {
         g.pending[slot].compare_exchange_strong(expected, 0);

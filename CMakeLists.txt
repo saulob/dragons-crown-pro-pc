@@ -247,7 +247,8 @@ target_compile_options(dcp-net-tests PRIVATE -Wall -Wextra)
 # The game's side of online play (Matching2, libSceNet, Rudp entry points) against a development lobby; skipped unless
 # DCP_TEST_LOBBY names one. Not part of the default build.
 add_executable(dcp-online-hle-tests EXCLUDE_FROM_ALL tests/online_hle_tests.cpp src/runtime_matching2.cpp src/runtime_rudp.cpp
-    src/early_story_session.c src/boss_battle_online.c launcher/online_view.cpp src/appearance_net.cpp src/appearance_session.cpp)
+    src/early_story_session.c src/boss_battle_online.c src/guest_hook.c launcher/online_view.cpp src/appearance_net.cpp
+    src/appearance_session.cpp)
 target_include_directories(dcp-online-hle-tests PRIVATE launcher)
 target_link_libraries(dcp-online-hle-tests PRIVATE dcp_net)
 set_target_properties(dcp-online-hle-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -411,14 +412,14 @@ target_compile_options(dcp-vulkan-smoke-model-tests PRIVATE -Wall -Wextra -Werro
 
 # Android game-surface ownership, cancellable guest waits and committed buffer arenas (header only).
 add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp)
-target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4)
+target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4 gpu/shim launcher)
 target_compile_options(dcp-android-host-model-tests PRIVATE -Wall -Wextra -Werror)
 set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 find_package(Threads REQUIRED)
 target_link_libraries(dcp-android-host-model-tests PRIVATE SDL3::Headers Threads::Threads)
 
 add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/runtime_imports.c src/dcp_pad_owner.c
-    src/dcp_touchscreen.c src/touch_absolute.c src/guest_hook.c)
+    src/dcp_touchscreen.c src/touch_absolute.c src/guest_hook.c src/network_access.c)
 target_include_directories(dcp-android-pad-tests PRIVATE src android/native)
 target_compile_options(dcp-android-pad-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(dcp-android-pad-tests PRIVATE Threads::Threads $<$<NOT:$<BOOL:${WIN32}>>:m>)

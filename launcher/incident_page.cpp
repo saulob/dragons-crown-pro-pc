@@ -53,16 +53,23 @@ void AccentText(trg::Ui& ui, const char* text) {
     ImGui::PopStyleColor();
 }
 
-// The session's role, and beside it the crash label when its own dump exists. Both are small status text under the metadata.
+// The session's role, and beside it the crash label when its own dump exists, or how an Android game session ended when it
+// failed. Both are small status text under the metadata.
 void LogStatusLine(trg::Ui& ui, const GameLog& log) {
     const char* role = LogRoleText(log.role);
-    if (!role && !log.Crashed()) return;
+    if (!role && !log.Crashed() && !log.failed) return;
     ImGui::PushFont(nullptr, trg::layout::kTextHelp);
     if (role) AccentText(ui, role);
-    if (log.Crashed()) {
+    if (log.Crashed() || log.failed) {
         if (role) ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().warn_dot);
-        ImGui::TextUnformatted(Tr("Crash detected"));
+        if (log.Crashed()) {
+            ImGui::TextUnformatted(Tr("Crash detected"));
+        } else {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::Text("%s: %s", Tr("Ended abnormally"), log.outcome.c_str());
+            ImGui::PopTextWrapPos();
+        }
         ImGui::PopStyleColor();
     }
     ImGui::PopFont();
@@ -163,6 +170,8 @@ void IncidentPage::Draw(trg::Ui& ui, const ReportFacts& facts) {
         net::OnlineConfig config = OnlineConfigOf(ui.settings());
         net::apply_environment(config);
         my_reports_.Refresh(config);
+        // Logs change while the page is away: a game run ends, and on Android its outcome is added a moment later.
+        if (!scan_ && !previewed_ && !delivery_ && !dump_retry_) logs_found_ = false;
     }
     CollectLogScan();
     if (Loading()) {

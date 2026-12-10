@@ -2171,7 +2171,100 @@ void TestPortuguese() {
 
 } // namespace
 
+// Android writes one log per launcher start and one per game run (android DiagnosticLog.java), and how a run ended as
+// "[outcome]" lines (SessionOutcome.java).
+const std::string kAndroidLauncher =
+    "12:00:00.000 [session] launcher session dcp_android_010.log, build abc, started at 1 ms\n"
+    "12:00:00.001 [device] Android 14 (API 34), security patch 2026-10-01\n"
+    "12:00:01.000 [worker 3656] BEGIN launcher\n12:00:09.000 [worker 3656] END launcher (1)\n";
+const std::string kAndroidGame =
+    "12:00:10.000 [session] game session dcp_android_011.log, build abc, launcher log dcp_android_010.log, started at 2 ms\n"
+    "12:00:10.001 [device] Android 14 (API 34), security patch 2026-10-01\n"
+    "12:00:10.002 [device] GPU hardware: Adreno642Lv2 (kgsl)\n"
+    "12:00:11.000 [native] native library: /data/app/x/lib/arm64/libdcp_android.so, build abc, pid 5014\n"
+    "12:00:12.000 [native] GPU: Vulkan device Turnip Adreno (TM) 7c+ Gen 3\n"
+    "12:00:12.500 [native] Runtime: guest thread 'main' created (stack=1048576, prio=700)\n";
+const std::string kCrashOutcome =
+    "12:05:00.000 [outcome] session: dcp_android_011.log, pid 5014, 290 s\n12:05:00.000 [outcome] failed: yes\n"
+    "12:05:00.000 [outcome] result: native crash (SIGILL)\n";
+const std::string kCleanOutcome =
+    "12:09:00.000 [outcome] session: dcp_android_012.log, pid 5230, 60 s\n12:09:00.000 [outcome] failed: no\n"
+    "12:09:00.000 [outcome] result: ended normally\n";
+
+void TestAndroidSessions() {
+    CHECK(IsGameLogName("dcp_android_011.log") && IsGameLogName("dragons_crown_pro_011.log"));
+    CHECK(!IsGameLogName("dcp_android_01.log") && !IsGameLogName("dcp_android_011.log.bak") && !IsGameLogName("dcp_androidx_011.log"));
+    CHECK(DumpNameOf("dcp_android_011.log").empty());
+
+    TempFolder temp;
+    WriteLog(temp.path, "dcp_android_010.log", kAndroidLauncher, 30);
+    WriteLog(temp.path, "dcp_android_011.log", kAndroidGame + kCrashOutcome, 20);
+    WriteLog(temp.path, "dcp_android_012.log", kAndroidGame + kCleanOutcome, 10);
+    WriteLog(temp.path, "dcp_android_013.log", kAndroidGame, 5); // a run still going, or one whose outcome is not in yet
+    const std::vector<GameLog> logs = FindGameLogs(temp.path, {});
+    CHECK(Names(logs) == (std::vector<std::string>{"dcp_android_013.log", "dcp_android_012.log", "dcp_android_011.log"}));
+    CHECK(logs.size() == 3 && logs[2].failed && logs[2].outcome == "native crash (SIGILL)");
+    CHECK(logs.size() == 3 && !logs[1].failed && logs[1].outcome == "ended normally" && !logs[0].failed && logs[0].outcome.empty());
+    CHECK(logs.size() == 3 && logs[2].activity == LogActivity::kGameplay && !logs[2].Crashed());
+    CHECK(DefaultGameLog(logs) == 2);
+
+    // The launcher's own log is listed while it runs, never chosen over a game run.
+    const fs::path running = temp.path / "dcp_android_010.log";
+    const std::vector<GameLog> with_launcher = FindGameLogs(temp.path, running);
+    CHECK(!with_launcher.empty() && with_launcher[0].name == "dcp_android_010.log" &&
+          with_launcher[0].role == LogRole::kCurrentLauncher);
+    CHECK(DefaultGameLog(with_launcher) == 3);
+
+    TempFolder fine;
+    WriteLog(fine.path, "dcp_android_012.log", kAndroidGame + kCleanOutcome, 10);
+    WriteLog(fine.path, "dcp_android_013.log", kAndroidGame, 5);
+    CHECK(DefaultGameLog(FindGameLogs(fine.path, {})) == 0);
+}
+
+void TestAndroidSessionEnd() {
+    const SessionEnd crash = ReadSessionEnd(kAndroidGame + kCrashOutcome);
+    CHECK(crash.recorded && crash.failed && crash.result == "native crash (SIGILL)");
+    const SessionEnd clean = ReadSessionEnd(kCleanOutcome);
+    CHECK(clean.recorded && !clean.failed && clean.result == "ended normally");
+    CHECK(!ReadSessionEnd(kAndroidGame).recorded && !ReadSessionEnd(kGameplaySession).recorded);
+    // The newest outcome counts when a log somehow holds two.
+    CHECK(!ReadSessionEnd(kCrashOutcome + kCleanOutcome).failed);
+}
+
+void TestAndroidSessionFactsSurviveClipping() {
+    CHECK(SessionFacts(kGameplaySession).empty());
+    const std::string facts = SessionFacts(kAndroidGame);
+    CHECK(Has(facts, "[session] game session dcp_android_011.log") && Has(facts, "GPU hardware: Adreno642Lv2"));
+    CHECK(Has(facts, "native library: ") && Has(facts, "GPU: Vulkan device") && !Has(facts, "guest thread"));
+
+    TempFolder temp;
+    std::string text = kAndroidGame;
+    for (int i = 0; text.size() < 300 * 1024; ++i) text += "12:01:00.000 [native] frame " + std::to_string(i) + " presented\n";
+    text += "12:04:59.000 [native] last line before the crash\n" + kCrashOutcome;
+    WriteLog(temp.path, "dcp_android_011.log", text, 1);
+    const auto package = BuildIncidentPackage("It crashed in the forest", FindGameLogs(temp.path, {})[0], SampleFacts(), Facts());
+    CHECK(package.has_value());
+    if (!package) return;
+    const std::string& sent = package->Value("log_text");
+    CHECK(sent.size() <= kMostLogBytes && package->Value("log_clipped") == "yes");
+    CHECK(sent.starts_with("== session facts from the start of the log ==\n12:00:10.000 [session] game session"));
+    CHECK(Has(sent, "GPU hardware: Adreno642Lv2") && Has(sent, "== end of the log ==\n"));
+    CHECK(Has(sent, "last line before the crash") && Has(sent, "[outcome] result: native crash (SIGILL)"));
+    CHECK(package->Value("log_file") == "dcp_android_011.log");
+
+    // A desktop log is sent as before: its end only.
+    TempFolder desktop;
+    std::string long_desktop = kGameplaySession;
+    while (long_desktop.size() < 300 * 1024) long_desktop += "GPU: frame presented\n";
+    WriteLog(desktop.path, LogName(1), long_desktop, 1);
+    const auto plain = BuildIncidentPackage("It crashed in the forest", FindGameLogs(desktop.path, {})[0], SampleFacts(), Facts());
+    CHECK(plain && !Has(plain->Value("log_text"), "== session facts"));
+}
+
 int main() {
+    TestAndroidSessions();
+    TestAndroidSessionEnd();
+    TestAndroidSessionFactsSurviveClipping();
     TestNewestFiveFirst();
     TestFewerThanFive();
     TestSessionsThatAreNotGameLogs();

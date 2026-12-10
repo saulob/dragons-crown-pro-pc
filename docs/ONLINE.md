@@ -48,7 +48,10 @@ Nothing else needs setting up. With Online play Off the game runs offline as bef
 
 ### Early Story Online (experimental)
 
-Off by default. The launcher's Online page has an **Early Story Online** switch (`early_story_online`, applied at the
+Off by default, on every platform (Windows, Linux and Android share the setting, its default and the Online page's
+Settings tab, below Ping display). Each start logs one line with the setting, where it came from (default, persisted
+or the `DCP_EARLY_STORY_ONLINE` override), Online Play, the effective value and why the Hydeland prompt is or is not
+eligible. The launcher's Online page has an **Early Story Online** switch (`early_story_online`, applied at the
 next game start, only with Online play On; it is not in the in-game Options menu). The switch is for the **host**: with
 it On, online play opens as soon as the character reaches controllable Hydeland after Dragon's Haven Inn, whatever its
 story step, so the first story stage can be played with friends. The tutorial stays single-player. Off keeps the game's
@@ -82,8 +85,10 @@ switch: every current client can join an early story room whatever its own setti
   friends see it in Join a Friend's room. Below step 45 it carries the story session attribute and stays out of random
   search; from step 45 on it is a normal public room with no story attribute. A friend's game accepts a host in town
   only at the Castle Gate or the Stables, so the host's room info gives the Castle Gate as its town location; the
-  friend's own game then leaves its room and joins, as it always does. A guest seated in a story room keeps it in town
-  the same way until it leaves. It closes as any room does: End online, leaving, a disconnect, the title. The friend list
+  friend's own game then leaves its room and joins, as it always does. A guest seated in the host's room, a story
+  room or a normal one, keeps it in every town location the same way until it leaves, whatever the guest's own switch
+  says: otherwise entering a town building such as Canaan Temple made the guest's own game leave the room the host
+  still kept. It closes as any room does: End online, leaving, a disconnect, the title. The friend list
   and the game's presence connect to the online service on their own, so friends show (and see this player) without a
   room; the log line after the prompt says whether the game went online.
 - **Capability is not the setting.** A client declares `story_session` when its game hooks are installed, so it can
@@ -411,11 +416,40 @@ players who turned on Share Boss Battle Statistics (Boss Battle statistics). The
 below.
 
 Android clients use this same lobby and the same `online_protocol`, so Android and PC players can share rooms. The `platform`
-a client reports is informational: it never decides who can join, and it is the only device information the service sees (no
-model, GPU or Android version). Android sessions were counted as Other before platform tracking learned the name; those rows
-are not rewritten, and only sessions after the Worker was updated count as Android. Multiplayer rooms that end after the update
-also count their platform mix: cross-platform rooms, Android rooms, Android cross-platform and PC and Android rooms, and
-Android rooms that **used relay**, meaning the relay carried at least one frame of the room (a room can also have been direct).
+a client reports is informational: it never decides who can join, and it is the only device information the service sees
+unless the player turns on Share Device Diagnostics (below). Android sessions were counted as Other before platform tracking
+learned the name; those rows are not rewritten, and only sessions after the Worker was updated count as Android. Multiplayer
+rooms that end after the update also count their platform mix: cross-platform rooms, Android rooms, Android cross-platform
+and PC and Android rooms, and Android rooms that **used relay**, meaning the relay carried at least one frame of the room (a
+room can also have been direct). The dashboard lists every mix under its full name ("Windows + Android", "Windows + Linux +
+Steam Deck + Android") with direct and relayed rooms apart; Steam Deck is its own platform, and Android is never counted as
+Linux. Clients that send no new field behave as before.
+
+**Share Device Diagnostics (Android only).** A launcher option on the Gameplay page, Off by default and independent of
+Online Play. With it on, the app sends one report after each game run to the lobby's `device.report` (capability
+`device_diagnostics`), over the same kind of short sign-in as Share Boss Battle Statistics (`presence: false`). Off discards
+the reports not sent yet and stops the measurements at the next game start. Bug reports are separate and keep their own
+preview.
+
+- *What a report holds.* Android version and API level, manufacturer and model, SoC manufacturer and model, the CPU ABI and
+  core count, total RAM (stored as a range such as 6-8 GB), the GPU hardware name when the kernel exposes it, the display
+  size and refresh rate. The Vulkan device name, the driver that ran (Turnip or the system driver) and the one selected
+  (Auto, Turnip, System), the driver and Vulkan versions, the compatibility profile and the internal render size, all from
+  the run's own Vulkan start (a previous run's driver is never reused). The game's title ID and update, the app version,
+  the build fingerprint and the FEXCore commit. For the run: how it ended (normal, closed by the player, native crash with
+  its signal, Java crash, ANR, freeze, graphics start failure, low memory, ended by the system, unknown), its length and
+  time on screen, frames shown, a 14-bucket frame-time histogram (never individual frames), stalls over 15 s, memory
+  pressure events, peak and average RSS and PSS, and whether Online Play was on. A value the system does not expose is left
+  out and shown as unavailable.
+- *What it never holds.* No IMEI, serial number, advertising or Android ID, phone number, account, Online name, address,
+  save content, log text, crash dump, token, Trophy Key or file. The report id is random per report, used only so a
+  repeated delivery is counted once; the lobby keeps it 30 days, apart from the statistics. The signed-in account only pays
+  the rate limits and is not stored with the report.
+- *Storage.* One row per report with the day (never the time), kept 90 days. The dashboard groups them; averages, rates and
+  percentiles of a group with fewer than 5 runs are withheld.
+- *Delivery.* A run's report is queued once, when the launcher records the run's outcome (also when it finds the outcome of
+  a run that ended while it was closed), and sent at once or at the next launcher start. A report the lobby answered for is
+  removed; one not sent within 13 days is dropped.
 
 - The country is worked out by Cloudflare from your connection and kept only as a count per day (for example "Brazil:
   12 sessions"). The service never keeps your city, region or address for these statistics, and the game never sends a

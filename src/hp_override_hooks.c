@@ -236,7 +236,7 @@ static uint64_t seat_record(uint64_t unit) {
     uint64_t seats = atomic_load(&party);
     if (!seats) {
         const GameOf game_of = (GameOf)(uintptr_t)guest_u64(guest_u64(unit) + UNIT_CONTEXT_VIRTUAL);
-        const uint64_t game = game_of ? game_of(unit) : 0;
+        const uint64_t game = game_of ? GUEST_CALL(uint64_t, game_of, unit) : 0;
         seats = game ? guest_u64(game + GAME_PARTY) : 0;
         if (!seats) return 0;
         atomic_store(&party, seats);

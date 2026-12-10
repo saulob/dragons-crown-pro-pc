@@ -16,6 +16,7 @@
 #include "character_highlight.h"
 #include "character_highlight_core.h"
 #include "dcp_android_log.h"
+#include "dcp_background.h"
 #include "dcp_exit_shortcut.h"
 #include "dcp_overlay.h"
 #include "dcp_pad_buttons.h"
@@ -224,6 +225,26 @@ int WindowSDL::PollTextInput(std::string& out) {
 } // namespace Frontend
 
 extern "C" {
+
+void dcp_game_set_background(int background) {
+    DcpBackground::must_run.store(dcp_game_background_blocked, std::memory_order_release);
+    DcpBackground::background.store(background != 0, std::memory_order_release);
+    dcp_log("game screen: %s", background ? "in the background; offline play waits, online play keeps running"
+                                          : "back in the foreground");
+}
+
+void dcp_game_set_safe_area(int left, int top, int right, int bottom, int width, int height) {
+    static std::mutex mutex;
+    static int last[6] = {-1, -1, -1, -1, -1, -1};
+    const int now[6] = {left, top, right, bottom, width, height};
+    {
+        std::scoped_lock lock{mutex};
+        if (std::equal(now, now + 6, last)) return;
+        std::copy(now, now + 6, last);
+    }
+    DcpOverlay::SetSafeArea(float(left), float(top), float(right), float(bottom), float(width), float(height));
+    dcp_log("game screen: safe area %d,%d,%d,%d of %dx%d", left, top, right, bottom, width, height);
+}
 
 void dcp_game_ui_finger(int action, int64_t finger, float x, float y) {
     static constexpr SDL_EventType kTypes[] = {SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_MOTION, SDL_EVENT_FINGER_UP,

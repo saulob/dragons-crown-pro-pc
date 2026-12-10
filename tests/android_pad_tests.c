@@ -52,6 +52,8 @@ static PadData guest_read(void) {
     return d;
 }
 
+static uint64_t fake_clock(void) { return 5000; }
+
 static void press(uint32_t buttons, int lx, int ly) { runtime_pad_android_virtual(buttons, 0, lx, ly, -1, -1, 0, 0); }
 
 /* Reads until the presses the game has not seen are used up, as a held button that was read DCP_VIRTUAL_PAD_TAP_READS
@@ -160,6 +162,32 @@ int main(void) {
     check(list_input && (list_input() & BTN_DOWN), "the save list reads the on-screen controls");
     runtime_pad_android_release();
     settle();
+
+    /* The Network Menu shortcut, as src/runtime_pad.c: an armed shortcut keeps player 1's Triangle (on-screen or
+     * gamepad) for the scene director, a disarmed one leaves it to the game, and the Network Menu's close hides what is
+     * still held. */
+    network_access_set_clock(fake_clock);
+    network_shortcut_arm(NETWORK_SHORTCUT_EARLY_STORY, 1);
+    network_shortcut_poll();
+    press(BTN_TRIANGLE, -1, -1);
+    check((guest_read().buttons & BTN_TRIANGLE) == 0 && network_shortcut_take_press(),
+          "an armed Network Menu shortcut takes the on-screen Triangle instead of the game");
+    runtime_pad_android_release();
+    settle();
+    network_shortcut_arm(NETWORK_SHORTCUT_EARLY_STORY, 0);
+    press(BTN_TRIANGLE, -1, -1);
+    check((guest_read().buttons & BTN_TRIANGLE) != 0 && !network_shortcut_take_press(),
+          "Triangle reaches the game while the shortcut is not armed");
+    runtime_pad_android_release();
+    settle();
+    network_menu_quarantine_begin();
+    press(BTN_CROSS, -1, -1);
+    check(guest_read().buttons == 0, "the button that closed the Network Menu is hidden from the game");
+    runtime_pad_android_release();
+    settle();
+    check(!network_menu_quarantine_active(), "releasing every button ends the hold");
+    network_access_set_clock(NULL);
+    network_shortcut_reset();
 
     /* A finger on the picture and another on the left stick at once: both reach the guest; a third finger on the picture
      * is not followed. Without the game's hooks (no image here) the point stays the PS4 Touchpad point. */

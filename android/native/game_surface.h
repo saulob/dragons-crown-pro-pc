@@ -12,6 +12,11 @@ extern "C" {
 /* Activity side. Takes its own reference. 0 once the renderer no longer uses a replaced window, -1 after 1.5 s. */
 int dcp_game_surface_set(ANativeWindow *window);
 void dcp_game_surface_set_visible(int visible);
+/* The game screen left or returned to the foreground; offline play pauses while it is away. */
+void dcp_game_set_background(int background);
+/* The screen's safe area (cutout, rounded corners) in pixels of a width x height view; the overlay's corner panels
+ * stay inside it. */
+void dcp_game_set_safe_area(int left, int top, int right, int bottom, int width, int height);
 
 /* Renderer side. */
 uint32_t dcp_game_surface_generation(void);

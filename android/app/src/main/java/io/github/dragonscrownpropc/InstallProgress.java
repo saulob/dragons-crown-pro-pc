@@ -169,38 +169,46 @@ final class InstallProgress {
 
     /** The progress block once the install has ended: its result instead of the last stage it reported. */
     static String finished(String op, String headline, long elapsedMs) {
-        return op + "\nResult: " + headline + "\n"
-                + String.format(Locale.ROOT, "Time: %d:%02d", elapsedMs / 60_000, (elapsedMs / 1000) % 60);
+        return finished(op, headline, elapsedMs, AndroidText.ENGLISH);
+    }
+
+    static String finished(String op, String headline, long elapsedMs, AndroidText t) {
+        return op + "\n" + t.t("Result: ") + headline + "\n"
+                + String.format(Locale.ROOT, t.t("Time: %d:%02d"), elapsedMs / 60_000, (elapsedMs / 1000) % 60);
     }
 
     /** The launcher's progress block. */
     String text(String op, long elapsedMs) {
+        return text(op, elapsedMs, AndroidText.ENGLISH);
+    }
+
+    String text(String op, long elapsedMs, AndroidText t) {
         StringBuilder text = new StringBuilder(op).append('\n');
         if (stage == 0) {
-            text.append("Starting…\n");
+            text.append(t.t("Starting…")).append('\n');
         } else {
-            text.append(String.format(Locale.ROOT, "Stage %d of %d: %s\n", stage, STAGES, stageText));
+            text.append(String.format(Locale.ROOT, t.t("Stage %d of %d: %s"), stage, STAGES, t.t(stageText))).append('\n');
         }
-        if (!source.isEmpty()) text.append("Game: ").append(source).append('\n');
-        if (!file.isEmpty()) text.append("File: ").append(file).append('\n');
+        if (!source.isEmpty()) text.append(t.t("Game: ")).append(source).append('\n');
+        if (!file.isEmpty()) text.append(t.t("File: ")).append(file).append('\n');
         if (total > 0) {
-            text.append(String.format(Locale.ROOT, "Processed: %s of %s (%d%%)\n", bytes(done), bytes(total),
-                    percent(done, total)));
+            text.append(String.format(Locale.ROOT, t.t("Processed: %s of %s (%d%%)"), bytes(done), bytes(total),
+                    percent(done, total))).append('\n');
             if (done < total) {
                 if (rate > 0) {
-                    text.append(String.format(Locale.ROOT, "Speed: %.1f MiB/s", rate / (1 << 20)));
+                    text.append(String.format(Locale.ROOT, t.t("Speed: %.1f MiB/s"), rate / (1 << 20)));
                     long eta = etaSeconds();
-                    if (eta >= 0) text.append(", about ").append(duration(eta)).append(" left");
-                    else text.append(", ETA: Calculating");
+                    if (eta >= 0) text.append(String.format(Locale.ROOT, t.t(", about %s left"), duration(eta)));
+                    else text.append(t.t(", ETA: Calculating"));
                     text.append('\n');
                 } else {
-                    text.append("Speed: Calculating, ETA: Calculating\n");
+                    text.append(t.t("Speed: Calculating, ETA: Calculating")).append('\n');
                 }
             } else if (rate > 0) {
-                text.append(String.format(Locale.ROOT, "Speed: %.1f MiB/s\n", rate / (1 << 20)));
+                text.append(String.format(Locale.ROOT, t.t("Speed: %.1f MiB/s"), rate / (1 << 20))).append('\n');
             }
         }
-        text.append(String.format(Locale.ROOT, "Elapsed: %d:%02d", elapsedMs / 60_000, (elapsedMs / 1000) % 60));
+        text.append(String.format(Locale.ROOT, t.t("Elapsed: %d:%02d"), elapsedMs / 60_000, (elapsedMs / 1000) % 60));
         return text.toString();
     }
 }

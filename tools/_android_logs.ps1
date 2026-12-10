@@ -116,6 +116,8 @@ function Get-LoggedBuild([string[]]$Lines) {
     $result = [pscustomobject]@{ Launcher = ''; Check = '' }
     foreach ($line in @($Lines)) {
         if ($line -match '\[launcher\] build: (\S+)\s*$') { $result.Launcher = $Matches[1] }
+        elseif ($line -match '\[native\] native library: .*, build (\S+), pid \d+\s*$') { $result.Launcher = $Matches[1] }
+        elseif ($line -match '\[session\] .*\bbuild (\S+?),') { $result.Launcher = $Matches[1] }
         elseif ($line -match '\[worker \d+\] (build (MISMATCH: .+|\S+: Java code and native library are from the same build|fingerprint unknown.*))\s*$') {
             $result.Check = $Matches[1]
         }

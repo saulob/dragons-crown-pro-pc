@@ -13,6 +13,13 @@ blocks, export order and content (current, then previous sessions; a missing ses
 file), and the execution environment classification including contradictory evidence and ELF header parsing. It runs
 in an isolated temporary directory with a 30 s watchdog. `tools/test.ps1` (step "Android diagnostics tests") and
 `tools/build.sh --test` compile it with `javac` and run it; both skip it when no JDK is installed.
+`tests/android/DeviceDiagnosticsTests.java`, run by it, covers Share Device Diagnostics: the run summary (time on screen
+only in the foreground and after the first frame, the histogram, damaged files, the newest-10 rule), the outcome names,
+a GPU record older than the run being ignored, configured versus actual driver, unavailable and out-of-range device values
+left out, the report's JSON and the pending queue. The launcher tests (`TestDeviceReports`) cover the default-off setting,
+the sender's queue (malformed, expired and foreign files removed, batches of 10, answered reports removed, a limited lobby
+keeping them, Off discarding only report files) and the Worker tests (`server/lobby/test/device_diagnostics.test.js`) the
+lobby side.
 
 ## Synthetic CPU self-tests (implemented in phase 02)
 
@@ -123,7 +130,7 @@ The device report also records the `ro.dalvik.vm.native.bridge` property (inform
 
 ## Diagnostic log and export
 
-- The launcher creates the numbered session log `files/logs/dcp_android_NNN.log` (newest 10 kept, same names as
+- The launcher creates the numbered session log `files/logs/dcp_android_NNN.log` (newest 30 kept, same names as
   before) in `onCreate`, before anything native, and writes the build, device and environment facts and the system's
   recent process-exit history to it.
 - The launcher, the worker's Java side and the native library append to that one file (`O_APPEND`, one write per
@@ -138,7 +145,25 @@ The device report also records the `ro.dalvik.vm.native.bridge` property (inform
   exit history), the current session log, the three previous session logs (the crashed sessions of earlier launches)
   and this app's logcat (at most 3000 lines, stopped after 5 s). The result line says how many bytes were written; a
   failure is shown as `FAILED: ...`. Cancelling the file picker says that nothing was written.
-- The logs contain device and build facts and app-private paths; no account names, user folder contents or game data.
+- Every game run has its own numbered log, opened by the launcher just before Play. Its header names the run, the
+  build fingerprint and the launcher log it came from; the native library adds its own `BuildId`. Logs are on by
+  default; the newest 30 are kept and the folder is held under 64 MiB (the two newest always stay).
+- When the game ends, the launcher appends an `[outcome]` block to that run's log: `failed: yes|no`, the game screen's
+  own result and the system's exit record (`ApplicationExitInfo`: reason, signal, memory at exit), plus the crash
+  summary from the tombstone or the head of the ANR trace when the system kept one. Android often keeps no tombstone
+  for an app's native crash; the block then says the details are unavailable. A run that ended while the launcher was
+  not running gets its outcome the next time the launcher opens.
+- While the game screen is open it logs a heartbeat once a minute (seconds, frames, resident memory, foreground or
+  background) and one line when no frame arrives for 15 s in the foreground, then one when frames resume. The
+  heartbeat never stops the game, so a freeze is reported, not ended.
+- Each log also carries a device section measured by the system (Android release and API, manufacturer and model, SoC
+  where the system reports it, GPU, cores, memory, display mode and density, APK version). A value the system does not
+  report is written as such, never guessed.
+- The Bug Report page lists the newest ten Android game logs, preselects the newest run that ended abnormally and
+  rescans when the page is opened again after a crash. A log larger than the 64 KiB report limit keeps its session
+  facts from the start, followed by the end of the log.
+- The logs contain device and build facts and app-private paths; no account names, serial numbers, device
+  identifiers, tokens, user folder contents, saves or game data.
 
 ### Collecting logs over USB (AND-05)
 
@@ -428,7 +453,7 @@ Needs a `-Fex -Gpu` APK, an imported game and "Boot game".
 5. Menu button: change opacity and size, edit the layout (move, resize, DONE), reopen the game and check it was kept,
    then reset it.
 6. While holding the stick, open the menu or press Home: nothing stays pressed afterwards.
-7. Android Back opens the menu instead of stopping the game; "Stop game" asks first.
+7. Android Back opens the menu instead of stopping the game; Exit Game asks first.
 
 A black screen is a rendering problem: the controls draw independently of it and do not fix it. Report it separately
 with the exported log.
@@ -455,13 +480,43 @@ Same package requirements as above. Nothing here has been run on a device yet.
    orientation, and the character does not move while it is open.
 2. Tap rows, drag the list to scroll, change a live setting (frame counter) and a restart setting (render resolution
    or Enable Boss Battle). Back closes the overlay; L3+R3 on the virtual pad opens it again.
-3. Stop the game and boot again: the restart setting applies (the `startup summary:` shows render resolution or Boss
+3. Exit Game and boot again: the restart setting applies (the `startup summary:` shows render resolution or Boss
    Battle) and `user/dcp.ini` keeps every choice.
 4. With Enable Boss Battle on, open the Inn: the Boss Battle row, its screen and one fight; the campaign save is
    unchanged after returning to the title.
 5. A text field (character name) opens the Android keyboard; OK and Cancel both return to the game.
 6. Export the log and check the guest CPU self-test lines `host -> guest (stack, xmm)` and
    `nested guest call (stack, xmm)`.
+
+## Manual Share Device Diagnostics test (physical ARM64 phone, AND-27)
+
+Needs the Worker with `device.report` deployed (server/lobby/README.md). Nothing here has been run on a device yet.
+
+1. With Share Device Diagnostics Off, play and exit the game: no `files/telemetry/pending/` report is made and the
+   launcher's session log has no `device diagnostics:` line.
+2. Turn it On, play a few minutes, exit with Exit Game: the launcher's session log shows `device diagnostics: report of
+   ... queued (normal)` and `files/telemetry/pending/` is empty again once the report was sent.
+3. On `/admin`, the Android Devices section counts the run with the phone's model, GPU, driver (Turnip or System) and an
+   average FPS once the group has 5 runs.
+4. Force a crash or a force stop from recent apps, start the app again: the recovered run is reported once
+   (`native_crash` or `user_closed`), never twice.
+5. Turn it Off with reports waiting (airplane mode before step 2): the next launcher start discards them.
+
+## Manual Early Story Online, links and Exit Game test (physical ARM64 phone, AND-32)
+
+Nothing here has been run on a device yet.
+
+1. Online page, Settings tab (Online play On): turn Early Story Online On and press PLAY. The launcher log shows
+   `saved: Online play on, Early Story Online on` and the game log `Early Story Online: setting on (persisted), Online
+   Play on, effective on; Hydeland prompt eligible once the town accepts input`. With it Off the same line reads `setting
+   off (persisted)` or `(default)` and `not eligible: the Early Story Online setting is off`.
+2. With it On, leave Dragon's Haven Inn: the game's "Go online?" question appears as on Windows. In Hydeland the top help
+   dialog reads "[Triangle] Open Network Menu" and the virtual Triangle opens the Network Menu.
+3. Tap By SauloB, Sponsor on GitHub, the repository, documentation and release links, and the Bug Report links: each opens
+   in the browser, and Back returns to the launcher on the same page. With no browser (or a log path), a dialog shows the
+   address and Copy link copies it.
+4. The game menu has Resume, Options, the controller settings and Exit Game; there is no Stop game. Exit Game returns to
+   the launcher without a boot summary over the game.
 
 ## Test device
 

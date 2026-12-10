@@ -28,14 +28,23 @@ final class TouchControllerOverlay extends View {
     private final TouchLayout layout;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int cutoutLeft, cutoutTop, cutoutRight, cutoutBottom;
+    private static final long TAP_MS = 160;
     private Runnable onEditDone;
+    private AndroidText text = AndroidText.ENGLISH;
 
     TouchControllerOverlay(Context context, TouchSettings settings, Host host) {
         super(context);
         this.settings = settings;
         this.host = host;
         layout = new TouchLayout(settings);
-        setContentDescription("On-screen PlayStation controller");
+        setContentDescription(text.t("On-screen PlayStation controller"));
+    }
+
+    /** The launcher's language, read again by the game screen as it resumes. */
+    void language(AndroidText language) {
+        text = language;
+        setContentDescription(text.t("On-screen PlayStation controller"));
+        invalidate();
     }
 
     private void fit() {
@@ -116,11 +125,19 @@ final class TouchControllerOverlay extends View {
         host.layoutChanged();
     }
 
+    /** One right-side touchpad click, held long enough for the game to read it. */
+    void tapTouchpadRight() {
+        TouchLayout.Pad pad = new TouchLayout.Pad();
+        pad.touchpad = TouchLayout.TOUCHPAD_RIGHT;
+        host.pad(pad);
+        postDelayed(this::publish, TAP_MS);
+    }
+
     private void confirmReset() {
-        new AlertDialog.Builder(getContext()).setTitle("Reset controller layout?")
-                .setMessage("All buttons go back to their default places and sizes.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Reset", (dialog, which) -> resetLayout()).show();
+        new AlertDialog.Builder(getContext()).setTitle(text.t("Reset controller layout?"))
+                .setMessage(text.t("All buttons go back to their default places and sizes."))
+                .setNegativeButton(text.t("Cancel"), null)
+                .setPositiveButton(text.t("Reset"), (dialog, which) -> resetLayout()).show();
     }
 
     private boolean onEditTouch(MotionEvent event) {
@@ -147,7 +164,7 @@ final class TouchControllerOverlay extends View {
         return true;
     }
 
-    /** In PS Vita Direct Touch the pointer sits a little above the finger, so the finger does not hide it. */
+    /** In Direct Touch the pointer sits a little above the finger, so the finger does not hide it. */
     private void surface(int action, int id, float px, float py, long time) {
         // The port's own menus take the finger where it is.
         float lift = NativeBridge.nativeGameMenuOpen() ? 0 : settings.pointerLiftPx(getResources().getDisplayMetrics().density);
@@ -170,6 +187,10 @@ final class TouchControllerOverlay extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            // The first finger: none can still be down, so a finger whose lift was never delivered is let go.
+            if (action == MotionEvent.ACTION_DOWN && layout.release()) {
+                host.surface(NativeBridge.TOUCH_CANCEL_ALL, 0, 0, 0, 0);
+            }
             String owner = layout.down(id, event.getX(at), event.getY(at));
             if (TouchLayout.SURFACE.equals(owner)) {
                 surface(NativeBridge.TOUCH_DOWN, id, event.getX(at), event.getY(at), event.getEventTime());
@@ -227,7 +248,9 @@ final class TouchControllerOverlay extends View {
 
     private void rectangle(Canvas c, String name, float width, String text) {
         float x = layout.x(name), y = layout.y(name), s = layout.size(name);
-        float half = width * s / 2, halfH = 25 * s, radius = 14 * s;
+        boolean wide = TouchLayout.wide(name);
+        float half = wide ? TouchLayout.WIDE_HALF_WIDTH * s : width * s / 2;
+        float halfH = (wide ? TouchLayout.WIDE_HALF_HEIGHT : 25) * s, radius = 14 * s;
         paint.setStyle(Paint.Style.FILL);
         color(name.equals(layout.dragged()) ? 0xffe8dfc9 : layout.isPressed(name) ? 0xaae8dfc9 : 0x6630394c);
         c.drawRoundRect(x - half, y - halfH, x + half, y + halfH, radius, radius, paint);
@@ -235,7 +258,7 @@ final class TouchControllerOverlay extends View {
         color(0xbbc6ad76);
         paint.setStrokeWidth(2);
         c.drawRoundRect(x - half, y - halfH, x + half, y + halfH, radius, radius, paint);
-        label(c, text, x, y, 19 * s);
+        label(c, text, x, y, (wide ? 26 : 19) * s);
     }
 
     private void drawStick(Canvas c, String name) {
@@ -269,9 +292,8 @@ final class TouchControllerOverlay extends View {
         rectangle(c, "l1", 108, "L1");
         rectangle(c, "r1", 108, "R1");
         rectangle(c, "r2", 108, "R2");
-        rectangle(c, "share", 108, "SHARE");
-        rectangle(c, "touchpad", 126, "TOUCH");
-        rectangle(c, "options", 108, "OPTIONS");
+        rectangle(c, "padmenu", 144, "MENU");
+        rectangle(c, "start", 144, "START");
         circle(c, "up", 39, "▲", 0xffc6ad76);
         circle(c, "left", 39, "◀", 0xffc6ad76);
         circle(c, "right", 39, "▶", 0xffc6ad76);
@@ -296,14 +318,14 @@ final class TouchControllerOverlay extends View {
         if (layout.editing() || layout.controlsShown()) drawControls(c);
         if (layout.editing()) {
             c.translate(layout.barShift(), 0);
-            barButton(c, TouchLayout.BAR_RESET, "RESET", true);
+            barButton(c, TouchLayout.BAR_RESET, text.t("RESET"), true);
             barButton(c, TouchLayout.BAR_MINUS, "−", layout.selected() != null);
-            barButton(c, TouchLayout.BAR_DONE, "DONE", true);
+            barButton(c, TouchLayout.BAR_DONE, text.t("DONE"), true);
             barButton(c, TouchLayout.BAR_PLUS, "+", layout.selected() != null);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xffe8dfc9);
-            label(c, layout.selected() == null ? "Drag a button to move and select it"
-                    : "Drag to move · −/+ to resize · DONE when finished", 640, TouchLayout.BAR_BOTTOM + 110, 17);
+            label(c, text.t(layout.selected() == null ? "Drag a button to move and select it"
+                    : "Drag to move · −/+ to resize · DONE when finished"), 640, TouchLayout.BAR_BOTTOM + 110, 17);
         } else {
             /* Always drawn: the menu stays reachable by touch when the controls are hidden. */
             float x = layout.menuX(), y = TouchLayout.MENU_Y;
@@ -311,7 +333,7 @@ final class TouchControllerOverlay extends View {
             paint.setColor(0x5530394c);
             c.drawCircle(x, y, TouchLayout.MENU_RADIUS, paint);
             paint.setColor(0xaae8dfc9);
-            label(c, "≡", x, y, 30);
+            label(c, "≡", x, y, 44);
         }
         c.restore();
     }

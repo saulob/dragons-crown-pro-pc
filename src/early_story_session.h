@@ -52,6 +52,8 @@ void early_story_session_owner_changed(int is_owner);
 EarlyStoryRole early_story_session_role(void);
 /* A guest seated in a story session room. */
 int early_story_story_room_guest(void);
+/* A guest seated in any room the session follows (a story room or a normal one, not a Boss Battle room). */
+int early_story_seated_guest(void);
 /* Leave, kick, disconnect, room closed, failed join, host gone: the next story read sees the real record. */
 void early_story_session_reset(void);
 /* A room another feature hands over or takes back while everyone stays in it: Matching2's join rule applied in place

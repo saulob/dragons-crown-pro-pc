@@ -75,7 +75,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <h2>Platforms in multiplayer rooms</h2>
       <p id="platform-note" class="muted"></p>
       <div class="cards" id="platform-cards"></div>
-      <div id="d-mix"></div>
+      <div class="scroll"><table id="d-mix"></table></div>
       <h2 class="sub">Difficulty in multiplayer rooms</h2>
       <p id="difficulty-note" class="muted"></p>
       <p id="difficulty-unknown" class="muted"></p>
@@ -175,6 +175,59 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <p id="integrity-note" class="muted"></p>
       <div class="cards" id="integrity-live"></div>
       <div id="d-integrity"></div>
+    </div>
+    <h2 class="section">Android Devices</h2>
+    <div class="panel">
+      <div class="toolbar">
+        <label for="ad-days">Period</label>
+        <select id="ad-days">
+          <option value="1">Last 24 Hours</option>
+          <option value="7">Last 7 Days</option>
+          <option value="30" selected>Last 30 Days</option>
+          <option value="90">Last 90 Days</option>
+        </select>
+        <label for="ad-version">App version</label>
+        <select id="ad-version"><option value="">All</option></select>
+        <label for="ad-android">Android</label>
+        <select id="ad-android"><option value="">All</option></select>
+        <label for="ad-gpu">GPU</label>
+        <select id="ad-gpu"><option value="">All</option></select>
+        <label for="ad-driver">Driver</label>
+        <select id="ad-driver"><option value="">All</option></select>
+        <label for="ad-model">Device</label>
+        <select id="ad-model"><option value="">All</option></select>
+      </div>
+      <p id="ad-note" class="muted"></p>
+      <div class="cards" id="ad-cards"></div>
+      <h2>Session Outcomes</h2>
+      <div class="scroll"><table id="ad-outcomes"></table></div>
+      <h2>By Device</h2>
+      <p id="ad-sample-note" class="muted"></p>
+      <div class="scroll"><table id="ad-models"></table></div>
+      <h2>By GPU</h2>
+      <div class="scroll"><table id="ad-gpus"></table></div>
+      <h2>By Graphics Driver</h2>
+      <div class="scroll"><table id="ad-drivers"></table></div>
+      <h2>Devices and Software</h2>
+      <div class="grid">
+        <div id="ad-d-model"></div>
+        <div id="ad-d-manufacturer"></div>
+        <div id="ad-d-android"></div>
+        <div id="ad-d-api"></div>
+        <div id="ad-d-soc"></div>
+        <div id="ad-d-gpu"></div>
+        <div id="ad-d-vulkan-device"></div>
+        <div id="ad-d-driver"></div>
+        <div id="ad-d-turnip"></div>
+        <div id="ad-d-vulkan"></div>
+        <div id="ad-d-ram"></div>
+        <div id="ad-d-duration"></div>
+        <div id="ad-d-crash"></div>
+        <div id="ad-d-mode"></div>
+      </div>
+      <h2>Delivery Health</h2>
+      <p id="ad-health-note" class="muted"></p>
+      <div class="cards" id="ad-health"></div>
     </div>
     <h2 class="section">Historical activity</h2>
     <div class="panel">
@@ -556,6 +609,7 @@ button.danger { background: var(--error); border-color: var(--error); color: #ff
 .dialog p.error { margin: 0 0 12px; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .bug-log { max-height: 480px; overflow: auto; margin: 0; padding: 10px; background: var(--surface-0); border: 1px solid var(--border); border-radius: 6px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre; }
+.bug-backtrace pre { margin: 0; overflow-x: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre; }
 .notes ul { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; }
 .notes li { margin: 4px 0; }
 .tip {
@@ -956,13 +1010,18 @@ export const ADMIN_JS = String.raw`(function () {
     $('platform-note').textContent = 'Last ' + history.days + ' days, multiplayer rooms that ended (' + fmt(classified) + '). ' +
       'Used relay means the relay carried at least one frame of the room; a room can also have been direct.' + began;
     cards.appendChild(card('Cross-platform rooms', fmt(t.rooms_cross_platform) + ' · ' + share(t.rooms_cross_platform, classified)));
+    cards.appendChild(card('Rooms that stayed direct', fmt(Math.max(0, t.rooms_with_guest - t.rooms_relayed)) + ' · ' +
+      share(Math.max(0, t.rooms_with_guest - t.rooms_relayed), t.rooms_with_guest)));
+    cards.appendChild(card('Rooms that used relay', fmt(t.rooms_relayed) + ' · ' + share(t.rooms_relayed, t.rooms_with_guest)));
     cards.appendChild(card('Android multiplayer rooms', fmt(t.rooms_android) + ' · ' + share(t.rooms_android, classified)));
     cards.appendChild(card('Android cross-platform rooms', fmt(t.rooms_android_cross)));
     cards.appendChild(card('PC \u2194 Android rooms', fmt(t.rooms_android_pc)));
     cards.appendChild(card('Android rooms that used relay', fmt(t.rooms_android_relayed) + ' · ' + share(t.rooms_android_relayed, t.rooms_android)));
     cards.appendChild(card('Android cross-platform rooms that used relay',
       fmt(t.rooms_android_cross_relayed) + ' · ' + share(t.rooms_android_cross_relayed, t.rooms_android_cross)));
-    rows(mix, 'Platforms in a room', mixes, function (v) { return v.split('+').join(' + '); });
+    table(mix, ['Platforms in a room', 'Rooms', 'Share'], mixes.map(function (m) {
+      return [m.value.split('+').join(' + '), fmt(m.count), share(m.count, classified)];
+    }));
   }
 
   var DIFFICULTY = { normal: 'Normal', hard: 'Hard', infernal: 'Infernal', ultimate: 'Ultimate' };
@@ -1467,10 +1526,38 @@ export const ADMIN_JS = String.raw`(function () {
     bugFeedbackFacts(r);
   }
 
+  // An Android log ends with the system's record of how the game ended ("[outcome]" lines): a crash recorded there
+  // comes with no separate crash file.
+  function logCrash(text) {
+    var crash = { result: '', signal: '', thread: '', frames: [] };
+    String(text || '').split('\n').forEach(function (line) {
+      var at = line.indexOf('[outcome] ');
+      if (at < 0) return;
+      var body = line.slice(at + 10);
+      if (body.indexOf('result: ') === 0) crash.result = body.slice(8);
+      else if (body.indexOf('crash: ') === 0) crash.signal = body.slice(7);
+      else if (body.indexOf('crash thread: ') === 0) crash.thread = body.slice(14);
+      else if (/^\s+#\d+ /.test(body) && crash.frames.length < 32) crash.frames.push(body.trim());
+    });
+    return crash.signal || /crash|not responding/i.test(crash.result) ? crash : null;
+  }
+
   function bugDumpLabel(r) {
     if (r.dump_status === 'stored') return 'Stored, ' + r.dump_file + ' (' + fmt(r.dump_bytes) + ' bytes)';
     if (r.dump_status === 'uploading') return 'Announced, upload not finished (' + r.dump_file + ')';
-    return 'No crash report';
+    return logCrash(r.log_text) ? 'No separate crash file; the log records the crash' : 'No crash report';
+  }
+
+  function bugCrashFacts(facts, r) {
+    var crash = logCrash(r.log_text);
+    if (!crash) return;
+    bugFact(facts, 'Crash category', crash.result);
+    bugFact(facts, 'Signal', crash.signal);
+    bugFact(facts, 'Crash thread', crash.thread);
+    facts.appendChild(el('dt', '', 'Backtrace'));
+    var trace = el('dd', 'bug-backtrace', '');
+    trace.appendChild(el('pre', '', crash.frames.length ? crash.frames.join('\n') : '–'));
+    facts.appendChild(trace);
   }
 
   function bugDetail(r) {
@@ -1491,6 +1578,7 @@ export const ADMIN_JS = String.raw`(function () {
     bugFact(facts, 'Original log file', r.log_file);
     bugFact(facts, 'Log clipped', r.log_clipped === 'yes' ? 'Yes, only its end was sent' : 'No');
     bugFact(facts, 'Crash report', bugDumpLabel(r));
+    bugCrashFacts(facts, r);
     $('bug-download-dump').hidden = r.dump_status !== 'stored';
     $('bug-log-name').textContent = 'Sanitized log';
     $('bug-log').textContent = bugLogText;
@@ -1722,9 +1810,136 @@ export const ADMIN_JS = String.raw`(function () {
     $('status').textContent = 'Updated ' + timeLabel.format(summary.generated) + ' (Sao Paulo)';
   }
 
+  var AD_FILTERS = ['version', 'android', 'gpu', 'driver', 'model'];
+  var AD_TABLES = ['ad-outcomes', 'ad-models', 'ad-gpus', 'ad-drivers'];
+  var AD_LISTS = [['ad-d-model', 'Devices', 'model'], ['ad-d-manufacturer', 'Manufacturers', 'manufacturer'],
+    ['ad-d-android', 'Android versions', 'android'], ['ad-d-api', 'API levels', 'api'], ['ad-d-soc', 'SoCs', 'soc'],
+    ['ad-d-gpu', 'GPU hardware', 'gpu'], ['ad-d-vulkan-device', 'Vulkan devices', 'vulkan_device'],
+    ['ad-d-driver', 'Graphics drivers', 'driver'], ['ad-d-turnip', 'Turnip versions', 'turnip'],
+    ['ad-d-vulkan', 'Vulkan versions', 'vulkan'], ['ad-d-ram', 'RAM', 'ram'], ['ad-d-duration', 'Session length', 'duration'],
+    ['ad-d-crash', 'Native crash signals', 'crash'], ['ad-d-mode', 'Online or offline', 'mode']];
+  var OUTCOME_NAMES = { normal: 'Normal exit', user_closed: 'Closed by the user', native_crash: 'Native crash',
+    java_crash: 'Java crash', anr: 'Not responding (ANR)', freeze: 'Freeze detected', graphics_failed: 'Graphics failed to start',
+    low_memory: 'Ended for low memory', killed: 'Unexpected termination', unknown: 'Unknown' };
+  var AD_VALUE_NAMES = {
+    ram: { under_3_gb: 'Under 3 GB', '3_4_gb': '3 to 4 GB', '4_6_gb': '4 to 6 GB', '6_8_gb': '6 to 8 GB', '8_12_gb': '8 to 12 GB',
+      '12_gb_or_more': '12 GB or more' },
+    duration: { under_1m: 'Under 1 minute', '1_5m': '1 to 5 minutes', '5_15m': '5 to 15 minutes', '15_60m': '15 to 60 minutes',
+      over_1h: 'Over 1 hour' },
+    driver: { turnip: 'Turnip', system: 'System' },
+    outcome: OUTCOME_NAMES,
+    mode: { online: 'Online', offline: 'Offline' }
+  };
+
+  function adName(list, value) {
+    if (value === 'unavailable') return 'Unavailable';
+    var names = AD_VALUE_NAMES[list];
+    return names && names[value] ? names[value] : value;
+  }
+  function adMs(v) { return v === null || v === undefined ? '–' : v > 1000 ? 'over 1000 ms' : v + ' ms'; }
+  function adMib(v) { return v === null || v === undefined ? '–' : fmt(v) + ' MiB'; }
+  function adNumber(v) { return v === null || v === undefined ? '–' : String(v); }
+  function adSample(n, min) { return fmt(n) + (n < min ? ' (too few)' : ''); }
+
+  function androidQuery() {
+    var parts = ['days=' + encodeURIComponent($('ad-days').value || '30')];
+    AD_FILTERS.forEach(function (name) {
+      var value = $('ad-' + name).value;
+      if (value) parts.push(name + '=' + encodeURIComponent(value));
+    });
+    return parts.join('&');
+  }
+
+  function fillAndroidFilter(name, options, chosen) {
+    var select = $('ad-' + name);
+    clear(select);
+    var all = el('option', '', 'All');
+    all.value = '';
+    select.appendChild(all);
+    var values = options.map(function (o) { return o.value; });
+    if (chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
+    values.forEach(function (v) {
+      var option = el('option', '', v);
+      option.value = v;
+      select.appendChild(option);
+    });
+    select.value = chosen || '';
+  }
+
+  function androidGroups(node, first, groups, min) {
+    if (!groups.length) { nothing(node, 'No run in this selection.'); return; }
+    table(node, [first, 'Runs', 'Crash Rate', 'Abnormal Rate', 'Average FPS', 'Frame Time p50', 'Frame Time p95', 'Frame Time p99',
+      'Severe Stalls / Hour', 'Average Peak RSS', 'Average PSS', 'Performance Sample'], groups.map(function (g) {
+      return [adName('', g.value), fmt(g.runs), ratio(g.crash_rate), ratio(g.abnormal_rate), adNumber(g.fps), adMs(g.p50_ms),
+        adMs(g.p95_ms), adMs(g.p99_ms), adNumber(g.severe_stalls_per_hour), adMib(g.rss_peak_mib), adMib(g.pss_avg_mib),
+        adSample(g.sample, min)];
+    }));
+  }
+
+  function androidDevices(data) {
+    var cards = $('ad-cards');
+    var health = $('ad-health');
+    clear(cards);
+    clear(health);
+    AD_LISTS.forEach(function (l) { clear($(l[0])); });
+    if (!data || !data.totals) {
+      $('ad-note').textContent = 'The service has not reported Android device diagnostics: an older Worker, or the read failed.';
+      $('ad-sample-note').textContent = '';
+      $('ad-health-note').textContent = '';
+      AD_TABLES.forEach(function (id) { clear($(id)); });
+      return;
+    }
+    var min = data.min_sample;
+    var t = data.totals;
+    AD_FILTERS.forEach(function (name) { fillAndroidFilter(name, data.options[name] || [], data.filters[name] || ''); });
+    $('ad-note').textContent = 'Game runs reported by Android players who turned on Share Device Diagnostics, one report per ' +
+      'finished run, recorded from ' + timeLabel.format(data.since) + ' (Sao Paulo); nothing before that exists. ' +
+      'Last ' + data.days + ' days from ' + data.first + '. Averages, percentiles and rates are withheld (–) for fewer than ' +
+      min + ' runs. A crash is a native crash, a Java crash or an ANR; abnormal is any end but a normal exit or the user closing the game.';
+    [['Android Runs', fmt(t.runs)], ['Normal Exits', fmt(t.normal)], ['Abnormal Exits', fmt(t.abnormal) + ' · ' + ratio(t.abnormal_rate)],
+      ['Crash Rate', ratio(t.crash_rate) + ' · ' + fmt(t.crashes) + ' of ' + fmt(t.runs)],
+      ['Graphics Failed to Start', fmt(t.graphics_failures)], ['Freezes Detected', fmt(t.outcomes.freeze)],
+      ['Average FPS', adNumber(t.fps) + ' · n=' + fmt(t.sample)], ['Frame Time p95', adMs(t.p95_ms)],
+      ['Severe Stalls / Hour', adNumber(t.severe_stalls_per_hour)], ['Average Peak RSS', adMib(t.rss_peak_mib) + ' · n=' + fmt(t.rss_sample)],
+      ['Average PSS', adMib(t.pss_avg_mib) + ' · n=' + fmt(t.pss_sample)],
+      ['Memory Pressure / Run', adNumber(t.memory_pressure_per_run)],
+      ['Average Session', t.average_duration_s === null ? '–' : fmt(Math.round(t.average_duration_s / 60)) + ' min'],
+      ['Online Runs', fmt(t.online_runs)]].forEach(function (c) { cards.appendChild(card(c[0], c[1])); });
+    table($('ad-outcomes'), ['Outcome', 'Runs', 'Share'], Object.keys(OUTCOME_NAMES).map(function (k) {
+      return [OUTCOME_NAMES[k], fmt(t.outcomes[k]), share(t.outcomes[k], t.runs)];
+    }));
+    $('ad-sample-note').textContent = 'Runs counts every report; Performance Sample counts the runs that showed frames in the ' +
+      'foreground. A frame over 250 ms is a severe stall.';
+    androidGroups($('ad-models'), 'Device', data.by_model, min);
+    androidGroups($('ad-gpus'), 'GPU', data.by_gpu, min);
+    if (data.by_driver.length) {
+      table($('ad-drivers'), ['Driver', 'Runs', 'Crashes', 'Crash Rate', 'Graphics Failed to Start', 'Average FPS', 'Performance Sample'],
+        data.by_driver.map(function (g) {
+          return [adName('driver', g.value), fmt(g.runs), fmt(g.crashes), ratio(g.crash_rate), fmt(g.graphics_failures),
+            adNumber(g.fps), adSample(g.sample, min)];
+        }));
+    } else nothing($('ad-drivers'), 'No run in this selection.');
+    AD_LISTS.forEach(function (l) {
+      rows($(l[0]), l[1], data.distributions[l[2]] || [], function (v) { return adName(l[2], v); });
+    });
+    var h = data.health;
+    $('ad-health-note').textContent = 'Deliveries over the last ' + h.days + ' days, whatever the selection above.';
+    [['Reports Received', fmt(h.received)], ['Accepted', fmt(h.accepted)], ['Duplicates Ignored', fmt(h.duplicates)],
+      ['Rejected', fmt(h.rejected)]].forEach(function (c) { health.appendChild(card(c[0], c[1])); });
+    Object.keys(h.reasons).forEach(function (k) { health.appendChild(card('Rejected: ' + k, fmt(h.reasons[k]))); });
+  }
+
+  function loadAndroid() {
+    return api('/admin/api/android?' + androidQuery()).then(androidDevices).catch(function (error) {
+      if (error instanceof AuthError) { signOut('The token was not accepted.'); return; }
+      androidDevices(null);
+    });
+  }
+
   function load() {
     var days = $('range').value;
     $('status').textContent = 'Loading…';
+    loadAndroid();
     return Promise.all([api('/admin/api/summary'), api('/admin/api/history?days=' + encodeURIComponent(days))])
       .then(function (r) { render(r[0], r[1]); })
       .catch(function (error) {
@@ -1802,6 +2017,9 @@ export const ADMIN_JS = String.raw`(function () {
   $('refresh').addEventListener('click', load);
   $('range').addEventListener('change', load);
   $('bt-period').addEventListener('change', function () { bossTelemetry(); });
+  ['ad-days'].concat(AD_FILTERS.map(function (name) { return 'ad-' + name; })).forEach(function (id) {
+    $(id).addEventListener('change', loadAndroid);
+  });
   ['bug-version', 'bug-build', 'bug-day', 'bug-status-filter', 'bug-feedback-filter'].forEach(function (id) { $(id).addEventListener('change', renderBugList); });
   $('signout').addEventListener('click', function () { signOut(''); });
   $('menu-button').addEventListener('click', function () {

@@ -125,6 +125,9 @@ private:
     void RequestAppearance();
     void DrawAppearanceLoading(trg::Ui& ui);
     void AdvanceAppearanceLoad();
+    void FailAppearance(std::string error);
+    static constexpr double kAppearanceSlowSeconds = 10.0;
+    static constexpr double kAppearanceTimeoutSeconds = 180.0;
     void CollectAppearanceLoad();
     bool AppearanceJobCurrent() const;
     void DrawColorPicker(trg::Ui& ui, CustomLook& look, const CustomPart& part);
@@ -234,6 +237,8 @@ private:
     };
     std::optional<AppearanceJob> appearance_job_;
     bool appearance_failed_ = false;
+    std::string appearance_error_;
+    double appearance_started_ = 0.0;
 
     InventorySelection inventory_selection_;
     InventoryQuery inventory_query_;

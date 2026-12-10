@@ -109,6 +109,18 @@ void TestScheduleAndBounds() {
         Check(sched.TryReservePngSlot(), "png cap allows up to kMaxPngs");
     }
     Check(!sched.TryReservePngSlot(), "png cap rejects beyond kMaxPngs");
+
+    DcpPixelDiag::SampleSchedule visible;
+    Check(visible.PollSlot(1.0) == 0, "visible: 1s sample still taken");
+    Check(visible.PollSlot(5.0) == 1, "visible: 5s sample still taken");
+    visible.StopAfterVisibleFrame();
+    Check(visible.PollSlot(15.0) == -1, "visible: no 15s sample after a visible final image");
+    Check(visible.PollSlot(30.0) == -1, "visible: no 30s sample after a visible final image");
+
+    DcpPixelDiag::SampleSchedule black;
+    for (const double t : {1.0, 5.0, 15.0, 30.0}) {
+        Check(black.PollSlot(t) >= 0, "black screen: every sample is still taken");
+    }
 }
 
 void TestSessionImageNames() {

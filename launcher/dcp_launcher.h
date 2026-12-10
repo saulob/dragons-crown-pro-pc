@@ -210,6 +210,9 @@ int dcp_ai_companion_cooking(const char *settings_file);
 /* 1 when the player shares Boss Battle results with the community server (share_boss_battle_statistics; 0 by default). */
 int dcp_share_boss_battle_statistics(const char *settings_file);
 
+/* 1 when the player shares anonymous Android device diagnostics (share_device_diagnostics; 0 by default). */
+int dcp_share_device_diagnostics(const char *settings_file);
+
 /* 1 when the player confirmed the current Leaderboards notice and Leaderboard Participation is on; Online play is not
  * checked. */
 int dcp_leaderboards_publish(const char *settings_file);
@@ -220,6 +223,9 @@ unsigned dcp_endgame_unlocks(const char *settings_file);
 
 /* 1 when this player may host Early Story Online (early_story_online; 0 by default; DCP_EARLY_STORY_ONLINE overrides); Online play is not checked. */
 int dcp_early_story_online(const char *settings_file);
+
+/* Where that value comes from: "environment", "persisted" (the file sets it) or "default". */
+const char *dcp_early_story_online_source(const char *settings_file);
 
 /* The Skip Offers the settings file turns on (skip_offers.h bits; none by default). */
 unsigned dcp_skip_offers(const char *settings_file);

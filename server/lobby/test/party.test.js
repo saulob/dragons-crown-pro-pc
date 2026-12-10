@@ -9,6 +9,7 @@ import { SAMPLE_MS, metricsDay } from '../src/metrics.js';
 import { MAX_PARTY, PARTY_CLASSES, PARTY_COMPOSITIONS, PARTY_DIMENSIONS, PARTY_ROWS_PER_DAY, PARTY_VALUES, parsePartyReport,
   partyCounts } from '../src/party.js';
 import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
+import { DEVICE_DIAGNOSTICS_TABLES } from '../src/device_diagnostics.js';
 import { LEADERBOARDS_TABLES } from '../src/leaderboards.js';
 import { ROOM, makeLobby } from './harness.js';
 
@@ -311,7 +312,7 @@ test('the hello answer is unchanged: no capability announces party reports', () 
   const env = makeLobby();
   const reply = env.connect().hello(GAME);
   assert.deepEqual(reply.capabilities, { relay_supported: true, relay_max_payload: 1200, story_session: true, boss_battle_session: true, appearance: true,
-    udp_endpoint: true, save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, leaderboards: 6 });
+    udp_endpoint: true, save_integrity: true, integrity_update: true, clean_online_required: false, boss_telemetry: 1, device_diagnostics: 1, leaderboards: 6 });
   assert.deepEqual(Object.keys(reply).sort(), ['account', 'capabilities', 'code', 'friend_code', 'ip', 'name', 're', 'time']);
 });
 
@@ -389,7 +390,7 @@ test('analytics hold no player, account, address, room or save information after
   }
   const tables = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
     .map((r) => r.name).sort();
-  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
+  assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
     'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);

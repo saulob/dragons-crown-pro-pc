@@ -43,6 +43,8 @@
 #include "dcp_cheats.h"
 #include "dcp_comms.h"
 #include "dcp_launcher.h"
+#include "dcp_frame_histogram.h"
+#include "device_reports.h"
 #include "startup_phase.h"
 #include "dcp_graphics.h"
 #include "dcp_keys.h"
@@ -1814,7 +1816,27 @@ void TestOverlayPanel() {
     CHECK(B::kBorderThickness == 1.0f);
     CHECK(B::Overlap({0, 0, 10, 10}, {5, 5, 15, 15}) && !B::Overlap({0, 0, 10, 10}, {10, 0, 20, 10}));
 
+    // Desktop sizes stay as they were; Android's counter is 30% larger with 25% larger menus, further from the corner.
+    CHECK(B::kSizing.ui_scale == 1.0f && B::kSizing.panel_scale == 1.0f && B::kSizing.corner_margin == 0.0f &&
+          B::kSizing.menu_top == 0.0f);
+    CHECK(B::kAndroidSizing.ui_scale == 1.25f && std::abs(B::kAndroidSizing.ui_scale * B::kAndroidSizing.panel_scale - 1.30f) < 1e-5f);
+    CHECK(B::kAndroidSizing.corner_margin > 0.0f && B::kAndroidSizing.menu_top > 0.0f);
+    const B::Insets none = B::ScaleInsets({96, 0, 0, 30}, 0, 0, 1920, 1080);
+    CHECK(none.left == 0 && none.bottom == 0);
+    const B::Insets half = B::ScaleInsets({96, 10, 20, 30}, 2400, 1080, 1200, 540);
+    CHECK(half.left == 48 && half.top == 5 && half.right == 10 && half.bottom == 15);
+    const B::Rect safe = B::Inset({0, 0, 2400, 1080}, {96, 0, 30, 0}, 9);
+    CHECK(safe.x0 == 105 && safe.y0 == 9 && safe.x1 == 2361 && safe.y1 == 1071);
+    const B::Box android_fps = B::Place(1, text_w, text_h, size, safe);
+    const B::Box plain_fps = B::Place(1, text_w, text_h, size, {0, 0, 2400, 1080});
+    CHECK(android_fps.rect.x1 < plain_fps.rect.x1 && android_fps.rect.y0 > plain_fps.rect.y0);
+    const B::Rect squeezed = B::Inset({0, 0, 100, 100}, {80, 80, 80, 80}, 0);
+    CHECK(squeezed.x0 == 50 && squeezed.x1 == 50 && squeezed.y0 == 50 && squeezed.y1 == 50);
+
     const std::string overlay = ReadAll(fs::path(DCP_SOURCE_DIR) / "gpu" / "shim" / "dcp_overlay.cpp");
+    CHECK(overlay.find("DcpOverlayBox::kSizing.ui_scale") != std::string::npos &&
+          overlay.find("DcpOverlayBox::kSizing.panel_scale") != std::string::npos &&
+          overlay.find("DcpOverlayBox::Inset(") != std::string::npos);
     CHECK(overlay.find("DrawOverlayPanel(FpsCounterBox(label.c_str()), label.c_str());") != std::string::npos);
     CHECK(overlay.find("DcpOverlayBox::NoticeCorner(DcpSettings::Get().overlay_corner)") != std::string::npos);
     CHECK(overlay.find("DrawOverlayPanel(PlaceOverlayPanel(notice_text.c_str(), corner), notice_text.c_str());") !=
@@ -2494,6 +2516,21 @@ void TestEarlyStoryOnlineSetting(const fs::path& base) {
         CHECK(dcp_early_story_online(path.c_str()) == 1);
         CHECK(dcp_early_story_online(nullptr) == 1);
     }
+    set_env("DCP_EARLY_STORY_ONLINE", nullptr);
+    const auto source_of = [&](const char* settings) { return std::string(dcp_early_story_online_source(settings)); };
+    CHECK(source_of(nullptr) == "default");
+    fs::remove(file);
+    CHECK(source_of(path.c_str()) == "default" && dcp_early_story_online(path.c_str()) == 0);
+    WriteAll(file, "vsync = 1\n");
+    CHECK(source_of(path.c_str()) == "default");
+    WriteAll(file, "early_story_online = 1\n");
+    CHECK(source_of(path.c_str()) == "persisted" && dcp_early_story_online(path.c_str()) == 1);
+    WriteAll(file, "early_story_online = 0\n");
+    CHECK(source_of(path.c_str()) == "persisted" && dcp_early_story_online(path.c_str()) == 0);
+    set_env("DCP_EARLY_STORY_ONLINE", "maybe");
+    CHECK(source_of(path.c_str()) == "persisted");
+    set_env("DCP_EARLY_STORY_ONLINE", "on");
+    CHECK(source_of(path.c_str()) == "environment" && source_of(nullptr) == "environment");
     set_env("DCP_EARLY_STORY_ONLINE", had_previous ? previous.c_str() : nullptr);
 
     int translated = 0;
@@ -2511,6 +2548,125 @@ void TestEarlyStoryOnlineSetting(const fs::path& base) {
             CHECK(ReadAll(source).find("early_story_online") == std::string::npos);
         }
     }
+}
+
+// Share Device Diagnostics: an Off-by-default key; queued reports are sent once each and discarded with sharing off.
+void TestDeviceReports(const fs::path& base) {
+    namespace dr = dcp::device_reports;
+    const fs::path ini = base / "device_reports" / "dcp.ini";
+    fs::remove_all(ini.parent_path());
+    int managed = 0;
+    for (const ManagedSetting& setting : ManagedSettings())
+        managed += setting.key == kShareDeviceDiagnosticsKey && setting.default_value == "0";
+    CHECK(managed == 1 && std::string(kShareDeviceDiagnosticsKey) == "share_device_diagnostics");
+    CHECK(dcp_share_device_diagnostics(nullptr) == 0 && dcp_share_device_diagnostics(ini.string().c_str()) == 0);
+    WriteAll(ini, "share_device_diagnostics = 1\n");
+    CHECK(dcp_share_device_diagnostics(ini.string().c_str()) == 1);
+    WriteAll(ini, "share_device_diagnostics = 0\n");
+    CHECK(dcp_share_device_diagnostics(ini.string().c_str()) == 0);
+
+    CHECK(dr::IsReportName("0123456789abcdef0123456789abcdef.json") &&
+          dr::IsReportName("0123456789abcdef0123456789abcdef.json.tmp"));
+    CHECK(!dr::IsReportName("0123456789ABCDEF0123456789abcdef.json") && !dr::IsReportName("dcp.ini") &&
+          !dr::IsReportName("0123456789abcdef0123456789abcdef.json.bak") && !dr::IsReportName(".json"));
+
+    const fs::path dir = base / "device_reports" / "telemetry" / "pending";
+    fs::create_directories(dir);
+    const uint64_t now = 1'800'000'000'000ull;
+    auto report = [&](int n, uint64_t created) {
+        char id[33];
+        std::snprintf(id, sizeof(id), "%032x", n);
+        WriteAll(dir / (std::string(id) + ".json"),
+                 std::string("{\"id\":\"") + id + "\",\"format\":1,\"created_ms\":" + std::to_string(created) +
+                     ",\"device\":{\"model\":\"Pixel 8\"},\"graphics\":{},\"game\":{},\"session\":{\"outcome\":\"normal\","
+                     "\"duration_s\":60},\"account\":\"12345\"}");
+        return std::string(id);
+    };
+    for (int i = 1; i <= 12; ++i) report(i, now - 60'000 * (13 - i));
+    const std::string expired = report(100, now - dr::kMaxAgeMs - 1);
+    WriteAll(dir / "ffffffffffffffffffffffffffffffff.json", "{not json");
+    WriteAll(dir / "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.json", "{\"id\":\"00000000000000000000000000000001\",\"format\":1,"
+                                                            "\"created_ms\":1,\"session\":{}}");
+    WriteAll(dir / "dddddddddddddddddddddddddddddddd.json.tmp", "{");
+    WriteAll(dir / "notes.txt", "kept");
+    WriteAll(dir / "cccccccccccccccccccccccccccccccc.json", std::string(dr::kFileMaxBytes + 1, ' '));
+
+    std::vector<dr::Pending> pending = dr::ReadPending(dir, now);
+    CHECK(pending.size() == 12 && pending.front().id == "00000000000000000000000000000001" &&
+          pending.back().id == "0000000000000000000000000000000c");
+    CHECK(!fs::exists(dir / (expired + ".json")) && !fs::exists(dir / "ffffffffffffffffffffffffffffffff.json") &&
+          !fs::exists(dir / "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.json") &&
+          !fs::exists(dir / "dddddddddddddddddddddddddddddddd.json.tmp") &&
+          !fs::exists(dir / "cccccccccccccccccccccccccccccccc.json"));
+    CHECK(fs::exists(dir / "notes.txt"));
+
+    const net::Json wire = dr::WireReport(pending.front(), now, "1.7.0");
+    CHECK(wire["share"].as_bool() && wire["version"].as_string() == "1.7.0" && wire["format"].as_int() == 1 &&
+          wire["age_ms"].as_int() == 12 * 60'000 && wire["device"]["model"].as_string() == "Pixel 8");
+    CHECK(!wire.has("created_ms") && !wire.has("account"));
+
+    std::vector<size_t> batches;
+    int calls = 0;
+    dr::Summary summary = dr::DeliverPending(
+        dir,
+        [&](const std::vector<net::Json>& reports) {
+            ++calls;
+            batches.push_back(reports.size());
+            dr::Delivery delivery;
+            delivery.kind = dr::Delivery::Kind::kAnswered;
+            for (const net::Json& r : reports) {
+                const std::string id = r["id"].as_string();
+                const std::string status = id.back() == '2' ? "duplicate" : id.back() == '3' ? "rejected" : "accepted";
+                if (id.back() != '4') delivery.results.push_back({id, status, status == "rejected" ? "malformed" : ""});
+            }
+            return delivery;
+        },
+        "1.7.0", now);
+    CHECK(calls == 2 && batches == std::vector<size_t>({dr::kBatchMax, 2}));
+    CHECK(summary.sent == 10 && summary.refused == 1 && summary.waiting == 1);
+    pending = dr::ReadPending(dir, now);
+    CHECK(pending.size() == 1 && pending.front().id == "00000000000000000000000000000004");
+
+    calls = 0;
+    summary = dr::DeliverPending(
+        dir,
+        [&](const std::vector<net::Json>&) {
+            ++calls;
+            dr::Delivery delivery;
+            delivery.kind = dr::Delivery::Kind::kLimited;
+            return delivery;
+        },
+        "1.7.0", now);
+    CHECK(calls == 1 && summary.waiting == 1 && summary.last == dr::Delivery::Kind::kLimited &&
+          dr::ReadPending(dir, now).size() == 1);
+
+    for (int i = 0; i < int(dr::kPendingMax) + 5; ++i) report(200 + i, now - 1000 + i);
+    pending = dr::ReadPending(dir, now);
+    CHECK(pending.size() == dr::kPendingMax && pending.front().id != "00000000000000000000000000000004");
+
+    CHECK(dr::DiscardPending(dir) == dr::kPendingMax && dr::ReadPending(dir, now).empty() && fs::exists(dir / "notes.txt"));
+    CHECK(dr::DiscardPending(base / "device_reports" / "missing") == 0 && dr::DiscardPending(fs::path()) == 0);
+
+    CHECK(DcpFrameHistogram::kBuckets == 14 && DcpFrameHistogram::BucketOf(0.0) == 0 &&
+          DcpFrameHistogram::BucketOf(16.68) == 2 && DcpFrameHistogram::BucketOf(16.81) == 3 &&
+          DcpFrameHistogram::BucketOf(250.0) == 10 && DcpFrameHistogram::BucketOf(250.5) == 11 &&
+          DcpFrameHistogram::BucketOf(5000.0) == 13);
+    DcpFrameHistogram::Histogram histogram;
+    for (int i = 0; i < 60; ++i) histogram.Add(16.7);
+    histogram.Add(300.0);
+    uint64_t buckets[16] = {};
+    CHECK(histogram.Snapshot(buckets, 16) == 14 && buckets[2] == 60 && buckets[11] == 1 && histogram.Snapshot(buckets, 3) == 3);
+    const std::string worker = ReadAll(fs::path(DCP_SOURCE_DIR) / "server" / "lobby" / "src" / "device_diagnostics.js");
+    CHECK(worker.find("FRAME_BUCKETS_MS = [8.4, 11.2, 16.8, 20.1, 25.1, 33.4, 41.8, 50.1, 66.8, 100.1, 250, 500, 1000]") !=
+          std::string::npos);
+
+    const std::string host = ReadAll(fs::path(DCP_SOURCE_DIR) / "android" / "native" / "launcher_host_android.cpp");
+    CHECK(host.find("dcp::device_reports::StartDelivery(") != std::string::npos);
+    const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t toggle = launcher.find("ui.Toggle(\"Share Device Diagnostics\"");
+    CHECK(toggle != std::string::npos && launcher.rfind("#ifdef __ANDROID__", toggle) != std::string::npos &&
+          launcher.find("kShareDeviceDiagnosticsKey, false", toggle) != std::string::npos);
+    fs::remove_all(ini.parent_path());
 }
 
 // The endgame unlocks: two managed Off-by-default keys, read independently by the loader, offered on every build's
@@ -13206,6 +13362,7 @@ int main(int argc, char** argv) {
     TestUnlockGallerySettings(base);
     TestEnableBossBattleSettings(base);
     TestEndgameUnlockSettings(base);
+    TestDeviceReports(base);
     TestEarlyStoryOnlineSetting(base);
     TestJapaneseMenuButtonsSettings(base);
     TestPinnedBuild(base);

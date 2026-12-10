@@ -101,7 +101,9 @@ android_diagnostics_tests() {
     mkdir "$work/classes" "$work/scratch"
     javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
-        "$src/TouchLayout.java" "$src/TouchSettings.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$root/tests/android/TouchControlsTests.java" \
+        "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&
         timeout 60 java -cp "$work/classes" io.github.dragonscrownpropc.AndroidDiagnosticsTests "$work/scratch" || status=$?
     case $work in "${TMPDIR:-/tmp}"/dcp-android-tests-?*) rm -rf -- "$work" ;; esac

@@ -148,7 +148,7 @@ void GUEST_HOOK_ABI early_story_original_online_hook(GuestRegs *regs) {
     const EarlyStorySelectorFn select = atomic_load(&selector_function);
     if (!select) return;
     ++real_record_wanted;
-    const uint8_t *record = select(regs->rdi);
+    const uint8_t *record = GUEST_CALL(const uint8_t *, select, regs->rdi);
     --real_record_wanted;
     regs->rax = record && record[EARLY_STORY_RECORD_STEP] > EARLY_STORY_ORIGINAL_CHECK;
     regs->skip = 1;
@@ -230,7 +230,7 @@ int early_story_host_room_wanted(void) {
 }
 
 int early_story_town_room_wanted(void) {
-    return early_story_host_room_wanted() || early_story_story_room_guest();
+    return early_story_host_room_wanted() || early_story_seated_guest();
 }
 
 /* The game asks for the room wish when a scene starts, before the access latch exists on the first arrival: asked again
@@ -249,13 +249,36 @@ static void wish_host_room(uint64_t manager) {
     room_wish_town = current_town;
     printf("Early Story Online: %s room wanted in Hydeland at story step %d\n",
            early_story_hosts_story_room(step) ? "story" : "online", step);
-    room_wish(guest_u64(manager + EARLY_STORY_MANAGER_SCENE));
+    GUEST_CALL(void, room_wish, guest_u64(manager + EARLY_STORY_MANAGER_SCENE));
 }
 
-/* At the room wish's `or eax, 8; cmp eax, 9` on a town's location (eax): Castle Gate and Stables keep a room. */
+static const char *town_room_keeper(void) {
+    if (early_story_host_room_wanted()) return "the Early Story Online host";
+    if (early_story_seated_guest()) return "a guest seated in the host's room";
+    if (network_access_room_wanted()) return "a feature's room";
+    return NULL;
+}
+
+/* Once per change while in a room: why a town location that is not the Castle Gate or the Stables keeps or drops it. */
+static void note_town_room(uint32_t location, const char *keeper) {
+    static uint32_t logged_location = UINT32_MAX;
+    static const char *logged_keeper;
+    if ((location | 8) == 9 || early_story_session_role() == EARLY_STORY_ROLE_NONE) return;
+    if (location == logged_location && keeper == logged_keeper) return;
+    logged_location = location;
+    logged_keeper = keeper;
+    if (keeper) printf("Online room: kept at town location %u for %s\n", location, keeper);
+    else printf("Online room: town location %u does not keep a room, the game leaves it\n", location);
+}
+
+/* At the room wish's `or eax, 8; cmp eax, 9` on a town's location (eax): Castle Gate and Stables keep a room. A guest
+ * follows its host through town, so it keeps the room wherever the host's game kept it. */
 void GUEST_HOOK_ABI early_story_room_wish_hook(GuestRegs *regs) {
     if (network_access_releasing()) return;
-    if (early_story_town_room_wanted() || network_access_room_wanted()) regs->rax = EARLY_STORY_ROOM_WISH_GATE;
+    const uint32_t location = (uint32_t)regs->rax;
+    const char *keeper = town_room_keeper();
+    if (keeper) regs->rax = EARLY_STORY_ROOM_WISH_GATE;
+    note_town_room(location, keeper);
 }
 
 /* At the room info's store of the scene's location (ax; r13 is the scene, r15 the room info): an early
@@ -269,6 +292,20 @@ void GUEST_HOOK_ABI early_story_room_info_hook(GuestRegs *regs) {
     if (type == EARLY_STORY_AREA_TOWN && (location | 8) != 9 &&
         (early_story_host_room_wanted() || network_access_room_wanted()))
         regs->rax = (regs->rax & ~(uint64_t)0xffff) | EARLY_STORY_ROOM_WISH_GATE;
+}
+
+void early_story_online_describe_configuration(char *out, size_t size, int configured, const char *source,
+                                               int online_play, const char *unavailable) {
+    const char *reason = unavailable ? unavailable : !configured ? "the Early Story Online setting is off" : NULL;
+    snprintf(out, size, "Early Story Online: setting %s (%s), Online Play %s, effective %s; Hydeland prompt %s%s",
+             configured ? "on" : "off", source ? source : "default", online_play ? "on" : "off", reason ? "off" : "on",
+             reason ? "not eligible: " : "eligible once the town accepts input", reason ? reason : "");
+}
+
+void early_story_online_log_configuration(int configured, const char *source, int online_play, const char *unavailable) {
+    char line[320];
+    early_story_online_describe_configuration(line, sizeof(line), configured, source, online_play, unavailable);
+    printf("%s\n", line);
 }
 
 /* Every frame of the town update. An open prompt is kept running whatever the town's checks say. Otherwise, once the
@@ -285,8 +322,16 @@ void GUEST_HOOK_ABI early_story_town_portal_hook(GuestRegs *regs) {
         return;
     }
     const uint64_t manager = hydeland_town_manager(current_town);
-    if (!online_prompt_configured() || !early_story_active() || !early_story_hosting() || early_story_visiting() ||
+    if (!online_prompt_configured() || !early_story_active() || early_story_visiting() ||
         !hydeland_town_accepts_input(manager)) {
+        hide_hint();
+        return;
+    }
+    if (!early_story_hosting()) {
+        static atomic_flag reported = ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set(&reported))
+            printf("Early Story Online: no Hydeland online prompt or Network Menu shortcut, the Early Story Online "
+                   "setting is off\n");
         hide_hint();
         return;
     }

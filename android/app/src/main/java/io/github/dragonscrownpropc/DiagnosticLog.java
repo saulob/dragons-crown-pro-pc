@@ -7,22 +7,33 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Numbered session logs (logs/dcp_android_NNN.log, newest 10 kept) shared by the launcher and the native worker
- * process. Plain java.io only, so the logic is testable on a desktop JDK.
+ * Numbered session logs (logs/dcp_android_NNN.log): one per launcher start and one per game run, so a game's log holds
+ * that run only. Bounded by count and total size. Plain java.io only, so the logic is testable on a desktop JDK.
  */
 final class DiagnosticLog {
     static final String PREFIX = "dcp_android_";
     static final String SUFFIX = ".log";
-    static final int KEEP = 10;
+    static final int KEEP = 30;
+    static final long MOST_TOTAL_BYTES = 64L << 20;
+    static final String SESSION = "session";
+    static final String LAUNCHER_SESSION = "launcher session";
+    static final String GAME_SESSION = "game session";
     private static final int MAX_NUMBER = 99999;
+    private static final int HEAD_BYTES = 64 * 1024;
+    private static final int TAIL_BYTES = 16 * 1024;
+    private static final Pattern PID = Pattern.compile("\\] native library: .*, pid (\\d+)");
+    private static final Pattern STARTED = Pattern.compile("\\[session] " + GAME_SESSION + " .*, started at (\\d+) ms");
 
     private DiagnosticLog() {}
 
@@ -52,6 +63,10 @@ final class DiagnosticLog {
 
     /** Creates the next numbered session log in {@code dir} and deletes the ones beyond the newest {@link #KEEP}. */
     static File openSession(File dir) throws IOException {
+        return openSession(dir, MOST_TOTAL_BYTES);
+    }
+
+    static File openSession(File dir, long mostTotalBytes) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         List<File> existing = sessions(dir);
         int highest = existing.isEmpty() ? 0 : number(existing.get(0).getName());
@@ -64,7 +79,74 @@ final class DiagnosticLog {
         }
         File log = new File(dir, String.format(Locale.ROOT, "%s%03d%s", PREFIX, highest + 1, SUFFIX));
         if (!log.createNewFile() && log.length() > 0) throw new IOException(log.getName() + " already exists");
+        trimTotal(dir, log, mostTotalBytes);
         return log;
+    }
+
+    /** The oldest sessions go while all of them together exceed {@code most}; the two newest always stay. */
+    private static void trimTotal(File dir, File newest, long most) throws IOException {
+        List<File> logs = sessions(dir);
+        long total = 0;
+        for (File log : logs) total += log.length();
+        for (int i = logs.size() - 1; i >= 2 && total > most; --i) {
+            File old = logs.get(i);
+            if (old.equals(newest) || !old.getParentFile().equals(dir)) continue;
+            long length = old.length();
+            if (!old.delete()) throw new IOException("cannot delete the old session log " + old.getName());
+            total -= length;
+        }
+    }
+
+    /** The first lines of a session log: the launcher's or the game's, so the Bug Report can tell them apart. */
+    static void writeLauncherHeader(File log, String build) throws IOException {
+        append(log, SESSION, LAUNCHER_SESSION + " " + log.getName() + ", build " + build + ", started at "
+                + System.currentTimeMillis() + " ms");
+    }
+
+    static void writeGameHeader(File log, String build, String launcherLog, long startedAt) throws IOException {
+        append(log, SESSION, GAME_SESSION + " " + log.getName() + ", build " + build + ", launcher log " + launcherLog
+                + ", started at " + startedAt + " ms");
+    }
+
+    static String head(File log) {
+        return read(log, 0, HEAD_BYTES);
+    }
+
+    static String tail(File log) {
+        long length = log.length();
+        return read(log, Math.max(0, length - TAIL_BYTES), TAIL_BYTES);
+    }
+
+    private static String read(File log, long offset, int most) {
+        try (RandomAccessFile in = new RandomAccessFile(log, "r")) {
+            in.seek(offset);
+            byte[] bytes = new byte[(int) Math.min(most, Math.max(0, in.length() - offset))];
+            in.readFully(bytes);
+            return new String(bytes, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    static boolean isGameSession(String head) {
+        return head.contains("[" + SESSION + "] " + GAME_SESSION + " ");
+    }
+
+    static boolean hasOutcome(String tail) {
+        return tail.contains(" [" + SessionOutcome.SOURCE + "] ");
+    }
+
+    /** The game process's pid from its native library line; 0 when the process never got that far. */
+    static int pid(String head) {
+        int pid = 0;
+        Matcher m = PID.matcher(head);
+        while (m.find()) pid = Integer.parseInt(m.group(1));
+        return pid;
+    }
+
+    static long startedAt(String head) {
+        Matcher m = STARTED.matcher(head);
+        return m.find() ? Long.parseLong(m.group(1)) : 0;
     }
 
     /** "HH:mm:ss.SSS [source] line" for every line of {@code text}. */

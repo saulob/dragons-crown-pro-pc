@@ -31,6 +31,7 @@
 #include "dcp_party.h"
 #include "difficulty.h"
 #include "early_story_session.h"
+#include "guest_hook.h"
 #include "net/relay_ends.h"
 #include "net/relay_frame.h"
 #include "runtime_online.h"
@@ -568,7 +569,8 @@ void Complete(const Pending& p, int32_t error) {
     void* arg = p.arg;
     const uint32_t request = p.request;
     const uint16_t event = p.event;
-    g.calls.push_back([=] { cb(kContextId, request, event, error, nullptr, arg); });
+    g.calls.push_back(
+        [=] { guest_hook_invoke(cb, kContextId, request, event, error, static_cast<const void*>(nullptr), arg); });
 }
 
 Pending GamePending(Kind kind, const void* opt, uint16_t event) {
@@ -611,14 +613,17 @@ void PushRoomEvent(uint16_t event, std::shared_ptr<Block> block, const uint8_t* 
     const RoomCallback cb = g.room_cb;
     void* arg = g.room_arg;
     const uint64_t room = g.room;
-    g.calls.push_back([=] { cb(kContextId, room, event, data, arg); (void)block; });
+    g.calls.push_back([=] {
+        guest_hook_invoke(cb, kContextId, room, event, data, arg);
+        (void)block;
+    });
 }
 
 void PushContextEvent(uint16_t event, int32_t error) {
     if (!g.context_cb) return;
     const ContextCallback cb = g.context_cb;
     void* arg = g.context_arg;
-    g.calls.push_back([=] { cb(kContextId, event, 0, error, arg); });
+    g.calls.push_back([=] { guest_hook_invoke(cb, kContextId, event, uint8_t(0), error, arg); });
 }
 
 void RoomGone(uint16_t event) {
@@ -972,7 +977,10 @@ void OnResponse(const net::LobbyMessage& m) {
     void* arg = p.arg;
     const uint32_t request = p.request;
     const uint16_t event = p.event;
-    g.calls.push_back([=] { cb(kContextId, request, event, error, data, arg); (void)block; });
+    g.calls.push_back([=] {
+        guest_hook_invoke(cb, kContextId, request, event, error, data, arg);
+        (void)block;
+    });
 }
 
 void OnPeer(const Json& b) {
@@ -1093,7 +1101,8 @@ void OnEvent(const net::LobbyMessage& m) {
             const SignalingCallback cb = g.signal_cb;
             void* arg = g.signal_arg;
             const uint64_t room = g.room;
-            g.calls.push_back([=] { cb(kContextId, room, id, kSignalDead, 0, arg); });
+            g.calls.push_back(
+                [=] { guest_hook_invoke(cb, kContextId, room, id, uint16_t(kSignalDead), int32_t(0), arg); });
         }
     }
 }
@@ -1303,7 +1312,8 @@ void Introduce(uint64_t now) {
         void* arg = g.signal_arg;
         const uint64_t room = g.room;
         const uint16_t id = member;
-        g.calls.push_back([=] { cb(kContextId, room, id, kSignalEstablished, 0, arg); });
+        g.calls.push_back(
+            [=] { guest_hook_invoke(cb, kContextId, room, id, uint16_t(kSignalEstablished), int32_t(0), arg); });
     }
 }
 
