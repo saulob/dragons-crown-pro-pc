@@ -603,6 +603,8 @@ Refreshing...	Atualizando...
 Updated just now	Atualizado agora
 Updated %s min ago	Atualizado há %s min
 Version unknown	Versão desconhecida
+Unrecognized version	Versão não reconhecida
+Unknown platform	Plataforma desconhecida
 Could not refresh the Lobby.	Não foi possível atualizar o Lobby.
 That player is no longer in the Lobby.	Esse jogador não está mais no Lobby.
 No friends yet. A friend in a room appears in the game's Join Friends Room list.	Nenhum amigo ainda. Um amigo em uma sala aparece na lista Entrar na sala de amigos do jogo.

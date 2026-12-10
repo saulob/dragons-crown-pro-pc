@@ -9,7 +9,8 @@ import { CAPABILITIES, Relay } from './relay.js';
 import { DIFFICULTIES, difficultyCategory } from './difficulty.js';
 import { parsePartyReport } from './party.js';
 import { CommsUsage, commsSummary, parseCommsReport } from './comms_usage.js';
-import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, sampleBucket, versionCategory, SAMPLE_MS }
+import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, reportedPlatform, reportedVersion,
+  sampleBucket, versionCategory, SAMPLE_MS }
   from './metrics.js';
 import { sha256Hex, toHex } from './sha256.js';
 import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
@@ -89,8 +90,10 @@ const FIRST_ROOM_ID = 4096;
 const LOBBY_NAME = /^[A-Za-z0-9_-]{1,16}$/;
 const LOBBY_PLAYER = /^[0-9a-f]{32}$/;
 const LOBBY_REV = /^[0-9a-f]{16}$/;
-const LOBBY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,15}$/;
 const LOBBY_RANK = { incoming: 0, pending: 1, friend: 2, none: 3 };
+const CLIENTS_FORMAT = 2;
+const HELLO_FLAGS = [['story_session', 'story_session'], ['boss_battle_session', 'boss_battle_session'],
+  ['appearance', 'appearance_sync'], ['combat_room', 'combat_room']];
 const DEFAULT_NAME = 'Player';
 // Character integrity (docs/ONLINE.md): bit 0 gameplay cheats, bit 1 gameplay Editor changes, of the characters a client
 // plays. While clean online is required these refuse creating or joining a room; a sign-in, made before any character is
@@ -207,9 +210,28 @@ function merge(old, changes, cap) {
   return [...byId.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-// The port version and platform a client reported, for players to read.
+// What a connection's hello said, as the dashboard lists it. Attachments made by older code may lack any field: a missing
+// one reads as not stated, never as a guess.
+function clientRow(att) {
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const kind = att.presence === false ? 'background' : att.relay === true ? 'game'
+    : att.presence === true && att.launcher === true ? 'launcher' : 'not stated';
+  const flags = HELLO_FLAGS.filter(([key]) => att[key] === true).map(([, label]) => label);
+  if (Number.isInteger(att.integrity_flags)) flags.push('integrity_flags');
+  return { version: text(att.version), platform: text(att.platform),
+    online_protocol: Number.isInteger(att.online_protocol) ? att.online_protocol : null, game: text(att.game), kind,
+    listed: Boolean(att.lobby), in_room: Number.isInteger(att.room) && att.room > 0, flags };
+}
+
+// The port version and platform a client reported, for players to read: empty when not in an official build's form.
 function clientOf(v) {
-  return { version: v?.version ?? '', platform: v?.platform ?? '' };
+  return { version: reportedVersion(v?.version), platform: reportedPlatform(v?.platform) };
+}
+
+// A lobby row's client: a version that was sent but is not in an official form is flagged, never shown or rewritten.
+function lobbyClientOf(att) {
+  const client = clientOf(att);
+  return att.version && !client.version ? { ...client, version_unrecognized: true } : client;
 }
 
 // Only the online protocol decides who plays together; a client that sent none has 0.
@@ -630,10 +652,16 @@ export class Lobby {
 
   // ---- metrics ----
   // What is online now, from the open sockets and the room tables: a player with several connections counts once.
-  liveMetrics() {
+  // Each online account once, by its first presence connection: what the live figures and their breakdowns count.
+  countedPlayers() {
     this.index = null;
     const players = new Map();
     for (const { att } of this.sockets()) if (att.presence && !players.has(att.account)) players.set(att.account, att);
+    return players;
+  }
+
+  liveMetrics() {
+    const players = this.countedPlayers();
     const tally = (pick) => {
       const counts = new Map();
       for (const att of players.values()) counts.set(pick(att), (counts.get(pick(att)) ?? 0) + 1);
@@ -690,8 +718,41 @@ export class Lobby {
   }
 
   metricsSummary() {
-    return { ...this.metrics.summary(this.liveMetrics()), story: this.storySummary(), boss: this.bossSummary(),
-      comms: this.commsSummary(), clean_online_required: this.cleanOnlineRequired };
+    return { ...this.metrics.summary(this.liveMetrics()), clients: this.clientsReport(), story: this.storySummary(),
+      boss: this.bossSummary(), comms: this.commsSummary(), clean_online_required: this.cleanOnlineRequired };
+  }
+
+  // A failure is reported as such: an empty list must only ever mean that nobody is connected.
+  clientsReport() {
+    try {
+      return this.clientBreakdown();
+    } catch (error) {
+      this.host.log(`lobby: client breakdown failed: ${error?.stack ?? error}`);
+      return { format: CLIENTS_FORMAT, error: String(error?.message ?? error) };
+    }
+  }
+
+  // Signed-in connections grouped by what their hello said, verbatim: the hello flags tell which release line a client
+  // was built from whatever version text it reports. `online` counts the accounts this row adds to the live figures, so
+  // the rows of a version add up to its Port version count. No account, name or address leaves this method.
+  clientBreakdown() {
+    const counted = new Set(this.countedPlayers().values());
+    const groups = new Map();
+    for (const { att } of this.sockets()) {
+      const client = clientRow(att);
+      const key = JSON.stringify(client);
+      const group = groups.get(key) ?? { ...client, connections: 0, accounts: new Set(), online: new Set() };
+      group.connections += 1;
+      group.accounts.add(att.account);
+      if (counted.has(att)) group.online.add(att.account);
+      groups.set(key, group);
+    }
+    const rows = [...groups.values()].map(({ accounts, online, ...group }) => ({ ...group, accounts: accounts.size,
+      online: online.size })).sort((a, b) => b.online - a.online || b.connections - a.connections ||
+      a.version.localeCompare(b.version));
+    const all = this.sockets();
+    return { format: CLIENTS_FORMAT, connections: all.length, accounts: new Set(all.map((s) => s.att.account)).size,
+      online: counted.size, rows };
   }
 
   attempt(read) {
@@ -1608,7 +1669,8 @@ const HANDLERS = {
     Object.assign(att, { hello: true, account, name, presence, game: msg.game, room: 0, member: 0, online_protocol: online,
       version, platform, relay: msg.relay === true, story_session: msg.story_session === true,
       boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true,
-      combat_room: msg.combat_room === true, integrity_flags: integrity });
+      combat_room: msg.combat_room === true, integrity_flags: integrity,
+      launcher: typeof msg.leaderboard_participation === 'boolean' });
     if (att.relay) this.relays.negotiated();
     if (msg.lobby === true && presence && LOBBY_NAME.test(name)) this.showInLobby(att, now);
     if (typeof msg.leaderboard_participation === 'boolean') {
@@ -2067,7 +2129,7 @@ const HANDLERS = {
     const ranked = others.map((e) => ({ e, state: relation(e.att.account) }));
     ranked.sort((a, b) => LOBBY_RANK[a.state] - LOBBY_RANK[b.state]);
     const players = ranked.slice(0, LIMITS.lobbyPlayers).map(({ e, state }) => ({ player: e.att.lobby.player,
-      name: this.displayName(e.att.account, e.att.name), version: LOBBY_VERSION.test(e.att.version) ? e.att.version : '', state }));
+      name: this.displayName(e.att.account, e.att.name), ...lobbyClientOf(e.att), state }));
     const rev = sha256Hex(JSON.stringify(players)).slice(0, 16);
     return rev === msg.rev ? { rev, total: others.length, unchanged: true } : { rev, total: others.length, players };
   },

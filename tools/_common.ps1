@@ -198,6 +198,18 @@ function Test-Sha256([string]$Path, [string]$Expected) {
     return (Get-FileSha256 $Path) -ieq $Expected
 }
 
+# The version a built binary tells the lobby (src/net/online_version.cpp, kPortVersionMarker) against $Version.
+# Returns $null when it is exactly $Version, or an error description.
+function Test-PortVersionMarker([byte[]]$Bytes, [string]$Version, [string]$Name) {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
+    $found = @([regex]::Matches($text, 'DCP_PORT_VERSION=([0-9A-Za-z.+-]+)\x00') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($found.Count -eq 0) { return "$Name carries no port version marker (built from older sources?)" }
+    if ($found.Count -ne 1 -or $found[0] -ne $Version) {
+        return "$Name tells the lobby version $($found -join ', '), CMakeLists.txt says $Version (a stale build was packaged)"
+    }
+    return $null
+}
+
 function Read-AnglePin([string]$Descriptor = (Join-Path $script:RepoRoot 'gpu\angle-runtime.txt')) {
     $pin = @{ Files = @(); Needs = @() }
     foreach ($line in Get-Content -LiteralPath $Descriptor) {

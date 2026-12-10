@@ -1584,6 +1584,22 @@ void TestLobbyRows(const std::string& page) {
     const auto versioned = net::Json::parse(R"([{"player": "b1", "name": "Player-7A3C", "version": "0.9.2", "state": "none"}])");
     const std::vector<LobbyPlayer> known = ReadLobbyPlayers(versioned ? *versioned : net::Json::Array());
     CHECK(known.size() == 1 && known[0].name == "Player-7A3C" && LobbyVersionLabel(known[0]) == "v0.9.2");
+    // A lobby without platforms adds nothing; one with them says Unknown rather than guessing, and a version that is not
+    // an official build's is flagged by the lobby, never shown or rewritten.
+    CHECK(LobbyPlatformLabel(rows[0]).empty() && LobbyPlatformLabel(known[0]).empty());
+    const auto clients = net::Json::parse(
+        R"([{"player": "d1", "name": "Win", "version": "1.7.0", "platform": "Windows", "state": "none"},
+            {"player": "d2", "name": "Deck", "version": "1.6.1", "platform": "Steam Deck", "state": "none"},
+            {"player": "d3", "name": "Droid", "version": "1.7.0", "platform": "Android", "state": "none"},
+            {"player": "d4", "name": "Odd", "version": "", "version_unrecognized": true, "platform": "Linux", "state": "none"},
+            {"player": "d5", "name": "Nothing", "version": "", "platform": "", "state": "none"}])");
+    const std::vector<LobbyPlayer> listed = ReadLobbyPlayers(clients ? *clients : net::Json::Array());
+    const auto label = [&](const std::string& name) {
+        const auto it = std::find_if(listed.begin(), listed.end(), [&](const LobbyPlayer& p) { return p.name == name; });
+        return it == listed.end() ? std::string("missing") : LobbyVersionLabel(*it) + " | " + LobbyPlatformLabel(*it);
+    };
+    CHECK(label("Win") == "v1.7.0 | Windows" && label("Deck") == "v1.6.1 | Steam Deck" && label("Droid") == "v1.7.0 | Android");
+    CHECK(label("Odd") == "Unrecognized version | Linux" && label("Nothing") == "Version unknown | Unknown platform");
 
     // Friends use the alias where the lobby sent one and the name otherwise; the game's own matching reads "name" directly.
     const auto aliased = net::Json::parse(R"([{"account": "1", "name": "Player", "display_name": "Player-42DF"},
@@ -1644,6 +1660,7 @@ void TestLobbyRows(const std::string& page) {
     CHECK(row.find("client_.RequestFromLobby(player.player);") != std::string::npos);
     CHECK(row.find("client_.DeclineFromLobby(player.player);") != std::string::npos);
     CHECK(row.find("Tr(\"Decline\")") != std::string::npos && row.find("LobbyVersionLabel(player)") != std::string::npos);
+    CHECK(row.find("LobbyPlatformLabel(player)") != std::string::npos && row.find("Tr(platform)") != std::string::npos);
     CHECK(row.find("player.player.c_str()") == row.rfind("player.player.c_str()") && row.find("account") == std::string::npos);
     const std::string client = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_client.cpp");
     const size_t request = client.find("void OnlineClient::RequestFromLobby(");

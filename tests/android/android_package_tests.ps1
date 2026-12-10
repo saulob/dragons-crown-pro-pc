@@ -460,6 +460,22 @@ Test-Case ($null -eq (Test-PackageFingerprints -NativeBytes $gpuNative -DexBuffe
 Test-Case ($null -ne (Test-PackageFingerprints -NativeBytes $staleNative -DexBuffers @(,$dexMatch) -BuildFingerprint '20261207-231634-4c4915a1+local')) 'fingerprint check: stale native library rejected'
 Test-Case ($null -ne (Test-PackageFingerprints -NativeBytes $gpuNative -DexBuffers @(,$dexStale) -BuildFingerprint '20261207-231634-4c4915a1+local')) 'fingerprint check: Java/native build fingerprint mismatch rejected'
 
+$marked = { param([string]$Text) $elfHeader + [Text.Encoding]::ASCII.GetBytes($Text) }
+Test-Case ($null -eq (Test-PortVersionMarker (& $marked "x`0DCP_PORT_VERSION=1.7.0`0y") '1.7.0' 'lib')) 'port version: the CMake version accepted'
+Test-Case ($null -eq (Test-PortVersionMarker (& $marked "-DDCP_PORT_VERSION=`"1.6.0`"`0DCP_PORT_VERSION=1.7.0`0") '1.7.0' 'lib')) 'port version: a compile-line define in debug text is not the marker'
+Test-Case ($null -ne (Test-PortVersionMarker (& $marked "DCP_PORT_VERSION=1.6.1`0") '1.7.0' 'lib')) 'port version: a stale version rejected'
+foreach ($odd in @('7.1', '7.4', '5.8')) {
+    Test-Case ($null -ne (Test-PortVersionMarker (& $marked "DCP_PORT_VERSION=$odd`0") '1.7.0' 'lib')) "port version: $odd rejected"
+}
+Test-Case ($null -ne (Test-PortVersionMarker (& $marked "DCP_PORT_VERSION=1.7.0`0DCP_PORT_VERSION=1.6.1`0") '1.7.0' 'lib')) 'port version: two versions in one binary rejected'
+Test-Case ($null -ne (Test-PortVersionMarker $elfHeader '1.7.0' 'lib')) 'port version: a binary without the marker rejected'
+$versionSource = Get-Content -LiteralPath (Join-Path $root 'src\net\online_version.cpp') -Raw
+Test-Case ($versionSource.Contains('kPortVersionMarker[] = "DCP_PORT_VERSION=" DCP_PORT_VERSION;') -and
+    $versionSource.Contains('const char* volatile marker = kPortVersionMarker;')) 'port version: hello reads the marker the packages check'
+Test-Case ((Get-Content -LiteralPath (Join-Path $root 'tools\build-android.ps1') -Raw).Contains("Test-PortVersionMarker `$nativeBytes")) 'port version: checked on the packaged Android library'
+Test-Case ((Get-Content -LiteralPath (Join-Path $root 'tools\package.ps1') -Raw).Contains("Test-PortVersionMarker ([IO.File]::ReadAllBytes((Join-Path `$stage 'dragons_crown_pro.exe')))")) 'port version: checked on the packaged Windows executable'
+Test-Case ((Get-Content -LiteralPath (Join-Path $root 'tools\package-linux.sh') -Raw).Contains("grep -aoP 'DCP_PORT_VERSION=[0-9A-Za-z.+-]+(?=\x00)' `"`$appdir/usr/bin/dragons_crown_pro`"")) 'port version: checked on the packaged Linux executable'
+
 $dcpgpuSource = Get-Content -LiteralPath (Join-Path $root 'gpu\shim\dcpgpu.cpp') -Raw
 $jniSource = Get-Content -LiteralPath (Join-Path $root 'android\native\jni_bridge.cpp') -Raw
 $runtimeStub = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_android.c') -Raw

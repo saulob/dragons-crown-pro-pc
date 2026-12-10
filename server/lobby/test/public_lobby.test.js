@@ -114,14 +114,14 @@ test('the keepalive cadence fits inside the stale window, and the Worker reads i
   assert.ok(!worker.includes('new WorkerConn(ws)'));
 });
 
-test('the row of a player holds a random handle, the name and the relation: nothing else', () => {
+test('the row of a player holds a random handle, the name, the reported client and the relation: nothing else', () => {
   const env = makeLobby();
   const viewer = listed(env, 'Viewer');
   const player = listed(env, 'Player1');
   player.call('udp', { port: 3658, lan: [{ ip: '192.168.1.10', port: 3658 }] });
   const answer = viewer.call('lobby.list');
   assert.deepEqual(Object.keys(answer).sort(), ['code', 'players', 're', 'rev', 'total']);
-  assert.deepEqual(Object.keys(answer.players[0]).sort(), ['name', 'player', 'state', 'version']);
+  assert.deepEqual(Object.keys(answer.players[0]).sort(), ['name', 'platform', 'player', 'state', 'version']);
   assert.match(answer.players[0].player, /^[0-9a-f]{32}$/);
   const text = JSON.stringify(answer);
   for (const secret of [player.account, player.secret, player.ip, '192.168.1.10', '3658', 'Windows', env.lobby.meta('salt')]) {
@@ -300,6 +300,47 @@ test('a row carries the version only when it is a plain version, and an older cl
   signedIn(env, 'Odd', { version: '<b>1</b> x', lobby: true });
   const versions = Object.fromEntries(rows(viewer).map((p) => [p.name, p.version]));
   assert.deepEqual(versions, { Current: '', Tagged: '0.9.2', Odd: '' });
+  assert.equal(row(viewer, 'Current').version_unrecognized, undefined);
+  assert.equal(row(viewer, 'Odd').version_unrecognized, true);
+});
+
+test('official versions and platforms are shown as reported; anything else is flagged or unknown, never rewritten', () => {
+  const env = makeLobby();
+  const viewer = listed(env, 'Viewer');
+  const clients = {
+    Win: { version: '1.7.0', platform: 'Windows' }, Lin: { version: '1.7.0', platform: 'Linux' },
+    Deck: { version: '1.7.0', platform: 'Steam Deck' }, Droid: { version: '1.7.0', platform: 'Android' },
+    Older: { version: '1.6.1', platform: 'Windows' }, Oldest: { version: '0.9.0', platform: 'Linux' },
+    V58: { version: '5.8', platform: 'Windows' }, V71: { version: '7.1', platform: 'Linux' },
+    V74: { version: '7.4' }, Tagged: { version: 'v1.7.0', platform: 'linux' },
+    Missing: {}, Platformless: { version: '1.7.0', platform: 'FreeBSD 14.1' },
+  };
+  for (const [name, fields] of Object.entries(clients)) signedIn(env, name, { ...fields, lobby: true });
+  const seen = Object.fromEntries(rows(viewer).map((p) => [p.name, [p.version, p.platform, p.version_unrecognized ?? false]]));
+  assert.deepEqual(seen, {
+    Win: ['1.7.0', 'Windows', false], Lin: ['1.7.0', 'Linux', false], Deck: ['1.7.0', 'Steam Deck', false],
+    Droid: ['1.7.0', 'Android', false], Older: ['1.6.1', 'Windows', false], Oldest: ['0.9.0', 'Linux', false],
+    V58: ['', 'Windows', true], V71: ['', 'Linux', true], V74: ['', '', true], Tagged: ['', '', true],
+    Missing: ['', '', false], Platformless: ['1.7.0', '', false],
+  });
+  assert.equal(viewer.call('lobby.list').total, Object.keys(clients).length);
+});
+
+test('launcher and game sessions of one account are one row, showing the newest session\'s client', () => {
+  const env = makeLobby();
+  const viewer = listed(env, 'Viewer');
+  const launcher = signedIn(env, 'Player1', { version: '1.7.0', platform: 'Steam Deck', lobby: true });
+  env.clock.now += 1000;
+  const game = env.connect('198.51.100.240');
+  Object.assign(game, { account: launcher.account, secret: launcher.secret });
+  assert.equal(game.hello({ name: 'Player1', online_protocol: 1, version: '1.7.0', platform: 'Steam Deck', lobby: true }).code,
+    'ok');
+  assert.deepEqual(rows(viewer).map((p) => [p.name, p.version, p.platform]), [['Player1', '1.7.0', 'Steam Deck']]);
+  assert.equal(viewer.call('lobby.list').total, 1);
+  launcher.drop();
+  assert.deepEqual(names(viewer), ['Player1']);
+  game.drop();
+  assert.deepEqual(rows(viewer), []);
 });
 
 test('rows come by importance, and the cap never drops a waiting request', () => {

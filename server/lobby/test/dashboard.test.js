@@ -786,3 +786,66 @@ test('platform mixes are listed in a table under their complete names, with dire
   assert.ok(cards.includes('Rooms that stayed direct3 · 60%'));
   assert.ok(cards.includes('Rooms that used relay2 · 40%'));
 });
+
+async function dashboardWithClients(env, clients) {
+  const real = env.lobby.metricsSummary.bind(env.lobby);
+  env.lobby.metricsSummary = () => JSON.parse(JSON.stringify({ ...real(), clients }));
+  return dashboard(env, 30);
+}
+
+const clientsRows = (page) => page.get('d-clients').find((n) => n.tag === 'tbody')[0]?.children
+  .map((tr) => tr.children.map((td) => td.textContent)) ?? [];
+
+function connectVersions(env, versions) {
+  for (const [i, version] of versions.entries()) {
+    assert.equal(env.connect(`198.51.100.${i + 1}`).hello({ online_protocol: 1, version, platform: 'Windows' }).code, 'ok');
+  }
+}
+
+test('the whole dashboard script lists every reported version with counts that match the live chart', async () => {
+  const env = makeLobby();
+  connectVersions(env, ['1.7.0', '7.5', '7.5', '7.6']);
+  const page = await dashboard(env, 30);
+  assert.match(page.get('status').textContent, /^Updated /);
+  const cells = clientsRows(page);
+  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[8], c[10]]).sort(),
+    [['1.7.0', 'Windows', '1', '1', '1'], ['7.5', 'Windows', '1', '2', '2'], ['7.6', 'Windows', '1', '1', '1']]);
+  assert.equal(page.get('d-clients-note').textContent, '4 connections · 4 accounts · 4 counted online · format 2');
+  const chart = page.get('d-version').textContent;
+  for (const v of ['v1.7.0', 'v7.5', 'v7.6']) assert.ok(chart.includes(v), v);
+});
+
+test('whatever shape the lobby sends for clients, the script finishes, draws the later panels and the panel says what it got', async () => {
+  const legacyRow = { version: '7.5', platform: 'Windows', online_protocol: 1, game: 'g', kind: 'game', listed: false,
+    in_room: false, flags: [], connections: 1, accounts: 1 };
+  const cases = [
+    [undefined, /sent no clients data/], [null, /sent no clients data/], ['text', /form this page does not know \(string\)/],
+    [7, /form this page does not know \(number\)/], [{}, /form this page does not know/], [{ rows: 5 }, /form this page does not know/],
+    [{ format: 2, error: 'broken attachment' }, /^Unavailable: broken attachment/],
+    [{ format: 2, connections: 0, accounts: 0, online: 0, rows: [] }, /^No signed-in connections \(format 2\)/],
+    [[legacyRow], /older revision than this page: 1 rows/],
+    [{ format: 2, connections: 1, accounts: 1, online: 1, rows: [null] }, /could not draw/],
+    [{ format: 2, connections: 1, accounts: 1, online: 1, rows: [{}] }, /^1 connections/],
+  ];
+  for (const [clients, note] of cases) {
+    const env = makeLobby();
+    connectVersions(env, ['7.5']);
+    const page = await dashboardWithClients(env, clients);
+    const label = JSON.stringify(clients);
+    assert.match(page.get('status').textContent, /^Updated /, label);
+    assert.ok(page.get('daily').children.length > 0, label);
+    assert.match(page.get('d-clients-note').textContent, note, label);
+  }
+});
+
+test('an older lobby\'s list of rows is still shown, with the columns it lacks marked not stated', async () => {
+  const env = makeLobby();
+  connectVersions(env, ['7.5']);
+  const page = await dashboardWithClients(env, [{ version: '7.5', platform: 'Windows', online_protocol: 1, game: 'g', kind: 'game',
+    listed: false, in_room: false, flags: ['combat_room'], connections: 2, accounts: 1 }]);
+  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1', '(not stated)']]);
+});
+
+test('the panel never starts blank, and a summary that cannot load leaves the first message in place', () => {
+  assert.match(ADMIN_HTML, /id="d-clients-note" class="empty">Waiting for the first summary\./);
+});

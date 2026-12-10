@@ -261,6 +261,11 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <div class="panel"><h2>Port version</h2><div id="d-version"></div></div>
       <div class="panel"><h2>Country</h2><div id="d-country"></div></div>
     </div>
+    <details class="panel">
+      <summary>Connected clients as reported</summary>
+      <p id="d-clients-note" class="empty">Waiting for the first summary.</p>
+      <div class="scroll"><table id="d-clients"></table></div>
+    </details>
     <h2 class="section">Abuse protection</h2>
     <details class="panel">
       <summary>Protection counters</summary>
@@ -1386,6 +1391,48 @@ export const ADMIN_JS = String.raw`(function () {
     node.appendChild(card('Room operations refused', fmt(sum(abuseCounts, ['room_create_limited', 'room_join_limited']))));
   }
 
+  function clientRows(clients) {
+    if (Array.isArray(clients)) return { rows: clients, legacy: true };
+    if (clients && Array.isArray(clients.rows)) return { rows: clients.rows, legacy: false };
+    return null;
+  }
+
+  function clientsNote(clients, online) {
+    if (clients === undefined || clients === null) return 'The lobby sent no clients data: its object runs code older than this page.';
+    if (clients.error) return 'Unavailable: ' + clients.error;
+    var view = clientRows(clients);
+    if (!view) return 'The lobby sent clients data in a form this page does not know (' + typeof clients + ').';
+    if (view.legacy) return 'The lobby object runs an older revision than this page: ' + view.rows.length + ' rows, without totals.';
+    if (!view.rows.length) return 'No signed-in connections (format ' + clients.format + ').';
+    var note = fmt(clients.connections) + ' connections · ' + fmt(clients.accounts) + ' accounts · ' + fmt(clients.online) +
+      ' counted online · format ' + clients.format;
+    return clients.online === online ? note : note + ' (the live figures say ' + fmt(online) + ')';
+  }
+
+  function stated(v) { return v === '' || v === null || v === undefined ? '(not stated)' : String(v); }
+
+  function clientCells(c) {
+    return [stated(c.version), stated(c.platform), stated(c.online_protocol), stated(c.game), stated(c.kind),
+      c.listed ? 'yes' : 'no', c.in_room ? 'yes' : 'no', Array.isArray(c.flags) && c.flags.length ? c.flags.join(', ') : '(none)',
+      stated(c.connections), stated(c.accounts), stated(c.online)];
+  }
+
+  // Never throws: whatever the lobby sent, the panel shows rows or says why it cannot.
+  function clientsTable(clients, online) {
+    var node = $('d-clients');
+    clear(node);
+    try {
+      $('d-clients-note').textContent = clientsNote(clients, online);
+      var view = clientRows(clients);
+      if (!view || !view.rows.length) return;
+      table(node, ['Version', 'Platform', 'Protocol', 'Game', 'Connection', 'Listed', 'In room', 'Hello flags',
+        'Connections', 'Accounts', 'Counted online'], view.rows.map(clientCells));
+    } catch (error) {
+      clear(node);
+      $('d-clients-note').textContent = 'This page could not draw the lobby\'s answer: ' + (error && error.message ? error.message : error);
+    }
+  }
+
   function dailyTable(daily) {
     var table = $('daily');
     clear(table);
@@ -1775,6 +1822,7 @@ export const ADMIN_JS = String.raw`(function () {
   }
 
   function render(summary, history) {
+    clientsTable(summary.clients, summary.live && summary.live.online);
     $('c-online').textContent = fmt(summary.live.online);
     $('c-in-rooms').textContent = fmt(summary.live.in_rooms);
     $('c-rooms').textContent = fmt(summary.live.rooms);

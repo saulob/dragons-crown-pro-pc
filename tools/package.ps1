@@ -270,6 +270,8 @@ $debugFile = Join-Path $symbols 'dragons_crown_pro.debug'
 & $objcopy --only-keep-debug $loader $debugFile
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --only-keep-debug failed' }
 & $objcopy --strip-debug "--add-gnu-debuglink=$debugFile" $loader (Join-Path $stage 'dragons_crown_pro.exe')
+$markerError = Test-PortVersionMarker ([IO.File]::ReadAllBytes((Join-Path $stage 'dragons_crown_pro.exe'))) $version 'dragons_crown_pro.exe'
+if ($markerError) { Stop-Tool "$markerError (run without -SkipBuild)" }
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --strip-debug failed' }
 
 Write-Step 'Staging trg-updater.exe without debug information'

@@ -816,6 +816,12 @@ try {
 $fingerprintError = Test-PackageFingerprints -NativeBytes $nativeBytes -DexBuffers $dexBuffers -BuildFingerprint $BuildFingerprint
 if ($fingerprintError) { Stop-Tool $fingerprintError }
 Write-Ok "Java code and libdcp_android.so carry build $BuildFingerprint"
+$cmakeText = Get-Content -Raw -LiteralPath (Join-Path $root 'CMakeLists.txt')
+if ($cmakeText -notmatch '(?m)^project\(dragons_crown_pro_pc VERSION ([0-9]+\.[0-9]+\.[0-9]+)') { Stop-Tool 'project VERSION not found in CMakeLists.txt' }
+$portVersion = $Matches[1]
+$portVersionError = Test-PortVersionMarker $nativeBytes $portVersion 'libdcp_android.so'
+if ($portVersionError) { Stop-Tool $portVersionError }
+Write-Ok "libdcp_android.so tells the lobby version $portVersion"
 Move-Item -LiteralPath $apk -Destination $finalApk -Force
 $apk = $finalApk
 $apkSha256 = Get-FileSha256 $apk

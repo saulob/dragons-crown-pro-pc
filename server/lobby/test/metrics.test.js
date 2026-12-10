@@ -182,6 +182,135 @@ test('live platform, version and country breakdowns count players online', () =>
   assert.deepEqual(map(now.country), { BR: 2, US: 1, Unknown: 2 });
 });
 
+test('an unexpected version is kept as reported and still counts the player, session and room', () => {
+  const env = makeLobby();
+  const odd = online(env, { ...WINDOWS, version: '7.1', platform: 'Linux' }, '203.0.113.1');
+  online(env, { ...WINDOWS, version: '5.8' }, '203.0.113.2');
+  online(env, { ...WINDOWS, version: '7.4', platform: 'Android' }, '203.0.113.3');
+  online(env, { ...WINDOWS, version: '1.7.0' }, '203.0.113.4');
+  assert.equal(odd.call('room.create', ROOM).code, 'ok');
+  const now = live(env);
+  const map = (items) => Object.fromEntries(items.map((i) => [i.value, i.count]));
+  assert.deepEqual([now.online, now.in_rooms, now.rooms], [4, 1, 1]);
+  assert.deepEqual(map(now.version), { '1.7.0': 1, '5.8': 1, '7.1': 1, '7.4': 1 });
+  assert.deepEqual(dimension(env, 'version'), { '1.7.0': 1, '5.8': 1, '7.1': 1, '7.4': 1 });
+  assert.equal(today(env).sessions, 4);
+});
+
+const PLAYED = { ...WINDOWS, version: '1.7.0', relay: true, story_session: true, boss_battle_session: true, appearance: true,
+  combat_room: true, integrity_flags: 0, lobby: true };
+const LAUNCHED = { ...WINDOWS, version: '1.7.0', lobby: true, leaderboard_participation: false };
+
+function sameAccount(env, of, fields, ip = '203.0.113.1') {
+  const again = env.connect(ip);
+  Object.assign(again, { account: of.account, secret: of.secret });
+  assert.equal(again.hello(fields).code, 'ok');
+  return again;
+}
+
+const clientRows = (env) => env.lobby.metricsSummary().clients.rows;
+
+function reconciles(env) {
+  const summary = JSON.parse(JSON.stringify(env.lobby.metricsSummary()));
+  const byVersion = new Map();
+  for (const row of summary.clients.rows) byVersion.set(row.version, (byVersion.get(row.version) ?? 0) + row.online);
+  const chart = Object.fromEntries(summary.live.version.map((v) => [v.value, v.count]));
+  const rows = Object.fromEntries([...byVersion].filter(([, n]) => n > 0).map(([v, n]) => [v || 'Unknown', n]));
+  assert.deepEqual(rows, chart);
+  assert.equal(summary.clients.online, summary.live.online);
+  return summary;
+}
+
+test('the dashboard groups connections by their hello as sent, with counts and nothing that names a player', () => {
+  const env = makeLobby({ log: () => {} });
+  const launcher = online(env, { ...LAUNCHED, name: 'Alice' }, '203.0.113.1');
+  const play = sameAccount(env, launcher, { ...PLAYED, name: 'Alice' });
+  assert.equal(play.call('room.create', ROOM).code, 'ok');
+  online(env, { ...WINDOWS, version: '7.1', platform: 'Linux', name: 'Bob', lobby: true }, '203.0.113.2');
+  online(env, { ...WINDOWS, version: '7.1', platform: 'Linux', name: 'Carol', lobby: true }, '203.0.113.3');
+  online(env, { presence: false, version: '1.6.1' }, '203.0.113.4');
+  const clients = env.lobby.metricsSummary().clients;
+  assert.deepEqual([clients.connections, clients.accounts, clients.online], [5, 4, 3]);
+  const row = (version, kind) => clients.rows.find((c) => c.version === version && c.kind === kind);
+  assert.deepEqual(row('1.7.0', 'game'), { version: '1.7.0', platform: 'Windows', online_protocol: 1, game: 'CUSA10454-1.00',
+    kind: 'game', listed: true, in_room: true, flags: ['story_session', 'boss_battle_session', 'appearance_sync', 'combat_room',
+      'integrity_flags'], connections: 1, accounts: 1, online: 0 });
+  assert.deepEqual([row('1.7.0', 'launcher').listed, row('1.7.0', 'launcher').flags, row('1.7.0', 'launcher').online],
+    [true, [], 1]);
+  assert.deepEqual([row('7.1', 'not stated').platform, row('7.1', 'not stated').connections,
+    row('7.1', 'not stated').accounts, row('7.1', 'not stated').online], ['Linux', 2, 2, 2]);
+  assert.equal(row('1.6.1', 'background').online, 0);
+  const text = JSON.stringify(clients);
+  for (const secret of ['Alice', 'Bob', 'Carol', launcher.account, '203.0.113']) assert.ok(!text.includes(secret), secret);
+  reconciles(env);
+});
+
+test('every version in the live chart is explained by client rows, whatever the connections per account', () => {
+  const env = makeLobby({ log: () => {} });
+  const a = online(env, LAUNCHED, '203.0.113.1');
+  sameAccount(env, a, PLAYED);
+  sameAccount(env, a, PLAYED, '203.0.113.9');
+  for (const [i, version] of ['5.8', '7.1', '7.4', '7.5', '7.5', '7.5', '7.6', '1.6.0', '1.6.1', ''].entries()) {
+    online(env, { ...WINDOWS, version }, `198.51.100.${i + 1}`);
+  }
+  online(env, { presence: false, version: '7.6' }, '192.0.2.1');
+  const summary = reconciles(env);
+  assert.deepEqual([summary.live.online, summary.clients.connections, summary.clients.accounts], [11, 14, 12]);
+  assert.equal(summary.clients.rows.filter((r) => r.version === '7.5').reduce((n, r) => n + r.connections, 0), 3);
+});
+
+test('connections made before the object restarted with new code are listed without reconnecting', () => {
+  const env = makeLobby({ log: () => {} });
+  online(env, LAUNCHED, '203.0.113.1');
+  online(env, { ...WINDOWS, version: '7.5' }, '203.0.113.2');
+  const restarted = new Lobby(env.host);
+  const clients = restarted.metricsSummary().clients;
+  assert.deepEqual([clients.connections, clients.online, clients.rows.map((r) => r.version).sort()], [2, 2, ['1.7.0', '7.5']]);
+});
+
+test('attachments made by older code are listed with what they lack shown as not stated', () => {
+  const env = makeLobby({ log: () => {} });
+  const old = online(env, { ...WINDOWS, version: '7.4' }, '203.0.113.1');
+  const stored = old.conn.attachment();
+  for (const field of ['platform', 'online_protocol', 'game', 'relay', 'launcher', 'story_session', 'integrity_flags', 'room']) {
+    delete stored[field];
+  }
+  old.conn.setAttachment(stored);
+  env.lobby.index = null;
+  const [row] = clientRows(env);
+  assert.deepEqual(row, { version: '7.4', platform: '', online_protocol: null, game: '', kind: 'not stated', listed: false,
+    in_room: false, flags: [], connections: 1, accounts: 1, online: 1 });
+  reconciles(env);
+});
+
+test('a failing breakdown is reported as unavailable, never as an empty list, and the rest of the summary stands', () => {
+  const lines = [];
+  const env = makeLobby({ log: (text) => lines.push(text) });
+  online(env);
+  env.lobby.clientBreakdown = () => { throw new Error('broken attachment'); };
+  const summary = env.lobby.metricsSummary();
+  assert.deepEqual(summary.clients, { format: 2, error: 'broken attachment' });
+  assert.equal(summary.live.online, 1);
+  assert.ok(lines.some((line) => line.includes('client breakdown failed')));
+  const empty = makeLobby().lobby.metricsSummary().clients;
+  assert.deepEqual(empty, { format: 2, connections: 0, accounts: 0, online: 0, rows: [] });
+});
+
+test('a launcher and a game connection of one account are one player and one session', () => {
+  const env = makeLobby();
+  const launcher = online(env, { ...WINDOWS, version: '1.7.0' }, '203.0.113.1');
+  const game = env.connect('203.0.113.1');
+  Object.assign(game, { account: launcher.account, secret: launcher.secret });
+  assert.equal(game.hello({ ...WINDOWS, version: '1.7.0' }).code, 'ok');
+  assert.equal(live(env).online, 1);
+  assert.equal(today(env).sessions, 1);
+  assert.deepEqual(dimension(env, 'version'), { '1.7.0': 1 });
+  launcher.drop();
+  assert.equal(live(env).online, 1);
+  game.drop();
+  assert.equal(live(env).online, 0);
+});
+
 test('daily dimensions count sessions started, not players', () => {
   const env = makeLobby();
   const a = online(env, WINDOWS, '203.0.113.1', 'JP');

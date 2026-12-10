@@ -151,6 +151,10 @@ step 'Staging dragons_crown_pro without debug information'
 objcopy --only-keep-debug "$loader" "$symbols/dragons_crown_pro.debug"
 objcopy --strip-debug --add-gnu-debuglink="$symbols/dragons_crown_pro.debug" "$loader" "$appdir/usr/bin/dragons_crown_pro"
 chmod 755 "$appdir/usr/bin/dragons_crown_pro"
+# The version the lobby is told (src/net/online_version.cpp, kPortVersionMarker), as tools/package.ps1 checks it.
+lobby_version=$(grep -aoP 'DCP_PORT_VERSION=[0-9A-Za-z.+-]+(?=\x00)' "$appdir/usr/bin/dragons_crown_pro" | sort -u | tr '\n' ' ')
+[[ $lobby_version == "DCP_PORT_VERSION=$version " ]] ||
+    die "dragons_crown_pro tells the lobby '${lobby_version:-no version}', CMakeLists.txt says $version (a stale build; run without --skip-build)"
 
 step 'Staging the launcher images'
 install -d "$appdir/usr/bin/assets/launcher"

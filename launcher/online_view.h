@@ -100,6 +100,9 @@ struct LobbyPlayer {
     std::string player; // the handle of this listing; never shown
     std::string name;
     std::string version; // empty from a client that did not say
+    std::string platform;
+    bool version_unrecognized = false; // the client sent a version that is not an official build's
+    bool platform_listed = false;      // false from a lobby that does not list platforms
     LobbyRelation relation = LobbyRelation::kNone;
 };
 
@@ -108,6 +111,8 @@ void SortLobbyPlayers(std::vector<LobbyPlayer>& players);
 // The rows of lobby.list "players", sorted.
 std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows);
 std::string LobbyVersionLabel(const LobbyPlayer& player);
+// The platform as the player's client reported it; empty when the lobby lists no platforms.
+std::string LobbyPlatformLabel(const LobbyPlayer& player);
 std::string LobbyUpdatedText(int minutes);
 
 struct LobbyAction {

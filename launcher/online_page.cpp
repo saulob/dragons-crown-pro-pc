@@ -622,7 +622,9 @@ void OnlinePage::DrawLobbyPlayer(trg::Ui& ui, const LobbyPlayer& player) {
     const LobbyAction action = LobbyActionOf(player.relation);
     ui.RowLeft(player.name.c_str());
     ImGui::PushFont(nullptr, trg::layout::kTextHelp);
-    ImGui::TextColored(ui.theme().dim, "%s", Tr(LobbyVersionLabel(player)).c_str());
+    std::string client = Tr(LobbyVersionLabel(player));
+    if (const std::string platform = LobbyPlatformLabel(player); !platform.empty()) client += " Â· " + Tr(platform);
+    ImGui::TextColored(ui.theme().dim, "%s", client.c_str());
     ImGui::PopFont();
     ui.RowControl();
     ImGui::PushID(player.player.c_str());

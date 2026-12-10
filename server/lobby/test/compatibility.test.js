@@ -146,7 +146,25 @@ test('hello ignores a malformed protocol and refuses a non-text version', () => 
   assert.equal(c.hello({ ...CURRENT, version: 8 }).code, 'bad_request');
   const long = greeted(env, { ...CURRENT, version: '1'.repeat(40), platform: 'P'.repeat(40) });
   const [member] = long.call('room.create', ROOM).room.members;
-  assert.deepEqual([member.version.length, member.platform.length], [16, 16]);
+  assert.deepEqual([member.version, member.platform], ['', '']);
+  const stored = env.host.sql.get('SELECT version, platform FROM members WHERE account = ?', long.account);
+  assert.deepEqual([stored.version.length, stored.platform.length], [16, 16]);
+});
+
+test('members, search owners and friends show only an official version form and a known platform', () => {
+  const env = makeLobby();
+  const host = greetedWithCode(env, { ...CURRENT, version: '7.1', platform: 'steam deck', name: 'Odd' });
+  const room = host.call('room.create', ROOM).room;
+  assert.deepEqual([room.members[0].version, room.members[0].platform], ['', '']);
+  const guest = greetedWithCode(env, { ...CURRENT, version: '1.7.0', platform: 'Android', name: 'Ana' });
+  const [brief] = searchAll(guest).rooms;
+  assert.deepEqual([brief.version, brief.platform], ['', '']);
+  const joined = guest.call('room.join', { room: room.id });
+  assert.equal(joined.code, 'ok');
+  assert.deepEqual(joined.room.members.map((m) => [m.version, m.platform]), [['', ''], ['1.7.0', 'Android']]);
+  befriend(host, guest);
+  const [friend] = guest.call('friends.list').friends;
+  assert.deepEqual([friend.online, friend.version, friend.platform], [true, '', '']);
 });
 
 test('rooms of a database made before the protocol columns read as protocol 0', () => {

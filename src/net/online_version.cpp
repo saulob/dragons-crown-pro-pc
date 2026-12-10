@@ -21,10 +21,23 @@ std::string FirstLine(const char* path) {
 } // namespace
 #endif
 
+namespace {
+
+// Packaging reads this text from the executable (tools/_common.ps1, tools/package-linux.sh): the version the lobby is told
+// comes from it, so the check sees exactly what hello_body sends.
+constexpr char kPortVersionPrefix[] = "DCP_PORT_VERSION=";
+constexpr char kPortVersionMarker[] = "DCP_PORT_VERSION=" DCP_PORT_VERSION;
+
+} // namespace
+
 bool online_compatible(int remote_protocol) { return remote_protocol == kOnlineProtocolVersion; }
 
 const std::string& port_version() {
-    static const std::string version = DCP_PORT_VERSION;
+    static const std::string version = [] {
+        // Read through a volatile pointer so the compiler cannot fold the text into code and drop the marker.
+        const char* volatile marker = kPortVersionMarker;
+        return std::string(marker + sizeof(kPortVersionPrefix) - 1);
+    }();
     return version;
 }
 

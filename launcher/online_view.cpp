@@ -135,7 +135,8 @@ std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows) {
     std::vector<LobbyPlayer> players;
     for (const net::Json& row : rows.items()) {
         const std::string state = row["state"].as_string();
-        LobbyPlayer player{row["player"].as_string(), row["name"].as_string(), row["version"].as_string()};
+        LobbyPlayer player{row["player"].as_string(), row["name"].as_string(), row["version"].as_string(),
+                           row["platform"].as_string(), row["version_unrecognized"].as_bool(), row.has("platform")};
         if (player.player.empty() || player.name.empty()) {
             continue;
         }
@@ -150,7 +151,13 @@ std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows) {
 }
 
 std::string LobbyVersionLabel(const LobbyPlayer& player) {
-    return player.version.empty() ? "Version unknown" : "v" + player.version;
+    if (!player.version.empty()) return "v" + player.version;
+    return player.version_unrecognized ? "Unrecognized version" : "Version unknown";
+}
+
+std::string LobbyPlatformLabel(const LobbyPlayer& player) {
+    if (!player.platform_listed) return {};
+    return player.platform.empty() ? "Unknown platform" : player.platform;
 }
 
 std::string LobbyUpdatedText(int minutes) {

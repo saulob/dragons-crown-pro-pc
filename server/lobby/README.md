@@ -102,6 +102,13 @@ connection's attachment and is never sent to another player.
 - `/admin/api/summary` carries `live.integrity` (players online now per `clean`, `cheat`, `editor`, `both`, `unknown`) and
   `clean_online_required`; `/admin/api/history` the `integrity` dimension, sessions started per category, one row write
   per counted session beside the platform one. `/stats` has none of it.
+- `/admin/api/summary` carries `clients`: `format` (2; an earlier revision sent a bare list of rows), `connections`, `accounts` and `online` totals and `rows`, the signed-in
+  connections grouped by their hello as sent (version and platform verbatim, `online_protocol`, `game`, `kind`
+  `game`/`launcher`/`background`/`not stated`, `listed`, `in_room`, and the hello `flags` `story_session`,
+  `boss_battle_session`, `appearance_sync`, `combat_room`, `integrity_flags`), each with `connections`, `accounts` and
+  `online`, the accounts it adds to the live figures, so a version's rows add up to its Port version count. A field an
+  older connection never stored is empty or `null`, never guessed. A failed breakdown is `{ "error": "..." }`, not an
+  empty list. Nothing else about the players. The dashboard shows it under Connected clients as reported.
 
 This only reads what official clients report; it is not anti-cheat.
 
@@ -323,7 +330,10 @@ Every protection below is invisible to a client that behaves, and none changes t
   socket attachment. Publishing is limited per account (burst 6, then one per 10 s), reading per account (burst 6, then
   one per 5 s) and per address group (burst 60, then 3 per second; a refusal spends neither), and a request by handle per
   account (burst 10, then one per 15 s) on top of the usual friend limits. Answers hold at most 100 rows and an unchanged
-  list is not sent again. Refusals are counted as `public_lobby_limited`. See `docs/ONLINE.md`.
+  list is not sent again. Refusals are counted as `public_lobby_limited`. A row holds the handle, the name, the relation and
+  the client as reported: `version` only in an official build's `MAJOR.MINOR.PATCH` form (otherwise empty, with
+  `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck or
+  Android (otherwise empty). Friend rows, room members and search owners apply the same rule. See `docs/ONLINE.md`.
 - **Established sockets**: a frame costs an invocation before any code can refuse it, so the lobby bounds how many an abusive
   socket gets and keeps that state in the socket's attachment, which a rebuilt object still has. Before sign-in a socket
   is handled for 3 frames, text and binary together (the client sends one), and the 4th closes it with 1008 (`sign in first`).

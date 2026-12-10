@@ -79,6 +79,13 @@ export const platformsOfMask = (mask) => PLATFORM_ORDER.filter((_, i) => mask & 
 
 export const platformMix = (mask) => platformsOfMask(mask).join('+');
 
+// Every official build reports the CMake project VERSION, which the build requires to be MAJOR.MINOR.PATCH. The form
+// alone proves nothing about the client: it is what a client said, never a verified release.
+const PORT_VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+export const reportedVersion = (text) => (typeof text === 'string' && PORT_VERSION.test(text) ? text : '');
+export const reportedPlatform = (text) => (PLATFORMS.includes(text) ? text : '');
+
 export function versionCategory(text) {
   if (!text) return 'Unknown';
   return /^\d{1,4}(\.\d{1,4}){1,3}$/.test(text) ? text : 'Other';

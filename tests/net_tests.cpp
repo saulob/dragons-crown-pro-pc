@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <chrono>
@@ -464,6 +465,9 @@ void TestOnlineVersion() {
     const size_t end = cmake.find_first_of(" )", at + 9);
     const std::string version = at == std::string::npos ? std::string() : cmake.substr(at + 9, end - at - 9);
     CHECK(!version.empty() && port_version() == version);
+    // The lobby shows only this form as a version (server/lobby/src/metrics.js, reportedVersion).
+    CHECK(std::regex_match(port_version(), std::regex(R"(\d{1,3}\.\d{1,3}\.\d{1,3})")));
+    CHECK(ReadSource("server/lobby/src/metrics.js").find(R"(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/)") != std::string::npos);
     CHECK(system_type_text("Windows", port_version()) == "Windows \xC2\xB7 v" + version);
     CHECK(system_type_text("Linux", "0.8.0") == "Linux \xC2\xB7 v0.8.0");
     CHECK(system_type_text("Steam Deck", "0.8.0") == "Steam Deck \xC2\xB7 v0.8.0");
