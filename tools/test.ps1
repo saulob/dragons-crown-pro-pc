@@ -779,8 +779,8 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: DCP-B6DQLU Vulkan device lost (sampler lifetime, GPU fatal stop crash report, device-lost context, desktop session facts)'
-$defaultFocusSuites = @('dcp-sampler-lifetime-tests', 'dcp-fatal-stop-tests', 'dcp-crash-dump-tests', 'dcp-log-tests', 'dcp-present-tests', 'dcp-incident-tests')
+$defaultFocusName = 'current branch: DCP-VMBY6N Vulkan frame fence device lost (GPU waits end on a lost device, frame recreation waits for its own work, frame device-lost line; DCP-B6DQLU sampler lifetime and fatal stop)'
+$defaultFocusSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests', 'dcp-sampler-lifetime-tests', 'dcp-fatal-stop-tests', 'dcp-crash-dump-tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{}

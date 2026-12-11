@@ -810,6 +810,113 @@ void TestPresentResultMapping() {
                   "ASSERT_MSG(kind != DcpPresent::SwapResult::Failure, \"Swapchain presentation failed"));
 }
 
+std::string FunctionBody(const std::string& source, const char* signature) {
+    const std::size_t at = source.find(signature);
+    if (at == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = source.find("\n}\n", at);
+    return source.substr(at, end == std::string::npos ? std::string::npos : end - at);
+}
+
+// DCP-VMBY6N: a timed-out wait is repeated; a lost device ends it at once (it never signals again), and so does any
+// other error, so every wait reaches its report and the fatal stop instead of spinning.
+void TestGpuWaitEndsOnDeviceLost() {
+    const auto run = [](std::deque<int> results, int& calls) {
+        calls = 0;
+        return DcpPresent::WaitForGpu([&] {
+            ++calls;
+            if (results.empty() || calls > 1000) {
+                return DcpPresent::kVkErrorDeviceLost;
+            }
+            const int result = results.front();
+            results.pop_front();
+            return result;
+        });
+    };
+    int calls = 0;
+    CHECK(run({0}, calls) == 0 && calls == 1);
+    CHECK(run({DcpPresent::kVkTimeout, DcpPresent::kVkTimeout, 0}, calls) == 0 && calls == 3);
+    CHECK(run({DcpPresent::kVkTimeout, DcpPresent::kVkErrorDeviceLost, 0}, calls) == DcpPresent::kVkErrorDeviceLost &&
+          calls == 2);
+    CHECK(run({-1 /* VK_ERROR_OUT_OF_HOST_MEMORY */, 0}, calls) == -1 && calls == 1);
+
+    // The timeline wait under every scheduler (draw thread's one-frame bound, Finish, resource pools) used to loop
+    // while the result was not VK_SUCCESS, so a lost device spun the GPU thread forever with no report.
+    const std::string semaphore = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_semaphore.cpp");
+    const std::string wait = FunctionBody(semaphore, "void Semaphore::Wait(u64 tick) {");
+    CHECK(!Contains(wait, "!= vk::Result::eSuccess) {\n    }"));
+    CHECK(InOrder(wait, "DcpPresent::WaitForGpu(", "DcpPresent::ReportDeviceLost(\"wait timeline tick\", &snapshot);",
+                  "ASSERT_MSG(result == vk::Result::eSuccess"));
+    CHECK(InOrder(FunctionBody(semaphore, "void Semaphore::Refresh() {"), "if (counter_result == vk::Result::eErrorDeviceLost) {",
+                  "DcpPresent::ReportDeviceLost(\"read timeline\", &snapshot);", "ASSERT_MSG(counter_result == vk::Result::eSuccess"));
+
+    // Both presentation frame fences share one wait; neither loops on anything but a timeout.
+    const std::string presenter = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
+    const std::string fence = FunctionBody(presenter, "void Presenter::WaitFrameFence(const Frame* frame, const char* where) {");
+    CHECK(InOrder(fence, "DcpPresent::WaitForGpu(", "DcpPresent::ReportDeviceLost(where, nullptr, &snapshot);",
+                  "ASSERT_MSG(result != vk::Result::eErrorDeviceLost, \"Device lost during waiting for a frame\");"));
+    CHECK(Contains(fence, "ASSERT_MSG(result == vk::Result::eSuccess, \"Frame fence wait failed"));
+    CHECK(Contains(FunctionBody(presenter, "Frame* Presenter::GetRenderFrame() {"), "WaitFrameFence(frame, \"wait frame fence\");"));
+    CHECK(Contains(FunctionBody(presenter, "Frame* Presenter::PrepareLastFrame() {"),
+                   "WaitFrameFence(frame, \"wait last-frame fence\");"));
+    CHECK(!Contains(presenter, "while (wait() != vk::Result::eSuccess)"));
+}
+
+// DCP-VMBY6N: a frame goes back to the free queue without a present fence over the work that prepared it when its
+// flip is retired (Frame rate setting), when presentation is skipped (minimized, surface gone, acquire failing twice
+// during a resize) or when a repeat (PrepareLastFrame on the flip scheduler) is then skipped. Its fence is still
+// signalled from an older present, so only the frame's own ready tick says its image is free before it is destroyed
+// for a new size.
+void TestFrameRecreationWaitsForItsOwnWork() {
+    const std::string presenter = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
+    const std::string get_frame = FunctionBody(presenter, "Frame* Presenter::GetRenderFrame() {");
+    CHECK(InOrder(get_frame, "WaitFrameFence(frame, \"wait frame fence\");", "WaitFrameReady(frame);",
+                  "RecreateFrame(frame, expected_width, expected_height);"));
+    const std::string ready = FunctionBody(presenter, "void Presenter::WaitFrameReady(const Frame* frame) {");
+    CHECK(InOrder(ready, "if (!frame->ready_semaphore || frame->ready_tick == 0) {",
+                  ".pSemaphores = &frame->ready_semaphore,", ".pValues = &frame->ready_tick,"));
+    CHECK(InOrder(ready, "DcpPresent::WaitForGpu(", "DcpPresent::ReportDeviceLost(\"wait frame ready\", nullptr, &snapshot);",
+                  "ASSERT_MSG(result == vk::Result::eSuccess, \"Frame ready wait failed"));
+
+    // Every path that prepares a frame records the submission that does it, so the wait above covers draw, blank and
+    // repeated frames alike.
+    for (const char* signature : {"Frame* Presenter::PrepareFrame(", "Frame* Presenter::PrepareBlankFrame(bool present_thread) {",
+                                  "Frame* Presenter::PrepareLastFrame() {"}) {
+        const std::string body = FunctionBody(presenter, signature);
+        CHECK(InOrder(body, "frame->ready_semaphore = ", "frame->ready_tick = ", ".Flush(info);"));
+    }
+
+    // The paths that return a frame without a submission still do so without touching its fence: resetting it there
+    // would leave GetRenderFrame waiting forever.
+    const std::string present = FunctionBody(presenter, "void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {");
+    CHECK(InOrder(present, "if (!CanPresent()) {\n        free_frame();\n        return;",
+                  "LOG_WARNING(Render_Vulkan, \"Skipping frame!\");\n            free_frame();",
+                  "resetFences(frame->present_done)"));
+    const std::string retire = FunctionBody(presenter, "void Presenter::RetireFrame(Frame* frame) {");
+    CHECK(Contains(retire, "free_queue.push_back(frame);") && !Contains(retire, "resetFences"));
+}
+
+// DCP-VMBY6N: the frame line tells which slot was waited for and how far the draw timeline got, from cached ticks.
+void TestFrameDeviceLostReport() {
+    const DcpPresent::FrameSnapshot frame{.slot = 1, .slots = 3, .ready_role = "draw", .ready_tick = 5021,
+                                          .ready_completed_tick = 5019, .draw_tick = 5022, .draw_completed_tick = 5019};
+    CHECK(DcpPresent::DescribeFrame(frame) ==
+          "GPU device lost frame: slot 1 of 3, prepared on draw at tick 5021 (GPU completed 5019); draw submitted 5022, "
+          "GPU completed 5019");
+    CHECK(DcpPresent::DescribeFrame({}) ==
+          "GPU device lost frame: slot 0 of 0, prepared on none at tick 0 (GPU completed 0); draw submitted 0, GPU completed 0");
+
+    const std::string presenter = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
+    const std::string snapshot = FunctionBody(presenter, "DcpPresent::FrameSnapshot Presenter::SnapshotFrame(const Frame* frame) {");
+    CHECK(Contains(snapshot, "scheduler->GetWorkSemaphore()->KnownGpuTick();"));
+    CHECK(Contains(snapshot, "draw_scheduler.GetWorkSemaphore()->KnownGpuTick();"));
+    CHECK(!Contains(snapshot, "Refresh()") && !Contains(snapshot, "getSemaphoreCounterValue") &&
+          !Contains(snapshot, "getFenceStatus"));
+    const std::string present = ReadSource("gpu/shim/dcp_present.h");
+    CHECK(InOrder(present, "if (!reported.exchange(true)) {", "if (frame) {", "std::fflush(stdout);"));
+}
+
 void TestDeviceLostReport() {
     DcpPresent::Progress progress;
     progress.lifecycle = int(Lifecycle::Restoring);
@@ -1089,6 +1196,9 @@ int main() {
     TestPresentResultMapping();
     TestDeviceLostReport();
     TestDeviceLostContext();
+    TestGpuWaitEndsOnDeviceLost();
+    TestFrameRecreationWaitsForItsOwnWork();
+    TestFrameDeviceLostReport();
     TestGpuAssertionReachesTheFatalStop();
     TestWindowActiveUntouched();
     TestPresentGapTelemetry();

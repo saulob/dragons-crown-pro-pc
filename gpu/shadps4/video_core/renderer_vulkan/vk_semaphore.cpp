@@ -6,6 +6,7 @@
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 #include "common/assert.h"
+#include "dcp_present.h"
 
 namespace Vulkan {
 
@@ -34,6 +35,10 @@ void Semaphore::Refresh() {
     do {
         this_tick = gpu_tick.load(std::memory_order_acquire);
         auto [counter_result, cntr] = instance.GetDevice().getSemaphoreCounterValue(*semaphore);
+        if (counter_result == vk::Result::eErrorDeviceLost) {
+            const DcpPresent::SubmitSnapshot snapshot{CurrentTick() - 1, this_tick, 0};
+            DcpPresent::ReportDeviceLost("read timeline", &snapshot);
+        }
         ASSERT_MSG(counter_result == vk::Result::eSuccess,
                    "Failed to get master semaphore value: {}", vk::to_string(counter_result));
         counter = cntr;
@@ -62,8 +67,13 @@ void Semaphore::Wait(u64 tick) {
         .pValues = &tick,
     };
 
-    while (instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT) != vk::Result::eSuccess) {
+    const auto result = vk::Result(DcpPresent::WaitForGpu(
+        [&] { return int(instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT)); }));
+    if (result == vk::Result::eErrorDeviceLost) {
+        const DcpPresent::SubmitSnapshot snapshot{tick, KnownGpuTick(), 0};
+        DcpPresent::ReportDeviceLost("wait timeline tick", &snapshot);
     }
+    ASSERT_MSG(result == vk::Result::eSuccess, "Timeline semaphore wait failed: {}", vk::to_string(result));
     Refresh();
 }
 

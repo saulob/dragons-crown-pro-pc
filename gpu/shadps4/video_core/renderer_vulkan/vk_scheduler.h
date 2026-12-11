@@ -749,6 +749,10 @@ public:
         role = name;
     }
 
+    [[nodiscard]] const char* Role() const noexcept {
+        return role;
+    }
+
     /// Sets a function to be called on every scheduler submission.
     void SetSubmitCallback(SubmitFunc&& on_submit) {
         this->on_submit = std::move(on_submit);

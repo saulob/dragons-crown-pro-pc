@@ -131,6 +131,9 @@ public:
 
 private:
     Frame* GetRenderFrame();
+    void WaitFrameFence(const Frame* frame, const char* where);
+    void WaitFrameReady(const Frame* frame);
+    DcpPresent::FrameSnapshot SnapshotFrame(const Frame* frame);
 
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 

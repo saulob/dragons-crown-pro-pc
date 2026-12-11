@@ -361,7 +361,12 @@ void TestNativePresentationWiring() {
     CHECK(InOrder(vk_presenter, "Frame* Presenter::GetRenderFrame() {", "const auto wait_start = std::chrono::steady_clock::now();"));
     CHECK(InOrder(vk_presenter, "free_cv.wait(lock, [this] { return !free_queue.empty(); });",
                   "DcpPresent::g_progress.frame_wait_ns.fetch_add("));
-    CHECK(InOrder(vk_presenter, "Device lost during waiting for a frame", "DcpPresent::g_progress.frame_wait_ns.fetch_add("));
+    const std::size_t get_frame = vk_presenter.find("Frame* Presenter::GetRenderFrame() {");
+    CHECK(get_frame != std::string::npos);
+    CHECK(InOrder(vk_presenter.substr(get_frame == std::string::npos ? 0 : get_frame),
+                  "WaitFrameFence(frame, \"wait frame fence\");", "DcpPresent::g_progress.frame_wait_ns.fetch_add("));
+    CHECK(InOrder(vk_presenter, "void Presenter::WaitFrameFence(const Frame* frame, const char* where) {",
+                  "\"Device lost during waiting for a frame\""));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp"),
                    "if (!is_reusing_frame && is_game_frame) {\n            DcpOverlay::LogPresent();"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_opengl/gl_presenter.cpp"),

@@ -294,21 +294,7 @@ Frame* Presenter::PrepareLastFrame() {
         NoteFreeQueue(frame, 'L');
     }
 
-    while (true) {
-        vk::Result result = instance.GetDevice().waitForFences(frame->present_done, false,
-                                                               std::numeric_limits<u64>::max());
-        if (result == vk::Result::eSuccess) {
-            break;
-        }
-        if (result == vk::Result::eTimeout) {
-            continue;
-        }
-        if (result == vk::Result::eErrorDeviceLost) {
-            DcpPresent::ReportDeviceLost("wait last-frame fence");
-        }
-        ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
-                   "Device lost during waiting for a frame");
-    }
+    WaitFrameFence(frame, "wait last-frame fence");
 
     auto& scheduler = flip_scheduler;
     scheduler.EndRendering();
@@ -1456,28 +1442,10 @@ Frame* Presenter::GetRenderFrame() {
         CheckFreeQueueFrame(frame, "GetRenderFrame");
     }
 
-    const vk::Device device = instance.GetDevice();
-    vk::Result result{};
-
-    const auto wait = [&]() {
-        result = device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max());
-        return result;
-    };
-
     // Wait for the presentation to be finished so all frame resources are free
     {
         DcpStartupWatch::WaitScope fence_wait{DcpStartupWatch::FrameFence};
-        while (wait() != vk::Result::eSuccess) {
-            if (result == vk::Result::eErrorDeviceLost) {
-                DcpPresent::ReportDeviceLost("wait frame fence");
-            }
-            ASSERT_MSG(result != vk::Result::eErrorDeviceLost,
-                       "Device lost during waiting for a frame");
-            // Retry if the waiting times out
-            if (result == vk::Result::eTimeout) {
-                continue;
-            }
-        }
+        WaitFrameFence(frame, "wait frame fence");
     }
     DcpPresent::g_progress.frame_wait_ns.fetch_add(
         u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_start).count()),
@@ -1487,10 +1455,61 @@ Frame* Presenter::GetRenderFrame() {
     const u32 expected_width = u32(expected_size), expected_height = u32(expected_size >> 32);
     if (frame->width != expected_width || frame->height != expected_height ||
         frame->is_hdr != swapchain.GetHDR()) {
+        // A retired or skipped frame came back without a present fence over the work that prepared it.
+        WaitFrameReady(frame);
         RecreateFrame(frame, expected_width, expected_height);
     }
 
     return frame;
+}
+
+void Presenter::WaitFrameFence(const Frame* frame, const char* where) {
+    const vk::Device device = instance.GetDevice();
+    const auto result = vk::Result(DcpPresent::WaitForGpu([&] {
+        return int(device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max()));
+    }));
+    if (result == vk::Result::eErrorDeviceLost) {
+        const DcpPresent::FrameSnapshot snapshot = SnapshotFrame(frame);
+        DcpPresent::ReportDeviceLost(where, nullptr, &snapshot);
+    }
+    ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during waiting for a frame");
+    ASSERT_MSG(result == vk::Result::eSuccess, "Frame fence wait failed: {}", vk::to_string(result));
+}
+
+void Presenter::WaitFrameReady(const Frame* frame) {
+    if (!frame->ready_semaphore || frame->ready_tick == 0) {
+        return;
+    }
+    const vk::SemaphoreWaitInfo wait_info{
+        .semaphoreCount = 1,
+        .pSemaphores = &frame->ready_semaphore,
+        .pValues = &frame->ready_tick,
+    };
+    const vk::Device device = instance.GetDevice();
+    const auto result = vk::Result(DcpPresent::WaitForGpu(
+        [&] { return int(device.waitSemaphores(&wait_info, std::numeric_limits<u64>::max())); }));
+    if (result == vk::Result::eErrorDeviceLost) {
+        const DcpPresent::FrameSnapshot snapshot = SnapshotFrame(frame);
+        DcpPresent::ReportDeviceLost("wait frame ready", nullptr, &snapshot);
+    }
+    ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during waiting for a frame");
+    ASSERT_MSG(result == vk::Result::eSuccess, "Frame ready wait failed: {}", vk::to_string(result));
+}
+
+DcpPresent::FrameSnapshot Presenter::SnapshotFrame(const Frame* frame) {
+    DcpPresent::FrameSnapshot snapshot;
+    snapshot.slot = frame->id;
+    snapshot.slots = u32(present_frames.size());
+    snapshot.ready_tick = frame->ready_tick;
+    for (Scheduler* scheduler : {&draw_scheduler, &present_scheduler, &flip_scheduler}) {
+        if (frame->ready_semaphore && frame->ready_semaphore == scheduler->GetWorkSemaphore()->Handle()) {
+            snapshot.ready_role = scheduler->Role();
+            snapshot.ready_completed_tick = scheduler->GetWorkSemaphore()->KnownGpuTick();
+        }
+    }
+    snapshot.draw_tick = draw_scheduler.CurrentTick() - 1;
+    snapshot.draw_completed_tick = draw_scheduler.GetWorkSemaphore()->KnownGpuTick();
+    return snapshot;
 }
 
 void Presenter::SetExpectedGameSize(s32 width, s32 height) {

@@ -877,13 +877,56 @@ inline std::string DescribeDeviceContext(const Progress& progress, const SubmitS
     return text;
 }
 
-inline void ReportDeviceLost(const char* where, const SubmitSnapshot* submit = nullptr) {
+/// The presentation frame a failed wait was for, and the draw timeline; ticks are cached values, never read from the
+/// lost device.
+struct FrameSnapshot {
+    std::uint32_t slot = 0;
+    std::uint32_t slots = 0;
+    const char* ready_role = "none";
+    std::uint64_t ready_tick = 0;
+    std::uint64_t ready_completed_tick = 0;
+    std::uint64_t draw_tick = 0;
+    std::uint64_t draw_completed_tick = 0;
+};
+
+/// The third line: which frame slot was waited for and how far each timeline got, so the report tells a hung
+/// submission apart from the place that noticed it.
+inline std::string DescribeFrame(const FrameSnapshot& frame) {
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "GPU device lost frame: slot %u of %u, prepared on %s at tick %llu (GPU completed %llu); "
+                  "draw submitted %llu, GPU completed %llu",
+                  frame.slot, frame.slots, frame.ready_role, (unsigned long long)frame.ready_tick,
+                  (unsigned long long)frame.ready_completed_tick, (unsigned long long)frame.draw_tick,
+                  (unsigned long long)frame.draw_completed_tick);
+    return text;
+}
+
+inline void ReportDeviceLost(const char* where, const SubmitSnapshot* submit = nullptr,
+                             const FrameSnapshot* frame = nullptr) {
     static std::atomic<bool> reported{false};
     if (!reported.exchange(true)) {
         std::printf("%s\n%s\n", DescribeDeviceLost(where, g_progress).c_str(),
                     DescribeDeviceContext(g_progress, submit).c_str());
+        if (frame) {
+            std::printf("%s\n", DescribeFrame(*frame).c_str());
+        }
         std::fflush(stdout);
     }
+}
+
+inline constexpr int kVkTimeout = 2;
+inline constexpr int kVkErrorDeviceLost = -4;
+
+/// Repeats a wait while it times out. Any other result ends it: a lost device never signals again, so waiting on
+/// would spin forever instead of reaching the fatal stop.
+template <typename WaitOnce>
+int WaitForGpu(WaitOnce&& wait_once) {
+    int result;
+    do {
+        result = wait_once();
+    } while (result == kVkTimeout);
+    return result;
 }
 
 /// Linux session facts that change presentation; values that look like paths are not shown.
