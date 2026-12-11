@@ -67,6 +67,8 @@ std::atomic<uint64_t> g_last_read_size{0};
 std::atomic<int64_t> g_last_read_ms{0};
 std::atomic<int64_t> g_system_text_ms{0};
 std::atomic<unsigned> g_read_lines{0};
+// A windowed boot prints nothing while it runs: only the report, and only if the title never comes.
+std::atomic<bool> g_quiet{false};
 
 // Guest threads may still call in while the process exits: nothing below is ever freed.
 std::mutex& Lock() {
@@ -104,7 +106,7 @@ void ObserveAcquire(const char* name, uint64_t manager) {
         std::lock_guard guard(Lock());
         std::snprintf(g_last_name, sizeof(g_last_name), "%.120s", name);
     }
-    if (count <= kAcquireLines) std::printf("%s: acquire #%u %.120s at %lld ms\n", g_prefix, count, name, Elapsed(now));
+    if (count <= kAcquireLines && !g_quiet.load(std::memory_order_relaxed)) std::printf("%s: acquire #%u %.120s at %lld ms\n", g_prefix, count, name, Elapsed(now));
 }
 
 // The first read of each archive entry (or of each loose file), in the order the game reads them.
@@ -119,6 +121,7 @@ void ObserveRead(const char* guest, uint64_t offset, uint64_t size) noexcept {
     try {
         std::lock_guard guard(Lock());
         std::snprintf(g_last_guest, sizeof(g_last_guest), "%s", guest);
+        if (g_quiet.load(std::memory_order_relaxed)) return;
         const std::string key = area ? area->path : std::string(guest);
         if (!Seen().insert(key).second) return;
         if (IsSystemText(key)) {
@@ -237,6 +240,7 @@ void ReportMilestones() {
         if (at >= 0) std::printf("%s: milestone %s at %lld ms\n", g_prefix, dcp_startup_milestone_name(milestone), at);
         else std::printf("%s: milestone %s not reached\n", g_prefix, dcp_startup_milestone_name(milestone));
     }
+    if (g_quiet.load(std::memory_order_relaxed)) return; // no archive index, so no entry names to look for
     const int64_t system_text = g_system_text_ms.load(std::memory_order_relaxed);
     if (system_text) std::printf("%s: milestone system_text_read at %lld ms\n", g_prefix, Elapsed(system_text));
     else std::printf("%s: milestone system_text_read not reached\n", g_prefix);
@@ -246,6 +250,16 @@ uint64_t Flips() {
     DcpHeadlessStats gpu{};
     dcpgpu_headless_stats(&gpu);
     return gpu.flips;
+}
+
+void StopStallWatch() {
+    runtime_file_set_trace_read_observer(nullptr);
+    voice_hooks_set_acquire_observer(nullptr);
+    runtime_thread_track_waits(0);
+}
+
+void ReportStall() {
+    if (dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) < 0) boot_trace_report("window closed before the title");
 }
 
 [[noreturn]] void Finish(int code) {
@@ -320,6 +334,19 @@ extern "C" void boot_trace_report(const char* why) {
     std::printf("%s: guest threads created=%zu exited=%zu active=%zu\n", g_prefix, created, exited, active);
     runtime_thread_report_waits(g_prefix, g_base.load(std::memory_order_relaxed), g_size.load(std::memory_order_relaxed));
     std::fflush(stdout);
+}
+
+extern "C" void startup_stall_watch(const void* image, uint64_t size) {
+    g_prefix = "Startup stall";
+    g_quiet.store(true, std::memory_order_relaxed);
+    g_base.store(reinterpret_cast<uintptr_t>(image), std::memory_order_relaxed);
+    g_size.store(size, std::memory_order_relaxed);
+    g_start_ms.store(NowMs(), std::memory_order_relaxed);
+    dcp_startup_set_title_observer(StopStallWatch);
+    dcp_startup_set_exit_report(ReportStall);
+    runtime_file_set_trace_read_observer(ObserveRead);
+    voice_hooks_set_acquire_observer(ObserveAcquire);
+    runtime_thread_track_waits(1);
 }
 
 extern "C" void headless_boot_watch(unsigned timeout_seconds) {

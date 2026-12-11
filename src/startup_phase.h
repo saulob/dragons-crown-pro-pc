@@ -22,9 +22,11 @@ void dcp_startup_milestone(DcpStartupMilestone milestone);
 /* Milliseconds from the first milestone to `milestone`, or -1 while it is not reached. */
 long long dcp_startup_milestone_ms(DcpStartupMilestone milestone);
 const char *dcp_startup_milestone_name(DcpStartupMilestone milestone);
-/* DEBUG_SAULO DCP-YE8YUH: run once when the game window closes, before the process exits. */
+/* `report` runs once, when the game window closes and before the process exits. */
 void dcp_startup_set_exit_report(void (*report)(void));
 void dcp_startup_exit_report(void);
+/* `observe` runs once, on the thread that first reaches DCP_MILESTONE_TITLE. Set it before the guest starts. */
+void dcp_startup_set_title_observer(void (*observe)(void));
 
 #ifdef __cplusplus
 }

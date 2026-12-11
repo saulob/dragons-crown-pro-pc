@@ -88,7 +88,7 @@ if ($sync.Count -ne 1 -or $ninja.Count -eq 0 -or $sync[0].Extent.StartOffset -gt
 
 $selectorTargets = @($commands | Where-Object { $_.GetCommandName() -eq 'ninja' } | ForEach-Object { $_.CommandElements } |
         Where-Object { $_ -is [Management.Automation.Language.VariableExpressionAst] -and $_.Splatted })
-$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites'
+$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites', 'gameInstallBuildTargets', 'startupBootsBuildTargets'
 foreach ($name in $expectedSelectors) {
     if (@($selectorTargets | Where-Object { $_.VariablePath.UserPath -eq $name }).Count -eq 0) {
         Write-Host "FAIL: a focused selector no longer hands `$$name to ninja; update this test"
@@ -134,7 +134,7 @@ if (@($normalTargets | Select-Object -Unique).Count -ne $normalTargets.Count) {
 }
 $stepExecutables = @($commands | Where-Object { $_.GetCommandName() -eq 'Test-Step' } | ForEach-Object {
         $positional = @($_.CommandElements | Select-Object -Skip 1 | Where-Object { $_ -is [Management.Automation.Language.StringConstantExpressionAst] })
-        if ($positional.Count -ge 2 -and $positional[1].Value -like 'dcp-*') { $positional[1].Value }
+        if ($positional.Count -ge 2 -and $positional[1].Value -cmatch '^dcp-[a-z0-9]+(-[a-z0-9]+)*-tests$') { $positional[1].Value }
     } | Select-Object -Unique)
 foreach ($required in @('dcp-test-progress-tests', 'dcp-runtime-overlay-tests') + $stepExecutables) {
     if ($normalTargets -notcontains $required) {
@@ -175,8 +175,11 @@ foreach ($helper in 'tools\_progress.ps1', 'tools\_test_history.ps1', 'tools\_te
 $testText = Get-Content -Raw -LiteralPath $testScript
 $laneSteps = @($commands | Where-Object { $_.GetCommandName() -eq 'Test-Step' -and $_.Extent.Text -match "-Lane '([a-z]+)'" } |
         ForEach-Object { if ($_.Extent.Text -match "-Key '([^']+)'") { $key = $Matches[1] } else { $key = '?' }; if ($_.Extent.Text -match "-Lane '([a-z]+)'") { "$($Matches[1]): $key" } })
-$expectedLanes = 'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
-    'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)'
+$expectedLanes = 'headless: DCP-YE8YUH JP boot reaches title', 'headless: DCP-YE8YUH JP boot reaches title, Skip Intro off',
+    'headless: headless boot JP 1.00 original archive', 'headless: headless boot JP 1.03 installed archive', 'headless: headless boot USA 1.00 control',
+    'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
+    'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)',
+    'linux: Linux native high refresh rate tests (WSL)', 'linux: Linux AI Companion Cooking tests (WSL)'
 if (@(Compare-Object $laneSteps $expectedLanes).Count) {
     Write-Host "FAIL: the groups that run beside the main list are: $($laneSteps -join '; '). A new one needs proof that it shares nothing writable"
     $failures++

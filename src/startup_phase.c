@@ -20,6 +20,11 @@ static long long milestone_clock_ms(void) {
 
 static long long first_milestone_at;
 static long long milestone_at[DCP_MILESTONE_COUNT];
+static void (*title_observer)(void);
+
+void dcp_startup_set_title_observer(void (*observe)(void)) {
+    __atomic_store_n(&title_observer, observe, __ATOMIC_RELEASE);
+}
 
 void dcp_startup_milestone(DcpStartupMilestone milestone) {
     if ((unsigned)milestone >= DCP_MILESTONE_COUNT || __atomic_load_n(&milestone_at[milestone], __ATOMIC_ACQUIRE)) return;
@@ -27,7 +32,11 @@ void dcp_startup_milestone(DcpStartupMilestone milestone) {
     long long expected = 0;
     __atomic_compare_exchange_n(&first_milestone_at, &expected, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     expected = 0;
-    __atomic_compare_exchange_n(&milestone_at[milestone], &expected, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (!__atomic_compare_exchange_n(&milestone_at[milestone], &expected, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ||
+        milestone != DCP_MILESTONE_TITLE)
+        return;
+    void (*observe)(void) = __atomic_exchange_n(&title_observer, (void (*)(void))0, __ATOMIC_ACQ_REL);
+    if (observe) observe();
 }
 
 long long dcp_startup_milestone_ms(DcpStartupMilestone milestone) {
@@ -41,7 +50,7 @@ const char *dcp_startup_milestone_name(DcpStartupMilestone milestone) {
     return (unsigned)milestone < DCP_MILESTONE_COUNT ? names[milestone] : "unknown";
 }
 
-static void (*exit_report)(void); /* DEBUG_SAULO DCP-YE8YUH */
+static void (*exit_report)(void);
 
 void dcp_startup_set_exit_report(void (*report)(void)) {
     __atomic_store_n(&exit_report, report, __ATOMIC_RELEASE);

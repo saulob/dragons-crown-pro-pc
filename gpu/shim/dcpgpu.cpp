@@ -60,7 +60,7 @@ void runtime_log_mark_clean_exit(void);
 void runtime_log_finalize(void);
 // startup_phase.c
 void dcp_startup_phase(const char* phase);
-void dcp_startup_exit_report(void); // DEBUG_SAULO DCP-YE8YUH
+void dcp_startup_exit_report(void);
 }
 
 Frontend::WindowSDL* g_window = nullptr;
@@ -265,7 +265,7 @@ static void StartWindow(const std::string& title, s32 width, s32 height) {
             SDL_Delay(2);
         }
         dcp_startup_phase("runtime window closed");
-        dcp_startup_exit_report(); // DEBUG_SAULO DCP-YE8YUH
+        dcp_startup_exit_report();
         LOG_INFO(Frontend, "Window closed by user");
         runtime_log_mark_clean_exit();
         runtime_log_finalize();

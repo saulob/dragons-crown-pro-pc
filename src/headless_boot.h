@@ -17,6 +17,10 @@ void boot_trace_start(const char *prefix, const char *app0, const void *image, u
  * each guest thread waits on. */
 void boot_trace_report(const char *why);
 
+/* A windowed boot: follows it quietly until the title, then stops following. If the window is closed before the title,
+ * prints the boot_trace_report as "Startup stall" lines; nothing is printed otherwise. */
+void startup_stall_watch(const void *image, uint64_t size);
+
 /* Ends the process at the title (exit 0) or after `timeout_seconds` without it (exit 3), each with boot_trace_report. */
 void headless_boot_watch(unsigned timeout_seconds);
 

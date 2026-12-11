@@ -159,6 +159,8 @@ struct Draw {
     int pass, bucket;
     uint64_t part;
     Matrix model;
+    uint8_t look = 0;    // seeds the bytes outside the matrix: colours, UVs, sort keys
+    bool hooked = true;  // false: a text or primitive node, which the part hook never sees
 };
 
 struct Drawn {
@@ -169,6 +171,7 @@ struct Drawn {
     uint8_t first_mutable = 0;
     uint8_t first_header = 0;
     uint64_t started = 0;
+    int changed_nodes = 0;         // nodes drawn with bytes other than the game queued (matrices of parts aside)
 };
 
 struct Game {
@@ -182,6 +185,7 @@ struct Game {
     } stores[kPasses][3] = {};
     uint64_t head = 0;
     std::map<uint64_t, uint64_t> node_part;
+    std::map<uint64_t, std::pair<bool, std::vector<uint8_t>>> queued;  // node -> part hook saw it, bytes
     Matrix vps[kPasses];
     int np = 0, resets = 0, clears = 0, skipped_waits = 0;
     std::vector<Drawn> frames;
@@ -241,11 +245,17 @@ struct Game {
             const int s = Index(draw.pass);
             const uint64_t node = Alloc();
             std::memcpy(reinterpret_cast<void*>(node + 0x10), draw.model.data(), 64);
-            GuestRegs regs{};
-            regs.rbx = node;
-            regs.r14 = draw.part;
-            native_frames_part_hook(&regs);
-            CHECK(!regs.skip);
+            auto* bytes = reinterpret_cast<uint8_t*>(node);
+            for (uint64_t i = 0; draw.look && i < kCommandSize; ++i)
+                if ((i < 0x10 || i >= 0x50) && i != kMutated) bytes[i] = static_cast<uint8_t>(draw.look + i * 31);
+            queued[node] = {draw.hooked, std::vector<uint8_t>(bytes, bytes + kCommandSize)};
+            if (draw.hooked) {
+                GuestRegs regs{};
+                regs.rbx = node;
+                regs.r14 = draw.part;
+                native_frames_part_hook(&regs);
+                CHECK(!regs.skip);
+            }
             const uint64_t bucket = reinterpret_cast<uint64_t>(stores[draw.pass][s].buckets[draw.bucket]);
             const uint64_t end = Get64(bucket + 0x10);
             Put64(end, node);
@@ -269,6 +279,17 @@ struct Game {
         CHECK(!regs.skip);
         CHECK(std::equal(before.begin(), before.end(), frame));
         CHECK(passes_before == passes);
+    }
+
+    // Only a part's matrix may differ from what the game queued; a node no part hook saw is never touched.
+    int Changed(uint64_t node) const {
+        const auto found = queued.find(node);
+        if (found == queued.end()) return 1;
+        const auto* now = reinterpret_cast<const uint8_t*>(node);
+        const auto& [hooked, bytes] = found->second;
+        for (uint64_t i = 0; i < kCommandSize; ++i)
+            if (!(hooked && i >= 0x10 && i < 0x50) && now[i] != bytes[i]) return 1;
+        return 0;
     }
 
     void ResetSet(int p, int s) {
@@ -309,6 +330,7 @@ struct Game {
                         drawn.screens.push_back(Multiply(m, vp));
                         drawn.parts.push_back(node_part[node]);
                         drawn.passes.push_back(p);
+                        drawn.changed_nodes += Changed(node);
                         uint8_t& mutable_byte = *reinterpret_cast<uint8_t*>(node + kMutated);
                         if (first) drawn.first_mutable = mutable_byte, first = false;
                         mutable_byte = 0xff;
@@ -598,6 +620,39 @@ void TestFourFramesPerTick() {
         const uint64_t step = FrameOf(game, 1 + j).started - FrameOf(game, j).started;
         CHECK(step + 400000 >= uint64_t(kTick / 4) && step <= uint64_t(kTick / 4) + 400000);
     }
+}
+
+// A menu: a cursor part jumps a row, an icon part changes sprite in place, texts are font nodes. At 1 to 4 draws per
+// tick, and across changes of that count, every frame keeps the tick's own colours and keys and untouched texts.
+void TestUiNodesKeepTheTicksBytes() {
+    Game game;
+    Prepare(game, 4);
+    const auto screen = [](int tick) {
+        const float row = float(tick % 2) * 3.0f;
+        const auto look = static_cast<uint8_t>(0x20 * (tick + 1));
+        return std::vector<Draw>{{0, 0, 0xa000, Model(0, row), look},
+                                 {0, 0, 0xb000, Model(20, 0), uint8_t(look + 1)},
+                                 {0, 1, 0xc000, Model(0, 0), uint8_t(look + 2), false},
+                                 {0, 1, 0xc100, Model(0, 6), uint8_t(look + 3), false},
+                                 {1, 0, 0xd000, Model(40, row), uint8_t(look + 4), false}};
+    };
+    const int allowed[] = {4, 4, 3, 2, 1, 2, 4, 4, 1, 4};
+    for (int t = 0; t < int(sizeof(allowed) / sizeof(*allowed)); ++t) {
+        g_allowed = allowed[t];
+        const size_t first = game.frames.size();
+        game.Run(screen(t), 1e6);
+        const size_t drawn = game.frames.size() - first;
+        // Only the first tick has no previous one to start from; a single-draw tick still keeps its transforms.
+        CHECK(drawn == (t == 0 ? 1u : size_t(allowed[t])));
+        for (size_t f = first; f < game.frames.size(); ++f) {
+            CHECK(game.frames[f].changed_nodes == 0);
+            CHECK(game.frames[f].parts.size() == 5);
+        }
+    }
+    CHECK(!game.late);
+    NativeFramesStats stats;
+    native_frames_stats(&stats);
+    CHECK(stats.parts_moved > 0 && stats.interpolated > 0);
 }
 
 void TestSlowMachineFallsBack() {
@@ -1238,6 +1293,7 @@ int main() {
     TestSceneChangeAndPause();
     TestRingWrap();
     TestFourFramesPerTick();
+    TestUiNodesKeepTheTicksBytes();
     TestSlowMachineFallsBack();
     TestBackpressureSettles();
     TestNoOscillation();

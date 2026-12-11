@@ -57,7 +57,6 @@
 #include "dcp_launcher.h"
 #include "headless.h"
 #include "startup_phase.h"
-#include "startup_diag.h"
 #include "headless_boot.h"
 #include "fault_origin.h"
 #include "dcp_resolution.h"
@@ -1516,7 +1515,7 @@ int main(int argc, char **argv) {
     if (headless) {
         boot_trace_start("Headless boot",app0,image,size);
         headless_boot_watch(timeout_seconds);
-    } else if (!check_imports && !cpu_only) startup_diag_start(app0,image,size); // DEBUG_SAULO DCP-YE8YUH
+    } else if (!check_imports && !cpu_only) startup_stall_watch(image,size);
     dcp_startup_phase("guest entry");
     dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);

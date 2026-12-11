@@ -82,19 +82,83 @@ static void test_claim(void) {
     CHECK(skip_intro_claim() == 1 && skip_intro_claim() == 0);
 }
 
+static int title_observed, exit_reports;
+static void observe_title(void) { ++title_observed; }
+static void count_exit_report(void) { ++exit_reports; }
+
 /* The headless boot test's title milestone: set by the title stub's handler, first time only, with or without the
  * redirect. */
 static void test_title_milestone(void) {
     CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == -1 && dcp_startup_milestone_ms(DCP_MILESTONE_COUNT) == -1);
     CHECK(!strcmp(dcp_startup_milestone_name(DCP_MILESTONE_TITLE), "title") &&
           !strcmp(dcp_startup_milestone_name(DCP_MILESTONE_COUNT), "unknown"));
+    dcp_startup_set_title_observer(observe_title);
     dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
+    CHECK(title_observed == 0);
     skip_intro_title_reached();
     const long long title = dcp_startup_milestone_ms(DCP_MILESTONE_TITLE);
-    CHECK(title >= 0 && dcp_startup_milestone_ms(DCP_MILESTONE_GUEST_ENTRY) == 0);
+    CHECK(title >= 0 && dcp_startup_milestone_ms(DCP_MILESTONE_GUEST_ENTRY) == 0 && title_observed == 1);
     skip_intro_title_reached();
-    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == title);
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == title && title_observed == 1);
     CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_SYSTEM_FONT) == -1 && skip_intro_claim() == 0);
+}
+
+static char *read_source(const char *relative) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", DCP_SOURCE_DIR, relative);
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *text = size >= 0 ? malloc((size_t)size + 1) : NULL;
+    if (text && fread(text, 1, (size_t)size, f) != (size_t)size) free(text), text = NULL;
+    if (text) text[size] = 0;
+    fclose(f);
+    return text;
+}
+
+/* DCP-YE8YUH's windowed startup report: it stops following the boot at the title and reports once at window close;
+ * the verbose boot trace is the headless boot's only. Runs after test_title_milestone. */
+static void test_startup_stall_report(void) {
+    dcp_startup_set_title_observer(observe_title);
+    skip_intro_title_reached();
+    dcp_startup_milestone(DCP_MILESTONE_SAVE_CHECK);
+    CHECK(title_observed == 1); /* only the first arrival at the title */
+    dcp_startup_set_title_observer(NULL);
+    dcp_startup_exit_report();
+    dcp_startup_set_exit_report(count_exit_report);
+    dcp_startup_exit_report();
+    dcp_startup_exit_report();
+    CHECK(exit_reports == 1);
+
+    char *loader = read_source("src/loader.c");
+    char *trace = read_source("src/headless_boot.cpp");
+    char *phase = read_source("src/startup_phase.c");
+    char *phase_header = read_source("src/startup_phase.h");
+    char *shim = read_source("gpu/shim/dcpgpu.cpp");
+    char *cmake = read_source("CMakeLists.txt");
+    CHECK(loader && trace && phase && phase_header && shim && cmake);
+    if (loader && trace && phase && phase_header && shim && cmake) {
+        CHECK(strstr(loader, "boot_trace_start(\"Headless boot\",app0,image,size);") &&
+              strstr(loader, "} else if (!check_imports && !cpu_only) startup_stall_watch(image,size);"));
+        CHECK(!strstr(loader, "startup_diag") && !strstr(cmake, "startup_diag") && !strstr(shim, "DEBUG_SAULO") &&
+              !strstr(phase, "DEBUG_SAULO") && !strstr(phase_header, "DEBUG_SAULO") && !strstr(trace, "DEBUG_SAULO"));
+        const char *watch = strstr(trace, "extern \"C\" void startup_stall_watch(");
+        const char *next = watch ? strstr(watch + 1, "extern \"C\"") : NULL;
+        CHECK(watch && next && strstr(watch, "g_quiet.store(true") < next &&
+              strstr(watch, "dcp_startup_set_title_observer(StopStallWatch);") < next &&
+              strstr(watch, "dcp_startup_set_exit_report(ReportStall);") < next);
+        /* no archive index and no per-read lines in a windowed run */
+        const char *index = strstr(watch, "IndexArchives(");
+        CHECK(!index || index > next);
+        const char *stop = strstr(trace, "void StopStallWatch()");
+        CHECK(stop && strstr(stop, "runtime_file_set_trace_read_observer(nullptr);") &&
+              strstr(stop, "voice_hooks_set_acquire_observer(nullptr);") && strstr(stop, "track_waits(0);"));
+        const char *report = strstr(trace, "void ReportStall()");
+        CHECK(report && strstr(report, "if (dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) < 0) boot_trace_report("));
+    }
+    free(loader), free(trace), free(phase), free(phase_header), free(shim), free(cmake);
 }
 
 static int32_t rel32_at(const unsigned char *at) {
@@ -767,6 +831,7 @@ int main(void) {
     test_environment();
     test_claim();
     test_title_milestone();
+    test_startup_stall_report();
     test_stub_execution();
     test_issue79_model();
     test_real_images();

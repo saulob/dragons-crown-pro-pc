@@ -1095,7 +1095,7 @@ void TestDefaultsAgree() {
     // 0 is "the loader's size", 1920 x 1080 (src/loader.c), the launcher's default.
     CHECK(game.requested_width == 0 && launcher_default(kWindowWidthKey) == "1920");
     CHECK(game.requested_height == 0 && launcher_default(kWindowHeightKey) == "1080");
-    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "loader.c").find(",attributes,1920,1080,features};") != std::string::npos);
+    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "loader.c").find(",attributes,1920,1080,features,") != std::string::npos);
 
     // The launcher shows the default for values the game would not accept.
     CHECK(!IsValidSetting(kDisplayModeKey, "fullscreen") && IsValidSetting(kDisplayModeKey, "borderless"));
@@ -4647,7 +4647,7 @@ void TestPresentation(const fs::path& base) {
     // Letterbox is the aspect-preserving fit; Stretch is the whole swapchain.
     const std::string presenter =
         ReadAll(source / "gpu" / "shadps4" / "video_core" / "renderer_vulkan" / "vk_presenter.cpp");
-    const size_t pick = presenter.find("const vk::ImageBlit blit = stretch");
+    const size_t pick = presenter.find("const vk::ImageBlit blit =\n            stretch ?");
     const size_t stretch_blit = presenter.find("MakeImageBlitStretch(frame->width", pick);
     const size_t fit_blit = presenter.find("MakeImageBlitFit(frame->width", pick);
     CHECK(pick != std::string::npos && stretch_blit != std::string::npos && fit_blit != std::string::npos);
@@ -6940,7 +6940,7 @@ void TestHomeStartupOrder() {
     CHECK(show != std::string::npos && loop != std::string::npos && show < loop);
 
     // Everything local the first frame draws is ready before the window is shown.
-    for (const char* local : {"host_.Open(options)", "LoadSystemFonts", "\"header-art.png\"", "\"home_background.png\"", "std::make_unique<HomePage>",
+    for (const char* local : {"host_.Open(options)", "LauncherFonts(trg::layout::kTextBody)", "\"header-art.png\"", "\"home_background.png\"", "std::make_unique<HomePage>",
                               "home_service.cache", "SetTranslator", "SetActiveLanguage", "std::make_unique<trg::Launcher>", "ApplySavedPatches();",
                               "host_.BeginFrame();", "outcome = Frame();", "host_.EndFrame("}) {
         const size_t at = run.find(local);
