@@ -29,8 +29,9 @@ inline constexpr uint32_t kIntegrityKnownBits = kIntegrityCheatUsed | kIntegrity
 // Only in a scoped mark: kept from a save-wide mark whose character could not be told. History only: it makes no
 // character unclean.
 inline constexpr uint32_t kIntegrityUnattributed = 1u << 2;
-// Only on the shared scope: a cheat whose character could not be resolved; every character of the container reads as
-// unknown until it has marks of its own.
+// On the shared scope: a cheat whose character could not be found; every character of the container reads as unknown
+// until it has marks of its own. On a character: a cheat that one of the characters sharing its game identity received;
+// that character reads as unknown until it has marks of its own (file version 3).
 inline constexpr uint32_t kIntegrityUnresolved = 1u << 3;
 inline constexpr uint32_t kIntegrityScopedBits = kIntegrityKnownBits | kIntegrityUnattributed | kIntegrityUnresolved;
 // The scope of save-wide resources (gold, storage, shared progress); every other scope is a character id (32 hex).
@@ -47,6 +48,18 @@ struct SaveKey {
 bool ValidSaveKey(const SaveKey& key);
 bool ValidScope(std::string_view scope);
 
+// Why a character's integrity reads as unknown (-1), for the log.
+enum class IntegrityUnknown {
+    kNone,
+    kStoreUnreadable,   // online_integrity.dat or character_overrides.dat could not be read or written
+    kSaveWideMark,      // a save-wide mark no character evidence explains
+    kUnresolvedCheat,   // a cheat in the container whose character could not be found
+    kAmbiguousCheat,    // a cheat one of the characters sharing this game identity received
+    kSharedIdentity,    // another character with the same game identity has marks
+    kNoIdentity,        // no published id for the character
+};
+const char* IntegrityUnknownText(IntegrityUnknown why);
+
 struct ScopedMark {
     SaveKey save;
     std::string scope;
@@ -55,7 +68,8 @@ struct ScopedMark {
 };
 
 // user/online_integrity.dat. Written atomically; an unreadable or newer file is never overwritten. A save-wide mark
-// (`Mark`) is the version 1 record; a scoped mark makes the file version 2, which older builds read as unknown.
+// (`Mark`) is the version 1 record; a scoped mark makes the file version 2, an unresolved mark on a character version 3,
+// each read as unknown by builds older than it.
 class CharacterIntegrityStore {
 public:
     explicit CharacterIntegrityStore(std::filesystem::path path) : path_(std::move(path)) {}
@@ -75,7 +89,7 @@ public:
     uint32_t ScopeFlags(const SaveKey& key, std::string_view scope) const;
     // A character's or the shared scope's integrity in this container as the Leaderboards read it: 0 clean, the bits it
     // carries, or -1 when it cannot be told (a save-wide mark not migrated yet, an unresolved cheat).
-    int ScopeIntegrity(const SaveKey& key, std::string_view scope) const;
+    int ScopeIntegrity(const SaveKey& key, std::string_view scope, IntegrityUnknown* why = nullptr) const;
     // Turns a save-wide mark into scoped ones: the characters with evidence are edited; the shared scope keeps the old
     // bits with kIntegrityUnattributed; every other character stays clean. false when nothing changed.
     bool MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited);
@@ -127,9 +141,9 @@ std::vector<std::string> OverrideEvidenceScopes(const CharacterOverrideStore& ov
                                                const character_sync::CharacterIds* ids = nullptr);
 
 // The store with character_overrides.dat's evidence recorded per character and every save-wide mark of these saves
-// migrated (MigrateSaveWide). nullopt when the state cannot be read.
+// migrated (MigrateSaveWide). nullopt when the state cannot be read; `error` then says why.
 std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
-                                                std::string_view title_id);
+                                                std::string_view title_id, std::string* error = nullptr);
 
 // The flags of one container (save_dir given) or of every container of the title (save_dir empty), after recording what
 // character_overrides.dat proves. nullopt when the state cannot be read, which is never clean.
@@ -149,16 +163,27 @@ class CharacterIntegrityReader {
 public:
     CharacterIntegrityReader(std::filesystem::path user_dir, std::span<const DiscoveredSave> saves)
         : user_dir_(std::move(user_dir)), saves_(saves), ids_(user_dir_, saves_) {}
-    int Scope(const SaveKey& key, std::string_view scope);
-    int Character(const SaveKey& reference, std::string_view id);
+    int Scope(const SaveKey& key, std::string_view scope, IntegrityUnknown* why = nullptr);
+    int Character(const SaveKey& reference, std::string_view id, IntegrityUnknown* why = nullptr);
     const character_sync::CharacterIds& Ids() const { return ids_; }
+    // "<title>: <reason>" for each title whose integrity state could not be read.
+    const std::vector<std::string>& StoreErrors() const { return errors_; }
 
 private:
+    // Another character of the save with the same game identity and marks: the two cannot be told apart.
+    bool TwinHasMarks(const DiscoveredSave& save, const CharacterView& character, std::string_view native);
+
     std::filesystem::path user_dir_;
     std::span<const DiscoveredSave> saves_;
     character_sync::CharacterIds ids_;
     std::vector<std::pair<std::string, std::optional<CharacterIntegrityStore>>> stores_;
+    std::vector<std::string> errors_;
 };
+
+// One compact log line: the characters per integrity state, why the unknown ones are unknown, and unreadable stores.
+std::string DescribeCharacterIntegrity(std::span<const character_sync::Character> characters,
+                                       std::span<const IntegrityUnknown> unknown_reasons,
+                                       std::span<const std::string> store_errors);
 
 } // namespace dcp
 

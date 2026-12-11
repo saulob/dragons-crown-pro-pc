@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -234,10 +235,17 @@ bool Extend(Rows& rows, const Rows& previous, bool first_observation = false) {
     match([&](const LineageRow& a, const LineageRow&) {
         return count(rows, a.native) == 1 && count(previous, a.native) == 1;
     });
+    // The game's identity can repeat in another DATA slot (a copied slot): within its own DATA slot it still names one
+    // character.
+    const auto data_slot = [](const LineageRow& row) { return row.offset / kDataSlotStride; };
     match([&](const LineageRow& a, const LineageRow& b) {
-        if (a.offset / kDataSlotStride != b.offset / kDataSlotStride) return false;
-        const auto unpaired_new = [&](const LineageRow& row) { return row.native == a.native && row.id.empty(); };
-        const auto unpaired_old = [&](const LineageRow& row) { return row.native == a.native && !used.contains(row.id); };
+        if (data_slot(a) != data_slot(b)) return false;
+        const auto unpaired_new = [&](const LineageRow& row) {
+            return row.native == a.native && data_slot(row) == data_slot(a) && row.id.empty();
+        };
+        const auto unpaired_old = [&](const LineageRow& row) {
+            return row.native == a.native && data_slot(row) == data_slot(a) && !used.contains(row.id);
+        };
         return std::ranges::count_if(rows, unpaired_new) == 1 && std::ranges::count_if(previous, unpaired_old) == 1;
     });
     for (auto& row : rows) {
@@ -419,6 +427,16 @@ std::string CharacterIds::Resolve(std::string_view title, std::string_view direc
     return id;
 }
 
+std::vector<std::string> CharacterIds::Candidates(std::string_view title, std::string_view directory,
+                                                  std::string_view native) const {
+    std::vector<std::string> ids;
+    for (const auto& entry : entries_) {
+        if (entry.title_id != title || entry.save_dir != directory || entry.native != native) continue;
+        if (std::ranges::find(ids, entry.id) == ids.end()) ids.push_back(entry.id);
+    }
+    return ids;
+}
+
 Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& integrity_of, const CharacterIds& ids) {
     std::map<std::string, Character> by_id;
     std::optional<uint32_t> clean_gold, any_gold;
@@ -479,12 +497,34 @@ Snapshot SnapshotOf(std::span<const DiscoveredSave> saves, const IntegrityOf& in
 Snapshot ReadSnapshot(const std::filesystem::path& user_dir) {
     const std::vector<DiscoveredSave> saves = DiscoverSaves(user_dir, "");
     CharacterIntegrityReader reader(user_dir, saves);
+    std::map<std::string, IntegrityUnknown, std::less<>> unknown;
     auto snapshot = SnapshotOf(saves, [&](std::string_view title_id, std::string_view save_dir, std::string_view scope) {
         const SaveKey key{std::string(title_id), std::string(save_dir)};
-        return scope == kSharedScope ? reader.Scope(key, scope) : reader.Character(key, scope);
+        if (scope == kSharedScope) return reader.Scope(key, scope);
+        IntegrityUnknown why = IntegrityUnknown::kNone;
+        const int integrity = reader.Character(key, scope, &why);
+        if (integrity < 0) unknown.try_emplace(std::string(scope), why);
+        return integrity;
     }, reader.Ids());
-    if (!snapshot.complete) std::puts(reader.Ids().ready() ? "Leaderboards: incomplete save scan; character sync deferred"
-                                                         : "Leaderboards: character lineage unavailable; character sync deferred");
+    if (!snapshot.complete) {
+        std::puts(reader.Ids().ready() ? "Leaderboards: incomplete save scan; character sync deferred"
+                                       : "Leaderboards: character lineage unavailable; character sync deferred");
+        return snapshot;
+    }
+    std::vector<IntegrityUnknown> reasons;
+    for (const Character& c : snapshot.characters) {
+        const auto it = unknown.find(c.id);
+        reasons.push_back(it == unknown.end() ? IntegrityUnknown::kNone : it->second);
+    }
+    // Logged when it changes: the periodic sync reads the saves again after every game save.
+    static std::mutex logged_lock;
+    static std::string logged;
+    const std::string line = DescribeCharacterIntegrity(snapshot.characters, reasons, reader.StoreErrors());
+    const std::lock_guard guard(logged_lock);
+    if (line != logged) {
+        std::printf("%s\n", line.c_str());
+        logged = line;
+    }
     return snapshot;
 }
 

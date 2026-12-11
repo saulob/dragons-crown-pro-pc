@@ -225,6 +225,10 @@ export function readQuery(msg) {
 
 const queryKey = (q, period) => [q.board, period, q.klass, q.difficulty, q.mode, q.boss, q.np ?? ''].join('|');
 
+// A character's cheat and Editor flags, once reported, are never taken back by a later snapshot (a lost or reset local
+// integrity file, a restore): they only grow. Unknown or clean otherwise follows the latest snapshot.
+const keptIntegrity = (before, now) => (before > 0 ? before | (now > 0 ? now : 0) : now);
+
 // Ties: the earlier result ranks first, then the account, so the order never changes between two reads.
 const byAccount = (a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0);
 const byCharacter = (a, b) => byAccount(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -961,10 +965,11 @@ export class Leaderboards {
       FROM lb_characters WHERE account = ?`, account).map((r) => [r.id, r]));
     if (modern) this.sql.run('INSERT OR IGNORE INTO lb_character_formats (account) VALUES (?)', account);
     let changed = false;
-    for (const c of snap.characters) {
-      const before = old.get(c.id);
-      if (modern && before && before.class !== c.class) throw new Refused('class');
-      old.delete(c.id);
+    for (const sent of snap.characters) {
+      const before = old.get(sent.id);
+      if (modern && before && before.class !== sent.class) throw new Refused('class');
+      old.delete(sent.id);
+      const c = { ...sent, integrity: keptIntegrity(before?.integrity, sent.integrity) };
       const clean = c.integrity === 0;
       const cleanLevel = clean ? Math.max(c.level, before?.clean_level ?? 0) : before?.clean_level ?? 0;
       const cleanAt = !before || cleanLevel !== before.clean_level ? (cleanLevel > 0 ? now : 0) : before.clean_at;

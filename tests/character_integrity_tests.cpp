@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -174,7 +175,7 @@ void TestVersionsAndCorruption(const fs::path& root) {
         if (parsed) std::fprintf(stderr, "accepted: %s\n", what);
     };
     std::vector<uint8_t> newer = valid;
-    newer[4] = 3;
+    newer[4] = 4;
     rejects(newer, "newer version");
     std::vector<uint8_t> magic = valid;
     magic[0] = 'X';
@@ -720,7 +721,7 @@ void TestSaveWideMigration(const fs::path& root) {
     CharacterIntegrityStore reread(root / "migrate.dat");
     CHECK(reread.Parse(store.Serialize()) && reread.scoped() == store.scoped() && reread.Serialize() == store.Serialize());
     std::vector<uint8_t> newer = store.Serialize();
-    newer[4] = 3;
+    newer[4] = 4;
     CHECK(!reread.Parse(newer));
 
     // A file an earlier build migrated: characters without evidence carry only the unattributed bit, which is history.
@@ -800,6 +801,176 @@ void TestIdentityCollisions(const fs::path& root) {
     CHECK(integrity(other) == int(kCheat));
 }
 
+// The Fighter and Wizard of MakeTwoCharacterSave, an Elf and an Amazon: four characters of DATA slot 1.
+std::vector<uint8_t> MakeFourCharacterSave() {
+    std::vector<uint8_t> bytes = MakeTwoCharacterSave();
+    const auto add = [&](int index, CharacterClass klass, uint8_t seed, const char* name) {
+        const size_t base = RecordBase(0, index);
+        std::memset(bytes.data() + base, 0, kCharacterStride);
+        PutU16(bytes, base + kCharHpCurrent, 250);
+        PutU16(bytes, base + kCharHpMax, 250);
+        bytes[base + kCharLevel] = 6;
+        bytes[base + kCharClass] = uint8_t(klass);
+        for (size_t i = 0; i < kCharIdentityBytes; ++i) bytes[base + kCharIdentity + i] = uint8_t(seed + i);
+        std::memcpy(bytes.data() + base + kCharName, name, 4);
+        std::memcpy(bytes.data() + base + kCharNameSecond, name, 4);
+    };
+    add(2, CharacterClass::kElf, 0x71, "ARCH");
+    add(3, CharacterClass::kAmazon, 0x91, "ANNA");
+    PutU32(bytes, 0, SaveCrc32(bytes));
+    return bytes;
+}
+
+// The game writes SAVE0.DAT in place: the same file, new bytes.
+void PlayInPlace(const fs::path& user, const std::function<void(std::vector<uint8_t>&)>& play) {
+    std::vector<uint8_t> bytes = ReadFile(SaveFile(user, kUsa));
+    play(bytes);
+    PutU32(bytes, 0, SaveCrc32(bytes));
+    std::fstream out(SaveFile(user, kUsa), std::ios::binary | std::ios::in | std::ios::out);
+    out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+}
+
+std::string PublishedAt(const fs::path& user, int slot, int index) {
+    const std::vector<DiscoveredSave> saves = DiscoverSaves(user, "");
+    const character_sync::CharacterIds ids(user, saves);
+    for (const DiscoveredSave& save : saves) {
+        if (save.title_id != kUsa.title_id || save.dir_name != kUsa.save_dir) continue;
+        const CharacterView* view = save.model.Character(slot, index);
+        return view && view->present ? ids.Published(save, *view) : std::string();
+    }
+    return {};
+}
+
+// Each id's integrity as the Leaderboards sync sends it; -2 when the snapshot does not hold the id.
+std::vector<int> Synced(const fs::path& user, const std::vector<std::string>& ids) {
+    const character_sync::Snapshot snapshot = character_sync::ReadSnapshot(user);
+    CHECK(snapshot.complete);
+    std::vector<int> out;
+    for (const std::string& id : ids) {
+        const auto it = std::ranges::find(snapshot.characters, id, &character_sync::Character::id);
+        out.push_back(it == snapshot.characters.end() ? -2 : it->integrity);
+    }
+    return out;
+}
+
+std::string IntegrityLine(const fs::path& user) {
+    const std::vector<DiscoveredSave> saves = DiscoverSaves(user, "");
+    CharacterIntegrityReader reader(user, saves);
+    const character_sync::Snapshot snapshot = character_sync::SnapshotOf(saves, [&](std::string_view title, std::string_view dir,
+                                                                                      std::string_view scope) {
+        const SaveKey key{std::string(title), std::string(dir)};
+        return scope == kSharedScope ? reader.Scope(key, scope) : reader.Character(key, scope);
+    }, reader.Ids());
+    std::vector<IntegrityUnknown> reasons;
+    for (const character_sync::Character& c : snapshot.characters) {
+        IntegrityUnknown why = IntegrityUnknown::kNone;
+        reader.Character(kUsa, c.id, &why);
+        reasons.push_back(why);
+    }
+    return DescribeCharacterIntegrity(snapshot.characters, reasons, reader.StoreErrors());
+}
+
+// DCP-65HD6C: a Clean, a Cheat and an Edited character with a fourth one, all in one save. Each keeps its own integrity
+// through restarts, gameplay and a DATA slot copied by the game; a cheat on a character whose game identity now repeats
+// leaves only the characters sharing it unknown, never the whole save.
+void TestFourCharactersKeepTheirIntegrity(const fs::path& root) {
+    const fs::path user = root / "dcp65hd6c";
+    fs::remove_all(user);
+    WriteFile(SaveFile(user, kUsa), MakeFourCharacterSave());
+    const SaveModel model = SaveModel::FromBytes(MakeFourCharacterSave());
+    const std::string hero_native = ScopeOf(model, 0, 0), mage_native = ScopeOf(model, 0, 1);
+    const std::vector<std::string> ids{PublishedAt(user, 0, 0), PublishedAt(user, 0, 1), PublishedAt(user, 0, 2),
+                                       PublishedAt(user, 0, 3)};
+    CHECK(std::ranges::all_of(ids, [](const std::string& id) { return character_sync::PublishedId(id); }));
+    CHECK(std::set<std::string>(ids.begin(), ids.end()).size() == 4);
+
+    const char* hero_cheat[] = {hero_native.c_str()};
+    CHECK(dcp_character_integrity_mark(user.string().c_str(), "CUSA10454", "SAVEDATA00", hero_cheat, 1, kCheat) == 1);
+    SaveEdit edit = OpenEdit(user);
+    CHECK(edit.working().SetLevel(0, 2, 30));
+    CHECK(Apply(user, edit).ok());
+    const std::vector<int> individual{int(kCheat), 0, int(kEditor), 0};
+    CHECK(Synced(user, ids) == individual);
+    CHECK(Synced(user, ids) == individual);
+
+    // Levels and HP: every character keeps its id and integrity.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) {
+        b[RecordBase(0, 0) + kCharLevel] = 20;
+        b[RecordBase(0, 1) + kCharLevel] = 25;
+        PutU16(b, RecordBase(0, 3) + kCharHpCurrent, 90);
+    });
+    CHECK(PublishedAt(user, 0, 0) == ids[0] && PublishedAt(user, 0, 1) == ids[1] && PublishedAt(user, 0, 3) == ids[3]);
+    CHECK(Synced(user, ids) == individual);
+
+    // The game copies DATA slot 1 to DATA slot 2: the originals keep their ids; the copies are new characters.
+    const size_t copied = RecordBase(0, 4) + 0xD0 - RecordBase(0, 0);
+    PlayInPlace(user, [&](std::vector<uint8_t>& b) {
+        std::memmove(b.data() + RecordBase(1, 0), b.data() + RecordBase(0, 0), copied);
+    });
+    for (int index = 0; index < 4; ++index) CHECK(PublishedAt(user, 0, index) == ids[index]);
+    std::vector<std::string> copies;
+    for (int index = 0; index < 4; ++index) copies.push_back(PublishedAt(user, 1, index));
+    CHECK(std::ranges::none_of(copies, [&](const std::string& id) { return std::ranges::find(ids, id) != ids.end(); }));
+    CHECK(Synced(user, ids) == individual);
+    // A copy of a marked character cannot be told from it: unknown, never clean.
+    CHECK((Synced(user, copies) == std::vector<int>{-1, 0, -1, 0}));
+
+    // Both copies of the Fighter played between two reads: each still matches its own DATA slot.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) {
+        b[RecordBase(0, 0) + kCharLevel] = 21;
+        b[RecordBase(1, 0) + kCharLevel] = 22;
+    });
+    CHECK(PublishedAt(user, 0, 0) == ids[0] && PublishedAt(user, 1, 0) == copies[0]);
+    CHECK(Synced(user, ids) == individual);
+
+    // The Amazon's copy is deleted: it leaves the snapshot, nobody else changes.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) {
+        PutU32(b, RecordBase(1, 3), kEmptyRecordFill);
+        b[RecordBase(1, 3) + kCharName] = 0;
+    });
+    for (int index = 0; index < 3; ++index) CHECK(PublishedAt(user, 1, index) == copies[index]);
+    CHECK(Synced(user, ids) == individual);
+    CHECK((Synced(user, copies) == std::vector<int>{-1, 0, -1, -2}));
+
+    // A cheat on the Wizard, whose game identity both DATA slots now hold: the two Wizards are unknown, every other
+    // character keeps its integrity, and the save still records the cheat.
+    const char* mage_cheat[] = {mage_native.c_str()};
+    CHECK(dcp_character_integrity_mark(user.string().c_str(), "CUSA10454", "SAVEDATA00", mage_cheat, 1, kCheat) == 1);
+    CHECK((Synced(user, ids) == std::vector<int>{int(kCheat), -1, int(kEditor), 0}));
+    CHECK((Synced(user, copies) == std::vector<int>{-1, -1, -1, -2}));
+    CHECK(SessionIntegrityFlags(user, "CUSA10454", "SAVEDATA00") == int(kCheat | kEditor));
+    CHECK(ReadFile(CharacterIntegrityStorePath(user))[4] == 3);
+    const std::vector<uint8_t> settled = ReadFile(CharacterIntegrityStorePath(user));
+    CHECK(Synced(user, ids) == Synced(user, ids) && ReadFile(CharacterIntegrityStorePath(user)) == settled);
+    const std::string line = IntegrityLine(user);
+    CHECK(line.find("1 clean, 1 cheats, 1 Editor, 0 cheats and Editor, 4 unknown") != std::string::npos);
+    CHECK(line.find("2 cheat on a character with the same game identity") != std::string::npos);
+    CHECK(line.find("2 marked character with the same game identity") != std::string::npos);
+
+    // A store an earlier build wrote (version 2) with an unattributed cheat stays unknown for every unmarked character:
+    // nothing promotes it to clean.
+    CharacterIntegrityStore earlier(CharacterIntegrityStorePath(user));
+    CHECK(earlier.Load());
+    CharacterIntegrityStore v2(root / "dcp65hd6c-v2.dat");
+    for (const ScopedMark& mark : earlier.scoped()) {
+        if (!(mark.flags & kIntegrityUnresolved) || mark.scope == kSharedScope) v2.MarkScope(mark.save, mark.scope, mark.flags);
+    }
+    v2.MarkScope(kUsa, kSharedScope, kCheat | kIntegrityUnresolved);
+    CHECK(v2.Serialize()[4] == 2);
+    WriteFile(CharacterIntegrityStorePath(user), v2.Serialize());
+    CHECK((Synced(user, ids) == std::vector<int>{int(kCheat), -1, int(kEditor), -1}));
+    CHECK(IntegrityLine(user).find("unattributed cheat in the save") != std::string::npos);
+
+    // An unreadable store is unknown for everyone and says why; it is never replaced.
+    const std::vector<uint8_t> truncated{'D', 'C', 'P', 'I', 2, 0, 0, 0, 9};
+    WriteFile(CharacterIntegrityStorePath(user), truncated);
+    CHECK((Synced(user, ids) == std::vector<int>{-1, -1, -1, -1}));
+    const std::string unreadable = IntegrityLine(user);
+    CHECK(unreadable.find("integrity state unreadable") != std::string::npos &&
+          unreadable.find("CUSA10454: online_integrity.dat: online integrity file is truncated") != std::string::npos);
+    CHECK(ReadFile(CharacterIntegrityStorePath(user)) == truncated);
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "dcp_character_integrity_tests";
     fs::remove_all(root);
@@ -817,6 +988,7 @@ int main() {
         {"integrity-hello", TestHello},
         {"integrity-characters", [](const fs::path& r) { TestCharacterScopes(r); TestSaveWideMigration(r); TestIdentityCollisions(r); }},
         {"integrity-concurrency", TestConcurrentWriters},
+        {"integrity-dcp-65hd6c", TestFourCharactersKeepTheirIntegrity},
     };
     for (const Group& group : groups) {
         const int before = g_failures;

@@ -92,6 +92,29 @@ test('duplicate copies cannot hide integrity flags', () => {
   assert.deepEqual([record.level, record.integrity, record.ranked_level], [40, 2, null]);
 });
 
+test('DCP-65HD6C: a later snapshot never takes back a character\'s reported cheat or Editor flags', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  const mine = () => a.call('leaderboards.me').characters.map((c) => [c.name, c.integrity, c.ranked_level]);
+  sync(a, [character(1, { name: 'Clean', level: 30 }), character(2, { name: 'Cheat', level: 50, integrity: 1 }),
+    character(3, { name: 'Edited', level: 40, integrity: 2 }), character(4, { name: 'Unknown', level: 20, integrity: null })]);
+  assert.deepEqual(mine(), [['Cheat', 1, null], ['Edited', 2, null], ['Clean', 0, 30], ['Unknown', null, null]]);
+  // A reset local integrity file reports every character clean; a lost one reports them unknown.
+  sync(a, [character(1, { name: 'Clean', level: 31 }), character(2, { name: 'Cheat', level: 51 }),
+    character(3, { name: 'Edited', level: 41, integrity: null }), character(4, { name: 'Unknown', level: 21, integrity: null })]);
+  assert.deepEqual(mine(), [['Cheat', 1, null], ['Edited', 2, null], ['Clean', 0, 31], ['Unknown', null, null]]);
+  assert.deepEqual(board(a, { board: 'character_level' }).rows.map((r) => r.character), ['Clean']);
+  // Flags only grow; an unknown character proven clean later ranks; the same snapshot again changes nothing.
+  sync(a, [character(1, { name: 'Clean', level: 31, integrity: null }), character(2, { name: 'Cheat', level: 51, integrity: 2 }),
+    character(3, { name: 'Edited', level: 41, integrity: 0 }), character(4, { name: 'Unknown', level: 21 })]);
+  assert.deepEqual(mine(), [['Cheat', 3, null], ['Edited', 2, null], ['Clean', null, 31], ['Unknown', 0, 21]]);
+  const rows = env.host.sql.all('SELECT id, synced FROM lb_characters ORDER BY id');
+  env.advance(1_000);
+  sync(a, [character(1, { name: 'Clean', level: 31, integrity: null }), character(2, { name: 'Cheat', level: 51, integrity: 0 }),
+    character(3, { name: 'Edited', level: 41, integrity: 0 }), character(4, { name: 'Unknown', level: 21 })]);
+  assert.deepEqual(env.host.sql.all('SELECT id, synced FROM lb_characters ORDER BY id'), rows);
+});
+
 test('a reused slot is a new character: the snapshot replaces the old one', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');

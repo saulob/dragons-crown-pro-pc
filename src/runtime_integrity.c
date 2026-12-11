@@ -72,8 +72,12 @@ static void mark_scopes(const char *title, const char *dir, unsigned generation,
     for (int i = 0; i < new_count && marked_count < MARKED_MAX; ++i) {
         snprintf(marked[marked_count].scope, RUNTIME_INTEGRITY_ID, "%s", fresh[i]);
         marked[marked_count++].bits = bits;
-        printf("Character integrity: gameplay cheats used: %s %.8s of %s/%s\n",
-               strcmp(fresh[i], SHARED_SCOPE) ? "character" : "shared resources", fresh[i], title, dir);
+        if (bits & UNRESOLVED)
+            printf("Character integrity: gameplay cheats used by a character that could not be told in %s/%s; its "
+                   "characters without marks of their own read as unknown\n", title, dir);
+        else
+            printf("Character integrity: gameplay cheats used: %s %.8s of %s/%s\n",
+                   strcmp(fresh[i], SHARED_SCOPE) ? "character" : "shared resources", fresh[i], title, dir);
     }
 }
 

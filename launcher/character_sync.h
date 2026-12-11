@@ -38,6 +38,8 @@ public:
     bool PermitsLegacy(const DiscoveredSave& save, const CharacterView& character) const;
     std::string Resolve(std::string_view title, std::string_view directory, std::string_view native,
                         bool* ambiguous = nullptr) const;
+    // Every published id of the container whose characters carry this native id.
+    std::vector<std::string> Candidates(std::string_view title, std::string_view directory, std::string_view native) const;
     bool ready() const { return ready_; }
 private:
     struct Entry {

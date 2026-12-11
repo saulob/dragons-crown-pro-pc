@@ -869,8 +869,14 @@ Up, the F10 health refill), the shared scope for gold (Infinite Gold, Add Gold),
 seats for party-wide effects (damage and experience multipliers, one-hit kills, skill point protection and budget). An AI
 ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. When the
 character cannot be resolved the shared scope is marked unresolved, and every character of that save without marks of its
-own reads Unknown Character Integrity. Unknown is kept for that, for an integrity file that cannot be read or is newer,
-and for a version 1 mark not migrated yet; never for a character only because it is older than this system.
+own reads Unknown Character Integrity. When the game identity names several characters of the save (a copied DATA slot),
+only those characters are marked unresolved and read unknown; the save keeps the cheat, and the file becomes version 3.
+A character with no marks whose game identity another character of the same save shares, and that character has marks,
+reads unknown too: the two cannot be told apart. Unknown is kept for these, for an integrity file that cannot be read or
+is newer, and for a version 1 mark not migrated yet; never for a character only because it is older than this system.
+Within a DATA slot a repeated game identity still names one character, so copying a DATA slot keeps the originals'
+persistent IDs and marks; the copies start their own. The lobby never takes back a cheat or Editor flag it was sent for a
+character ID: a later snapshot can add flags or prove an unknown character clean, not clear them.
 
 A character's integrity is the union of its marks across saves with the same persistent ID, so an edit proven in one copy
 is never hidden by another copy; it is Unknown
@@ -885,7 +891,7 @@ the save-wide mark is kept, so every character of that container reads unknown r
 on a character, left by an earlier build's migration, is history and makes no character unclean. Save backups are not
 used as evidence: they are taken before Editor Applies, imports,
 restores and on request, so a difference between two mixes play, imports and edits, and backups can be deleted.
-The file stays version 1 until a scoped mark exists, since older builds read version 2 as unknown. The launcher and every
+The file stays version 1 until a scoped mark exists, and version 2 until a character is marked unresolved, since older builds read a newer version as unknown. The launcher and every
 game process hold an OS lock on `online_integrity.dat.lock` while they read, mark and write the file, so no writer
 replaces marks it did not read; the OS drops the lock with a process that dies. An Editor Apply that fails takes back only
 the bits it added, never marks written meanwhile.
