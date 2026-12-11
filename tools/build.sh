@@ -138,6 +138,46 @@ run_test() {
     printf 'LINUX-STEP|%s|ms=%s\n' "$(basename "$1")" "$(($(now_ms) - begin))"
 }
 
+# A headless boot of a local build (tests/headless_boot_tests.sh): its boot image in build/image or build/research/image
+# and its /app0 folder of the same name in game/prepared, else the copy tools/test.ps1 staged from the local PKGs in
+# build/test-runtime/staged. --seed-save-local starts from a copy of the local user's save. SKIPPED, never passed, when
+# the build or the save is not here.
+headless_boot() {
+    local build=$1 dir json key app0='' image='' save
+    shift
+    for dir in "$root"/build/image/*/ "$root"/build/research/image/*/; do
+        json=$dir/image.json
+        [[ -f $json && -f $dir/boot.bin && -f $root/game/prepared/$(basename "$dir")/DRACRO.CPK ]] || continue
+        key="$(sed -nE 's/.*"title_id": *"([^"]+)".*/\1/p' "$json" | head -n 1)-$(sed -nE 's/.*"app_ver": *"0?([^"]+)".*/\1/p' "$json" | head -n 1)"
+        if [[ $key == "$build" ]]; then
+            image=${dir%/} app0=$root/game/prepared/$(basename "$dir")
+            break
+        fi
+    done
+    dir=$root/build/test-runtime/staged/${build%%-*}/game
+    if [[ -z $image && -f $dir/image/$build/boot.bin && -f $dir/prepared/$build/DRACRO.CPK ]]; then
+        image=$dir/image/$build app0=$dir/prepared/$build
+    fi
+    if [[ -z $image ]]; then
+        printf 'Headless boot %s: SKIPPED (%s is not installed here and not staged: tools/test.ps1 stages it from the local PKGs)\n' "$build" "$build"
+        return
+    fi
+    local options=()
+    for key in "$@"; do
+        if [[ $key == --seed-save-local ]]; then
+            save=$root/user/savedata/1/${build%%-*}
+            if [[ ! -d $save/SAVEDATA00 ]]; then
+                printf 'Headless boot %s: SKIPPED (no local %s save in user/savedata/1 to start from: without one the game stops at its own first-run save step, which waits for the player)\n' "$build" "${build%%-*}"
+                return
+            fi
+            options+=(--seed-save "$save")
+        else
+            options+=("$key")
+        fi
+    done
+    run_test '' bash "$root/tests/headless_boot_tests.sh" --exe "$loader" --image "$image" --app0 "$app0" "${options[@]}"
+}
+
 # Processes the Character Editor release groups may use: DCP_TEST_JOBS, else the processors but one, at most 8. The suite
 # itself keeps them inside the available memory.
 test_jobs() {
@@ -422,7 +462,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -460,6 +500,18 @@ if ((test)); then
     run_test 'text tests (text dialog, system font set)' "$build_dir/bin/dcp-text-tests"
     run_test 'save-data tests (mounts, Japanese startup save hook, online integrity save)' "$build_dir/bin/dcp-savedata-tests"
     run_test 'runtime file overlay tests (borrowed patch data, read observer, swapped data)' "$build_dir/bin/dcp-runtime-overlay-tests"
+    run_test 'runtime file I/O tests (offsets past 4 GiB, an archive served shorter than its file, a descriptor shared by threads)' "$build_dir/bin/dcp-runtime-file-io-tests"
+    if ((test_only)); then
+        printf 'Headless boot tests: SKIPPED (--test-only does not build the game executable)\n'
+    else
+        jp_interface=(--interface-offset 0x120d5b800 --interface-bytes 11498668)
+        step 'Running the DCP-YE8YUH JP boot reaches title tests (headless)'
+        headless_boot CUSA07001-1.02 --name 'DCP-YE8YUH JP 1.02 Skip Intro on' --voice japanese --skip-intro 1 --original-archives "${jp_interface[@]}"
+        headless_boot CUSA07001-1.02 --name 'DCP-YE8YUH JP 1.02 Skip Intro off' --voice japanese --skip-intro 0 --original-archives --timeout 140 "${jp_interface[@]}"
+        headless_boot CUSA07001-1.00 --name 'JP 1.00 original archive' --voice japanese --skip-intro 1 --original-archives "${jp_interface[@]}"
+        headless_boot CUSA07001-1.03 --name 'JP 1.03 installed archive' --voice default --skip-intro 1
+        headless_boot CUSA10454-1.00 --name 'USA 1.00 control' --voice default --skip-intro 1 --seed-save-local
+    fi
     run_test 'online appearance tests (recipe, room session, remote textures, seat-aware hooks)' "$build_dir/bin/dcp-appearance-online-tests"
     run_test 'test progress reporter tests' "$build_dir/bin/dcp-test-progress-tests"
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests"

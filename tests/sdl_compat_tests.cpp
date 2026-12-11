@@ -92,22 +92,12 @@ void TestPolicyIsHostOnly() {
     CHECK(Pos(header, "#ifdef _WIN32") < Pos(header, "wine_get_version"));
 }
 
-// The call at `at` starts its own line at function level and follows a finished statement, so no if/else/loop header
-// guards it.
-bool IsUnguardedStatement(const std::string& text, size_t at) {
-    const size_t line = text.rfind('\n', at);
-    if (line == std::string::npos || text.compare(line + 1, at - line - 1, "    ") != 0 || line == 0) {
-        return false;
-    }
-    const size_t previous = text.find_last_not_of(" \t\r\n", line);
-    return previous != std::string::npos && (text[previous] == ';' || text[previous] == '}' || text[previous] == '{');
-}
-
 void TestGameProcessOrder() {
     const std::string loader = ReadSource("src/loader.c");
     const size_t prepare = Pos(loader, "dcp_prepare_sdl_gamepad();");
     CHECK(Count(loader, "dcp_prepare_sdl_gamepad();") == 1);
-    CHECK(IsUnguardedStatement(loader, prepare));
+    // Only a headless boot leaves the controllers closed.
+    CHECK(Pos(loader, "if (headless) runtime_pad_ignore_gamepads();\n    else dcp_prepare_sdl_gamepad();") != std::string::npos);
     CHECK(Pos(loader, "dcp_simulate_crash_from_environment();") < prepare);
     CHECK(Pos(loader, "dcp_launcher_run(&launcher)") < prepare);
     for (const char* later : {"dcp_game_build(paths.image_dir", "runtime_online_configure(", "dcp_render_resolution(",
@@ -115,7 +105,7 @@ void TestGameProcessOrder() {
         CHECK(prepare < Pos(loader, later));
     }
     CHECK(Pos(loader, "if (game_child) {") < prepare);
-    CHECK(Pos(loader, "if (!cpu_only && !check_imports && !game_child) {") < prepare);
+    CHECK(Pos(loader, "if (!cpu_only && !check_imports && !game_child && !headless) {") < prepare);
 
     const std::string window = ReadSource("gpu/shim/window.cpp");
     const size_t window_prepare = Pos(window, "dcp_prepare_sdl_gamepad();");
@@ -352,7 +342,8 @@ void TestVideoBackendTelemetry() {
 void TestVideoBackendOrderAndScope() {
     const std::string loader = ReadSource("src/loader.c");
     const size_t prepare = Pos(loader, "dcp_video_backend_prepare(1)");
-    CHECK(Pos(loader, "#ifndef _WIN32\n    if (!cpu_only && !check_imports) dcp_video_backend_prepare(1);") != std::string::npos);
+    CHECK(Pos(loader, "#ifndef _WIN32\n    if (!cpu_only && !check_imports && !headless) dcp_video_backend_prepare(1);") !=
+          std::string::npos);
     CHECK(prepare < Pos(loader, "dcp_launcher_run(&launcher)"));
     CHECK(prepare < Pos(loader, "dcpgpu_init("));
 

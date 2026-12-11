@@ -853,6 +853,27 @@ std::optional<ArchiveOverlay> OverlayEntries(const CpkArchive& archive, uint64_t
     return PatchWriter::Overlay(archive, length, entries, error);
 }
 
+bool ReadOriginalArchiveView(const std::filesystem::path& cpk, OriginalArchiveView& view, std::string* error) {
+    const std::filesystem::path undo_path = UndoPath(cpk);
+    std::error_code ec;
+    std::vector<uint8_t> bytes;
+    UndoRecord undo;
+    const char* problem = nullptr;
+    if (!std::filesystem::is_regular_file(undo_path, ec)) problem = "not patched";
+    else if (!ReadWhole(undo_path, bytes) || !undo.Parse(bytes)) problem = "the undo record is unreadable";
+    else if (!UndoMatches(cpk, undo)) problem = "the undo record is not for this archive";
+    if (problem) {
+        if (error) *error = problem;
+        return false;
+    }
+    view.length = undo.original_len;
+    view.toc_pos = undo.toc_pos;
+    view.header_pos = undo.header_pos;
+    view.toc = std::move(undo.toc);
+    view.header = std::move(undo.header);
+    return true;
+}
+
 PatchResult RevertBlockPatch(const std::filesystem::path& cpk) {
     PatchResult result;
     const std::string name = Utf8(cpk.filename());

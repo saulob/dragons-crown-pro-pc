@@ -57,6 +57,8 @@
 #include "dcp_launcher.h"
 #include "headless.h"
 #include "startup_phase.h"
+#include "startup_diag.h"
+#include "headless_boot.h"
 #include "fault_origin.h"
 #include "dcp_resolution.h"
 #include "feature_sites.h"
@@ -817,7 +819,7 @@ int main(int argc, char **argv) {
 #endif
     int cpu_only = 0, strict_imports = 0, check_imports = 0;
     unsigned timeout_seconds = 0;
-    int skip_launcher = 0, force_launcher = 0, game_child = 0;
+    int skip_launcher = 0, force_launcher = 0, game_child = 0, headless = 0, original_archives = 0;
     const char *boot=NULL, *content_profile=NULL, *app0=NULL, *user_dir=NULL, *logs_dir=NULL, *log_file=NULL, *launcher_renderer=NULL;
     int first_option = 1;
     if (argc > 1 && strncmp(argv[1], "--", 2)) { boot = argv[1]; first_option = 2; }
@@ -841,10 +843,29 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--dcp-game")) game_child = 1;
         else if (!strcmp(argv[i], "--timeout") && i+1<argc) timeout_seconds=(unsigned)strtoul(argv[++i],NULL,10);
+        else if (!strcmp(argv[i], "--headless")) headless = 1;
+        else if (!strcmp(argv[i], "--headless-original-archives")) original_archives = 1;
         else {
-            fprintf(stderr, "Unknown option: %s\nUsage: %s [boot.bin] [--cpu-only] [--strict-imports] [--check-imports] [--content-profile file] [--app0 dir] [--user dir] [--logs dir] [--log file] [--dcp-skip-launcher] [--launcher] [--launcher-renderer %s] [--timeout seconds]\n       %s --install <PKG or extracted game folder>\n       %s --check-game\n", argv[i], argv[0], LAUNCHER_RENDERER_NAMES, argv[0], argv[0]);
+            fprintf(stderr, "Unknown option: %s\nUsage: %s [boot.bin] [--cpu-only] [--strict-imports] [--check-imports] [--content-profile file] [--app0 dir] [--user dir] [--logs dir] [--log file] [--dcp-skip-launcher] [--launcher] [--launcher-renderer %s] [--timeout seconds] [--headless [--headless-original-archives]]\n       %s --install <PKG or extracted game folder>\n       %s --check-game\n", argv[i], argv[0], LAUNCHER_RENDERER_NAMES, argv[0], argv[0]);
             return 1;
         }
+    }
+    if (headless && (cpu_only || check_imports || game_child)) {
+        fprintf(stderr, "--headless runs the whole boot: it does not go with --cpu-only, --check-imports or --dcp-game\n");
+        return 1;
+    }
+    if (original_archives && !headless) {
+        fprintf(stderr, "--headless-original-archives needs --headless\n");
+        return 1;
+    }
+    /* Headless boots end at the title or at this limit, on every platform. */
+    if (headless && !timeout_seconds) timeout_seconds = 120;
+    if (headless) {
+#ifdef _WIN32
+        _putenv("DCP_AUDIO=none");
+#else
+        setenv("DCP_AUDIO","none",1);
+#endif
     }
     static DcpPaths paths;
     const DcpPathRequest request={boot,content_profile,app0,user_dir,logs_dir};
@@ -884,9 +905,10 @@ int main(int argc, char **argv) {
 #endif
     } else log_cpu();
 #ifndef _WIN32
-    if (!cpu_only && !check_imports) dcp_video_backend_prepare(1);
+    if (!cpu_only && !check_imports && !headless) dcp_video_backend_prepare(1);
 #endif
-    if (!cpu_only && !check_imports && !game_child) {
+    if (headless) puts("Startup: headless boot, no launcher, window, audio or controllers");
+    if (!cpu_only && !check_imports && !game_child && !headless) {
         DcpGraphicsCheck check_graphics=cpu_usable;
         int game_process=0;
 #ifdef _WIN32
@@ -927,7 +949,8 @@ int main(int argc, char **argv) {
     if (!dcp_resolve_paths(&request,&paths)) fail(paths.error[0] ? paths.error : "cannot locate the game folders");
     boot=paths.boot; content_profile=paths.content_profile; app0=paths.app0;
     if (!check_imports) dcp_simulate_crash_from_environment();
-    dcp_prepare_sdl_gamepad();
+    if (headless) runtime_pad_ignore_gamepads();
+    else dcp_prepare_sdl_gamepad();
     DcpGameBuild game_build;
     const int known_build=dcp_game_build(paths.image_dir,&game_build);
     printf("DCP: game build %s\n",known_build ? game_build.label : "not a supported build");
@@ -945,7 +968,7 @@ int main(int argc, char **argv) {
     }
     runtime_online_configure(settings_file,user_dir,known_build ? build_key : NULL);
     comms_session_register();
-    const int discord_presence=!check_imports && !cpu_only && discord_presence_start(settings_file,app0);
+    const int discord_presence=!check_imports && !cpu_only && !headless && discord_presence_start(settings_file,app0);
     render_resolution=&dcp_resolutions[dcp_render_resolution(settings_file,paths.image_dir)];
     aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio(settings_file,paths.image_dir)];
     render_target=dcp_render_target(render_resolution,aspect_ratio);
@@ -1004,6 +1027,14 @@ int main(int argc, char **argv) {
     if (app0) {
         runtime_file_configure(app0, user_dir ? user_dir : "user");
         dcp_activate_text_language(settings_file,paths.image_dir,app0);
+        if (original_archives) {
+            char error[300];
+            if (headless_boot_original_archives(app0,error,sizeof(error))<0) {
+                char message[400];
+                snprintf(message,sizeof(message),"original archives unavailable: %s",error);
+                fail(message);
+            }
+        }
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
@@ -1035,7 +1066,8 @@ int main(int argc, char **argv) {
     /* A peer closing the lobby's TLS stream (or a router's UPnP answer) must fail the write, not kill the process. */
     struct sigaction ignore_pipe = {0}; ignore_pipe.sa_handler = SIG_IGN;
     sigemptyset(&ignore_pipe.sa_mask); sigaction(SIGPIPE, &ignore_pipe, NULL);
-    alarm(timeout_seconds); /* 0 disables the watchdog */
+    /* 0 disables the watchdog; a headless boot reports its own timeout first and keeps this as the backstop. */
+    alarm(headless ? timeout_seconds+30 : timeout_seconds);
 #endif
     FILE *f = fopen(boot, "rb");
     if (!f) fail("cannot open boot file; install the game from the launcher first");
@@ -1069,7 +1101,7 @@ int main(int argc, char **argv) {
     const size_t ultrawide_stub_bytes = world_hooks_wanted ? ultrawide_hooks_stub_bytes() : 0;
     const size_t exit_game_stub_bytes = known_build && game_build.exit_game ? exit_game_hook_stub_bytes() : 0;
     const int skip_intro_requested=skip_intro_wanted(dcp_skip_intro(settings_file));
-    const size_t skip_intro_stub_area = known_build && skip_intro_requested ? skip_intro_stub_bytes() : 0;
+    const size_t skip_intro_stub_area = known_build && (skip_intro_requested || headless) ? skip_intro_stub_bytes() : 0;
     const int gallery_unlock_requested=gallery_unlock_wanted(dcp_unlock_gallery(settings_file));
     const size_t gallery_unlock_stub_area = known_build && game_build.unlock_gallery && gallery_unlock_requested ? gallery_unlock_stub_bytes() : 0;
     const int early_story_requested=dcp_early_story_online(settings_file);
@@ -1113,6 +1145,7 @@ int main(int argc, char **argv) {
 #endif
         fail("guest memory unavailable before starting GPU or game threads");
     }
+    if (headless && !dcpgpu_available()) fail("--headless needs the video core");
     if (!cpu_only && !dcpgpu_available()) puts("GPU: no video core in this build; running CPU-side only");
     else if (!cpu_only) {
         char title[128]="Dragon's Crown Pro", serial[16]="UNKNOWN", sfo[4096];
@@ -1133,10 +1166,11 @@ int main(int argc, char **argv) {
             if (game_build.unlock_gallery) features|=DCP_GPU_FEATURE_UNLOCK_GALLERY;
             if (boss_battle_build_listed(build_key) || boss_battle_build_searched(build_key)) features|=DCP_GPU_FEATURE_BOSS_BATTLE;
         }
-        DcpGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features};
+        DcpGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features,headless};
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (dcpgpu_init(&gpu)) fail("GPU initialization failed");
-        printf("GPU: window and presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,dcpgpu_symbol_count());
+        printf("GPU: %s ready; SDK 0x%08x, %u HLE symbols\n",headless ? "Null renderer" : "window and presenter",(unsigned)sdk,
+               dcpgpu_symbol_count());
 #ifdef _WIN32
         module_diagnostics_report();
 #endif
@@ -1315,6 +1349,10 @@ int main(int argc, char **argv) {
     const int skip_intro_applied=skip_intro_install(image,size,entry,known_build ? build_key : NULL,skip_intro_requested,
                                                     image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes,
                                                     skip_intro_stub_area);
+    if (headless && !skip_intro_requested && known_build)
+        skip_intro_observe_title(image,size,build_key,
+                                 image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes,
+                                 skip_intro_stub_area);
     const int gallery_unlock_applied=gallery_unlock_install(image,size,entry,known_build && game_build.unlock_gallery ? build_key : NULL,
                                                             gallery_unlock_requested,
                                                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area,
@@ -1460,7 +1498,12 @@ int main(int argc, char **argv) {
             if (result) fail("module initializer failed");
         }
     }
+    if (headless) {
+        boot_trace_start("Headless boot",app0,image,size);
+        headless_boot_watch(timeout_seconds);
+    } else if (!check_imports && !cpu_only) startup_diag_start(app0,image,size); // DEBUG_SAULO DCP-YE8YUH
     dcp_startup_phase("guest entry");
+    dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     entered_game=1;
     struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};

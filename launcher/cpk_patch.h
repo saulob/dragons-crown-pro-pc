@@ -131,6 +131,16 @@ PatchResult ApplyBlockPatch(const std::filesystem::path& cpk, const BlockPatch& 
 // Puts the archive back as it was, from the undo record, and removes the record.
 PatchResult RevertBlockPatch(const std::filesystem::path& cpk);
 
+// What RevertBlockPatch would make of a patched archive, without touching it: the archive cut to `length` with
+// `toc` at `toc_pos` and `header` at `header_pos`.
+struct OriginalArchiveView {
+    uint64_t length = 0;
+    uint64_t toc_pos = 0, header_pos = 0;
+    std::vector<uint8_t> toc, header;
+};
+// False with `error` set when the archive is not patched or its undo record is unreadable or not for it.
+bool ReadOriginalArchiveView(const std::filesystem::path& cpk, OriginalArchiveView& view, std::string* error);
+
 struct OverlayResult {
     bool ok = false;
     bool wrote = false;            // false with ok when the update changes nothing: `output` was not created

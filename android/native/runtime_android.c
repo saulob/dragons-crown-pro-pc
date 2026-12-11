@@ -25,6 +25,7 @@ int dcpgpu_available(void) { return 0; }
 void dcpgpu_register_kernel(void) {}
 int dcpgpu_init(const DcpGpuConfig *config) { (void)config; return -1; }
 const char *dcpgpu_last_error(void) { return "video core not built into this package (-Gpu required)"; }
+void dcpgpu_headless_stats(DcpHeadlessStats *out) { if (out) *out = (DcpHeadlessStats){0}; }
 uintptr_t dcpgpu_resolve(const char *scoped_nid) { return runtime_videoout_resolve(scoped_nid); }
 int dcpgpu_handle_fault(void *context, void *address) { (void)context; (void)address; return 0; }
 void dcpgpu_dump_guest_writes(void *context) { (void)context; }

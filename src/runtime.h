@@ -47,6 +47,11 @@ uintptr_t runtime_thread_resolve(const char *name);
 void runtime_thread_report(void);
 void runtime_thread_counts(size_t *created_out, size_t *exited_out, size_t *active_out);
 size_t runtime_thread_dump_summary(char *out, size_t size);
+/* What each guest thread is blocked on, for the headless boot report; begin and end do nothing until tracking is on. */
+void runtime_thread_track_waits(int enabled);
+void runtime_thread_wait_begin(const char *kind, uint64_t object, const void *guest_return);
+void runtime_thread_wait_end(void);
+void runtime_thread_report_waits(const char *prefix, uintptr_t guest_base, uint64_t guest_size);
 void runtime_thread_set_fault_handler(RuntimeGuestFaultHandler handler);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
@@ -73,6 +78,8 @@ uintptr_t runtime_eventflag_resolve(const char *name);
 void runtime_pad_set_settings(const char *settings_file);
 /* Seeds whether scePadSetVibration reaches the controllers (the Options menu changes it later); the request still succeeds when off. */
 void runtime_pad_set_rumble(int enabled);
+/* Headless boots: no controller is opened, so nothing pressed on this machine reaches the game. */
+void runtime_pad_ignore_gamepads(void);
 /* 1 when the slot is Player 1 or has a live gamepad; 0 for a slot the game may drive with AI. */
 int runtime_pad_slot_human(int slot);
 /* The player (0..3) the controller with this SDL instance id drives, -1 when it has none. */
@@ -99,6 +106,10 @@ uintptr_t runtime_file_resolve(const char *name);
 uintptr_t runtime_services_resolve(const char *name);
 void runtime_file_report(void);
 void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out);
+/* A second read observer, beside Discord's, for boot traces. */
+void runtime_file_set_trace_read_observer(void (*observe)(const char *guest, uint64_t offset, uint64_t size));
+/* Guest reads that failed since start. */
+uint64_t runtime_file_read_failures(void);
 void runtime_file_configure(const char *app0, const char *user);
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);

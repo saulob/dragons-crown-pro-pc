@@ -139,6 +139,12 @@ function Get-NativeCommand($Test) {
     return [pscustomobject]@{ Skip = ''; File = (Join-Path $buildDir "bin\$($Test.Exe).exe"); Arguments = $Test.Arguments }
 }
 
+# A step whose command or block could not be built: a failure of that step alone, never a skip, and the run goes on.
+function New-StepFailure($Test, $ErrorRecord) {
+    $line = "FAIL: $(Get-TestName $Test) could not be prepared: $($ErrorRecord.Exception.Message)"
+    [pscustomobject]@{ Code = 1; Skip = ''; Lines = @($line); Hidden = @($line); Shown = @(); Streamed = $true }
+}
+
 function Get-TestQuiet($Test) { [bool]($Test.Command -or ($Test.Capture -and $Test.Quiet)) }
 
 function Start-LaneNext($Lane) {
@@ -146,7 +152,13 @@ function Start-LaneNext($Lane) {
     while (-not $Lane.Job -and $Lane.Queue.Count) {
         $Lane.Test = $Lane.Queue.Dequeue()
         $name = Get-TestName $Lane.Test
-        $command = Get-NativeCommand $Lane.Test
+        try { $command = Get-NativeCommand $Lane.Test } catch {
+            $failure = New-StepFailure $Lane.Test $_
+            Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
+            Complete-Test $Lane.Test $failure
+            $script:FinishedRuns.Enqueue([pscustomobject]@{ Test = $Lane.Test; Run = $failure })
+            continue
+        }
         if ($command.Skip) {
             $skipped[$name] = $command.Skip
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
@@ -230,11 +242,13 @@ function Invoke-Test($Test) {
     $name = Get-TestName $Test
     Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds
     Write-Step "Running the $($Test.Title)"
-    if ($Test.Block) { $run = & $Test.Block }
-    else {
-        $command = Get-NativeCommand $Test
-        $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
-    }
+    try {
+        if ($Test.Block) { $run = & $Test.Block }
+        else {
+            $command = Get-NativeCommand $Test
+            $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
+        }
+    } catch { $run = New-StepFailure $Test $_ }
     if ($run -is [hashtable]) { $run = [pscustomobject]$run }
     if ($run.Skip) {
         $skipped[$name] = $run.Skip

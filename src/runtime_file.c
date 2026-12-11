@@ -420,6 +420,24 @@ static void touch_for_write(void *buffer,uint64_t size) {
         *b=*b;
     }
 }
+/* read, write and lseek share the descriptor's offset, an overlaid read is lseek, pread, lseek, and on Windows pread and
+ * pwrite move the offset too (compat_win.c puts it back): each holds its descriptor's lock, so the guest sees every one
+ * of them whole, as on the console. */
+#define POSITION_LOCKS 64
+static pthread_mutex_t position_locks[POSITION_LOCKS];
+static pthread_once_t position_locks_once=PTHREAD_ONCE_INIT;
+static void position_locks_init(void) {
+    for (int i=0;i<POSITION_LOCKS;++i) pthread_mutex_init(&position_locks[i],NULL);
+}
+static pthread_mutex_t *position_lock(int h) {
+    pthread_once(&position_locks_once,position_locks_init);
+    return &position_locks[(unsigned)h%POSITION_LOCKS];
+}
+#ifdef _WIN32
+#define POSITIONED_MOVES_OFFSET 1
+#else
+#define POSITIONED_MOVES_OFFSET 0
+#endif
 /* The host bytes, zeros past the host file's end, then the overlay's patches on top. */
 static int64_t overlay_pread(const File *f,void *buffer,uint64_t size,int64_t offset) {
     const Overlay *o=f->overlay;
@@ -447,38 +465,68 @@ static int64_t overlay_pread(const File *f,void *buffer,uint64_t size,int64_t of
 /* Only told what was read: an observer has no way to change how a read went for the guest. */
 typedef void (*ReadObserver)(const char *guest,uint64_t offset,uint64_t size);
 static ReadObserver read_observer;
+static ReadObserver trace_read_observer;
 void runtime_file_set_read_observer(ReadObserver observe) { __atomic_store_n(&read_observer,observe,__ATOMIC_RELEASE); }
+void runtime_file_set_trace_read_observer(ReadObserver observe) { __atomic_store_n(&trace_read_observer,observe,__ATOMIC_RELEASE); }
+static int reads_observed(void) {
+    return __atomic_load_n(&read_observer,__ATOMIC_ACQUIRE) || __atomic_load_n(&trace_read_observer,__ATOMIC_ACQUIRE);
+}
 /* The host position a read is about to start at, when someone is watching; -1 otherwise. */
 static int64_t observed_position(int fd,int h) {
-    return fd>=3 && __atomic_load_n(&read_observer,__ATOMIC_ACQUIRE) ? host_lseek(h,0,SEEK_CUR) : -1;
+    return fd>=3 && reads_observed() ? host_lseek(h,0,SEEK_CUR) : -1;
+}
+static int file_path_of(int fd,char *path,size_t size) {
+    pthread_mutex_lock(&lock);
+    const File *f=get(fd);
+    if (f) snprintf(path,size,"%s",f->path);
+    pthread_mutex_unlock(&lock);
+    return f!=NULL;
 }
 static void observe_read(int fd,int64_t offset,int64_t n) {
     ReadObserver observe=__atomic_load_n(&read_observer,__ATOMIC_ACQUIRE);
-    if (!observe || fd<3 || offset<0 || n<=0) return;
+    ReadObserver trace=__atomic_load_n(&trace_read_observer,__ATOMIC_ACQUIRE);
+    if ((!observe && !trace) || fd<3 || offset<0 || n<=0) return;
     char path[sizeof(files[0].path)];
-    pthread_mutex_lock(&lock);
-    const File *f=get(fd);
-    if (f) memcpy(path,f->path,sizeof(path));
-    pthread_mutex_unlock(&lock);
-    if (f) observe(path,(uint64_t)offset,(uint64_t)n);
+    if (!file_path_of(fd,path,sizeof(path))) return;
+    if (observe) observe(path,(uint64_t)offset,(uint64_t)n);
+    if (trace) trace(path,(uint64_t)offset,(uint64_t)n);
+}
+static uint64_t read_failures;
+uint64_t runtime_file_read_failures(void) { return __atomic_load_n(&read_failures,__ATOMIC_RELAXED); }
+/* The guest is told; without this line the log is not. */
+static void note_read_failure(int fd,int64_t offset,uint64_t size,int64_t error) {
+    if (__atomic_fetch_add(&read_failures,1,__ATOMIC_RELAXED)>=32) return;
+    char path[sizeof(files[0].path)]="?";
+    file_path_of(fd,path,sizeof(path));
+    printf("File: read failed %s offset=%lld size=%llu error=%lld\n",path,(long long)offset,
+           (unsigned long long)size,(long long)error);
 }
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     const File *f=get(fd);
+    pthread_mutex_t *position=position_lock(h);
     if (f && f->overlay) {
-        int64_t at=host_lseek(h,0,SEEK_CUR);
-        if (at<0) return -errno;
-        int64_t n=overlay_pread(f,buffer,size,at);
-        if (n>0 && host_lseek(h,at+n,SEEK_SET)<0) return -errno;
+        pthread_mutex_lock(position);
+        const int64_t at=host_lseek(h,0,SEEK_CUR);
+        int64_t n=at<0 ? -errno : overlay_pread(f,buffer,size,at);
+        const int moved=at>=0 && (n<=0 || host_lseek(h,at+n,SEEK_SET)>=0);
+        const int64_t error=moved ? 0 : -errno;
+        pthread_mutex_unlock(position);
+        if (at<0) return error;
+        if (n<0) note_read_failure(fd,at,size,n);
+        if (!moved) return error;
         if (n>0) { __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED); }
         observe_read(fd,at,n);
         return n;
     }
+    pthread_mutex_lock(position);
     const int64_t at=observed_position(fd,h);
     ssize_t n=host_read(h,buffer,size);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    pthread_mutex_unlock(position);
+    if (n<0) { note_read_failure(fd,at,size,-e); return -e; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     observe_read(fd,at,n);
     return n;
@@ -488,14 +536,21 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     const File *f=get(fd);
+    pthread_mutex_t *position=POSITIONED_MOVES_OFFSET ? position_lock(h) : NULL;
     if (f && f->overlay) {
+        if (position) pthread_mutex_lock(position);
         int64_t n=overlay_pread(f,buffer,size,offset);
+        if (position) pthread_mutex_unlock(position);
+        if (n<0) note_read_failure(fd,offset,size,n);
         if (n>0) { __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED); }
         observe_read(fd,offset,n);
         return n;
     }
+    if (position) pthread_mutex_lock(position);
     ssize_t n=pread(h,buffer,size,offset);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    if (position) pthread_mutex_unlock(position);
+    if (n<0) { note_read_failure(fd,offset,size,-e); return -e; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     observe_read(fd,offset,n);
     return n;
@@ -503,16 +558,23 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+    pthread_mutex_lock(position_lock(h));
     ssize_t n=host_write(h,buffer,size);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    pthread_mutex_unlock(position_lock(h));
+    if (n<0) return -e;
     __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
     return n;
 }
 static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+    pthread_mutex_t *position=POSITIONED_MOVES_OFFSET ? position_lock(h) : NULL;
+    if (position) pthread_mutex_lock(position);
     ssize_t n=pwrite(h,buffer,size,offset);
-    return n<0 ? -errno : n;
+    const int e=n<0 ? errno : 0;
+    if (position) pthread_mutex_unlock(position);
+    return n<0 ? -e : n;
 }
 static int64_t do_lseek(int fd,int64_t offset,int whence) {
     File *f=get(fd);
@@ -524,8 +586,11 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
         return -EINVAL;
     }
     if (f->overlay && whence==2) { offset+=(int64_t)f->overlay->length; whence=0; }
+    pthread_mutex_lock(position_lock(f->host));
     int64_t r=host_lseek(f->host,offset,whence);
-    return r<0 ? -errno : r;
+    const int e=r<0 ? errno : 0;
+    pthread_mutex_unlock(position_lock(f->host));
+    return r<0 ? -e : r;
 }
 static int64_t do_fstat(int fd,GuestStat *out) {
     int h=host_fd(fd);

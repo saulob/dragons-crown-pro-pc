@@ -229,6 +229,11 @@ static DcpKeyMap keys;
 static void log_rumble(const char *source) {
     printf("Controller rumble: %s%s\n",dcpgpu_controller_rumble() ? "on" : "off",source);
 }
+void runtime_pad_ignore_gamepads(void) {
+    pthread_mutex_lock(&lock);
+    sdl_ready=-1;
+    pthread_mutex_unlock(&lock);
+}
 void runtime_pad_set_rumble(int enabled) {
     dcpgpu_set_controller_rumble(enabled);
     log_rumble("");

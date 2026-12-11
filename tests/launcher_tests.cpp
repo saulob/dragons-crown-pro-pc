@@ -8453,6 +8453,30 @@ void TestControllerPrompts(const fs::path& base) {
               Bytes(redone_archive.Read(*redone_archive.Find("stage/Interface_US.ftx"))) == want_us);
         CHECK(RevertBlockPatch(us).ok && ReadAll(us) == original_us);
 
+        // The original view (headless boots serve it): laid over the patched file it is the original byte for byte,
+        // and reading it writes nothing.
+        CHECK(ApplyBlockPatch(us, parsed).ok);
+        {
+            const std::string patched = ReadAll(us), record = ReadAll(UndoPath(us));
+            OriginalArchiveView view;
+            std::string error;
+            CHECK(ReadOriginalArchiveView(us, view, &error) && error.empty() && view.length == original_us.size());
+            std::string served = patched.substr(0, std::min<size_t>(patched.size(), view.length));
+            served.resize(view.length, '\0');
+            CHECK(view.toc_pos + view.toc.size() <= served.size() && view.header_pos + view.header.size() <= served.size());
+            if (view.toc_pos + view.toc.size() <= served.size() && view.header_pos + view.header.size() <= served.size()) {
+                std::copy(view.toc.begin(), view.toc.end(), served.begin() + std::ptrdiff_t(view.toc_pos));
+                std::copy(view.header.begin(), view.header.end(), served.begin() + std::ptrdiff_t(view.header_pos));
+            }
+            CHECK(served == original_us && ReadAll(us) == patched && ReadAll(UndoPath(us)) == record);
+        }
+        CHECK(RevertBlockPatch(us).ok && ReadAll(us) == original_us);
+        {
+            OriginalArchiveView view;
+            std::string error;
+            CHECK(!ReadOriginalArchiveView(us, view, &error) && error == "not patched");
+        }
+
         // An undo record that is not this archive's, or is garbage, is refused and nothing is written.
         CHECK(ApplyBlockPatch(us, parsed).ok);
         const std::string patched_bytes = ReadAll(us);
@@ -8460,9 +8484,19 @@ void TestControllerPrompts(const fs::path& base) {
         WriteAll(us, other);
         const PatchResult not_ours = RevertBlockPatch(us);
         CHECK(!not_ours.ok && not_ours.detail.find("not for this archive") != std::string::npos && ReadAll(us) == other);
+        {
+            OriginalArchiveView view;
+            std::string error;
+            CHECK(!ReadOriginalArchiveView(us, view, &error) && error.find("not for this archive") != std::string::npos);
+        }
         WriteAll(us, patched_bytes);
         WriteAll(UndoPath(us), "DCPUNDO1 not a record");
         CHECK(!RevertBlockPatch(us).ok && ReadAll(us) == patched_bytes);
+        {
+            OriginalArchiveView view;
+            std::string error;
+            CHECK(!ReadOriginalArchiveView(us, view, &error) && error.find("unreadable") != std::string::npos);
+        }
         fs::remove(UndoPath(us));
 
         // Entries pointing past the end of a truncated archive are a read error.
@@ -13258,6 +13292,17 @@ int main(int argc, char** argv) {
         TestOnlinePage();
         std::printf("%d checks, %d failed\n", g_checks, g_failures);
         std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "archive-patch") {
+        const fs::path base = fs::temp_directory_path() / ("dcp_launcher_archive_patch_" + std::to_string(getpid()));
+        fs::remove_all(base);
+        fs::create_directories(base);
+        TestControllerPrompts(base);
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-archive-patch|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "install-source") {

@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '..\tools\_test_history.ps1')
 . (Join-Path $PSScriptRoot '..\tools\_progress.ps1')
 . (Join-Path $PSScriptRoot '..\tools\_test_runner.ps1')
+. (Join-Path $PSScriptRoot '..\tools\_headless_helpers.ps1')
 $failures = 0
 $checks = 0
 $output = New-Object System.Collections.Generic.List[string]
@@ -144,6 +145,86 @@ try {
     $output.Clear()
     Write-RunReport $false
     Check (@($output | Where-Object { $_ -like 'Timing history: the file was not readable*' }).Count -eq 1 -and $output -contains 'Run interrupted before the last group finished.') 'a damaged history and an interrupted run are named, not fatal'
+    # A step whose command cannot be built, or has no Skip property, fails that step alone: counted, named, never skipped.
+    $tests = @(
+        (Test-Step 'synthetic throws' -Command { throw 'preparation exploded' } -Key 'throws'),
+        (Test-Step 'synthetic no skip' -Command { [pscustomobject]@{ File = 'x'; Arguments = @() } } -Key 'noskip'),
+        (Test-Step 'synthetic block throws' -Block { throw 'block exploded' } -Key 'blockthrows'),
+        (New-Synthetic 'after' "'after'")
+    )
+    Start-Run $tests $false
+    Check (($failed -join ' ') -eq 'throws noskip blockthrows' -and $skipped.Count -eq 0 -and (State 'after') -eq 'PASS') "build failures fail only their step ($($failed -join ' '))"
+    Check (@($output | Where-Object { $_ -like '*throws could not be prepared: preparation exploded*' }).Count -ge 1 -and
+           @($output | Where-Object { $_ -like '*noskip could not be prepared:*Skip*' }).Count -ge 1) 'and name the cause'
+    $tests = @((Test-Step 'synthetic lane throws' -Command { throw 'lane exploded' } -Key 'lanethrows' -Lane 'linux'), (New-Synthetic 'lanenext' "'x'" 'linux'), (New-Synthetic 'mainstep' "'y'"))
+    Start-Run $tests $true
+    Check (($failed -join ' ') -eq 'lanethrows' -and (State 'lanenext') -eq 'PASS' -and (State 'mainstep') -eq 'PASS' -and $skipped.Count -eq 0) 'a lane command that cannot be built fails alone and the lane goes on'
+
+    # The real local-build helpers, over a fake repository and staging loader.
+    $realRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $fake = Join-Path $work 'fake-repo'
+    $script:RepoRoot = $fake
+    New-Item -ItemType Directory -Force -Path (Join-Path $fake 'game\prepared') | Out-Null
+    $staged = Join-Path $fake 'build\test-runtime\staged\CUSA07001'
+    function New-FakeStaged([string]$Build) {
+        $image = Join-Path $staged "game\image\$Build"
+        $app0 = Join-Path $staged "game\prepared\$Build"
+        New-Item -ItemType Directory -Force -Path $image, $app0 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $image 'boot.bin'), 'x')
+        [IO.File]::WriteAllText((Join-Path $app0 'DRACRO.CPK'), 'x')
+        foreach ($source in 'launcher\boot_image.cpp', 'launcher\game_profile.h', 'launcher\atlas_signatures.cpp', 'src\character_highlight_core.h') {
+            $path = Join-Path $fake $source
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+            [IO.File]::WriteAllText($path, 'x')
+            (Get-Item -LiteralPath $path).LastWriteTime = [datetime]::Now.AddDays(-1)
+        }
+        @{ Image = $image; App0 = $app0 }
+    }
+    function Check-StagedShape($Result, [string]$What) {
+        foreach ($property in 'Image', 'App0', 'Skip', 'Failed') { Check ($null -ne $Result.PSObject.Properties[$property]) "$What has $property" }
+    }
+    $script:Prepared = New-Object System.Collections.Generic.List[string]
+    function Invoke-StagingLoader([string[]]$Arguments, [string]$Data, [int]$Seconds) {
+        $script:Prepared.Add($Arguments[0])
+        [pscustomobject]@{ Code = $script:LoaderCode; Text = 'loader output' }
+    }
+    $script:LoaderCode = 0
+
+    $result = Get-StagedGameBuild 'not a build'
+    Check-StagedShape $result 'a bad build name'
+    Check ($result.Skip -like '*is not a build name' -and -not $result.Failed) 'a bad build name is skipped with its reason'
+    $result = Get-StagedGameBuild 'CUSA07001-1.02'
+    Check-StagedShape $result 'a build without PKGs'
+    Check ($result.Skip -like '*no CUSA07001-1.02 PKG*' -and -not $result.Failed -and -not $result.Image) 'no PKG: skipped'
+
+    $built = New-FakeStaged 'CUSA07001-1.02'
+    $result = Get-StagedGameBuild 'CUSA07001-1.02'
+    Check-StagedShape $result 'a valid cached image'
+    Check (-not $result.Skip -and -not $result.Failed -and $result.Image -eq $built.Image -and $result.App0 -eq $built.App0 -and $script:Prepared.Count -eq 0) 'a valid cached image is used as it is (reading .Skip no longer throws)'
+    $command = Get-HeadlessBootCommand 'CUSA07001-1.02' @('-Quick')
+    Check (-not $command.Skip -and $command.File -eq 'powershell' -and $command.Arguments -contains $built.Image -and $command.Arguments -contains '-Quick') 'a staged build gives a boot command'
+
+    (Get-Item -LiteralPath (Join-Path $fake 'launcher\game_profile.h')).LastWriteTime = [datetime]::Now.AddDays(1)
+    $result = Get-StagedGameBuild 'CUSA07001-1.02'
+    Check (-not $result.Skip -and -not $result.Failed -and $script:Prepared -contains '--prepare-image') 'a stale image is rebuilt'
+    $script:LoaderCode = 5
+    $result = Get-StagedGameBuild 'CUSA07001-1.02'
+    Check-StagedShape $result 'a failed image rebuild'
+    Check ($result.Failed -like '*could not be rebuilt (exit code 5)*' -and -not $result.Skip) 'a failed image rebuild is a failure'
+    $command = Get-HeadlessBootCommand 'CUSA07001-1.02' @()
+    $report = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($command.Arguments[-1]))
+    Check ($command.Skip -eq '' -and $command.Arguments -contains '-EncodedCommand' -and $report -like "*FAIL:*exit 1*") 'and the boot command reports it as a failing step, not a skip'
+
+    Remove-Item -LiteralPath $staged -Recurse -Force
+    $command = Get-HeadlessBootCommand 'CUSA07001-1.02' @()
+    Check ($command.Skip -like '*no CUSA07001-1.02 PKG*') 'an unavailable regional build is skipped through Skipped'
+    $null = New-FakeStaged 'CUSA07001-1.02'
+    $command = Get-HeadlessBootCommand 'CUSA07001-1.02' @() -SeedSave
+    Check ($command.Skip -like '*no local CUSA07001 save*') 'a missing control save is skipped'
+    New-Item -ItemType Directory -Force -Path (Join-Path $fake 'user\savedata\1\CUSA07001\SAVEDATA00') | Out-Null
+    $command = Get-HeadlessBootCommand 'CUSA07001-1.02' @() -SeedSave
+    Check (-not $command.Skip -and $command.Arguments -contains '-SeedSave') 'a control save is passed to the boot'
+    $script:RepoRoot = $realRoot
 } finally {
     Stop-LiveNative
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

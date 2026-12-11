@@ -57,8 +57,9 @@ int compat_errno_from_win32(unsigned long error) {
     }
 }
 
-/* Positioned I/O on a synchronous handle moves the file pointer: it is restored afterwards.
- * A concurrent read() on the same descriptor would race, as with a shared offset anyway. */
+/* Positioned I/O on a synchronous handle moves the file pointer: it is restored afterwards. A concurrent read(),
+ * write() or lseek on the same descriptor would see the moved pointer: runtime_file.c holds the descriptor's position
+ * lock around all of them. */
 static ssize_t positioned(int fd, void *buffer, size_t size, int64_t offset, int write) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }

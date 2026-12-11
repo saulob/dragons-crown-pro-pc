@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "skip_intro.h"
+#include "startup_phase.h"
 
 static int failures = 0;
 #define CHECK(cond)                                              \
@@ -79,6 +80,21 @@ static void test_claim(void) {
     skip_intro_arm();
     skip_intro_arm();
     CHECK(skip_intro_claim() == 1 && skip_intro_claim() == 0);
+}
+
+/* The headless boot test's title milestone: set by the title stub's handler, first time only, with or without the
+ * redirect. */
+static void test_title_milestone(void) {
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == -1 && dcp_startup_milestone_ms(DCP_MILESTONE_COUNT) == -1);
+    CHECK(!strcmp(dcp_startup_milestone_name(DCP_MILESTONE_TITLE), "title") &&
+          !strcmp(dcp_startup_milestone_name(DCP_MILESTONE_COUNT), "unknown"));
+    dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
+    skip_intro_title_reached();
+    const long long title = dcp_startup_milestone_ms(DCP_MILESTONE_TITLE);
+    CHECK(title >= 0 && dcp_startup_milestone_ms(DCP_MILESTONE_GUEST_ENTRY) == 0);
+    skip_intro_title_reached();
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == title);
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_SYSTEM_FONT) == -1 && skip_intro_claim() == 0);
 }
 
 static int32_t rel32_at(const unsigned char *at) {
@@ -415,6 +431,26 @@ static void check_install(unsigned char *image, const unsigned char *before, uin
     CHECK(skip_intro_claim() == 1 && skip_intro_claim() == 0);
 }
 
+/* Skip Intro off in a headless boot: only the title call goes to the title stub; the question, the notice and the
+ * one-shot claim stay as they were. Refusals write nothing. */
+static void check_observe_title(const unsigned char *loaded, uint64_t size, const char *game, const SkipIntroSites *sites) {
+    const size_t stub_bytes = skip_intro_stub_bytes();
+    unsigned char *image = with_stub_room(loaded, size, stub_bytes), *before = with_stub_room(loaded, size, stub_bytes);
+    CHECK(skip_intro_observe_title(image, size, NULL, image + size, stub_bytes) == 0);
+    CHECK(skip_intro_observe_title(image, size, game, image + size, stub_bytes - 1) == 0);
+    CHECK(!memcmp(image, before, size + stub_bytes));
+    CHECK(skip_intro_observe_title(image, size, game, image + size, stub_bytes) == 1);
+    size_t outside = 0;
+    for (uint64_t k = 0; k < size; ++k)
+        outside += image[k] != before[k] && !(k >= sites->title && k < sites->title + SKIP_INTRO_TITLE_CALL_BYTES);
+    CHECK(outside == 0 && image[sites->title] == 0xe8 && call_target(image, (int64_t)sites->title) == (int64_t)size + 56);
+    const uint64_t create = (uint64_t)(uintptr_t)(image + call_target(before, (int64_t)sites->title));
+    int creates = 0;
+    for (uint64_t p = size + 56; p + 8 <= size + stub_bytes; ++p) creates += !memcmp(image + p, &create, 8);
+    CHECK(creates == 1 && skip_intro_claim() == 0);
+    free(image), free(before);
+}
+
 /* Off writes nothing anywhere, and so do the refusals. */
 static void check_untouched(unsigned char *image, const unsigned char *before, uint64_t size, const char *game, uint64_t entry) {
     const size_t stub_bytes = skip_intro_stub_bytes();
@@ -672,6 +708,7 @@ static void test_real_images(void) {
         if (kRealBuilds[i].notice) test_second_notice(loaded[i], size, i);
 
         check_untouched(image, before, size, kRealBuilds[i].game, kRealBuilds[i].entry);
+        check_observe_title(loaded[i], size, kRealBuilds[i].game, &expected);
         check_install(image, before, size, kRealBuilds[i].game, kRealBuilds[i].entry, &expected, kRealBuilds[i].notice);
         printf("%s: startup redirect at 0x%llx, title report at 0x%llx, %s\n", kRealBuilds[i].folder,
                (unsigned long long)expected.redirect, (unsigned long long)expected.title,
@@ -729,6 +766,7 @@ int main(void) {
     printf("Skip Intro tests (startup logos, opening movie, first boot, title transition, all builds)\n");
     test_environment();
     test_claim();
+    test_title_milestone();
     test_stub_execution();
     test_issue79_model();
     test_real_images();

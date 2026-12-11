@@ -15,6 +15,7 @@ typedef struct {
     uint32_t psf_attributes;    /* param.sfo ATTRIBUTE */
     int32_t width, height;      /* initial window size */
     uint32_t features;          /* DCP_GPU_FEATURE_*: what the game build supports (the Options menu shows only those) */
+    int32_t headless;           /* 1: no window and the Null renderer (--headless test boots) */
 } DcpGpuConfig;
 #define DCP_GPU_FEATURE_RENDER_RESOLUTION (1u << 0)
 #define DCP_GPU_FEATURE_TRUE_ULTRAWIDE (1u << 1)
@@ -29,6 +30,12 @@ int dcpgpu_available(void);
 void dcpgpu_register_kernel(void);
 /* Creates window, renderer and GPU command processor; 0 on success. */
 int dcpgpu_init(const DcpGpuConfig *config);
+typedef struct {
+    uint64_t flips, blank_flips, draws, dispatches;
+    uint32_t width, height; /* the display buffer of the last flip */
+} DcpHeadlessStats;
+/* What the Null renderer of a headless run saw; zeros otherwise. */
+void dcpgpu_headless_stats(DcpHeadlessStats *out);
 /* Structured failure detail from the last failed dcpgpu_init call, or empty string. */
 const char *dcpgpu_last_error(void);
 /* Function for an imported NID ("NID#lib"), or 0 when the video core does not provide it. */

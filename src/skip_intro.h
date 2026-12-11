@@ -48,6 +48,10 @@ size_t skip_intro_stub_bytes(void);
 int skip_intro_install(unsigned char *image, uint64_t size, uint64_t entry, const char *game, int wanted,
                        unsigned char *stubs, size_t stubs_size);
 
+/* Headless boot tests with Skip Intro off: only the title scene's creation is wrapped, so the title can be reported. */
+int skip_intro_observe_title(unsigned char *image, uint64_t size, const char *game, unsigned char *stubs,
+                             size_t stubs_size);
+
 /* The stub called in place of the question: when `claim` (System V, no arguments) says 1 it calls `redirected` and
  * answers 1, otherwise it asks the game's own question with the original rdi. Returns its length. */
 size_t skip_intro_build_redirect_stub(unsigned char *out, uint64_t claim, uint64_t redirected);

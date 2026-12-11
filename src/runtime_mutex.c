@@ -81,7 +81,9 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
+    runtime_thread_wait_begin("mutex", (uint64_t)(uintptr_t)*mutex, __builtin_return_address(0));
     e = dcp_mutex_lock(&(*mutex)->native, DCP_CANCELLED);
+    runtime_thread_wait_end();
     e = orbis_error(e == ECANCELED ? EINVAL : e);
     if (!e) ++locks;
     return e;
@@ -229,7 +231,10 @@ static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
     ++waits;
-    return orbis_error(host_cond_wait(&(*cond)->native, &(*mutex)->native, NULL));
+    runtime_thread_wait_begin("condition", (uint64_t)(uintptr_t)*cond, __builtin_return_address(0));
+    const int host = host_cond_wait(&(*cond)->native, &(*mutex)->native, NULL);
+    runtime_thread_wait_end();
+    return orbis_error(host);
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
@@ -241,7 +246,10 @@ static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struc
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    return cond_wait_until(cond, mutex, &end);
+    runtime_thread_wait_begin("timed condition", cond ? (uint64_t)(uintptr_t)*cond : 0, __builtin_return_address(0));
+    const int32_t result = cond_wait_until(cond, mutex, &end);
+    runtime_thread_wait_end();
+    return result;
 }
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);

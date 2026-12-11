@@ -246,6 +246,16 @@ void TestBoundary() {
     CHECK(factory.find("make_unique<Vulkan::Presenter>") != std::string::npos);
     CHECK(factory.find("make_unique<OpenGL::Presenter>") != std::string::npos);
     CHECK(factory.find("Active() == DcpRenderer::Backend::Vulkan") != std::string::npos);
+    // Only a headless boot has no window, and only it gets the Null renderer; nothing else opens a window for it.
+    CHECK(factory.find("if (!window) {\n        return CreateNullPresenter(liverpool);\n    }") != std::string::npos);
+    const std::string glue = ReadAll("gpu/shim/dcpgpu.cpp");
+    CHECK(glue.find("if (config->headless) {") != std::string::npos &&
+          glue.find("if (config->headless) {") < glue.find("StartWindow(config->title"));
+    CHECK(glue.find("if (!config->headless) SelectRenderer();") != std::string::npos);
+    const std::string null_backend = ReadAll("gpu/shadps4/video_core/renderer_null/null_backend.cpp");
+    CHECK(null_backend.find("SDL") == std::string::npos && null_backend.find("gl::") == std::string::npos &&
+          null_backend.find("vk::") == std::string::npos);
+    CHECK(null_backend.find("liverpool->BindRasterizer(this);") != std::string::npos);
 }
 
 void TestRequirements() {

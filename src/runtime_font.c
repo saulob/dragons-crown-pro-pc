@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "guest_cpu.h"
 #include "runtime.h"
+#include "startup_phase.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -327,13 +328,19 @@ static ABI int32_t font_open_font_set(Library *library, uint32_t set, uint32_t m
     pthread_mutex_unlock(&lock);
     if (korean && set==FONTSET_SST_STD_EUROPEAN_JPCJK) {
         int32_t result=font_create(library,dcp_noto_sans_kr,(size_t)(dcp_noto_sans_kr_end-dcp_noto_sans_kr),params,out);
-        if (result==FONT_OK) printf("Font: system font set %#x -> built-in Noto Sans KR (Korean text)\n",set);
+        if (result==FONT_OK) {
+            printf("Font: system font set %#x -> built-in Noto Sans KR (Korean text)\n",set);
+            dcp_startup_milestone(DCP_MILESTONE_SYSTEM_FONT);
+        }
         return result;
     }
     for (size_t i=0;i<sizeof(builtin_sets)/sizeof(*builtin_sets);++i) {
         if (builtin_sets[i].set!=set) continue;
         int32_t result=font_create(library,builtin_sets[i].data,(size_t)(builtin_sets[i].end-builtin_sets[i].data),params,out);
-        if (result==FONT_OK) printf("Font: system font set %#x -> built-in %s\n",set,builtin_sets[i].name);
+        if (result==FONT_OK) {
+            printf("Font: system font set %#x -> built-in %s\n",set,builtin_sets[i].name);
+            dcp_startup_milestone(DCP_MILESTONE_SYSTEM_FONT);
+        }
         return result;
     }
     printf("Font: system font set %#x is not supported\n",set);

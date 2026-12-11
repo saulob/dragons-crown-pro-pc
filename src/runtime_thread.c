@@ -51,6 +51,10 @@ typedef struct GuestThread {
     ThreadAttr attr;
     char name[32];
     int detached, finished, joined, host_owned, exited_via_api;
+    /* Written by the thread itself, read by the headless boot report. */
+    const char *wait_kind;
+    uint64_t wait_object, wait_since_ms, waits;
+    uintptr_t wait_return;
 #ifdef _WIN32
     dcp_jmp_buf exit_jump; /* no SEH unwinding through guest frames */
 #else
@@ -100,6 +104,52 @@ size_t runtime_thread_dump_summary(char *out, size_t size) {
     }
     pthread_mutex_unlock(&lock);
     return listed;
+}
+static int track_waits;
+void runtime_thread_track_waits(int enabled) { __atomic_store_n(&track_waits,enabled,__ATOMIC_RELEASE); }
+static uint64_t wait_clock_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
+}
+void runtime_thread_wait_begin(const char *kind, uint64_t object, const void *guest_return) {
+    GuestThread *t=current;
+    if (!t || !__atomic_load_n(&track_waits,__ATOMIC_RELAXED)) return;
+    __atomic_store_n(&t->wait_object,object,__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_return,(uintptr_t)guest_return,__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_since_ms,wait_clock_ms(),__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_kind,kind,__ATOMIC_RELEASE);
+}
+void runtime_thread_wait_end(void) {
+    GuestThread *t=current;
+    if (!t || !__atomic_load_n(&track_waits,__ATOMIC_RELAXED)) return;
+    __atomic_store_n(&t->wait_kind,NULL,__ATOMIC_RELEASE);
+    __atomic_store_n(&t->wait_since_ms,wait_clock_ms(),__ATOMIC_RELAXED);
+    __atomic_add_fetch(&t->waits,1,__ATOMIC_RELAXED);
+}
+void runtime_thread_report_waits(const char *prefix, uintptr_t guest_base, uint64_t guest_size) {
+    const uint64_t now=wait_clock_ms();
+    pthread_mutex_lock(&lock);
+    for (GuestThread *t=threads; t; t=t->next) {
+        if (t->finished) continue;
+        const char *kind=__atomic_load_n(&t->wait_kind,__ATOMIC_ACQUIRE);
+        const uint64_t since=__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED);
+        const uint64_t age=since && now>=since ? now-since : 0;
+        const uintptr_t ret=__atomic_load_n(&t->wait_return,__ATOMIC_RELAXED);
+        const uint64_t entry=guest_base && (uintptr_t)t->entry>=guest_base ? (uintptr_t)t->entry-guest_base : 0;
+        char caller[48]="host";
+        if (guest_base && ret>=guest_base && ret-guest_base<guest_size)
+            snprintf(caller,sizeof(caller),"guest+0x%llx",(unsigned long long)(ret-guest_base));
+        if (kind)
+            printf("%s: thread '%s' prio=%d entry=0x%llx waiting %s object=0x%llx for %llu ms, caller %s\n",prefix,
+                   t->name[0] ? t->name : "guest",t->attr.prio,(unsigned long long)entry,kind,
+                   (unsigned long long)__atomic_load_n(&t->wait_object,__ATOMIC_RELAXED),(unsigned long long)age,caller);
+        else
+            printf("%s: thread '%s' prio=%d entry=0x%llx running, %llu waits, last ended %llu ms ago\n",prefix,
+                   t->name[0] ? t->name : "guest",t->attr.prio,(unsigned long long)entry,
+                   (unsigned long long)__atomic_load_n(&t->waits,__ATOMIC_RELAXED),(unsigned long long)age);
+    }
+    pthread_mutex_unlock(&lock);
 }
 /* scePthreadCancel waits on this instead of polling. winpthreads condition variables accept
  * only CLOCK_REALTIME (pthread_condattr_setclock(CLOCK_MONOTONIC) fails with EINVAL), as in runtime_sema.c. */
@@ -455,7 +505,9 @@ static ABI int32_t thread_join(GuestThread *t,void **result) {
 #endif
     t->joined=1;
     void *value=NULL;
+    runtime_thread_wait_begin("thread join",(uint64_t)(uintptr_t)t,__builtin_return_address(0));
     int e=pthread_join(t->host,&value);
+    runtime_thread_wait_end();
     if (e) { fprintf(stderr,"STOP: host pthread_join failed: %d\n",e); exit(21); }
     if (result) *result=t->result;
 #ifndef _WIN32

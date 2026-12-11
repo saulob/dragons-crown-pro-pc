@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "save_journal.h"
+#include "startup_phase.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -358,6 +359,7 @@ static void log_mount_failure(const DirName *dir, uint32_t mode, int32_t error) 
 }
 static int32_t mount_logged(int32_t user, const char *title, const DirName *dir, uint64_t blocks, uint32_t mode, MountResult *result) {
     int32_t r=mount(user,title,dir,blocks,mode,result);
+    dcp_startup_milestone(DCP_MILESTONE_SAVE_CHECK);
     if (r) log_mount_failure(dir,mode,r);
     return r;
 }

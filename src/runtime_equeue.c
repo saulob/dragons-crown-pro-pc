@@ -313,7 +313,9 @@ static ABI int32_t eq_wait(int64_t handle, GuestKernelEvent *ev, int num, int *o
         return EQ_EINVAL;
     }
     int cancelled = 0;
+    runtime_thread_wait_begin("event queue", (uint64_t)handle, __builtin_return_address(0));
     const int count = wait_events(eq, ev, num, timo, &cancelled);
+    runtime_thread_wait_end();
     if (out) *out = count;
     if (cancelled && count == 0) return EQ_ECANCELED;
     return count == 0 ? EQ_ETIMEDOUT : 0;

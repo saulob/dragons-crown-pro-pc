@@ -28,6 +28,7 @@
 #include "common/path_util.h"
 #include "common/rdtsc.h"
 #include "video_core/renderdoc.h"
+#include "video_core/renderer_null/null_backend.h"
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/libs.h"
 #include "core/memory.h"
@@ -59,6 +60,7 @@ void runtime_log_mark_clean_exit(void);
 void runtime_log_finalize(void);
 // startup_phase.c
 void dcp_startup_phase(const char* phase);
+void dcp_startup_exit_report(void); // DEBUG_SAULO DCP-YE8YUH
 }
 
 Frontend::WindowSDL* g_window = nullptr;
@@ -248,21 +250,7 @@ static_assert(DCP_GPU_FEATURE_RENDER_RESOLUTION == DcpSettings::RenderResolution
               DCP_GPU_FEATURE_ADVANCED_CAMERA == DcpSettings::AdvancedCamera &&
               DCP_GPU_FEATURE_AI_COMPANION_COOKING == DcpSettings::AiCompanionCooking);
 
-extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
-    g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
-    {
-        std::scoped_lock lock{g_last_error_mutex};
-        g_last_error.clear();
-    }
-    DcpSettings::Load(config->settings_file);
-    DcpSettings::Get().features = config->features;
-    SelectRenderer();
-    const std::string user_dir = config->user_dir;
-    Common::FS::SetUserDir(std::filesystem::path(std::u8string(user_dir.begin(), user_dir.end())));
-    g_sdk_version = config->sdk_version;
-    Core::Emulator::FillElfInfo(*config);
-    const std::string title = config->title ? config->title : "Dragon's Crown Pro";
-    const s32 width = config->width, height = config->height;
+static void StartWindow(const std::string& title, s32 width, s32 height) {
     g_window_thread = std::thread([title, width, height] {
         Common::SetCurrentThreadName("dcp:window");
         auto* window = new Frontend::WindowSDL(width, height, title.c_str(),
@@ -277,6 +265,7 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
             SDL_Delay(2);
         }
         dcp_startup_phase("runtime window closed");
+        dcp_startup_exit_report(); // DEBUG_SAULO DCP-YE8YUH
         LOG_INFO(Frontend, "Window closed by user");
         runtime_log_mark_clean_exit();
         runtime_log_finalize();
@@ -288,6 +277,32 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     {
         std::unique_lock lock{g_window_mutex};
         g_window_cv.wait(lock, [] { return g_window_ready; });
+    }
+}
+
+extern "C" void dcpgpu_headless_stats(DcpHeadlessStats* out) {
+    const auto& stats = VideoCore::NullRendererStats();
+    *out = {stats.flips.load(), stats.blank_flips.load(), stats.draws.load(), stats.dispatches.load(),
+            stats.width.load(), stats.height.load()};
+}
+
+extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
+    g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
+    {
+        std::scoped_lock lock{g_last_error_mutex};
+        g_last_error.clear();
+    }
+    DcpSettings::Load(config->settings_file);
+    DcpSettings::Get().features = config->features;
+    if (!config->headless) SelectRenderer();
+    const std::string user_dir = config->user_dir;
+    Common::FS::SetUserDir(std::filesystem::path(std::u8string(user_dir.begin(), user_dir.end())));
+    g_sdk_version = config->sdk_version;
+    Core::Emulator::FillElfInfo(*config);
+    if (config->headless) {
+        std::printf("Renderer: headless, Null renderer (nothing is drawn or shown)\n");
+    } else {
+        StartWindow(config->title ? config->title : "Dragon's Crown Pro", config->width, config->height);
     }
     Core::Loader::SymbolsResolver resolver;
     // GnmDriver creates the presenter that the VideoOut present thread uses.

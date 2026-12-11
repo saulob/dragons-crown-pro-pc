@@ -56,6 +56,9 @@ int voice_pin_target_index(const char *name, int *english);
 int voice_pin_bank(int index, void *manager, ResourceAcquire acquire);
 uint64_t voice_pinned_mask(void);
 void voice_pin_reset(void);
+/* Told every resource the game asks for, with its manager, at the acquire hook (installed with Voice Language only). */
+typedef void (*VoiceAcquireObserver)(const char *name, uint64_t manager);
+void voice_hooks_set_acquire_observer(VoiceAcquireObserver observer);
 
 /* How many routed voices of `category` the telemetry has counted; the counters restart with voice_telemetry_reset. */
 uint32_t voice_telemetry_count(int category);

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "startup_phase.h"
+
 #define ANY (-1)
 #define SKIP_INTRO_STUB_BYTES 96
 #define SKIP_INTRO_TITLE_STUB_AT 56
@@ -435,6 +437,7 @@ void GUEST_HOOK_ABI skip_intro_redirected(void) {
 }
 
 void GUEST_HOOK_ABI skip_intro_title_reached(void) {
+    dcp_startup_milestone(DCP_MILESTONE_TITLE);
     if (!atomic_load(&g_redirects) || atomic_exchange(&g_title_reported, 1)) return;
     puts("Skip Intro telemetry: event=title_reached count=1");
 }
@@ -496,6 +499,28 @@ static void write_call(unsigned char *at, int32_t rel, size_t length) {
     at[0] = 0xe8;
     memcpy(at + 1, &rel, sizeof(rel));
     memset(at + 5, 0x90, length - 5);
+}
+
+int skip_intro_observe_title(unsigned char *image, uint64_t size, const char *game, unsigned char *stubs,
+                             size_t stubs_size) {
+    SkipIntroSites sites = {0};
+    if (game) skip_intro_locate(image, size, game, &sites);
+    unsigned char *title = image + sites.title;
+    int32_t to_title;
+    const uint64_t reached = guest_hook_handler_address((const void *)skip_intro_title_reached, "skip intro title");
+    if (!sites.title || stubs_size < SKIP_INTRO_STUB_BYTES || !reachable(title + 5, stubs + SKIP_INTRO_TITLE_STUB_AT, &to_title) ||
+        !reached) {
+        printf("Skip Intro: title observer unavailable for %s\n", game ? game : "an unknown game build");
+        return 0;
+    }
+    const uint64_t create = (uint64_t)(uintptr_t)(title + 5 + load_rel32(title + 1));
+    unsigned char stub[SKIP_INTRO_STUB_BYTES];
+    memset(stub, 0xcc, sizeof(stub));
+    skip_intro_build_title_stub(stub + SKIP_INTRO_TITLE_STUB_AT, reached, create);
+    memcpy(stubs, stub, sizeof(stub));
+    write_call(title, to_title, SKIP_INTRO_TITLE_CALL_BYTES);
+    printf("Skip Intro: off; title observer installed (%s)\n", game);
+    return 1;
 }
 
 int skip_intro_install(unsigned char *image, uint64_t size, uint64_t entry, const char *game, int wanted,

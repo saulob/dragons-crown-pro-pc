@@ -841,12 +841,12 @@ static void test_journal_commit_and_recovery_order(void) {
 }
 
 int main(void) {
-    test_read_write_mounts_report_busy();
-    test_journal_restores_a_stopped_save();
-    test_journal_commit_and_recovery_order();
     test_cheat_use_marks_only_the_campaign_save();
     test_cheat_use_marks_the_party_characters();
     test_cheat_marks_only_its_beneficiary();
+    test_read_write_mounts_report_busy();
+    test_journal_restores_a_stopped_save();
+    test_journal_commit_and_recovery_order();
     test_missing_save_is_not_found_for_every_title();
     test_other_names_and_modes_are_not_found();
     test_guest_create_mount_then_existing_load();

@@ -88,6 +88,7 @@ endif()
 # The stage the process is in, for the crash report: used by the launcher, the loader and the window thread.
 add_library(dcp_startup_phase STATIC src/startup_phase.c)
 target_include_directories(dcp_startup_phase PUBLIC src)
+target_link_libraries(dcp_startup_phase PUBLIC Threads::Threads)
 target_compile_options(dcp_startup_phase PRIVATE -Wall -Wextra -Werror)
 
 # The port's own text in Portuguese (Brazil), shared by the launcher and the in-game menus.
@@ -119,6 +120,7 @@ set(DCP_RUNTIME_SOURCES
     src/exit_game_text.c
     src/gallery_unlock.c
     src/appearance_hooks.c
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
     src/appearance_net.cpp
     src/appearance_session.cpp
     src/hp_override_hooks.c
@@ -178,7 +180,7 @@ if (WIN32)
 else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/boot_tables.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/boot_tables.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/headless_boot.cpp src/startup_diag.cpp src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 else()
@@ -278,8 +280,9 @@ set_target_properties(dcp-character-highlight-tests PROPERTIES CXX_STANDARD 20 C
 target_include_directories(dcp-character-highlight-tests PRIVATE src launcher tests gpu/shim)
 target_compile_definitions(dcp-character-highlight-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(dcp-character-highlight-tests PRIVATE dcp_launcher_core dcp_keys)
-add_executable(dcp-skip-intro-tests EXCLUDE_FROM_ALL tests/skip_intro_tests.c src/skip_intro.c src/guest_hook.c)
+add_executable(dcp-skip-intro-tests EXCLUDE_FROM_ALL tests/skip_intro_tests.c src/skip_intro.c src/guest_hook.c src/startup_phase.c)
 target_include_directories(dcp-skip-intro-tests PRIVATE src)
+target_link_libraries(dcp-skip-intro-tests PRIVATE Threads::Threads)
 target_compile_definitions(dcp-skip-intro-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-skip-intro-tests PRIVATE -Wall -Wextra -Werror)
 add_executable(dcp-gallery-unlock-tests EXCLUDE_FROM_ALL tests/gallery_unlock_tests.c src/gallery_unlock.c src/guest_hook.c)
@@ -450,6 +453,7 @@ set_target_properties(dcp-crypto-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_R
 # (tools/test.ps1); not part of the default build.
 add_executable(dcp-module-history-tests EXCLUDE_FROM_ALL tests/module_history_tests.c src/module_history.c src/call_site.c src/startup_phase.c)
 target_include_directories(dcp-module-history-tests PRIVATE src)
+target_link_libraries(dcp-module-history-tests PRIVATE Threads::Threads)
 target_compile_options(dcp-module-history-tests PRIVATE -Wall -Wextra -Werror)
 
 # Focused tests of the Kraken tentacle null mast fix: the faulting sequence in every supported build, the patch, the null
@@ -915,12 +919,25 @@ target_compile_options(dcp-title-layout-tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-W
 add_executable(dcp-savedata-tests EXCLUDE_FROM_ALL tests/savedata_tests.c src/guest_hook.c src/startup_save_hook.c
     src/runtime_integrity.c)
 target_include_directories(dcp-savedata-tests PRIVATE src)
+target_link_libraries(dcp-savedata-tests PRIVATE dcp_startup_phase)
 target_compile_definitions(dcp-savedata-tests PRIVATE DCP_SAVEDATA_TEST_ROOT="${CMAKE_BINARY_DIR}/savedata-tests")
 target_compile_options(dcp-savedata-tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror -fno-omit-frame-pointer>)
 if (WIN32)
     target_link_libraries(dcp-savedata-tests PRIVATE -pthread)
 else()
     target_link_libraries(dcp-savedata-tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+endif()
+
+# The guest file layer at archive offsets past 4 GiB (a sparse file) and with one descriptor shared by threads
+# (tools/test.ps1, tools/build.sh); not part of the default build.
+add_executable(dcp-runtime-file-io-tests EXCLUDE_FROM_ALL tests/runtime_file_io_tests.c src/runtime_file.c
+    $<$<BOOL:${WIN32}>:src/compat_win.c>)
+target_include_directories(dcp-runtime-file-io-tests PRIVATE src)
+target_compile_definitions(dcp-runtime-file-io-tests PRIVATE DCP_FILE_IO_TEST_ROOT="${CMAKE_BINARY_DIR}/runtime-file-io-tests")
+if (WIN32)
+    target_link_libraries(dcp-runtime-file-io-tests PRIVATE bcrypt -pthread)
+else()
+    target_link_libraries(dcp-runtime-file-io-tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 # Focused test of the borrowed overlay data in the guest file layer (tools/test.ps1); not part of the default build.
@@ -969,6 +986,7 @@ if (WIN32)
     target_sources(dcp-equeue-boot-tests PRIVATE src/compat_win.c)
 endif()
 target_include_directories(dcp-equeue-boot-tests PRIVATE src)
+target_link_libraries(dcp-equeue-boot-tests PRIVATE dcp_startup_phase)
 target_compile_options(dcp-equeue-boot-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(dcp-equeue-boot-tests PRIVATE Threads::Threads)
 if (WIN32)

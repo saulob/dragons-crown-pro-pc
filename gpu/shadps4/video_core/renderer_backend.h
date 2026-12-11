@@ -111,8 +111,8 @@ public:
     virtual void ReportCompilerStats() = 0;
 };
 
-/// Creates the renderer DcpRenderer::Active() names.
-std::unique_ptr<PresenterBackend> CreatePresenter(Frontend::WindowSDL& window,
+/// Creates the renderer DcpRenderer::Active() names, or the Null renderer without a window.
+std::unique_ptr<PresenterBackend> CreatePresenter(Frontend::WindowSDL* window,
                                                   AmdGpu::Liverpool* liverpool);
 
 } // namespace VideoCore
