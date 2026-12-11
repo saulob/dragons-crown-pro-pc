@@ -15,6 +15,7 @@
 #include "dcp_comms.h"
 #include "dcp_keys.h"
 #include "dcp_launcher.h"
+#include "dcp_pad_face.h"
 #include "dcp_resolution.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
@@ -65,6 +66,10 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kSkipIntroKey, "0"},
     {kJapaneseMenuButtonsKey, "0"},
     {kControllerRumbleKey, "1"},
+    {kNintendoControlsKeys[0], "0"},
+    {kNintendoControlsKeys[1], "0"},
+    {kNintendoControlsKeys[2], "0"},
+    {kNintendoControlsKeys[3], "0"},
     {kControllerExitShortcutKey, "1"},
     {kMouseControlsKey, "1"},
     {kMouseSensitivityKey, "100"},
@@ -593,6 +598,16 @@ extern "C" int dcp_controller_rumble(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kControllerRumbleKey, true) ? 1 : 0;
+}
+
+extern "C" int dcp_nintendo_controls(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    int players = 0;
+    for (int player = 0; player < DCP_PAD_FACE_PLAYERS; ++player) {
+        players = dcp_pad_face_with(players, player, settings.GetBool(kNintendoControlsKeys[player], false));
+    }
+    return players;
 }
 
 extern "C" int dcp_unlock_gallery(const char* settings_file) {

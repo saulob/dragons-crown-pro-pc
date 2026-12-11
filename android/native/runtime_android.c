@@ -40,6 +40,8 @@ int dcpgpu_choice_poll(void) { return -2; }
 void dcpgpu_choice_set_input(uint32_t (*buttons)(void)) { (void)buttons; }
 int dcpgpu_controller_rumble(void) { return 0; }
 void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
+int dcpgpu_nintendo_controls(void) { return 0; }
+void dcpgpu_set_nintendo_controls(int players) { (void)players; }
 void dcpgpu_set_feature(uint32_t feature, int available) { (void)feature; (void)available; }
 int dcpgpu_camera_mode(void) { return 0; }
 int dcpgpu_camera_zoom(void) { return 0; }

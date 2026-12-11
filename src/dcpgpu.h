@@ -59,6 +59,9 @@ void dcpgpu_choice_set_input(uint32_t (*buttons)(void));
 /* Whether the game's vibration reaches the controllers (the Options menu changes it live). */
 int dcpgpu_controller_rumble(void);
 void dcpgpu_set_controller_rumble(int enabled);
+/* The mask of players (bit N-1 is player N) whose face buttons trade places pairwise: Nintendo Controls, changed live by the Options menu. */
+int dcpgpu_nintendo_controls(void);
+void dcpgpu_set_nintendo_controls(int players);
 /* Marks a DCP_GPU_FEATURE_* the loader learned about after dcpgpu_init (a hook installed or refused). */
 void dcpgpu_set_feature(uint32_t feature, int available);
 /* Advanced Camera's settings as the Options menu last set them (advanced_camera_settings.h). */

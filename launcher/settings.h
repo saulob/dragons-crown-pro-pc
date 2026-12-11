@@ -68,6 +68,12 @@ inline constexpr char kSkipIntroKey[] = "skip_intro";
 inline constexpr char kJapaneseMenuButtonsKey[] = "japanese_menu_buttons";
 // Forwards the game's vibration requests to the controllers (src/runtime_pad.c); On by default.
 inline constexpr char kControllerRumbleKey[] = "controller_rumble";
+inline constexpr char kNintendoControlsP1Key[] = "nintendo_controls_p1";
+inline constexpr char kNintendoControlsP2Key[] = "nintendo_controls_p2";
+inline constexpr char kNintendoControlsP3Key[] = "nintendo_controls_p3";
+inline constexpr char kNintendoControlsP4Key[] = "nintendo_controls_p4";
+inline constexpr const char* kNintendoControlsKeys[] = {kNintendoControlsP1Key, kNintendoControlsP2Key, kNintendoControlsP3Key,
+                                                        kNintendoControlsP4Key};
 // L1 + R1 + Options held for two seconds closes the game (src/dcp_exit_shortcut.h); On by default.
 inline constexpr char kControllerExitShortcutKey[] = "controller_exit_shortcut";
 inline constexpr char kMouseControlsKey[] = "mouse_controls";

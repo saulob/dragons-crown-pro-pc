@@ -6,6 +6,7 @@
 #include "character_highlight_core.h"
 #include "dcp_comms.h"
 #include "dcp_keys.h"
+#include "dcp_pad_face.h"
 #include "dcp_renderer.h"
 #include "dcp_voice.h"
 
@@ -113,6 +114,13 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.japanese_menu_buttons = ParseBool(value, v.japanese_menu_buttons);
     } else if (key == "controller_rumble") {
         v.controller_rumble = ParseBool(value, v.controller_rumble);
+    } else if (key.rfind("nintendo_controls_p", 0) == 0) {
+        for (int player = 0; player < DCP_PAD_FACE_PLAYERS; ++player) {
+            if (key == dcp_pad_face_key(player)) {
+                v.nintendo_controls = dcp_pad_face_with(v.nintendo_controls, player,
+                                                        ParseBool(value, dcp_pad_face_swapped(v.nintendo_controls, player)));
+            }
+        }
     } else if (key == "controller_prompts") {
         v.xbox_prompts = value == "xbox";
     } else if (key == "controller_exit_shortcut") {

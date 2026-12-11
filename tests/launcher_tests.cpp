@@ -2954,6 +2954,60 @@ void TestControllerRumbleSettings(const fs::path& base) {
     CHECK(portuguese.find("Controller Rumble\tVibração do controle\n") != std::string::npos);
 }
 
+void TestNintendoControlsSettings(const fs::path& base) {
+    const fs::path file = base / "nintendo_controls" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    for (int player = 0; player < 4; ++player) {
+        int managed = 0;
+        for (const ManagedSetting& setting : ManagedSettings()) {
+            managed += setting.key == kNintendoControlsKeys[player] && setting.default_value == "0";
+        }
+        CHECK(managed == 1);
+        CHECK(std::string(kNintendoControlsKeys[player]) == "nintendo_controls_p" + std::to_string(player + 1));
+    }
+    CHECK(dcp_nintendo_controls(nullptr) == 0 && dcp_nintendo_controls(file.string().c_str()) == 0);
+    WriteAll(file, "controller_rumble = 1\njapanese_menu_buttons = 1\ncontroller_prompts = xbox\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
+    WriteAll(file, "nintendo_controls = 1\nnintendo_controls = p2\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
+    WriteAll(file, "nintendo_controls_p1 = 1\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 1);
+    WriteAll(file, "nintendo_controls_p3 = 1\nnintendo_controls_p2 = 0\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 4);
+    WriteAll(file, "nintendo_controls_p1 = 1\nnintendo_controls_p2 = 1\nnintendo_controls_p3 = 1\nnintendo_controls_p4 = 1\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0xf);
+    WriteAll(file, "nintendo_controls_p2 = banana\nnintendo_controls_p4 = 1\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 8);
+    WriteAll(file, "nintendo_controls_p2 = 1\njapanese_menu_buttons = 0\ncontroller_prompts = xbox\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 2 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
+    {
+        LauncherSettings settings(file);
+        settings.SetBool(kNintendoControlsKeys[1], false);
+        settings.SetBool(kNintendoControlsKeys[2], true);
+        CHECK(settings.Save());
+        CHECK(dcp_nintendo_controls(file.string().c_str()) == 4 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
+        CHECK(ReadAll(file).find("controller_prompts = xbox") != std::string::npos);
+        settings.ResetToDefaults();
+        for (int player = 0; player < 4; ++player) CHECK(!settings.GetBool(kNintendoControlsKeys[player], true));
+    }
+    const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t controls = launcher.find("void PageControls(trg::Ui& ui) {");
+    size_t after = launcher.find("ui.Toggle(\"Controller Rumble\"", controls);
+    for (int player = 0; player < 4; ++player) {
+        const std::string row = "ui.Toggle(\"Player " + std::to_string(player + 1) + " Nintendo Controls\", kNintendoControlsHelp, kNintendoControlsKeys[" +
+                                std::to_string(player) + "], false, \"Off\", \"On\");";
+        const size_t at = launcher.find(row);
+        CHECK(at != std::string::npos && at > after && launcher.find(row, at + 1) == std::string::npos);
+        after = at;
+    }
+    CHECK(after < launcher.find("ui.Info(\"Keyboard\"", controls));
+    const std::string portuguese = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (int player = 1; player <= 4; ++player) {
+        const std::string label = "Player " + std::to_string(player) + " Nintendo Controls\tControles Nintendo do jogador " + std::to_string(player) + "\n";
+        CHECK(portuguese.find(label) != std::string::npos);
+    }
+}
+
 void TestControllerExitShortcutSettings(const fs::path& base) {
     const fs::path file = base / "controller_exit_shortcut" / "dcp.ini";
     fs::remove_all(file.parent_path());
@@ -13305,6 +13359,17 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-archive-patch|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "nintendo-controls") {
+        const fs::path base = fs::temp_directory_path() / ("dcp_launcher_nintendo_controls_" + std::to_string(getpid()));
+        fs::remove_all(base);
+        fs::create_directories(base);
+        TestNintendoControlsSettings(base);
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-nintendo-controls|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "install-source") {
         InGroup("install-source", TestInstallSource);
         return g_failures ? 1 : 0;
@@ -13419,6 +13484,7 @@ int main(int argc, char** argv) {
     TestTouchscreenControlsPage();
     TestTouchscreenPortuguese();
     TestControllerRumbleSettings(base);
+    TestNintendoControlsSettings(base);
     TestControllerExitShortcutSettings(base);
     TestControllerCommsWheelShortcutSettings(base);
     TestUnlockGallerySettings(base);

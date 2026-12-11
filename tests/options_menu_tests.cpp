@@ -722,6 +722,59 @@ void TestTrophyNotifications(const fs::path& folder) {
     Check(std::size(kTrophyTests) == 5 && kTrophyTests[4].value == "all", "a test of each grade and of all four");
 }
 
+void TestNintendoControls(const fs::path& folder) {
+    using namespace DcpOptions;
+    const Id ids[] = {Id::NintendoControlsP1, Id::NintendoControlsP2, Id::NintendoControlsP3, Id::NintendoControlsP4};
+    int rows = 0;
+    for (const Setting& setting : kSettings) {
+        rows += std::string(setting.label).find("Nintendo Controls") != std::string::npos;
+    }
+    Check(rows == 4, "Nintendo Controls is four per-player rows");
+    for (int player = 0; player < 4; ++player) {
+        const Setting& setting = SettingOf(ids[player]);
+        Check(setting.page == Page::Controls && setting.apply == Apply::Live && setting.choices.size() == 2 && setting.feature == 0 &&
+                  std::string(setting.key) == "nintendo_controls_p" + std::to_string(player + 1) &&
+                  std::string(setting.label) == "Player " + std::to_string(player + 1) + " Nintendo Controls",
+              "each player's row is a live Off/On row in the Controls page for every build");
+        Check(Current(DcpSettings::Values{}, ids[player]) == "0", "it reads Off by default");
+    }
+    Check(Current(DcpSettings::Values{}, Id::JapaneseMenuButtons) == "0" && SettingOf(Id::JapaneseMenuButtons).apply == Apply::Restart,
+          "Japanese Menu Buttons stays its own restart-required row");
+
+    const fs::path file = folder / "nintendo.ini";
+    WriteFile(file, "# keep\nnintendo_controls_p3 = 1\n");
+    DcpSettings::Values seeded;
+    Check(DcpSettings::Read(file.string(), seeded) && seeded.nintendo_controls == 4 && !seeded.japanese_menu_buttons &&
+              Current(seeded, Id::NintendoControlsP3) == "1" && Current(seeded, Id::NintendoControlsP1) == "0",
+          "the saved launcher value seeds what F1 shows for its own player only");
+    WriteFile(file, "nintendo_controls = 1\n");
+    DcpSettings::Values legacy;
+    Check(DcpSettings::Read(file.string(), legacy) && legacy.nintendo_controls == 0, "an unknown key leaves every player off");
+    WriteFile(file, "# keep\nnintendo_controls_p3 = 1\n");
+
+    DcpSettings::Load(file.string());
+    DcpSettings::Values& live = DcpSettings::Get();
+    Options options(live);
+    Check(options.Shown(Id::NintendoControlsP3) == "1" && options.Shown(Id::NintendoControlsP2) == "0",
+          "F1 reads the current runtime state per player");
+    Outcome outcome = options.Choose(Id::NintendoControlsP3, "0");
+    Check(outcome.changed && outcome.saved && live.nintendo_controls == 0 && !options.RestartPending() && !live.japanese_menu_buttons,
+          "On to Off takes effect at once and leaves Japanese Menu Buttons alone");
+    outcome = options.Choose(Id::NintendoControlsP1, "1");
+    Check(outcome.changed && live.nintendo_controls == 1 && Contains(ReadAll(file), "nintendo_controls_p1 = 1\n") &&
+              Contains(ReadAll(file), "# keep\n"),
+          "Off to On takes effect at once for that player only and is saved under the player's key");
+    outcome = options.Choose(Id::NintendoControlsP4, "1");
+    Check(outcome.changed && live.nintendo_controls == 9 && options.Shown(Id::NintendoControlsP2) == "0",
+          "players are independent of each other");
+    live.nintendo_controls = 0;
+
+    const std::string pad = Source("src/runtime_pad.c");
+    Check(Contains(pad, "pad_button(&pad_map.entries[i],slot)") &&
+              Contains(Source("src/loader.c"), "runtime_pad_set_nintendo_controls(dcp_nintendo_controls(settings_file));"),
+          "the pad reads the one shared state on every sample and the launcher value seeds it at start");
+}
+
 void TestControllerRumble(const fs::path& folder) {
     using namespace DcpOptions;
     int rows = 0;
@@ -1746,6 +1799,7 @@ int main() {
     TestJapaneseMenuButtons(folder);
     TestTrophyNotifications(folder);
     TestControllerRumble(folder);
+    TestNintendoControls(folder);
     TestExitGameHotkeyInfo(folder);
     TestMouseControls(folder);
     TestEnableBossBattle(folder);

@@ -421,7 +421,7 @@ set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CX
 find_package(Threads REQUIRED)
 target_link_libraries(dcp-android-host-model-tests PRIVATE SDL3::Headers Threads::Threads)
 
-add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/runtime_imports.c src/dcp_pad_owner.c
+add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/dcp_pad_owner.c
     src/dcp_touchscreen.c src/touch_absolute.c src/guest_hook.c src/network_access.c)
 target_include_directories(dcp-android-pad-tests PRIVATE src android/native)
 target_compile_options(dcp-android-pad-tests PRIVATE -Wall -Wextra -Werror)
@@ -651,6 +651,25 @@ set_target_properties(dcp-sdl-compat-tests PROPERTIES CXX_STANDARD 20 CXX_STANDA
 target_include_directories(dcp-sdl-compat-tests PRIVATE src)
 target_compile_definitions(dcp-sdl-compat-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-sdl-compat-tests PRIVATE -Wall -Wextra -Werror)
+
+# Focused tests of Nintendo Controls (DCP-AJXDPZ): the face buttons the game receives; not part of the default build.
+add_executable(dcp-pad-face-tests EXCLUDE_FROM_ALL tests/pad_face_tests.cpp)
+set_target_properties(dcp-pad-face-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-pad-face-tests PRIVATE src)
+target_link_libraries(dcp-pad-face-tests PRIVATE SDL3::Headers)
+target_compile_definitions(dcp-pad-face-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-pad-face-tests PRIVATE -Wall -Wextra -Werror)
+
+# The pad the game reads, from the real src/runtime_pad.c on fake SDL gamepads (DCP-AJXDPZ); not part of the default build.
+add_executable(dcp-pad-runtime-tests EXCLUDE_FROM_ALL tests/pad_runtime_tests.c src/dcp_pad_owner.c)
+target_include_directories(dcp-pad-runtime-tests PRIVATE src)
+target_compile_options(dcp-pad-runtime-tests PRIVATE -Wall -Wextra -Werror)
+if (WIN32)
+    target_compile_definitions(dcp-pad-runtime-tests PRIVATE _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000007)
+    target_link_libraries(dcp-pad-runtime-tests PRIVATE SDL3::Headers Threads::Threads)
+else()
+    target_link_libraries(dcp-pad-runtime-tests PRIVATE SDL3::Headers Threads::Threads m)
+endif()
 
 # Focused tests of the game window's cursor visibility (tools/test.ps1); not part of the default build.
 add_executable(dcp-cursor-tests EXCLUDE_FROM_ALL tests/cursor_tests.cpp)

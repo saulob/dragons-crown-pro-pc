@@ -12,6 +12,7 @@
 #include "dcp_keys.h"
 #include "dcp_mouse.h"
 #include "dcp_pad_buttons.h"
+#include "dcp_pad_face.h"
 #include "dcp_pad_owner.h"
 #include "dcp_pointer_motion.h"
 #include "dcp_trackpad.h"
@@ -224,6 +225,12 @@ static ButtonMap pad_map={{
     {SDL_GAMEPAD_BUTTON_DPAD_UP,BTN_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN,BTN_DOWN},
     {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
 },15};
+/* Only the default face positions trade places: a DCP_PAD_MAP choice for a face button stays as given. */
+static uint32_t pad_button(const ButtonSource *e, int slot) {
+    const bool face=(e->source==SDL_GAMEPAD_BUTTON_SOUTH && e->ps==BTN_CROSS) || (e->source==SDL_GAMEPAD_BUTTON_EAST && e->ps==BTN_CIRCLE) ||
+                    (e->source==SDL_GAMEPAD_BUTTON_WEST && e->ps==BTN_SQUARE) || (e->source==SDL_GAMEPAD_BUTTON_NORTH && e->ps==BTN_TRIANGLE);
+    return face ? dcp_pad_face_button(dcp_pad_face_swapped(dcpgpu_nintendo_controls(),slot),e->ps) : e->ps;
+}
 static ButtonMap key_map;
 static DcpKeyMap keys;
 static void log_rumble(const char *source) {
@@ -237,6 +244,11 @@ void runtime_pad_ignore_gamepads(void) {
 void runtime_pad_set_rumble(int enabled) {
     dcpgpu_set_controller_rumble(enabled);
     log_rumble("");
+}
+void runtime_pad_set_nintendo_controls(int players) {
+    dcpgpu_set_nintendo_controls(players);
+    const int set=dcpgpu_nintendo_controls();
+    printf("Nintendo Controls: players %s%s%s%s%s\n",set&1?"1 ":"",set&2?"2 ":"",set&4?"3 ":"",set&8?"4 ":"",set?"on":"none");
 }
 void runtime_pad_set_settings(const char *settings_file) {
     snprintf(keys_file,sizeof(keys_file),"%s",settings_file ? settings_file : "");
@@ -416,7 +428,7 @@ static void sample_host(int slot, PadData *d) {
             if (chord && (source==SDL_GAMEPAD_BUTTON_LEFT_STICK || source==SDL_GAMEPAD_BUTTON_RIGHT_STICK)) continue;
             if (exit_chord && (source==SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || source==SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER ||
                                source==SDL_GAMEPAD_BUTTON_START)) continue;
-            if (SDL_GetGamepadButton(g,(SDL_GamepadButton)source)) d->buttons|=pad_map.entries[i].ps;
+            if (SDL_GetGamepadButton(g,(SDL_GamepadButton)source)) d->buttons|=pad_button(&pad_map.entries[i],slot);
         }
         const uint32_t mapped=d->buttons;
         d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX)); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY));

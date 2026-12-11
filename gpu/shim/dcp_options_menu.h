@@ -21,6 +21,7 @@
 #include "dcp_graphics.h"
 #include "dcp_keys.h"
 #include "dcp_menu_input.h"
+#include "dcp_pad_face.h"
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
 #include "dcp_voice.h"
@@ -271,6 +272,10 @@ enum class Id {
     VoiceLanguage,
     JapaneseMenuButtons,
     ControllerRumble,
+    NintendoControlsP1,
+    NintendoControlsP2,
+    NintendoControlsP3,
+    NintendoControlsP4,
     MouseControls,
     MousePointerMode,
     MouseSensitivity,
@@ -349,6 +354,22 @@ inline constexpr Setting kSettings[] = {
      "Swaps Confirm and Cancel in the menus, as in the Japanese release. Combat controls do not change.", Apply::Restart, kOffOn},
     {Id::ControllerRumble, Page::Controls, "controller_rumble", "Controller Rumble",
      "Off disables controller vibration.", Apply::Live, kOffOn},
+    {Id::NintendoControlsP1, Page::Controls, "nintendo_controls_p1", "Player 1 Nintendo Controls",
+     "Swaps Cross with Circle and Square with Triangle for the controller of player 1 only, including Steam Input's "
+     "virtual gamepad. Menu confirm and cancel and the button pictures are separate settings.",
+     Apply::Live, kOffOn},
+    {Id::NintendoControlsP2, Page::Controls, "nintendo_controls_p2", "Player 2 Nintendo Controls",
+     "Swaps Cross with Circle and Square with Triangle for the controller of player 2 only, including Steam Input's "
+     "virtual gamepad. Menu confirm and cancel and the button pictures are separate settings.",
+     Apply::Live, kOffOn},
+    {Id::NintendoControlsP3, Page::Controls, "nintendo_controls_p3", "Player 3 Nintendo Controls",
+     "Swaps Cross with Circle and Square with Triangle for the controller of player 3 only, including Steam Input's "
+     "virtual gamepad. Menu confirm and cancel and the button pictures are separate settings.",
+     Apply::Live, kOffOn},
+    {Id::NintendoControlsP4, Page::Controls, "nintendo_controls_p4", "Player 4 Nintendo Controls",
+     "Swaps Cross with Circle and Square with Triangle for the controller of player 4 only, including Steam Input's "
+     "virtual gamepad. Menu confirm and cancel and the button pictures are separate settings.",
+     Apply::Live, kOffOn},
     {Id::MouseControls, Page::Controls, "mouse_controls", "Mouse Controls",
      "Enables mouse buttons, wheel and pointer controls during gameplay.", Apply::Live, kOffOn},
     {Id::MousePointerMode, Page::Controls, "mouse_pointer_mode", "Pointer Control Mode",
@@ -453,6 +474,11 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
         return dcp_voice_language_key(dcp_voice_language_resolve(v.voice_language, v.legacy_japanese_npc_voices));
     case Id::JapaneseMenuButtons: return flag(v.japanese_menu_buttons);
     case Id::ControllerRumble: return flag(v.controller_rumble);
+    case Id::NintendoControlsP1:
+    case Id::NintendoControlsP2:
+    case Id::NintendoControlsP3:
+    case Id::NintendoControlsP4:
+        return flag(dcp_pad_face_swapped(v.nintendo_controls.load(), static_cast<int>(id) - static_cast<int>(Id::NintendoControlsP1)));
     case Id::MouseControls: return flag(v.mouse_controls);
     case Id::MousePointerMode: return std::string(dcp_pointer_mode_name(v.mouse_pointer_mode.load()));
     case Id::MouseSensitivity: return std::to_string(v.mouse_sensitivity.load());
@@ -516,6 +542,13 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::ResolutionInTitle: v.show_resolution_title = on; break;
     case Id::FrameCounter: v.show_fps = on; break;
     case Id::ControllerRumble: v.controller_rumble = on; break;
+    case Id::NintendoControlsP1:
+    case Id::NintendoControlsP2:
+    case Id::NintendoControlsP3:
+    case Id::NintendoControlsP4:
+        v.nintendo_controls = dcp_pad_face_with(v.nintendo_controls.load(),
+                                                static_cast<int>(id) - static_cast<int>(Id::NintendoControlsP1), on);
+        break;
     case Id::MouseControls: v.mouse_controls = on; break;
     case Id::MousePointerMode: v.mouse_pointer_mode = std::max(dcp_pointer_mode_from_name(std::string(value).c_str()), 0); break;
     case Id::MouseSensitivity: v.mouse_sensitivity = dcp_pointer_sensitivity_normalize(std::atoi(std::string(value).c_str())); break;

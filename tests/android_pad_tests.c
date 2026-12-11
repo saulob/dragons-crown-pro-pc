@@ -24,7 +24,17 @@ void runtime_user_login(int player) {
     if (player >= 1 && player <= 4) logged_in |= 1u << (player - 1);
 }
 
+/* The adapter's exports are matched by name: the NID table has no entry for scePadGetHandle or scePadRead. */
+uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
+    for (size_t i = 0; i < count; ++i)
+        if (!strcmp(table[i].name, name)) return (uintptr_t)table[i].function;
+    return 0;
+}
+
+static int nintendo_controls;
 int dcpgpu_controller_rumble(void) { return 1; }
+int dcpgpu_nintendo_controls(void) { return nintendo_controls; }
+void dcpgpu_set_nintendo_controls(int players) { nintendo_controls = players; }
 void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
 int dcpgpu_overlay_captures_input(void) { return 0; }
 int exit_game_filter_accept(int accept_down) { (void)accept_down; return 0; }
@@ -258,6 +268,40 @@ int main(void) {
     runtime_pad_android_devices(returned, returned_identities, returned_numbers, 4);
     check(runtime_pad_android_device(2) == 21 && read_state(second, &two) == 0 && two.connected == 1,
           "a returning gamepad takes its player back");
+
+    /* Nintendo Controls is a mask of players: only the chosen players' gamepads trade the face buttons, the on-screen
+     * controls and the other buttons do not, and the setting follows at once. */
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_A, 1);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_L1, 1);
+    runtime_pad_android_key(21, DCP_AKEY_BUTTON_Y, 1);
+    check(guest_read().buttons == (BTN_CROSS | BTN_L1) && read_state(second, &two) == 0 && two.buttons == BTN_TRIANGLE,
+          "Nintendo Controls off: the face buttons keep their positions");
+    dcpgpu_set_nintendo_controls(2);
+    check(guest_read().buttons == (BTN_CROSS | BTN_L1) && read_state(second, &two) == 0 && two.buttons == BTN_SQUARE,
+          "Nintendo Controls for player 2: only player 2's gamepad trades Triangle with Square");
+    dcpgpu_set_nintendo_controls(1);
+    check(guest_read().buttons == (BTN_CIRCLE | BTN_L1) && read_state(second, &two) == 0 && two.buttons == BTN_TRIANGLE,
+          "Nintendo Controls for player 1: only player 1's gamepad trades Cross with Circle, L1 stays");
+    dcpgpu_set_nintendo_controls(0xf);
+    check(guest_read().buttons == (BTN_CIRCLE | BTN_L1) && read_state(second, &two) == 0 && two.buttons == BTN_SQUARE,
+          "Nintendo Controls for every player: both gamepads trade");
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_A, 0);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_B, 1);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_X, 1);
+    check(guest_read().buttons == (BTN_CROSS | BTN_TRIANGLE | BTN_L1), "B reaches the game as Cross and X as Triangle");
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_B, 0);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_X, 0);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_L1, 0);
+    press(BTN_CROSS, -1, -1);
+    check(guest_read().buttons == BTN_CROSS, "the on-screen Cross is never swapped, with the setting on");
+    runtime_pad_android_release();
+    settle();
+    dcpgpu_set_nintendo_controls(2);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_A, 1);
+    check(guest_read().buttons == BTN_CROSS, "the setting follows the player: player 1 stays unswapped");
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_A, 0);
+    dcpgpu_set_nintendo_controls(0);
+    runtime_pad_android_key(21, DCP_AKEY_BUTTON_Y, 0);
 
     if (failures) {
         printf("FAIL  %d Android pad check(s) failed\n", failures);

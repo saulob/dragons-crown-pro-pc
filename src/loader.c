@@ -988,6 +988,7 @@ int main(int argc, char **argv) {
     }
     runtime_pad_set_settings(settings_file);
     runtime_pad_set_rumble(dcp_controller_rumble(settings_file));
+    runtime_pad_set_nintendo_controls(dcp_nintendo_controls(settings_file));
     runtime_cheats_set_slot_human(runtime_cheat_seat_human);
     {
         char atlas_table[4200];

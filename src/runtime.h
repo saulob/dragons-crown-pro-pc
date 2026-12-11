@@ -78,6 +78,8 @@ uintptr_t runtime_eventflag_resolve(const char *name);
 void runtime_pad_set_settings(const char *settings_file);
 /* Seeds whether scePadSetVibration reaches the controllers (the Options menu changes it later); the request still succeeds when off. */
 void runtime_pad_set_rumble(int enabled);
+/* Seeds Nintendo Controls, a mask of players whose face buttons trade places pairwise (the Options menu changes it later). */
+void runtime_pad_set_nintendo_controls(int enabled);
 /* Headless boots: no controller is opened, so nothing pressed on this machine reaches the game. */
 void runtime_pad_ignore_gamepads(void);
 /* 1 when the slot is Player 1 or has a live gamepad; 0 for a slot the game may drive with AI. */

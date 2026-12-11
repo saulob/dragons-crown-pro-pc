@@ -5,6 +5,7 @@
  * never stops at a reconnect prompt. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "dcp_pad_face.h"
 #include "dcp_pad_owner.h"
 #include "dcpgpu.h"
 #include "dcp_touchscreen.h"
@@ -160,7 +161,8 @@ static void fill_state(int slot, PadData *out, int game_read) {
         uint8_t l2 = p->l2, r2 = p->r2;
         if (p->key_buttons & BTN_L2) l2 = 255;
         if (p->key_buttons & BTN_R2) r2 = 255;
-        out->buttons = p->key_buttons | p->hat_buttons | dcp_android_pad_trigger_bits(l2, r2);
+        out->buttons = dcp_pad_face_bits(dcp_pad_face_swapped(dcpgpu_nintendo_controls(), slot), p->key_buttons) | p->hat_buttons |
+                       dcp_android_pad_trigger_bits(l2, r2);
         out->left_x = p->left_x;
         out->left_y = p->left_y;
         out->right_x = p->right_x;
