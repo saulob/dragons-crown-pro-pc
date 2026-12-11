@@ -6,7 +6,6 @@
 #include "character_highlight_core.h"
 #include "dcp_comms.h"
 #include "dcp_keys.h"
-#include "dcp_pad_face.h"
 #include "dcp_renderer.h"
 #include "dcp_voice.h"
 
@@ -114,13 +113,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.japanese_menu_buttons = ParseBool(value, v.japanese_menu_buttons);
     } else if (key == "controller_rumble") {
         v.controller_rumble = ParseBool(value, v.controller_rumble);
-    } else if (key.rfind("nintendo_controls_p", 0) == 0) {
-        for (int player = 0; player < DCP_PAD_FACE_PLAYERS; ++player) {
-            if (key == dcp_pad_face_key(player)) {
-                v.nintendo_controls = dcp_pad_face_with(v.nintendo_controls, player,
-                                                        ParseBool(value, dcp_pad_face_swapped(v.nintendo_controls, player)));
-            }
-        }
+    } else if (key == "nintendo_controls") {
+        v.nintendo_controls = ParseBool(value, v.nintendo_controls);
     } else if (key == "controller_prompts") {
         v.xbox_prompts = value == "xbox";
     } else if (key == "controller_exit_shortcut") {
@@ -314,13 +308,18 @@ bool Read(const std::string& path, Values& values) {
         return false;
     }
     std::string renderer, legacy;
-    bool has_renderer = false;
+    bool has_renderer = false, has_nintendo = false, legacy_nintendo = false;
     for (std::string line; std::getline(in, line);) {
         std::string key, value;
         if (!ParseLine(line, key, value)) {
             continue;
         }
-        if (key == "renderer") {
+        if (key == "nintendo_controls") {
+            has_nintendo = true;
+            Set(values, key, value);
+        } else if (key.rfind("nintendo_controls_p", 0) == 0) {
+            legacy_nintendo = legacy_nintendo || ParseBool(value, false);
+        } else if (key == "renderer") {
             renderer = value;
             has_renderer = true;
         } else if (key == DcpRenderer::LegacyVulkanCompatibilityKey) {
@@ -332,6 +331,9 @@ bool Read(const std::string& path, Values& values) {
     }
     if (has_renderer) {
         values.renderer = DcpRenderer::Migrate(renderer, legacy);
+    }
+    if (!has_nintendo && legacy_nintendo) {
+        values.nintendo_controls = true;
     }
     return true;
 }

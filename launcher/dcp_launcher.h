@@ -197,7 +197,7 @@ int dcp_japanese_menu_buttons(const char *settings_file);
 
 /* 1 when the settings file lets the controllers vibrate (controller_rumble; 1 by default and for an invalid value). */
 int dcp_controller_rumble(const char *settings_file);
-/* The mask of players (bit N-1 is player N) with Nintendo Controls on (nintendo_controls_p1 to _p4; each 0 by default). */
+/* 1 when the settings file turns Nintendo Controls on (nintendo_controls; 0 by default). The earlier nintendo_controls_p1 to _p4 keys turn it on when any is On and nintendo_controls is absent. */
 int dcp_nintendo_controls(const char *settings_file);
 
 /* 1 when the settings file shows every Gallery picture (unlock_gallery; 0 by default). */

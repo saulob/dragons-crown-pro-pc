@@ -666,8 +666,8 @@ $tests = @(
     (Test-Step 'Steam Deck trackpad tests (native touchpad, automatic pointer, click routing, mouse/controller/touchscreen regression)' 'dcp-steam-deck-trackpad-tests' -Parity),
     (Test-Step 'window fit tests' 'dcp-window-tests'),
     (Test-Step 'SDL compat tests (Proton/Wine HIDAPI default, Steam Wayland window backend)' 'dcp-sdl-compat-tests'),
-    (Test-Step 'Nintendo Controls tests (DCP-AJXDPZ: face buttons for every device identity, no double swap, independent of Japanese Menu Buttons and Controller prompts)' 'dcp-pad-face-tests' -Parity),
-    (Test-Step 'Nintendo Controls runtime tests (DCP-AJXDPZ: the real runtime_pad.c on fake SDL gamepads: seven device identities, per-player setting, identical Steam Virtual Gamepads, hotplug, live change, custom mapping, Japanese Menu Buttons)' 'dcp-pad-runtime-tests' -Parity -Nominal 12),
+    (Test-Step 'Nintendo Controls tests (DCP-AJXDPZ: the face-button swap, applied once and by no device identity, independent of Japanese Menu Buttons and Controller prompts, navigation untouched)' 'dcp-pad-face-tests' -Parity),
+    (Test-Step 'Nintendo Controls runtime tests (DCP-AJXDPZ: the real runtime_pad.c on fake SDL gamepads: seven device identities at once, one global setting for every player, identical Steam Virtual Gamepads, hotplug, live change, custom mapping, Japanese Menu Buttons)' 'dcp-pad-runtime-tests' -Parity -Nominal 12),
     (Test-Step 'present tests (swapchain images, present mode, flip pacing)' 'dcp-present-tests' -Timing),
     (Test-Step 'frame pacing tests (Frame rate setting, repeat cadence, limiter)' 'dcp-frame-pacing-tests' -Timing),
     (Test-Step 'native high refresh rate tests (frames per tick, interpolation, restore, once-per-tick NP and resets, ten-minute cadence, sites in every local boot image, telemetry with no variable)' 'dcp-native-frames-tests' -Parity -Capture -Quiet),
@@ -1023,7 +1023,7 @@ if ($VoiceLanguage) {
         ($tests | Where-Object { @('dcp-runtime-file-io-tests', 'dcp-runtime-overlay-tests', 'dcp-skip-intro-tests', 'dcp-renderer-selection-tests', 'dcp-savedata-tests', 'dcp-pad-face-tests', 'dcp-pad-runtime-tests', 'dcp-android-pad-tests', 'dcp-options-menu-tests') -contains $_.Exe })
         (Test-Step 'original archive view (dcp-launcher-tests archive-patch: block patches, their undo record, the archive as before the patch)' 'dcp-launcher-tests' -Capture `
             -Key 'dcp-launcher-tests archive-patch' -Arguments @('archive-patch'))
-        (Test-Step 'Nintendo Controls launcher settings (dcp-launcher-tests nintendo-controls: the four per-player keys, defaults, saved values, launcher rows, Portuguese)' 'dcp-launcher-tests' -Capture `
+        (Test-Step 'Nintendo Controls launcher settings (dcp-launcher-tests nintendo-controls: the one global key, default, saved values, per-player legacy keys read once and dropped, launcher row, Portuguese)' 'dcp-launcher-tests' -Capture `
             -Key 'dcp-launcher-tests nintendo-controls' -Arguments @('nintendo-controls'))
         ($tests | Where-Object { $_.Key -eq 'link closure' })
     )

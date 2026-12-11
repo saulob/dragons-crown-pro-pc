@@ -468,7 +468,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
 | Trophies | Trophy Notifications, Notification Position, Duration, Size, Sound and Volume; Test Trophy Notification (Bronze, Silver, Gold, Platinum or All Four, a sample card that unlocks nothing) | at once |
-| Controls | Controller Rumble, Player 1-4 Nintendo Controls, Mouse Controls, Pointer Control Mode, Mouse Sensitivity | at once |
+| Controls | Controller Rumble, Nintendo Controls, Mouse Controls, Pointer Control Mode, Mouse Sensitivity | at once |
 | Controls | Japanese Menu Buttons, the hotkeys (read only) | saved now, applies at the next start |
 | Cheats (Online Play off) | the F10 menu's rows, through the same session state | session only, never saved |
 
@@ -513,7 +513,7 @@ use the same defaults).
 | `skip_intro` | 1, 0 | 0 | at game start |
 | `japanese_menu_buttons` | 1, 0 | 0 | at game start |
 | `controller_rumble` | 1, 0 | 1 | at game start; F1 changes it at once |
-| `nintendo_controls_p1` to `nintendo_controls_p4` | 1, 0 | 0 | at game start; F1 changes it at once |
+| `nintendo_controls` | 1, 0 | 0 | at game start; F1 changes it at once |
 | `controller_exit_shortcut` | 1, 0 | 1 | at game start; L1 + R1 + Options held 2 seconds on one controller closes the game |
 | `hotkey_exit_game` | a key name | `f9` | at game start; closes the game like the title's Exit Game row |
 | `hotkey_character_highlight` | a key name | `f7` | at game start; toggles Character Highlight for the primary local player |
@@ -877,18 +877,16 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   `Skip Intro telemetry: event=startup_redirect from=opening_logos to=title count=1` when the game took the route and
   `Skip Intro telemetry: event=title_reached count=1` when it created the title. Changing it in the F1 Options menu
   needs a restart.
-- **Player 1-4 Nintendo Controls** (Controls page, under Controller Rumble): Off by default for every player
-  (`nintendo_controls_p1` to `nintendo_controls_p4`). SDL names the four face buttons by position, and the port maps the
-  bottom one to Cross, the right one to Circle, the left one to Square and the top one to Triangle. On trades Cross with
-  Circle and Square with Triangle for that player's gamepad only, including the Steam Virtual Gamepad (`28de:11ff`) that
-  Steam Input presents in place of the physical controller, so two virtual gamepads with the same VID/PID are told apart
-  by their player, not by their IDs. Player N is the Nth gamepad the game finds (the one Steam Input numbers N); a
-  reconnecting gamepad takes its player back (`src/dcp_pad_owner.c`), so the setting stays with the player. The swap is
-  applied once in `src/runtime_pad.c` to the default face buttons only (a `DCP_PAD_MAP` choice for a face button stays as
-  given) and changing it in the F1 Options menu takes effect at once. No setting, map or device is changed when it is
-  Off, and nothing is swapped by manufacturer. It does not touch the keyboard, the mouse, the touchscreen, the launcher's
-  and F1's own navigation, Japanese Menu Buttons (the game's Confirm and Cancel) or Controller prompts (the pictures),
-  which keep their own settings. On Android it applies to physical gamepads only.
+- **Nintendo Controls** (Controls page, under Controller Rumble): Off by default (`nintendo_controls`). SDL names the four
+  face buttons by position, and the port maps the bottom one to Cross, the right one to Circle, the left one to Square and
+  the top one to Triangle. On trades Cross with Circle and Square with Triangle for every gamepad, including the Steam
+  Virtual Gamepad (`28de:11ff`) that Steam Input presents in place of the physical controller; nothing is decided by
+  manufacturer or device. The swap is applied once in `src/runtime_pad.c` to the default face buttons only (a
+  `DCP_PAD_MAP` choice for a face button stays as given), and changing it in the F1 Options menu takes effect at once. It
+  does not touch the keyboard, the mouse, the touchscreen, the launcher's and F1's own navigation, Japanese Menu Buttons
+  (the game's Confirm and Cancel) or Controller prompts (the pictures), which keep their own settings. On Android it
+  applies to physical gamepads only. A file from the per-player iteration (`nintendo_controls_p1` to `_p4`) is read as On
+  when any of them is On and `nintendo_controls` is absent; the launcher's next save keeps only `nintendo_controls`.
 - **Japanese Menu Buttons** (Controls page, under Controller prompts): Off by default (`japanese_menu_buttons`;
   `DCP_JAPANESE_MENU_BUTTONS` overrides it for a run). The setting picks the menu layout the same way in every build and
   with every text language. Off: Cross confirms and Circle cancels (A and B with Xbox prompts). On: Circle confirms and

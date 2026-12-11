@@ -1,5 +1,5 @@
-// Focused tests of Nintendo Controls (DCP-AJXDPZ): the player mask, the pure button swaps, the menu events and the wiring
-// of the setting. The buttons the game receives from the real runtime_pad.c are in pad_runtime_tests.c.
+// Focused tests of Nintendo Controls (DCP-AJXDPZ): the pure button swaps, how the runtime applies the one global setting, and
+// the wiring that carries it. The buttons the game receives from the real runtime_pad.c are in pad_runtime_tests.c.
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -38,31 +38,6 @@ size_t Count(const std::string& text, const std::string& needle) {
 
 bool Contains(const std::string& text, const std::string& needle) { return text.find(needle) != std::string::npos; }
 
-void TestKeysAndMask() {
-    const char* keys[] = {"nintendo_controls_p1", "nintendo_controls_p2", "nintendo_controls_p3", "nintendo_controls_p4"};
-    for (int slot = 0; slot < DCP_PAD_FACE_PLAYERS; ++slot) CHECK(std::string(dcp_pad_face_key(slot)) == keys[slot]);
-    CHECK(std::string(dcp_pad_face_key(-1)).empty() && std::string(dcp_pad_face_key(4)).empty());
-    CHECK(dcp_pad_face_with(0, 0, 1) == 1 && dcp_pad_face_with(0, 3, 1) == 8 && dcp_pad_face_with(0xf, 1, 0) == 0xd);
-    CHECK(dcp_pad_face_with(5, 1, 1) == 7 && dcp_pad_face_with(5, 0, 0) == 4);
-    CHECK(dcp_pad_face_with(5, -1, 1) == 5 && dcp_pad_face_with(5, 4, 1) == 5 && dcp_pad_face_with(0xff, 0, 1) == 0xf);
-    for (int players = 0; players < (1 << DCP_PAD_FACE_PLAYERS); ++players) {
-        int rebuilt = 0;
-        for (int slot = 0; slot < DCP_PAD_FACE_PLAYERS; ++slot) {
-            rebuilt = dcp_pad_face_with(rebuilt, slot, dcp_pad_face_swapped(players, slot));
-        }
-        CHECK(rebuilt == players);
-    }
-}
-
-void TestPlayerMask() {
-    for (int slot = 0; slot < 4; ++slot) {
-        CHECK(!dcp_pad_face_swapped(0, slot));
-        CHECK(dcp_pad_face_swapped(DCP_PAD_FACE_ALL, slot));
-        for (int other = 0; other < 4; ++other) CHECK(dcp_pad_face_swapped(1 << other, slot) == (other == slot));
-    }
-    CHECK(!dcp_pad_face_swapped(DCP_PAD_FACE_ALL, -1) && !dcp_pad_face_swapped(DCP_PAD_FACE_ALL, 4));
-}
-
 void TestPureSwaps() {
     const uint32_t faces[] = {BTN_CROSS, BTN_CIRCLE, BTN_SQUARE, BTN_TRIANGLE};
     const uint32_t partners[] = {BTN_CIRCLE, BTN_CROSS, BTN_TRIANGLE, BTN_SQUARE};
@@ -89,9 +64,9 @@ void TestRuntimePadAppliesItOnce() {
     const std::string pad = ReadSource("src/runtime_pad.c");
     CHECK(Contains(pad, "#include \"dcp_pad_face.h\""));
     CHECK(Count(pad, "dcp_pad_face_button(") == 1);
-    CHECK(Count(pad, "pad_button(&pad_map.entries[i],") == 1);
-    CHECK(Contains(pad, "d->buttons|=pad_button(&pad_map.entries[i],slot);"));
-    CHECK(Contains(pad, "dcp_pad_face_swapped(dcpgpu_nintendo_controls(),slot)"));
+    CHECK(Count(pad, "pad_button(&pad_map.entries[i])") == 1);
+    CHECK(Contains(pad, "d->buttons|=pad_button(&pad_map.entries[i]);"));
+    CHECK(Contains(pad, "dcp_pad_face_button(dcpgpu_nintendo_controls(),e->ps)"));
     CHECK(Contains(pad, "{SDL_GAMEPAD_BUTTON_SOUTH,BTN_CROSS}, {SDL_GAMEPAD_BUTTON_EAST,BTN_CIRCLE},"));
     CHECK(Contains(pad, "{SDL_GAMEPAD_BUTTON_WEST,BTN_SQUARE}, {SDL_GAMEPAD_BUTTON_NORTH,BTN_TRIANGLE},"));
     CHECK(Contains(pad, "key_map.entries[key_map.count++]=(ButtonSource){keys.scancode[key_buttons[i].action],key_buttons[i].ps};"));
@@ -99,7 +74,7 @@ void TestRuntimePadAppliesItOnce() {
     CHECK(begin != std::string::npos);
     const std::string decision = begin == std::string::npos ? "" : pad.substr(begin, pad.find("\n}\n", begin) - begin);
     CHECK(!decision.empty());
-    for (const char* identity : {"vendor", "product", "SDL_GetGamepad", "SDL_GAMEPAD_TYPE", "guid", "name"}) {
+    for (const char* identity : {"vendor", "product", "SDL_GetGamepad", "SDL_GAMEPAD_TYPE", "guid", "name", "slot"}) {
         CHECK(!Contains(decision, identity));
     }
 }
@@ -110,22 +85,22 @@ void TestIndependentLayers() {
           !Contains(ReadSource("launcher/controller_prompts.cpp"), "nintendo_controls"));
     const std::string loader = ReadSource("src/loader.c");
     CHECK(Contains(loader, "runtime_pad_set_nintendo_controls(dcp_nintendo_controls(settings_file));"));
-    CHECK(Contains(loader, "menu_buttons_wanted(dcp_japanese_menu_buttons(settings_file))") && !Contains(loader, "nintendo_controls(settings_file)) |"));
+    CHECK(Contains(loader, "menu_buttons_wanted(dcp_japanese_menu_buttons(settings_file))"));
     CHECK(!Contains(ReadSource("src/runtime_pad.c"), "japanese_menu_buttons") && !Contains(ReadSource("src/runtime_pad.c"), "prompts"));
 }
 
 void TestSettingPlumbing() {
     const std::string settings = ReadSource("gpu/shim/dcp_settings.cpp");
-    CHECK(Contains(settings, "key.rfind(\"nintendo_controls_p\", 0) == 0") && Contains(settings, "key == dcp_pad_face_key(player)"));
-    CHECK(Contains(settings, "dcp_pad_face_with(v.nintendo_controls, player,"));
-    CHECK(Contains(ReadSource("gpu/shim/dcp_settings.h"), "std::atomic<int> nintendo_controls{0};"));
+    CHECK(Contains(settings, "key == \"nintendo_controls\""));
+    CHECK(Contains(settings, "key.rfind(\"nintendo_controls_p\", 0) == 0"));
+    CHECK(Contains(ReadSource("gpu/shim/dcp_settings.h"), "std::atomic<bool> nintendo_controls{false};"));
     const std::string gpu = ReadSource("gpu/shim/dcpgpu.cpp");
-    CHECK(Contains(gpu, "return DcpSettings::Get().nintendo_controls.load();"));
-    CHECK(Contains(gpu, "DcpSettings::Get().nintendo_controls = enabled & DCP_PAD_FACE_ALL;"));
+    CHECK(Contains(gpu, "return DcpSettings::Get().nintendo_controls ? 1 : 0;"));
+    CHECK(Contains(gpu, "DcpSettings::Get().nintendo_controls = enabled != 0;"));
     CHECK(Contains(ReadSource("src/dcpgpu.h"), "int dcpgpu_nintendo_controls(void);"));
     CHECK(Contains(ReadSource("android/native/runtime_android.c"), "int dcpgpu_nintendo_controls(void) { return 0; }"));
     CHECK(Contains(ReadSource("android/native/runtime_pad_android.c"),
-                   "dcp_pad_face_bits(dcp_pad_face_swapped(dcpgpu_nintendo_controls(), slot), p->key_buttons)"));
+                   "dcp_pad_face_bits(dcpgpu_nintendo_controls(), p->key_buttons)"));
 }
 
 void TestNavigationUntouched() {
@@ -140,16 +115,23 @@ void TestNavigationUntouched() {
     CHECK(list != std::string::npos && pad.find("buttons|=pad_map.entries[i].ps;", list) < pad.find("static uint32_t list_buttons(void)", list));
 }
 
+void TestNoPerPlayerRemnants() {
+    for (const char* file : {"src/runtime_pad.c", "src/dcp_pad_face.h", "src/dcpgpu.h", "gpu/shim/dcpgpu.cpp", "gpu/shim/dcp_options_menu.h",
+                             "android/native/runtime_pad_android.c", "launcher/launcher.cpp"}) {
+        const std::string text = ReadSource(file);
+        CHECK(!Contains(text, "nintendo_controls_p") && !Contains(text, "dcp_pad_face_swapped") && !Contains(text, "Player 1 Nintendo"));
+    }
+}
+
 } // namespace
 
 int main() {
-    TestKeysAndMask();
-    TestPlayerMask();
     TestPureSwaps();
     TestRuntimePadAppliesItOnce();
     TestIndependentLayers();
     TestSettingPlumbing();
     TestNavigationUntouched();
+    TestNoPerPlayerRemnants();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

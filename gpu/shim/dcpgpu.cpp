@@ -16,7 +16,6 @@
 #include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
 #include "dcp_overlay.h"
-#include "dcp_pad_face.h"
 #include "dcp_milestone.h"
 #include "dcp_renderer.h"
 #include "dcp_png.h"
@@ -413,11 +412,11 @@ extern "C" void dcpgpu_set_controller_rumble(int enabled) {
 }
 
 extern "C" int dcpgpu_nintendo_controls(void) {
-    return DcpSettings::Get().nintendo_controls.load();
+    return DcpSettings::Get().nintendo_controls ? 1 : 0;
 }
 
 extern "C" void dcpgpu_set_nintendo_controls(int enabled) {
-    DcpSettings::Get().nintendo_controls = enabled & DCP_PAD_FACE_ALL;
+    DcpSettings::Get().nintendo_controls = enabled != 0;
 }
 
 extern "C" void dcpgpu_set_feature(uint32_t feature, int available) {

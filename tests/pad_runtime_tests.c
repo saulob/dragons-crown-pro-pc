@@ -35,7 +35,7 @@ static const Model kGeneric = {"Generic Gamepad", 0x0079, 0x0011, 0};
 
 static FakePad fake[FAKE_PADS];
 static SDL_JoystickID next_instance = 100;
-static int nintendo_players;
+static int nintendo_on;
 static int accept_east;
 static int overlay_open;
 static int video_ready;
@@ -194,8 +194,8 @@ void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
 int dcpgpu_latency_trace_enabled(void) { return 0; }
 uint64_t dcpgpu_latency_press_ns(void) { return 0; }
 int dcpgpu_overlay_captures_input(void) { return overlay_open; }
-int dcpgpu_nintendo_controls(void) { return nintendo_players; }
-void dcpgpu_set_nintendo_controls(int players) { nintendo_players = players; }
+int dcpgpu_nintendo_controls(void) { return nintendo_on; }
+void dcpgpu_set_nintendo_controls(int enabled) { nintendo_on = enabled != 0; }
 void runtime_user_login(int player) { logged_in |= 1u << (player - 1); }
 int runtime_user_player(int32_t user) { return user >= 1 && user <= 4 && (logged_in >> (user - 1) & 1) ? user : 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) {
@@ -295,9 +295,7 @@ static void check_player(int player, int swapped, const char *label) {
     check(read_player(player).buttons == 0, what);
 }
 
-enum { MASKS = 1 << DCP_PAD_FACE_PLAYERS };
-
-/* Four gamepads of different identities at once, with every setting: the swap is the player's, never the device's. */
+/* Four gamepads of different identities at once: the setting is global, never the device's. */
 static void model_matrix(const Model *models[4], const char *label) {
     unplug_all();
     for (int i = 0; i < 4; ++i) {
@@ -307,12 +305,12 @@ static void model_matrix(const Model *models[4], const char *label) {
     }
     rescan_interval();
     for (int player = 1; player <= 4; ++player) read_player(player);
-    for (int mask = 0; mask < MASKS; ++mask) {
-        dcpgpu_set_nintendo_controls(mask);
+    for (int on = 0; on <= 1; ++on) {
+        dcpgpu_set_nintendo_controls(on);
         for (int player = 1; player <= 4; ++player) {
             char name[96];
-            snprintf(name, sizeof(name), "%s mask 0x%x %s", label, mask, models[player - 1]->name);
-            check_player(player, (mask >> (player - 1)) & 1, name);
+            snprintf(name, sizeof(name), "%s %s %s", label, on ? "on" : "off", models[player - 1]->name);
+            check_player(player, on, name);
         }
     }
     dcpgpu_set_nintendo_controls(0);
@@ -325,26 +323,24 @@ static void identical_virtual_pads(void) {
     rescan_interval();
     read_player(1);
     check(device_of(1) == &fake[0] && device_of(2) == &fake[1], "two identical Steam Virtual Gamepads take players 1 and 2 by their player index");
-    dcpgpu_set_nintendo_controls(2);
-    check_player(1, 0, "identical pads, player 2 only");
-    check_player(2, 1, "identical pads, player 2 only");
-    dcpgpu_set_nintendo_controls(1);
-    check_player(1, 1, "identical pads, player 1 only");
-    check_player(2, 0, "identical pads, player 1 only");
+    for (int on = 0; on <= 1; ++on) {
+        dcpgpu_set_nintendo_controls(on);
+        check_player(1, on, "identical pads");
+        check_player(2, on, "identical pads");
+    }
 
-    /* The first one drops out and comes back with a new instance id: it takes player 1 back, and player 2 never changes. */
-    dcpgpu_set_nintendo_controls(2);
+    /* The first one drops out and comes back with a new instance id: it takes player 1 back and follows the setting. */
     fake[0].present = false;
     read_player(2);
     check(device_of(1) == NULL, "the removed gamepad leaves player 1 without a device");
+    check_player(2, 1, "the remaining pad keeps following the setting");
     plug(0, &kSteamVirtual, 300, 0, "steam/virtual/1");
     rescan_interval();
     read_player(2);
     check(device_of(1) == &fake[0] && device_of(2) == &fake[1], "the returning gamepad takes player 1 back");
-    check_player(1, 0, "after a reconnection, player 2 only");
-    check_player(2, 1, "after a reconnection, player 2 only");
+    check_player(1, 1, "after a reconnection");
+    check_player(2, 1, "after a reconnection");
 
-    /* Both drop out and return in the other order: each takes its own player back, so the setting keeps its player. */
     fake[0].present = false;
     fake[1].present = false;
     read_player(2);
@@ -353,9 +349,11 @@ static void identical_virtual_pads(void) {
     rescan_interval();
     read_player(1);
     check(device_of(1) == &fake[0] && device_of(2) == &fake[1], "both returning gamepads take their own players back");
-    check_player(1, 0, "after both returned, player 2 only");
-    check_player(2, 1, "after both returned, player 2 only");
+    check_player(1, 1, "after both returned");
+    check_player(2, 1, "after both returned");
     dcpgpu_set_nintendo_controls(0);
+    check_player(1, 0, "turned off after returning");
+    check_player(2, 0, "turned off after returning");
 }
 
 static void live_change(void) {
@@ -379,7 +377,7 @@ static void menu_buttons_and_lists(void) {
     if (!pad) return;
     for (int east = 0; east <= 1; ++east) {
         accept_east = east;
-        for (int mask = 0; mask < MASKS; ++mask) {
+        for (int mask = 0; mask <= 1; ++mask) {
             dcpgpu_set_nintendo_controls(mask);
             check_player(1, mask & 1, east ? "Japanese Menu Buttons on" : "Japanese Menu Buttons off");
         }
@@ -389,7 +387,7 @@ static void menu_buttons_and_lists(void) {
     if (!list_input) return;
     memset(pad->buttons, 0, sizeof(pad->buttons));
     pad->buttons[SDL_GAMEPAD_BUTTON_SOUTH] = true;
-    for (int mask = 0; mask < MASKS; ++mask) {
+    for (int mask = 0; mask <= 1; ++mask) {
         dcpgpu_set_nintendo_controls(mask);
         check((list_input() & FACE) == BTN_CROSS, "the port's save list keeps the positional layout for every setting");
     }
@@ -415,7 +413,7 @@ static void other_buttons_unchanged(void) {
         {SDL_GAMEPAD_BUTTON_DPAD_DOWN, BTN_DOWN},   {SDL_GAMEPAD_BUTTON_DPAD_LEFT, BTN_LEFT},
         {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, BTN_RIGHT},
     };
-    for (int mask = 0; mask < MASKS; ++mask) {
+    for (int mask = 0; mask <= 1; ++mask) {
         dcpgpu_set_nintendo_controls(mask);
         for (int player = 1; player <= 4; ++player) {
             FakePad *pad = device_of(player);
@@ -441,7 +439,7 @@ static void keyboard_mouse_touchscreen_unchanged(void) {
     if (!pad) return;
     memset(pad->buttons, 0, sizeof(pad->buttons));
     video_ready = 1;
-    for (int mask = 0; mask < MASKS; ++mask) {
+    for (int mask = 0; mask <= 1; ++mask) {
         dcpgpu_set_nintendo_controls(mask);
         static const struct { DcpKeyAction action; uint32_t ps; } keys_used[] = {
             {DCP_KEY_CROSS, BTN_CROSS}, {DCP_KEY_CIRCLE, BTN_CIRCLE}, {DCP_KEY_SQUARE, BTN_SQUARE}, {DCP_KEY_TRIANGLE, BTN_TRIANGLE},
@@ -471,15 +469,13 @@ static void keyboard_mouse_touchscreen_unchanged(void) {
     dcpgpu_set_nintendo_controls(0);
 }
 
-/* The launcher's saved players seed the runtime through the loader's own call. */
-static void seeded_players(void) {
-    runtime_pad_set_nintendo_controls(0x5);
-    check(dcpgpu_nintendo_controls() == 0x5, "the seeded mask reaches the pad");
-    check_player(1, 1, "seeded players 1 and 3");
-    check_player(2, 0, "seeded players 1 and 3");
-    check_player(3, 1, "seeded players 1 and 3");
-    check_player(4, 0, "seeded players 1 and 3");
+/* The launcher's saved value seeds the runtime through the loader's own call. */
+static void seeded_setting(void) {
+    runtime_pad_set_nintendo_controls(1);
+    check(dcpgpu_nintendo_controls() == 1, "the seeded setting reaches the pad");
+    for (int player = 1; player <= 4; ++player) check_player(player, 1, "seeded On");
     runtime_pad_set_nintendo_controls(0);
+    for (int player = 1; player <= 4; ++player) check_player(player, 0, "seeded Off");
 }
 
 /* Nothing was ever set: every player reads what the game has always read from every device. */
@@ -533,7 +529,7 @@ static void hotplug_beyond_four(void) {
     rescan_interval();
     read_player(1);
     check(runtime_pad_player_of_instance(504) == -1, "a fifth gamepad has no player");
-    dcpgpu_set_nintendo_controls(DCP_PAD_FACE_ALL);
+    dcpgpu_set_nintendo_controls(1);
     fake[4].buttons[SDL_GAMEPAD_BUTTON_SOUTH] = true;
     for (int player = 1; player <= 4; ++player) check(read_player(player).buttons == 0, "a fifth gamepad drives nobody");
     dcpgpu_set_nintendo_controls(0);
@@ -561,7 +557,7 @@ int main(void) {
     model_matrix(third, "set 3");
     other_buttons_unchanged();
     keyboard_mouse_touchscreen_unchanged();
-    seeded_players();
+    seeded_setting();
     menu_buttons_and_lists();
     identical_virtual_pads();
     live_change();

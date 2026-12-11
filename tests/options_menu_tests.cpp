@@ -724,53 +724,54 @@ void TestTrophyNotifications(const fs::path& folder) {
 
 void TestNintendoControls(const fs::path& folder) {
     using namespace DcpOptions;
-    const Id ids[] = {Id::NintendoControlsP1, Id::NintendoControlsP2, Id::NintendoControlsP3, Id::NintendoControlsP4};
     int rows = 0;
     for (const Setting& setting : kSettings) {
-        rows += std::string(setting.label).find("Nintendo Controls") != std::string::npos;
+        rows += std::string(setting.label).find("Nintendo") != std::string::npos;
     }
-    Check(rows == 4, "Nintendo Controls is four per-player rows");
-    for (int player = 0; player < 4; ++player) {
-        const Setting& setting = SettingOf(ids[player]);
-        Check(setting.page == Page::Controls && setting.apply == Apply::Live && setting.choices.size() == 2 && setting.feature == 0 &&
-                  std::string(setting.key) == "nintendo_controls_p" + std::to_string(player + 1) &&
-                  std::string(setting.label) == "Player " + std::to_string(player + 1) + " Nintendo Controls",
-              "each player's row is a live Off/On row in the Controls page for every build");
-        Check(Current(DcpSettings::Values{}, ids[player]) == "0", "it reads Off by default");
-    }
+    const Setting& setting = SettingOf(Id::NintendoControls);
+    Check(rows == 1 && setting.page == Page::Controls && setting.apply == Apply::Live && setting.choices.size() == 2 &&
+              std::string(setting.key) == "nintendo_controls" && std::string(setting.label) == "Nintendo Controls" && setting.feature == 0,
+          "Nintendo Controls is one live Off/On row in the Controls page for every build");
+    Check(std::string(setting.help).size() < 140, "its description is short");
+    Check(Current(DcpSettings::Values{}, Id::NintendoControls) == "0", "it reads Off by default");
     Check(Current(DcpSettings::Values{}, Id::JapaneseMenuButtons) == "0" && SettingOf(Id::JapaneseMenuButtons).apply == Apply::Restart,
           "Japanese Menu Buttons stays its own restart-required row");
 
     const fs::path file = folder / "nintendo.ini";
-    WriteFile(file, "# keep\nnintendo_controls_p3 = 1\n");
+    const auto read = [&](const char* text, DcpSettings::Values& values) {
+        WriteFile(file, text);
+        return DcpSettings::Read(file.string(), values);
+    };
     DcpSettings::Values seeded;
-    Check(DcpSettings::Read(file.string(), seeded) && seeded.nintendo_controls == 4 && !seeded.japanese_menu_buttons &&
-              Current(seeded, Id::NintendoControlsP3) == "1" && Current(seeded, Id::NintendoControlsP1) == "0",
-          "the saved launcher value seeds what F1 shows for its own player only");
-    WriteFile(file, "nintendo_controls = 1\n");
-    DcpSettings::Values legacy;
-    Check(DcpSettings::Read(file.string(), legacy) && legacy.nintendo_controls == 0, "an unknown key leaves every player off");
-    WriteFile(file, "# keep\nnintendo_controls_p3 = 1\n");
+    Check(read("# keep\nnintendo_controls = 1\n", seeded) && seeded.nintendo_controls && !seeded.japanese_menu_buttons &&
+              Current(seeded, Id::NintendoControls) == "1",
+          "the saved launcher value seeds what F1 shows, apart from Japanese Menu Buttons");
+    DcpSettings::Values legacy_on, legacy_off, global_wins, global_first, nothing;
+    Check(read("nintendo_controls_p3 = 1\n", legacy_on) && legacy_on.nintendo_controls, "a per-player key that is On turns it On");
+    Check(read("nintendo_controls_p1 = 0\nnintendo_controls_p2 = 0\n", legacy_off) && !legacy_off.nintendo_controls,
+          "per-player keys that are Off leave it Off");
+    Check(read("nintendo_controls_p2 = 1\nnintendo_controls = 0\n", global_wins) && !global_wins.nintendo_controls,
+          "the global key wins over a per-player key, whatever the order");
+    Check(read("nintendo_controls = 1\nnintendo_controls_p2 = 0\n", global_first) && global_first.nintendo_controls,
+          "the global key wins when it comes first");
+    Check(read("controller_rumble = 1\n", nothing) && !nothing.nintendo_controls, "a file without the key leaves it Off");
 
+    WriteFile(file, "# keep\nnintendo_controls = 1\n");
     DcpSettings::Load(file.string());
     DcpSettings::Values& live = DcpSettings::Get();
     Options options(live);
-    Check(options.Shown(Id::NintendoControlsP3) == "1" && options.Shown(Id::NintendoControlsP2) == "0",
-          "F1 reads the current runtime state per player");
-    Outcome outcome = options.Choose(Id::NintendoControlsP3, "0");
-    Check(outcome.changed && outcome.saved && live.nintendo_controls == 0 && !options.RestartPending() && !live.japanese_menu_buttons,
+    Check(options.Shown(Id::NintendoControls) == "1", "F1 reads the current runtime state");
+    Outcome outcome = options.Choose(Id::NintendoControls, "0");
+    Check(outcome.changed && outcome.saved && !live.nintendo_controls && !options.RestartPending() && !live.japanese_menu_buttons,
           "On to Off takes effect at once and leaves Japanese Menu Buttons alone");
-    outcome = options.Choose(Id::NintendoControlsP1, "1");
-    Check(outcome.changed && live.nintendo_controls == 1 && Contains(ReadAll(file), "nintendo_controls_p1 = 1\n") &&
+    outcome = options.Choose(Id::NintendoControls, "1");
+    Check(outcome.changed && live.nintendo_controls && Contains(ReadAll(file), "nintendo_controls = 1\n") &&
               Contains(ReadAll(file), "# keep\n"),
-          "Off to On takes effect at once for that player only and is saved under the player's key");
-    outcome = options.Choose(Id::NintendoControlsP4, "1");
-    Check(outcome.changed && live.nintendo_controls == 9 && options.Shown(Id::NintendoControlsP2) == "0",
-          "players are independent of each other");
-    live.nintendo_controls = 0;
+          "Off to On takes effect at once and is saved under the launcher's key");
+    live.nintendo_controls = false;
 
     const std::string pad = Source("src/runtime_pad.c");
-    Check(Contains(pad, "pad_button(&pad_map.entries[i],slot)") &&
+    Check(Contains(pad, "pad_button(&pad_map.entries[i])") &&
               Contains(Source("src/loader.c"), "runtime_pad_set_nintendo_controls(dcp_nintendo_controls(settings_file));"),
           "the pad reads the one shared state on every sample and the launcher value seeds it at start");
 }

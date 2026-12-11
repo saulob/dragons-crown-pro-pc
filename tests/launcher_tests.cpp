@@ -2957,55 +2957,70 @@ void TestControllerRumbleSettings(const fs::path& base) {
 void TestNintendoControlsSettings(const fs::path& base) {
     const fs::path file = base / "nintendo_controls" / "dcp.ini";
     fs::remove_all(file.parent_path());
-    for (int player = 0; player < 4; ++player) {
-        int managed = 0;
-        for (const ManagedSetting& setting : ManagedSettings()) {
-            managed += setting.key == kNintendoControlsKeys[player] && setting.default_value == "0";
-        }
-        CHECK(managed == 1);
-        CHECK(std::string(kNintendoControlsKeys[player]) == "nintendo_controls_p" + std::to_string(player + 1));
+    int managed = 0;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        managed += setting.key == kNintendoControlsKey && setting.default_value == "0";
+        CHECK(setting.key.rfind("nintendo_controls_p", 0) != 0);
     }
+    CHECK(managed == 1 && std::string(kNintendoControlsKey) == "nintendo_controls");
     CHECK(dcp_nintendo_controls(nullptr) == 0 && dcp_nintendo_controls(file.string().c_str()) == 0);
     WriteAll(file, "controller_rumble = 1\njapanese_menu_buttons = 1\ncontroller_prompts = xbox\n");
     CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
-    WriteAll(file, "nintendo_controls = 1\nnintendo_controls = p2\n");
-    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
-    WriteAll(file, "nintendo_controls_p1 = 1\n");
+    const struct { const char* value; int expected; } saved[] = {{"1", 1}, {"0", 0}, {"banana", 0}};
+    for (const auto& entry : saved) {
+        WriteAll(file, std::string("nintendo_controls = ") + entry.value + "\n");
+        CHECK(dcp_nintendo_controls(file.string().c_str()) == entry.expected);
+    }
+    WriteAll(file, "nintendo_controls = 1\njapanese_menu_buttons = 0\ncontroller_prompts = xbox\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 1 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
+
+    // Files from the per-player iteration: the global key wins, otherwise any player On turns it On.
+    WriteAll(file, "nintendo_controls_p3 = 1\n");
     CHECK(dcp_nintendo_controls(file.string().c_str()) == 1);
-    WriteAll(file, "nintendo_controls_p3 = 1\nnintendo_controls_p2 = 0\n");
-    CHECK(dcp_nintendo_controls(file.string().c_str()) == 4);
-    WriteAll(file, "nintendo_controls_p1 = 1\nnintendo_controls_p2 = 1\nnintendo_controls_p3 = 1\nnintendo_controls_p4 = 1\n");
-    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0xf);
-    WriteAll(file, "nintendo_controls_p2 = banana\nnintendo_controls_p4 = 1\n");
-    CHECK(dcp_nintendo_controls(file.string().c_str()) == 8);
-    WriteAll(file, "nintendo_controls_p2 = 1\njapanese_menu_buttons = 0\ncontroller_prompts = xbox\n");
-    CHECK(dcp_nintendo_controls(file.string().c_str()) == 2 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
+    WriteAll(file, "nintendo_controls_p1 = 0\nnintendo_controls_p2 = 0\nnintendo_controls_p3 = 0\nnintendo_controls_p4 = 0\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
+    WriteAll(file, "nintendo_controls = 0\nnintendo_controls_p1 = 1\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 0);
+    WriteAll(file, "nintendo_controls_p2 = 1\nnintendo_controls = 1\n");
+    CHECK(dcp_nintendo_controls(file.string().c_str()) == 1);
     {
+        WriteAll(file, "# keep\nnintendo_controls_p2 = 1\nnintendo_controls_p4 = 0\ncontroller_prompts = xbox\n");
         LauncherSettings settings(file);
-        settings.SetBool(kNintendoControlsKeys[1], false);
-        settings.SetBool(kNintendoControlsKeys[2], true);
+        CHECK(settings.GetBool(kNintendoControlsKey, false));
         CHECK(settings.Save());
-        CHECK(dcp_nintendo_controls(file.string().c_str()) == 4 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
-        CHECK(ReadAll(file).find("controller_prompts = xbox") != std::string::npos);
+        const std::string text = ReadAll(file);
+        CHECK(text.find("nintendo_controls_p") == std::string::npos && text.find("nintendo_controls = 1") != std::string::npos);
+        CHECK(text.find("# keep") != std::string::npos && text.find("controller_prompts = xbox") != std::string::npos);
+        CHECK(dcp_nintendo_controls(file.string().c_str()) == 1);
+    }
+    {
+        WriteAll(file, "nintendo_controls_p1 = 0\n");
+        LauncherSettings settings(file);
+        CHECK(!settings.GetBool(kNintendoControlsKey, false) && settings.Save());
+        CHECK(ReadAll(file).find("nintendo_controls_p") == std::string::npos && dcp_nintendo_controls(file.string().c_str()) == 0);
+    }
+    {
+        WriteAll(file, "nintendo_controls = 1\njapanese_menu_buttons = 0\ncontroller_prompts = xbox\n");
+        LauncherSettings settings(file);
+        settings.SetBool(kNintendoControlsKey, false);
+        CHECK(settings.Save());
+        CHECK(dcp_nintendo_controls(file.string().c_str()) == 0 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
+        settings.SetBool(kNintendoControlsKey, true);
+        CHECK(settings.Save());
+        CHECK(dcp_nintendo_controls(file.string().c_str()) == 1 && dcp_japanese_menu_buttons(file.string().c_str()) == 0);
         settings.ResetToDefaults();
-        for (int player = 0; player < 4; ++player) CHECK(!settings.GetBool(kNintendoControlsKeys[player], true));
+        CHECK(!settings.GetBool(kNintendoControlsKey, true));
     }
     const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const std::string row = "ui.Toggle(\"Nintendo Controls\", kNintendoControlsHelp, kNintendoControlsKey, false, \"Off\", \"On\");";
     const size_t controls = launcher.find("void PageControls(trg::Ui& ui) {");
-    size_t after = launcher.find("ui.Toggle(\"Controller Rumble\"", controls);
-    for (int player = 0; player < 4; ++player) {
-        const std::string row = "ui.Toggle(\"Player " + std::to_string(player + 1) + " Nintendo Controls\", kNintendoControlsHelp, kNintendoControlsKeys[" +
-                                std::to_string(player) + "], false, \"Off\", \"On\");";
-        const size_t at = launcher.find(row);
-        CHECK(at != std::string::npos && at > after && launcher.find(row, at + 1) == std::string::npos);
-        after = at;
-    }
-    CHECK(after < launcher.find("ui.Info(\"Keyboard\"", controls));
+    const size_t at = launcher.find(row);
+    CHECK(at != std::string::npos && launcher.find(row, at + 1) == std::string::npos);
+    CHECK(at > launcher.find("ui.Toggle(\"Controller Rumble\"", controls) && at < launcher.find("ui.Info(\"Keyboard\"", controls));
+    CHECK(launcher.find("Player 1 Nintendo") == std::string::npos && launcher.find("kNintendoControlsKeys") == std::string::npos);
     const std::string portuguese = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
-    for (int player = 1; player <= 4; ++player) {
-        const std::string label = "Player " + std::to_string(player) + " Nintendo Controls\tControles Nintendo do jogador " + std::to_string(player) + "\n";
-        CHECK(portuguese.find(label) != std::string::npos);
-    }
+    CHECK(portuguese.find("Nintendo Controls\tControles Nintendo\n") != std::string::npos);
+    CHECK(portuguese.find("Player 1 Nintendo") == std::string::npos && portuguese.find("Somente o jogador") == std::string::npos);
 }
 
 void TestControllerExitShortcutSettings(const fs::path& base) {

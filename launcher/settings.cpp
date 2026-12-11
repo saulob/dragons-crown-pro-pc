@@ -15,7 +15,6 @@
 #include "dcp_comms.h"
 #include "dcp_keys.h"
 #include "dcp_launcher.h"
-#include "dcp_pad_face.h"
 #include "dcp_resolution.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
@@ -66,10 +65,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kSkipIntroKey, "0"},
     {kJapaneseMenuButtonsKey, "0"},
     {kControllerRumbleKey, "1"},
-    {kNintendoControlsKeys[0], "0"},
-    {kNintendoControlsKeys[1], "0"},
-    {kNintendoControlsKeys[2], "0"},
-    {kNintendoControlsKeys[3], "0"},
+    {kNintendoControlsKey, "0"},
     {kControllerExitShortcutKey, "1"},
     {kMouseControlsKey, "1"},
     {kMouseSensitivityKey, "100"},
@@ -318,6 +314,12 @@ LauncherSettings::LauncherSettings(std::filesystem::path file) : file_(std::move
             stored.Get(kRendererKey), stored.Get(DcpRenderer::LegacyVulkanCompatibilityKey))];
         pending_[kRendererKey] = migrated_renderer_;
     }
+    for (const char* legacy_key : kLegacyNintendoControlsKeys) {
+        legacy_nintendo_ = legacy_nintendo_ || stored.Has(legacy_key);
+        if (!stored.Has(kNintendoControlsKey) && stored.GetBool(legacy_key, false)) {
+            pending_[kNintendoControlsKey] = "1";
+        }
+    }
 }
 
 std::string LauncherSettings::Get(std::string_view key, std::string_view def) const {
@@ -340,7 +342,7 @@ bool LauncherSettings::Save() {
             changes.emplace(key, value);
         }
     }
-    if (changes.empty() && !legacy_renderer_) {
+    if (changes.empty() && !legacy_renderer_ && !legacy_nintendo_) {
         return true;
     }
     if (!WriteFile(changes)) {
@@ -396,6 +398,14 @@ bool LauncherSettings::WriteFile(const Values& changes) {
         saved_[kRendererKey] = migrated_renderer_;
     }
     legacy_renderer_ = false;
+    if (legacy_nintendo_) {
+        for (const char* legacy_key : kLegacyNintendoControlsKeys) {
+            if (!DropSettingLines(file_, legacy_key)) {
+                return false;
+            }
+        }
+        legacy_nintendo_ = false;
+    }
     return true;
 }
 
@@ -603,11 +613,7 @@ extern "C" int dcp_controller_rumble(const char* settings_file) {
 extern "C" int dcp_nintendo_controls(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
-    int players = 0;
-    for (int player = 0; player < DCP_PAD_FACE_PLAYERS; ++player) {
-        players = dcp_pad_face_with(players, player, settings.GetBool(kNintendoControlsKeys[player], false));
-    }
-    return players;
+    return settings.GetBool(kNintendoControlsKey, false) ? 1 : 0;
 }
 
 extern "C" int dcp_unlock_gallery(const char* settings_file) {

@@ -68,12 +68,11 @@ inline constexpr char kSkipIntroKey[] = "skip_intro";
 inline constexpr char kJapaneseMenuButtonsKey[] = "japanese_menu_buttons";
 // Forwards the game's vibration requests to the controllers (src/runtime_pad.c); On by default.
 inline constexpr char kControllerRumbleKey[] = "controller_rumble";
-inline constexpr char kNintendoControlsP1Key[] = "nintendo_controls_p1";
-inline constexpr char kNintendoControlsP2Key[] = "nintendo_controls_p2";
-inline constexpr char kNintendoControlsP3Key[] = "nintendo_controls_p3";
-inline constexpr char kNintendoControlsP4Key[] = "nintendo_controls_p4";
-inline constexpr const char* kNintendoControlsKeys[] = {kNintendoControlsP1Key, kNintendoControlsP2Key, kNintendoControlsP3Key,
-                                                        kNintendoControlsP4Key};
+// Trades Cross with Circle and Square with Triangle on every gamepad (src/dcp_pad_face.h); Off by default.
+inline constexpr char kNintendoControlsKey[] = "nintendo_controls";
+// Earlier per-player keys: read once, folded into kNintendoControlsKey and dropped on the next write.
+inline constexpr const char* kLegacyNintendoControlsKeys[] = {"nintendo_controls_p1", "nintendo_controls_p2",
+                                                              "nintendo_controls_p3", "nintendo_controls_p4"};
 // L1 + R1 + Options held for two seconds closes the game (src/dcp_exit_shortcut.h); On by default.
 inline constexpr char kControllerExitShortcutKey[] = "controller_exit_shortcut";
 inline constexpr char kMouseControlsKey[] = "mouse_controls";
@@ -197,6 +196,7 @@ private:
     // The file still holds the retired vulkan_compatibility key; the next write folds it into renderer.
     bool legacy_renderer_ = false;
     std::string migrated_renderer_;
+    bool legacy_nintendo_ = false;
 };
 
 // Online Play keeps every saved cheat Off, both multipliers included. True when a setting changed (pending until Save).

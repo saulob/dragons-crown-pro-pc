@@ -229,9 +229,7 @@ constexpr char kVoiceLanguageHelp[] =
     "leaves the game's own choice. Applies at the next game start.";
 constexpr char kControllerRumbleHelp[] = "Off disables controller vibration. Applies at the next game start.";
 constexpr char kNintendoControlsHelp[] =
-    "Swaps Cross with Circle and Square with Triangle for this player's controller only, including Steam Input's "
-    "virtual gamepad. Player N is the Nth controller the game finds, in Steam Input the one numbered N. Japanese Menu "
-    "Buttons and Controller prompts are separate settings. Press F1 in game to change it at once.";
+    "Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.";
 constexpr char kControllerExitShortcutHelp[] =
     "Hold L1 + R1 + Options for 2 seconds to close the game. Applies at the next game start.";
 constexpr char kControllerCommsWheelHelp[] =
@@ -1981,10 +1979,7 @@ private:
         }
         ui.Toggle("Japanese Menu Buttons", JapaneseMenuButtonsHelp().c_str(), kJapaneseMenuButtonsKey, false, "Off", "On");
         ui.Toggle("Controller Rumble", kControllerRumbleHelp, kControllerRumbleKey, true, "Off", "On");
-        ui.Toggle("Player 1 Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKeys[0], false, "Off", "On");
-        ui.Toggle("Player 2 Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKeys[1], false, "Off", "On");
-        ui.Toggle("Player 3 Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKeys[2], false, "Off", "On");
-        ui.Toggle("Player 4 Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKeys[3], false, "Off", "On");
+        ui.Toggle("Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKey, false, "Off", "On");
 #ifndef __ANDROID__ // Android: the game reads gamepads and the touch overlay, which has its own settings
         ui.Info("Keyboard", "Always on, together with the controller.");
         if (ui.ConfirmRow("Keyboard defaults", "Puts the keyboard controls and the port hotkeys back to their defaults.",
