@@ -40,6 +40,12 @@ void runtime_log_mark_clean_exit(void);
 /* Marks a crash, so the log is kept even if the process exits through a normal path. */
 void runtime_log_mark_crash(void);
 
+/* A fatal stop that raised no exception (a GPU assertion): marks the crash, lets the reporter write its crash report,
+ * drains the log and ends the process with `status`. The first caller owns the stop; any other waits for it, bounded,
+ * and a stop re-entered from its own reporter ends at once. */
+void runtime_log_set_fatal_reporter(void (*reporter)(const char *what, int status));
+__attribute__((noreturn)) void runtime_log_fatal(const char *what, int status);
+
 /* Records the file this run writes; called by runtime_log_start. */
 void runtime_log_set_session_path(const char *path);
 const char *runtime_log_session_path(void);

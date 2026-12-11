@@ -144,8 +144,8 @@ struct IncidentPackage {
 // The end of `text`, at most `most` bytes, starting on a whole line.
 std::string LastBytes(std::string_view text, size_t most);
 
-// An Android session's own facts ("[session]", "[device]" and the native GPU, memory and runtime lines) from the start
-// of its log, at most kMostSessionFactsBytes; empty for a desktop log.
+// A session's own facts from the start of its log, at most kMostSessionFactsBytes: on Android the "[session]",
+// "[device]" and native GPU, memory and runtime lines; on desktop the build, CPU, renderer, GPU, driver and profile lines.
 std::string SessionFacts(std::string_view head);
 
 // The "[outcome] failed:" and "result:" lines of an Android game session's end.

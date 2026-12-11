@@ -41,6 +41,12 @@ bool InOrder(const std::string& text, const char* first, const char* second) {
     return a != std::string::npos && text.find(second, a) != std::string::npos;
 }
 
+bool InOrder(const std::string& text, const char* first, const char* second, const char* third) {
+    const std::size_t a = text.find(first);
+    const std::size_t b = a == std::string::npos ? a : text.find(second, a);
+    return b != std::string::npos && text.find(third, b) != std::string::npos;
+}
+
 void TestDefaultImageCount() {
     CHECK(ImageCount(2, 0, false) == 3);
     CHECK(ImageCount(3, 0, false) == 4); // the reporter's Gamescope surface, before
@@ -439,14 +445,16 @@ void TestPresenterUsesSwapchainExtent() {
     const std::size_t at = presenter.find("void Presenter::Present(Frame* frame");
     CHECK(at != std::string::npos);
     const std::string body = presenter.substr(at);
-    CHECK(Contains(body, "const vk::Extent2D extent = swapchain.GetExtent();\n        SetExpectedGameSize(s32(extent.width), s32(extent.height));"));
-    CHECK(Contains(body, "MakeImageBlitStretch(frame->width, frame->height, extent.width, extent.height)"));
-    CHECK(Contains(body, "MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height)"));
+    CHECK(Contains(body, "const vk::Extent2D display_extent = swapchain.GetDisplayExtent();"));
+    CHECK(Contains(body, "SetExpectedGameSize(s32(display_extent.width), s32(display_extent.height));"));
+    CHECK(Contains(body, "MakeImageBlitStretch(frame->width, frame->height, display_extent.width,\n                                           display_extent.height)"));
+    CHECK(Contains(body, "MakeImageBlitFit(frame->width, frame->height, display_extent.width,\n                                       display_extent.height)"));
     CHECK(Contains(presenter, "DcpPresent::GameFrameSize({u32(width), u32(height)}"));
     CHECK(Contains(presenter, "DcpPresent::FitRegion({u32(frame_width), u32(frame_height)}"));
 
     const std::string swapchain = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp");
-    CHECK(Contains(swapchain, "    extent = capabilities.currentExtent;\n    if (capabilities.currentExtent.width == std::numeric_limits<u32>::max()) {"));
+    CHECK(Contains(swapchain, "vk::Extent2D chosen_display = capabilities.currentExtent;\n    if (capabilities.currentExtent.width == std::numeric_limits<u32>::max()) {"));
+    CHECK(Contains(swapchain, "DcpPresent::SwapchainImageSize(\n        {display_extent.width, display_extent.height}"));
     CHECK(Contains(swapchain, ".imageExtent = extent,"));
 }
 
@@ -757,8 +765,8 @@ void TestSurfaceArea() {
 
 void TestSwapchainRefusesZeroSurface() {
     const std::string swapchain = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp");
-    CHECK(InOrder(swapchain, "bool Swapchain::Create(u32 width_, u32 height_) {", "if (!SurfaceHasArea()) {"));
-    CHECK(InOrder(swapchain, "if (!SurfaceHasArea()) {", "        return false;"));
+    CHECK(InOrder(swapchain, "bool Swapchain::Create(u32 width_, u32 height_) {", "|| !SurfaceHasArea()) {"));
+    CHECK(InOrder(swapchain, "|| !SurfaceHasArea()) {", "        return false;"));
     CHECK(InOrder(swapchain, "        return false;", "    Destroy();\n"));
     CHECK(Contains(swapchain, "health.RequestRecreation();\n        PublishHealth();\n        return false;"));
 }
@@ -817,6 +825,54 @@ void TestDeviceLostReport() {
     const std::string scheduler = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp");
     CHECK(InOrder(scheduler, "if (submit_result == vk::Result::eErrorDeviceLost) {",
                   "ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, \"Device lost during submit\");"));
+}
+
+// DCP-B6DQLU: the device-lost report names the device, its memory and the scheduler from values cached while the device
+// worked, so a log kept only from its end still says what was lost, and nothing is asked of the lost device.
+void TestDeviceLostContext() {
+    DcpPresent::Progress progress;
+    CHECK(DcpPresent::DescribeDeviceContext(progress, nullptr) ==
+          "GPU device lost context: device unknown; VRAM unknown, budget unknown, last known use unknown; samplers 0 of 0");
+    DcpPresent::SetDeviceIdentity(progress, "Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280), profile vulkan13");
+    DcpPresent::SetDeviceIdentity(progress, "a later device");
+    progress.device_local_bytes = 8192ull << 20;
+    progress.memory_budget_bytes = 7168ull << 20;
+    progress.memory_used_bytes = 6000ull << 20;
+    progress.live_samplers = 3100;
+    progress.sampler_limit = 4000;
+    const DcpPresent::SubmitSnapshot submit{51234, 51190, 37};
+    CHECK(DcpPresent::DescribeDeviceContext(progress, &submit) ==
+          "GPU device lost context: device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280), profile vulkan13; VRAM 8192 MiB, "
+          "budget 7168 MiB, last known use 6000 MiB; samplers 3100 of 4000; submit tick 51234, GPU completed 51190, "
+          "deferred operations 37");
+
+    const std::string scheduler = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp");
+    CHECK(InOrder(scheduler, "const DcpPresent::SubmitSnapshot snapshot{signal_value, work_semaphore.KnownGpuTick(),",
+                  "DcpPresent::ReportDeviceLost(where, &snapshot);"));
+    const std::string buffers = ReadSource("gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp");
+    CHECK(InOrder(buffers, "DcpPresent::ReportDeviceLost(\"sparse bind\");",
+                  "ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, \"Device lost during submit\");"));
+    const std::string instance = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
+    CHECK(Contains(instance, "DcpPresent::SetDeviceIdentity(") &&
+          Contains(instance, "DcpPresent::g_progress.device_local_bytes.store(local_memory") &&
+          Contains(instance, "DcpPresent::g_progress.memory_budget_bytes.store(total_memory_budget"));
+    const std::string textures = ReadSource("gpu/shadps4/video_core/texture_cache/texture_cache.cpp");
+    CHECK(Contains(textures, "DcpPresent::g_progress.memory_used_bytes.store(total_used_memory") &&
+          Contains(textures, "DcpPresent::g_progress.live_samplers.store(total_used_samplers") &&
+          Contains(textures, "DcpPresent::g_progress.sampler_limit.store(max_samplers"));
+}
+
+// DCP-B6DQLU: a GPU assertion ended with _Exit(23) and raised no exception, so no crash report was written. It now goes
+// through the loader's fatal stop (crash mark, minidump on Windows, drained log), still with status 23.
+void TestGpuAssertionReachesTheFatalStop() {
+    const std::string assertion = ReadSource("gpu/shim/common/assert.cpp");
+    CHECK(InOrder(assertion, "std::fputs(\"STOP: GPU library assertion failed (see GPU log above)\\n\", stderr);",
+                  "stop(\"GPU library assertion failed\", 23);", "std::_Exit(23);"));
+    const std::string loader = ReadSource("src/loader.c");
+    CHECK(InOrder(loader, "dcp_crash_dump_install();", "runtime_log_set_fatal_reporter(report_fatal_stop);",
+                  "dcpgpu_set_fatal_stop(runtime_log_fatal);"));
+    CHECK(InOrder(loader, "static void report_fatal_stop(const char *what, int status) {",
+                  "__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)", "dcp_crash_dump_fatal_stop(what);"));
 }
 
 void TestWindowActiveUntouched() {
@@ -1032,6 +1088,8 @@ int main() {
     TestPresentOrdering();
     TestPresentResultMapping();
     TestDeviceLostReport();
+    TestDeviceLostContext();
+    TestGpuAssertionReachesTheFatalStop();
     TestWindowActiveUntouched();
     TestPresentGapTelemetry();
     if (g_failures) {

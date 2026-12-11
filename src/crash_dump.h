@@ -21,6 +21,13 @@ int dcp_crash_dump_install(void);
  * became of it. Never overwrites a dump and gives up after a minute. Returns 1 when a dump was written. */
 int dcp_crash_dump_write(EXCEPTION_POINTERS *info, DWORD thread);
 
+/* The exception code a fatal stop without a hardware exception (a GPU assertion) is reported with. */
+#define DCP_CRASH_FATAL_STOP 0xE0000023u
+
+/* The report of such a stop, on the stopping thread: a FATAL line naming `what` in the log, then the dump of this
+ * thread's state as an exception DCP_CRASH_FATAL_STOP. Returns 1 when the dump was written. */
+int dcp_crash_dump_fatal_stop(const char *what);
+
 #ifdef __cplusplus
 }
 #endif

@@ -42,6 +42,13 @@ constexpr std::string_view kSessionFactMarks[] = {
     "Swapchain: ", "VideoOut", "game boot memory", "BufferCache: ", "patches", "Renderer: ", "audio: ", "Audio: ",
     "game surface",
 };
+// Desktop logs: whole-line prefixes (src/loader.c, dcp_build_id, vk_instance.cpp, the presenter), so that the GPU's own
+// messages never match. The extension list is left out: it is long and names no hardware.
+constexpr std::string_view kDesktopFactPrefixes[] = {
+    "Build: version=", "Build: git_commit=", "CPU: ", "Host: ", "DCP: game build ", "Renderer: ", "Display: ",
+    "GPU: selected ", "GPU: Vulkan device ", "GPU: Vulkan compatibility: profile=", "Swapchain: images requested ",
+};
+constexpr std::string_view kDesktopFactExclusion = "GPU: Vulkan device extensions: ";
 constexpr size_t kSessionEndBytes = 16 * 1024;
 constexpr std::string_view kLogSuffix = ".log";
 constexpr std::string_view kDumpSuffix = ".dmp";
@@ -402,16 +409,24 @@ std::string LastBytes(std::string_view text, size_t most) {
 }
 
 std::string SessionFacts(std::string_view head) {
-    if (head.find(kAndroidLauncherSession) == std::string_view::npos && head.find(kAndroidGameSession) == std::string_view::npos) return {};
+    const bool android =
+        head.find(kAndroidLauncherSession) != std::string_view::npos || head.find(kAndroidGameSession) != std::string_view::npos;
+    const auto is_fact = [&](std::string_view line) {
+        if (android) {
+            return std::any_of(std::begin(kSessionFactMarks), std::end(kSessionFactMarks),
+                               [&](std::string_view mark) { return line.find(mark) != std::string_view::npos; });
+        }
+        return !line.starts_with(kDesktopFactExclusion) &&
+               std::any_of(std::begin(kDesktopFactPrefixes), std::end(kDesktopFactPrefixes),
+                           [&](std::string_view prefix) { return line.starts_with(prefix); });
+    };
     std::string facts;
     for (size_t at = 0; at < head.size();) {
         const size_t end = head.find('\n', at);
         if (end == std::string_view::npos) break; // a cut last line
         const std::string_view line = head.substr(at, end - at + 1);
         at = end + 1;
-        const bool fact = std::any_of(std::begin(kSessionFactMarks), std::end(kSessionFactMarks),
-                                      [&](std::string_view mark) { return line.find(mark) != std::string_view::npos; });
-        if (!fact) continue;
+        if (!is_fact(line)) continue;
         if (facts.size() + line.size() > kMostSessionFactsBytes) break;
         facts += line;
     }

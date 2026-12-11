@@ -1,5 +1,6 @@
 // Focused tests of the Bug Report page's logic: which logs it offers, what the privacy filter leaves, and that the preview
 // and the request are the same report. Synthetic logs in a temporary folder; no window, no network.
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -383,7 +384,10 @@ void TestSizeLimit() {
     if (!package) return;
     const std::string& text = package->Value("log_text");
     CHECK(text.size() <= kMostLogBytes && text.size() > kMostLogBytes - 256);
-    CHECK(text.starts_with("Runtime: line ") && text.ends_with("Error: the last line\n"));
+    const std::string facts = SessionFacts(kGameSession);
+    const std::string opening = "== session facts from the start of the log ==\n" + facts + "== end of the log ==\n";
+    CHECK(!facts.empty() && text.starts_with(opening) && text.ends_with("Error: the last line\n"));
+    CHECK(text.find("Runtime: line ", opening.size()) != std::string::npos);
     CHECK(package->Value("log_clipped") == "yes");
 
     WriteLog(temp.path, LogName(2), kGameSession, 1);
@@ -1608,7 +1612,7 @@ void TestLobbyAgrees() {
     CHECK(Has(desk, "incident_hourly_limit:") && Has(desk, "incident_daily_limit:") && Has(lobby, "fail(refusal, 'report limit');"));
     CHECK(Has(desk, "descriptionChars: " + std::to_string(kMostDescriptionCharacters) + ","));
     CHECK(Has(desk, "logBytes: " + std::to_string(kMostLogBytes / 1024) + " * 1024,"));
-    CHECK(Has(desk, "dragons_crown_pro_[0-9]{3,10}"));
+    CHECK(Has(desk, "/^(?:dragons_crown_pro|dcp_android)_[0-9]{3,10}\\.log$/"));
     CHECK(Has(desk, "frameChars: 160 * 1024,"));
     // A report is stored as received or refused: the Worker has no second filter that could change what the player saw.
     CHECK(!Has(desk, ".replace(") && Has(desk, "value !== value.trim()"));
@@ -2086,6 +2090,20 @@ std::vector<std::string> PageLiterals() {
     return found;
 }
 
+// A printf format such as "%s: %s" holds nothing to translate; the Tr() texts passed to it are checked on their own.
+bool HasWordsBesidePlaceholders(const std::string& text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '%') {
+            while (i + 1 < text.size() && !std::isalpha(static_cast<unsigned char>(text[i + 1]))) ++i;
+            while (i + 1 < text.size() && (text[i + 1] == 'l' || text[i + 1] == 'z')) ++i;
+            ++i;
+        } else if (std::isalpha(static_cast<unsigned char>(text[i]))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void TestPortuguese() {
     using namespace localization;
     SetActiveLanguage(kPortugueseBrazilKey);
@@ -2093,7 +2111,8 @@ void TestPortuguese() {
     for (const std::string& text : PageLiterals()) {
         const bool visible = !text.empty() && !text.starts_with("##") && text.find(' ') != std::string::npos &&
                              text.front() != ' ' && text.find('\\') == std::string::npos;
-        if (!visible && text != "Preview" && text != "Size" && text != "Sending...") continue;
+        const bool format_only = !HasWordsBesidePlaceholders(text);
+        if (format_only || (!visible && text != "Preview" && text != "Size" && text != "Sending...")) continue;
         ++checked;
         if (Tr(text) == text) std::printf("no Portuguese text for: %s\n", text.c_str());
         CHECK(Tr(text) != text);
@@ -2232,7 +2251,7 @@ void TestAndroidSessionEnd() {
 }
 
 void TestAndroidSessionFactsSurviveClipping() {
-    CHECK(SessionFacts(kGameplaySession).empty());
+    CHECK(SessionFacts(kGameplaySession) == "DCP: game build CUSA10454 1.03 USA\n");
     const std::string facts = SessionFacts(kAndroidGame);
     CHECK(Has(facts, "[session] game session dcp_android_011.log") && Has(facts, "GPU hardware: Adreno642Lv2"));
     CHECK(Has(facts, "native library: ") && Has(facts, "GPU: Vulkan device") && !Has(facts, "guest thread"));
@@ -2252,19 +2271,65 @@ void TestAndroidSessionFactsSurviveClipping() {
     CHECK(Has(sent, "last line before the crash") && Has(sent, "[outcome] result: native crash (SIGILL)"));
     CHECK(package->Value("log_file") == "dcp_android_011.log");
 
-    // A desktop log is sent as before: its end only.
-    TempFolder desktop;
-    std::string long_desktop = kGameplaySession;
-    while (long_desktop.size() < 300 * 1024) long_desktop += "GPU: frame presented\n";
-    WriteLog(desktop.path, LogName(1), long_desktop, 1);
-    const auto plain = BuildIncidentPackage("It crashed in the forest", FindGameLogs(desktop.path, {})[0], SampleFacts(), Facts());
-    CHECK(plain && !Has(plain->Value("log_text"), "== session facts"));
+}
+
+// DCP-B6DQLU: the report kept only the end of a long Windows session, so the GPU, driver and Vulkan profile of the
+// device that was lost were not in it.
+const std::string kDesktopHead =
+    "[run] 2026-12-10T20:00:00\n[run] log C:\\Games\\DCP\\logs\\dragons_crown_pro_078.log\n"
+    "Build: version=1.7.0 id=20261203-180402-29b5af6\nBuild: compiled_utc=2026-12-03T18:04:02Z configuration=Release\n"
+    "Build: git_commit=ea45d4b working_tree=clean\nCPU: Example 8-Core Processor\nHost: process x86-64, native x86-64\n"
+    "Launcher: closed, starting the game\nDCP: game build CUSA10454 1.00 USA\nRenderer: selected auto, active Vulkan\n"
+    "Display: refresh 60.00 Hz\nGPU: selected Example GPU 8GB\n"
+    "GPU: Vulkan device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280)\n"
+    "GPU: Vulkan compatibility: requested Auto, loader 1.4, instance 1.4, device 1.3\n"
+    "GPU: Vulkan compatibility: profile=vulkan13 requested=auto supported api=1.3 rendering=dynamic rendering (core)\n"
+    "GPU [Render.Vulkan] <Warning> vk_instance.cpp:480 operator(): Extension VK_AMD_gcn_shader unavailable.\n"
+    "GPU: Vulkan device extensions: VK_KHR_swapchain, VK_KHR_push_descriptor, VK_EXT_memory_budget\n"
+    "Swapchain: images requested 3, got 3 (surface min 2, max 8), Fifo, default count, extent 1920x1080\n"
+    "Runtime: guest thread 'guest' created (stack=1048576, prio=700)\n";
+const std::string kDeviceLostEnd =
+    "GPU device lost: submit role=draw lifecycle=presentable window=1920x1080 swapchain=1920x1080 generation=1 "
+    "recreation_pending=no acquire=VK_SUCCESS present=VK_SUCCESS\n"
+    "GPU device lost context: device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280), profile vulkan13; VRAM 8192 MiB\n"
+    "STOP: GPU library assertion failed (see GPU log above)\n";
+
+void TestDesktopSessionFactsSurviveClipping() {
+    const std::string facts = SessionFacts(kDesktopHead);
+    CHECK(Has(facts, "Build: version=1.7.0") && Has(facts, "Build: git_commit=ea45d4b") && Has(facts, "CPU: Example"));
+    CHECK(Has(facts, "DCP: game build CUSA10454 1.00 USA") && Has(facts, "Renderer: selected auto, active Vulkan"));
+    CHECK(Has(facts, "GPU: selected Example GPU 8GB\n") && Has(facts, "GPU: Vulkan device Example GPU 8GB (Example 1.2.3"));
+    CHECK(Has(facts, "GPU: Vulkan compatibility: profile=vulkan13") && Has(facts, "Swapchain: images requested 3"));
+    CHECK(!Has(facts, "device extensions") && !Has(facts, "<Warning>") && !Has(facts, "[run]") && !Has(facts, "guest thread"));
+    CHECK(!Has(facts, "requested Auto, loader"));
+
+    TempFolder temp;
+    std::string text = kDesktopHead;
+    for (int i = 0; text.size() < 300 * 1024; ++i) text += "Matching2: room flags 0x54000000 update " + std::to_string(i) + "\n";
+    text += kDeviceLostEnd;
+    WriteLog(temp.path, LogName(78), text, 1);
+    const auto package = BuildIncidentPackage("hard crash-to-desktop during gameplay", FindGameLogs(temp.path, {})[0], SampleFacts(), Facts());
+    CHECK(package.has_value());
+    if (!package) return;
+    const std::string& sent = package->Value("log_text");
+    CHECK(sent.size() <= kMostLogBytes && package->Value("log_clipped") == "yes");
+    CHECK(sent.starts_with("== session facts from the start of the log ==\nBuild: version=1.7.0"));
+    CHECK(Has(sent, "GPU: Vulkan device Example GPU 8GB") && Has(sent, "== end of the log ==\n"));
+    CHECK(Has(sent, "GPU device lost context: device Example GPU 8GB") && Has(sent, "STOP: GPU library assertion failed"));
+    CHECK(!Has(sent, "C:\\Games\\DCP\\logs"));
+
+    // A log that fits is sent whole, without a facts block.
+    TempFolder short_log;
+    WriteLog(short_log.path, LogName(79), kDesktopHead + kDeviceLostEnd, 1);
+    const auto whole = BuildIncidentPackage("hard crash-to-desktop during gameplay", FindGameLogs(short_log.path, {})[0], SampleFacts(), Facts());
+    CHECK(whole && whole->Value("log_clipped") == "no" && !Has(whole->Value("log_text"), "== session facts"));
 }
 
 int main() {
     TestAndroidSessions();
     TestAndroidSessionEnd();
     TestAndroidSessionFactsSurviveClipping();
+    TestDesktopSessionFactsSurviveClipping();
     TestNewestFiveFirst();
     TestFewerThanFive();
     TestSessionsThatAreNotGameLogs();

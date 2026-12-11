@@ -1,4 +1,5 @@
 // dcp: GPU-side assertion failures stop the port with exit code 23.
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -10,9 +11,21 @@
 extern "C" void dcp_log_block(const char* text);
 #endif
 
+namespace {
+std::atomic<void (*)(const char*, int)> fatal_stop{};
+}
+
+// The loader's fatal stop: it marks the crash, writes the crash report and drains the log before the process ends.
+extern "C" void dcpgpu_set_fatal_stop(void (*stop)(const char* what, int status)) {
+    fatal_stop.store(stop, std::memory_order_release);
+}
+
 void assert_fail_impl() {
     std::fflush(stdout);
     std::fputs("STOP: GPU library assertion failed (see GPU log above)\n", stderr);
+    if (auto* stop = fatal_stop.load(std::memory_order_acquire)) {
+        stop("GPU library assertion failed", 23);
+    }
 #ifdef __ANDROID__
     dcp_log_block("");
 #endif

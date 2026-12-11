@@ -43,6 +43,8 @@ uintptr_t dcpgpu_resolve(const char *scoped_nid);
 /* Called first by the loader's fault handler: 1 when a GPU page-tracking fault was handled. */
 int dcpgpu_handle_fault(void *context, void *address);
 void dcpgpu_dump_guest_writes(void *context);
+/* How a GPU assertion ends the process (runtime_log_fatal); without it the assertion only logs and exits. */
+void dcpgpu_set_fatal_stop(void (*stop)(const char *what, int status));
 /* Number of symbols registered by the video core (diagnostics). */
 unsigned dcpgpu_symbol_count(void);
 /* Queues the shutdown a closed window performs (clean-exit mark, log finalize, process exit). Callable from any thread;

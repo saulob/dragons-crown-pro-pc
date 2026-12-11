@@ -509,9 +509,33 @@ struct Progress {
     std::atomic<std::uint32_t> swapchain_generation{0};
     std::atomic<bool> recreation_pending{false};
     std::atomic<std::uint64_t> frame_wait_ns{0}; ///< the GPU thread waiting for a free presentation frame
+    // Device-lost facts, cached while the device works: nothing is queried from a lost device.
+    std::atomic<std::uint64_t> device_local_bytes{0};
+    std::atomic<std::uint64_t> memory_budget_bytes{0};
+    std::atomic<std::uint64_t> memory_used_bytes{0};
+    std::atomic<std::uint64_t> live_samplers{0};
+    std::atomic<std::uint32_t> sampler_limit{0};
+    std::atomic<bool> device_identity_set{false};
+    char device_identity[224]{};
 };
 
 inline Progress g_progress;
+
+/// Once, when the device is created; read only after device_identity_set.
+inline void SetDeviceIdentity(Progress& progress, const char* identity) {
+    if (progress.device_identity_set.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::snprintf(progress.device_identity, sizeof(progress.device_identity), "%s", identity ? identity : "");
+    progress.device_identity_set.store(true, std::memory_order_release);
+}
+
+/// The scheduler's state at the failed submission.
+struct SubmitSnapshot {
+    std::uint64_t tick = 0;
+    std::uint64_t completed_tick = 0;
+    std::uint32_t pending_operations = 0;
+};
 
 inline constexpr std::int64_t kStallNotableMs = 500;
 inline constexpr std::int64_t kStallSevereMs = 2000;
@@ -826,10 +850,38 @@ inline std::string DescribeDeviceLost(const char* where, const Progress& progres
     return text;
 }
 
-inline void ReportDeviceLost(const char* where) {
+/// The second line: hardware, memory and scheduler facts, so a log kept only from its end still names the device.
+inline std::string DescribeDeviceContext(const Progress& progress, const SubmitSnapshot* submit) {
+    constexpr std::uint64_t kMiB = 1024 * 1024;
+    const bool identity = progress.device_identity_set.load(std::memory_order_acquire) && progress.device_identity[0];
+    std::string text = std::string("GPU device lost context: device ") + (identity ? progress.device_identity : "unknown");
+    char part[256];
+    const auto mib = [&](const char* label, std::uint64_t bytes) {
+        if (bytes == 0) {
+            std::snprintf(part, sizeof(part), "%s unknown", label);
+        } else {
+            std::snprintf(part, sizeof(part), "%s %llu MiB", label, (unsigned long long)(bytes / kMiB));
+        }
+        return std::string(part);
+    };
+    text += "; " + mib("VRAM", progress.device_local_bytes.load()) + ", " + mib("budget", progress.memory_budget_bytes.load()) +
+            ", " + mib("last known use", progress.memory_used_bytes.load());
+    std::snprintf(part, sizeof(part), "; samplers %llu of %u", (unsigned long long)progress.live_samplers.load(),
+                  progress.sampler_limit.load());
+    text += part;
+    if (submit) {
+        std::snprintf(part, sizeof(part), "; submit tick %llu, GPU completed %llu, deferred operations %u",
+                      (unsigned long long)submit->tick, (unsigned long long)submit->completed_tick, submit->pending_operations);
+        text += part;
+    }
+    return text;
+}
+
+inline void ReportDeviceLost(const char* where, const SubmitSnapshot* submit = nullptr) {
     static std::atomic<bool> reported{false};
     if (!reported.exchange(true)) {
-        std::printf("%s\n", DescribeDeviceLost(where, g_progress).c_str());
+        std::printf("%s\n%s\n", DescribeDeviceLost(where, g_progress).c_str(),
+                    DescribeDeviceContext(g_progress, submit).c_str());
         std::fflush(stdout);
     }
 }

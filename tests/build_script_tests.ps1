@@ -182,7 +182,7 @@ if (@(Compare-Object $laneSteps $expectedLanes).Count) {
     $failures++
 }
 foreach ($exe in 'dcp-net-tests', 'dcp-online-hle-tests', 'dcp-update-network-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-copy-pool-tests', 'dcp-thread-lifecycle-tests',
-    'dcp-opengl-perf-tests', 'dcp-incident-upload-tests') {
+    'dcp-opengl-perf-tests', 'dcp-incident-upload-tests', 'dcp-fatal-stop-tests') {
     $steps = @($commands | Where-Object { $_.GetCommandName() -eq 'Test-Step' -and $_.Extent.Text.Contains("'$exe'") -and -not $_.Extent.Text.Contains('early-story-session') })
     if ($steps.Count -eq 0 -or @($steps | Where-Object { $_.Extent.Text -notmatch '-Timing\b' }).Count) {
         Write-Host "FAIL: $exe measures real time, so its Full step needs -Timing"
@@ -219,7 +219,7 @@ if ($start -lt 0 -or $wait -lt $start -or $verdict -lt $gate.LastIndexOf('    ru
     $failures++
 }
 foreach ($target in 'dcp-net-tests', 'dcp-update-network-tests', 'dcp-online-hle-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-copy-pool-tests', 'dcp-thread-lifecycle-tests',
-    'dcp-opengl-perf-tests', 'dcp-sigpipe-tests') {
+    'dcp-opengl-perf-tests', 'dcp-sigpipe-tests', 'dcp-fatal-stop-tests') {
     if ($gate.IndexOf("bin/$target`"") -lt $wait) {
         Write-Host "FAIL: build.sh --test runs $target, which measures real time, beside the Character Editor groups"
         $failures++

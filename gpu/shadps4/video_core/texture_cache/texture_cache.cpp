@@ -8,6 +8,7 @@
 #include "character_highlight.h"
 #include "dcp_amd_water_fix.h"
 #include "dcp_milestone.h"
+#include "dcp_present.h"
 #include "dcp_toggles.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -27,6 +28,7 @@
 #include "video_core/texture_cache/bc_decoder.h"
 #include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/sampler_gc.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/tile_manager.h"
 
@@ -51,6 +53,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     trigger_gc_samplers = max_samplers * 3 / 4;
     pressure_gc_samplers = max_samplers * 7 / 8;
     critical_gc_samplers = max_samplers * 15 / 16;
+    DcpPresent::g_progress.sampler_limit.store(max_samplers, std::memory_order_relaxed);
 
     // Set up garbage collection parameters.
     if (!instance.CanReportMemoryUsage()) {
@@ -1328,10 +1331,11 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     const auto [it, new_sampler] = samplers.try_emplace(hash, instance, sampler, border_color_base,
                                                         is_depth, extra_lod_bias);
     if (new_sampler) {
-        samplers.at(hash).lru_id = sampler_lru_cache.Insert(hash, gc_tick);
+        it.value().lru_id = sampler_lru_cache.Insert(hash, gc_tick);
     } else {
         sampler_lru_cache.Touch(it->second.lru_id, gc_tick);
     }
+    it.value().last_use_tick = scheduler.CurrentTick();
 
     return it->second.Handle();
 }
@@ -1511,6 +1515,7 @@ void TextureCache::GarbageCollectImages() {
     DcpStats::Timer gc_timer{DcpStats::t_gc};
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
+        DcpPresent::g_progress.memory_used_bytes.store(total_used_memory, std::memory_order_relaxed);
         // dcp: on integrated GPUs the usage covers system-memory heaps holding much more than
         // images (buffers backing guest memory): against the startup budget it stayed above the
         // critical mark and recent images were evicted on every submission. The driver's current
@@ -1607,41 +1612,40 @@ void TextureCache::GarbageCollectImages() {
 
 void TextureCache::GarbageCollectSamplers() {
     total_used_samplers = samplers.size();
+    DcpPresent::g_progress.live_samplers.store(total_used_samplers, std::memory_order_relaxed);
     if (total_used_samplers < trigger_gc_samplers) {
         return;
     }
     std::scoped_lock lock{samplers_mutex};
-    bool pressured = false;
-    bool aggresive = false;
-    u64 ticks_to_destroy = 0;
-    size_t num_deletions = 0;
-
-    const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_samplers >= pressure_gc_samplers;
-        aggresive = allow_aggressive && total_used_samplers >= critical_gc_samplers;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
-        ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
-    };
-    const auto clean_up = [&](u64 hash) {
-        if (num_deletions == 0) {
-            return true;
-        }
-        --num_deletions;
-        const size_t lru_id = samplers.at(hash).lru_id;
-        samplers.erase(hash);
-        sampler_lru_cache.Free(lru_id);
-        return false;
+    if (!sampler_gc_reported) {
+        sampler_gc_reported = true;
+        std::printf("GPU: sampler collection started: %llu samplers live, device limit %u\n",
+                    (unsigned long long)total_used_samplers, instance.GetMaxSamplerAllocationCount());
+    }
+    const SamplerGcThresholds limits{trigger_gc_samplers, pressure_gc_samplers, critical_gc_samplers};
+    // Read once: the collection never waits for the GPU.
+    scheduler.GetWorkSemaphore()->Refresh();
+    const u64 completed_tick = scheduler.GetWorkSemaphore()->KnownGpuTick();
+    // vkDestroySampler requires every submitted command that uses the sampler to be complete.
+    const auto in_flight = [&](u64 hash) { return samplers.at(hash).last_use_tick > completed_tick; };
+    const auto retire = [this](u64 hash) {
+        const auto it = samplers.find(hash);
+        sampler_lru_cache.Free(it->second.lru_id);
+        // A draw stamped before a submit can be recorded into a later tick: destroyed once the GPU passed it.
+        scheduler.DeferOperation([doomed = std::make_shared<Sampler>(std::move(it.value()))] {});
+        samplers.erase(it);
+        --total_used_samplers;
     };
 
     // Try to remove anything old enough and not high priority.
-    configure(false);
-    sampler_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+    SamplerGcPlan plan = PlanSamplerGc(total_used_samplers, limits, false, gc_tick);
+    CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight, retire);
 
     if (total_used_samplers >= critical_gc_samplers) {
         // If we are still over the critical limit, run an aggressive GC
-        configure(true);
-        sampler_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+        plan = PlanSamplerGc(total_used_samplers, limits, true, gc_tick);
+        CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight,
+                        retire);
     }
 }
 

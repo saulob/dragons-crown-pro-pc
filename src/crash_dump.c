@@ -3,6 +3,7 @@
 #include "runtime_log.h"
 
 #include <dbghelp.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -120,4 +121,19 @@ int dcp_crash_dump_write(EXCEPTION_POINTERS *info, DWORD thread) {
     }
     InterlockedExchange(&busy, 0);
     return written != 0;
+}
+
+int dcp_crash_dump_fatal_stop(const char *what) {
+    static char stop_line[320];
+    CONTEXT context;
+    EXCEPTION_RECORD record;
+    EXCEPTION_POINTERS info = {&record, &context};
+    memset(&record, 0, sizeof(record));
+    RtlCaptureContext(&context);
+    record.ExceptionCode = DCP_CRASH_FATAL_STOP;
+    record.ExceptionAddress = (PVOID)(uintptr_t)context.Rip;
+    snprintf(stop_line, sizeof(stop_line), "FATAL stop 0x%08lx (%.200s) thread %lu\n", (unsigned long)DCP_CRASH_FATAL_STOP,
+             what ? what : "unknown", GetCurrentThreadId());
+    say(stop_line);
+    return dcp_crash_dump_write(&info, GetCurrentThreadId());
 }

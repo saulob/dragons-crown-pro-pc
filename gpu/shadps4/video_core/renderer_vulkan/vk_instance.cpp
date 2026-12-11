@@ -15,6 +15,7 @@
 #include "imgui/renderer/imgui_core.h"
 #include "dcp_graphics.h"
 #include "dcp_milestone.h"
+#include "dcp_present.h"
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
 #include "sdl_window.h"
@@ -1344,6 +1345,11 @@ void Instance::CollectDeviceParameters() {
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Extensions: {}", extensions);
     fmt::print("GPU: Vulkan device {} ({}, Vulkan {})\n", model_name, driver_name, api_version);
     std::fflush(stdout);
+    DcpPresent::SetDeviceIdentity(
+        DcpPresent::g_progress,
+        fmt::format("{} ({}, Vulkan {}), profile {}{}", model_name, driver_name, api_version,
+                    VulkanCompat::ProfileKey(compat.profile), IsIntegrated() ? ", integrated" : "")
+            .c_str());
 #ifdef __ANDROID__
     WriteRuntimeRecord(model_name, driver_name, driver_version, api_version, VulkanCompat::ProfileKey(compat.profile),
                        VulkanCompat::ProfileKey(request.profile));
@@ -1381,16 +1387,19 @@ void Instance::CollectPhysicalMemoryInfo() {
         // If memory budget is not supported, use the size of the heap as the budget.
         total_memory_budget += memory_props.memoryHeaps[i].size;
     }
+    DcpPresent::g_progress.device_local_bytes.store(local_memory, std::memory_order_relaxed);
     if (!IsIntegrated()) {
         // We reserve some memory for the system.
         const u64 system_memory = std::min<u64>(total_memory_budget / 8, 1_GB);
         total_memory_budget -= system_memory;
+        DcpPresent::g_progress.memory_budget_bytes.store(total_memory_budget, std::memory_order_relaxed);
         return;
     }
     // Leave at least 8 GB for the system on integrated GPUs.
     const s64 available_memory = static_cast<s64>(total_memory_budget - device_initial_usage);
     total_memory_budget =
         static_cast<u64>(std::max<s64>(available_memory - 8_GB, static_cast<s64>(local_memory)));
+    DcpPresent::g_progress.memory_budget_bytes.store(total_memory_budget, std::memory_order_relaxed);
 }
 
 void Instance::CollectImageFormatInfo() {

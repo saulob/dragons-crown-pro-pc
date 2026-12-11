@@ -237,6 +237,23 @@ if (WIN32)
     target_compile_options(dcp-crash-dump-tests PRIVATE -Wall -Wextra -Werror)
 endif()
 
+# DCP-B6DQLU: a fatal stop without an exception (a GPU assertion) ends with its status after its crash report (Windows
+# minidump) and a drained log; each case runs in a child process of the test. Not part of the default build.
+add_executable(dcp-fatal-stop-tests EXCLUDE_FROM_ALL tests/fatal_stop_tests.c src/runtime_session_log.c
+    $<$<BOOL:${WIN32}>:src/runtime_log.c src/crash_dump.c> $<$<NOT:$<BOOL:${WIN32}>>:src/runtime_log_posix.c>)
+target_include_directories(dcp-fatal-stop-tests PRIVATE src)
+target_compile_options(dcp-fatal-stop-tests PRIVATE -Wall -Wextra -Werror)
+if (NOT WIN32)
+    target_link_libraries(dcp-fatal-stop-tests PRIVATE Threads::Threads)
+endif()
+
+# DCP-B6DQLU: samplers live until the GPU has finished the submissions that use them (texture cache collection).
+add_executable(dcp-sampler-lifetime-tests EXCLUDE_FROM_ALL tests/sampler_lifetime_tests.cpp)
+set_target_properties(dcp-sampler-lifetime-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-sampler-lifetime-tests PRIVATE gpu/shadps4)
+target_compile_definitions(dcp-sampler-lifetime-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-sampler-lifetime-tests PRIVATE -Wall -Wextra -Werror)
+
 # Focused tests of the online layer: JSON, identity, STUN, the lobby link against a local lobby and the peer transport
 # over loopback (tools/test.ps1); not part of the default build.
 # With the Early Story session code: the story session scenario runs it over the transport simulator.

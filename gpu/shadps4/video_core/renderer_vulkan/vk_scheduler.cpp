@@ -468,7 +468,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     if (submit_result == vk::Result::eErrorDeviceLost) {
         char where[48];
         std::snprintf(where, sizeof(where), "submit role=%s", role);
-        DcpPresent::ReportDeviceLost(where);
+        const DcpPresent::SubmitSnapshot snapshot{signal_value, work_semaphore.KnownGpuTick(),
+                                                  num_pending_ops.load(std::memory_order_acquire)};
+        DcpPresent::ReportDeviceLost(where, &snapshot);
     }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 

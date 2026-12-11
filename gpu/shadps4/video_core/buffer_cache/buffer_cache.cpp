@@ -12,6 +12,7 @@
 #include <magic_enum/magic_enum.hpp>
 #include "dcp_copy_pool.h"
 #include "dcp_milestone.h"
+#include "dcp_present.h"
 #include "dcp_toggles.h"
 #include "common/alignment.h"
 #include "core/memory.h"
@@ -873,6 +874,9 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
 
     info.AddWait(signal_sema, signal_tick);
     auto submit_result = instance.GetGraphicsQueue().bindSparse(sparse_info);
+    if (submit_result == vk::Result::eErrorDeviceLost) {
+        DcpPresent::ReportDeviceLost("sparse bind");
+    }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
     pending_binds.clear();

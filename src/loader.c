@@ -337,6 +337,18 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exception(info); }
+/* runtime_log_fatal's reporter: a GPU assertion raises no exception, so it gets its own crash report and minidump. */
+static void report_fatal_stop(const char *what, int status) {
+    (void)status;
+    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) {
+        /* A fault report owns the process end; it finishes within its bounded dump wait. */
+        Sleep(90000);
+        return;
+    }
+    __atomic_store_n(&fatal_thread,GetCurrentThreadId(),__ATOMIC_RELEASE);
+    runtime_log_flush();
+    dcp_crash_dump_fatal_stop(what);
+}
 /* Guest code reads its TCB with `mov rax, gs:[0]` (the boot image builder rewrote fs:[0]); on Windows
  * the displacement becomes the TEB TLS slot that holds the guest TCB (runtime_thread.c). */
 uint32_t runtime_thread_tcb_offset(void);
@@ -895,9 +907,11 @@ int main(int argc, char **argv) {
     } else fprintf(stderr,"Cannot create the log %s\n",log_file ? log_file : paths.logs_dir);
 #ifdef _WIN32
     dcp_crash_dump_install();
+    runtime_log_set_fatal_reporter(report_fatal_stop);
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
 #endif
+    dcpgpu_set_fatal_stop(runtime_log_fatal);
     if (game_child) {
         puts("Startup: game-only child process");
 #ifdef _WIN32
