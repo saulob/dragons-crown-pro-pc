@@ -642,11 +642,16 @@ void TestTranslatedHandler() {
 void TestAndroidWiring() {
     const std::string boot = ReadSource("android/native/game_boot.c");
     CHECK(boot.find("guest_hooks_set_handler_address(guest_host_function);") != std::string::npos);
-    CHECK(boot.find("touch_absolute_install(image, b.size, b.entry, active.build_label, hook_stubs, hook_bytes);") !=
-          std::string::npos);
+    const size_t patches_call = boot.find("dcp_android_patches_install(&plan,");
+    CHECK(patches_call != std::string::npos && boot.find("hook_stubs, &patches);", patches_call) != std::string::npos);
+    CHECK(boot.find("unsigned char *const hook_stubs = image + image_bytes;") != std::string::npos);
     CHECK(boot.find("runtime_low_map(image_bytes + hook_bytes, PROT_READ | PROT_WRITE)") != std::string::npos);
     CHECK(boot.find("mprotect(hook_stubs, hook_bytes, PROT_READ | PROT_EXEC)") != std::string::npos);
-    CHECK(boot.find("touch_absolute_install(") < boot.find("mprotect(image, image_bytes, PROT_NONE)"));
+    CHECK(patches_call < boot.find("mprotect(image, image_bytes, PROT_NONE)"));
+    const std::string patches = ReadSource("android/native/game_patches_android.c");
+    CHECK(patches.find("if (touch_absolute_install(image, size, entry, key, REGION(DCP_PATCH_TOUCH)))") != std::string::npos);
+    CHECK(patches.find("bytes[DCP_PATCH_TOUCH] = touch_absolute_stub_bytes();") != std::string::npos);
+    CHECK(patches.find("touch_absolute_install(") == patches.rfind("touch_absolute_install("));
     const std::string pad = ReadSource("android/native/runtime_pad_android.c");
     CHECK(pad.find("enum { TOUCHSCREEN_PAD = 1 };") != std::string::npos);
     CHECK(pad.find("if (direct_touch) touch_absolute_remap(TOUCHSCREEN_PAD, &x, &y);") != std::string::npos);

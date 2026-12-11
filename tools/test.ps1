@@ -115,8 +115,9 @@
   Builds and runs only the DCP-T7M4KC touchscreen mode regression (dcp-touch-absolute-tests: the mode setting, the option-read
   sites in every local boot image, local two-player isolation, the screen-to-surface mapping, wiring and refusals; the
   touchscreen group of dcp-launcher-tests: default, saved values, reset, Controls page and Portuguese text; the touchscreen
-  group of dcp-build-parity-tests: every feature installed together on each local executable; the SteamOS touchscreen, Steam
-  Deck trackpad, mouse and Options menu suites), compiles the changed production sources with the build's own flags
+  group of dcp-build-parity-tests: every feature installed together on each local executable; the SteamOS touchscreen (the
+  Gamescope pointer-emulation route, DCP-NW4MRP), Steam Deck trackpad, mouse, pad runtime, Android pad, SDL compat and Options
+  menu suites), compiles the changed production sources with the build's own flags
   (tests\touchscreen_compile_tests.ps1) and reports their result alone. A build without a local executable is reported
   NO_FIXTURE (the parity contract covers it). No game, no window, no GPU, no link of the game. The normal run includes the same tests.
 .PARAMETER BuildParity
@@ -824,6 +825,7 @@ $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-te
 $vulkanCompatibilitySuites = @('dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-renderer-selection-tests', 'dcp-gpu-compat-tests', 'dcp-pipeline-cache-tests',
                                'dcp-issue84-tests', 'dcp-launcher-startup-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
 $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests',
+                           'dcp-pad-runtime-tests', 'dcp-android-pad-tests', 'dcp-sdl-compat-tests',
                            'dcp-launcher-tests', 'dcp-build-parity-tests', 'dcp-options-menu-tests')
 $buildParitySuites = @('dcp-build-parity-tests', 'dcp-feature-sites-tests', 'dcp-boss-battle-tests', 'dcp-item-attack-cap-tests', 'dcp-kraken-fix-tests', 'dcp-party-pass-guard-tests', 'dcp-ai-cooking-tests',
                        'dcp-skip-intro-tests', 'dcp-skip-offers-tests', 'dcp-gallery-unlock-tests', 'dcp-endgame-unlocks-tests', 'dcp-menu-buttons-tests',
@@ -975,7 +977,8 @@ if ($VoiceLanguage) {
         (Test-Step 'touchscreen hooks beside every other feature on each local executable (dcp-build-parity-tests touchscreen)' 'dcp-build-parity-tests' -Capture `
             -Key 'dcp-build-parity-tests touchscreen' -Arguments @('touchscreen'))
         ($tests | Where-Object { $_.Key -eq 'touchscreen production compile' -or $_.Script -eq 'tests\build_script_tests.ps1' })
-        ($tests | Where-Object { $_.Exe -in 'dcp-touchscreen-steamos-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests', 'dcp-options-menu-tests' })
+        ($tests | Where-Object { $_.Exe -in 'dcp-touchscreen-steamos-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests', 'dcp-options-menu-tests',
+                                          'dcp-pad-runtime-tests', 'dcp-android-pad-tests', 'dcp-sdl-compat-tests' })
     )
     $requiredSuites = $touchscreenModeSuites
 } elseif ($AiCooking) {

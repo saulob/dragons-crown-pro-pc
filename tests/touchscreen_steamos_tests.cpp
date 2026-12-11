@@ -64,6 +64,13 @@ struct Window {
     std::uint64_t now = 1000 * kMs;
     DcpMouseMap map{};
     std::uint32_t seen = 0; // buttons the game read while a tap was down
+    struct MouseStep {
+        Uint32 type;
+        SDL_MouseID which;
+        float x, y;
+        Uint8 button;
+    };
+    std::vector<MouseStep> mouse_log; // every event the mouse path received, in order
 
     Window() {
         dcp_mouse_defaults(&map);
@@ -125,17 +132,20 @@ struct Window {
         case SDL_EVENT_MOUSE_MOTION:
             if (!ui && !touch_mouse) {
                 cursor.MouseMoved();
+                mouse_log.push_back({event.type, event.motion.which, event.motion.xrel, event.motion.yrel, 0});
                 dcp_mouse_motion(mouse, event.motion.xrel, event.motion.yrel);
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (!ui && !touch_mouse) {
                 cursor.MouseButtonPressed();
+                mouse_log.push_back({event.type, event.button.which, 0, 0, event.button.button});
                 dcp_mouse_button(mouse, event.button.button, 1);
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (!touch_mouse) {
+                mouse_log.push_back({event.type, event.button.which, 0, 0, event.button.button});
                 dcp_mouse_button(mouse, event.button.button, 0);
             }
             break;
@@ -930,6 +940,136 @@ void TestDocs() {
           Contains(linux_doc, "STEAM_TOUCH_CLICK_MODE"));
 }
 
+constexpr SDL_MouseID kAbsolutePointer = 9; // an absolute trackpad as Xwayland reports it
+
+bool SameStep(const Window::MouseStep& a, const Window::MouseStep& b) {
+    return a.type == b.type && a.which == b.which && a.x == b.x && a.y == b.y && a.button == b.button;
+}
+
+std::vector<Window::MouseStep> Script(Window& w, const std::vector<Window::MouseStep>& steps) {
+    for (const Window::MouseStep& step : steps) {
+        if (step.type == SDL_EVENT_MOUSE_MOTION) {
+            w.Motion(step.which, step.x, step.y);
+        } else {
+            w.Press(step.which, step.button, step.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        }
+        w.Stamp(1);
+    }
+    return steps;
+}
+
+const std::vector<Window::MouseStep> kTrackpadSequence = {
+    {SDL_EVENT_MOUSE_MOTION, kAbsolutePointer, 640.0f, 360.0f, 0},
+    {SDL_EVENT_MOUSE_MOTION, kPhysical, 3.0f, -2.0f, 0},
+    {SDL_EVENT_MOUSE_BUTTON_DOWN, kAbsolutePointer, 0, 0, SDL_BUTTON_LEFT},
+    {SDL_EVENT_MOUSE_BUTTON_UP, kAbsolutePointer, 0, 0, SDL_BUTTON_LEFT},
+    {SDL_EVENT_MOUSE_MOTION, kAbsolutePointer, 12.0f, 8.0f, 0},
+    {SDL_EVENT_MOUSE_MOTION, kAbsolutePointer, 12.0f, 8.0f, 0},
+    {SDL_EVENT_MOUSE_BUTTON_DOWN, kPhysical, 0, 0, SDL_BUTTON_RIGHT},
+    {SDL_EVENT_MOUSE_BUTTON_UP, kPhysical, 0, 0, SDL_BUTTON_RIGHT},
+};
+
+void TestAbsoluteAndRelativeMovementReachTheMouseUnchanged() {
+    // No pointer event is reclassified as a touch: every absolute and relative motion and every click reaches the mouse
+    // path exactly once, in order, whichever device made it.
+    Window w;
+    Script(w, kTrackpadSequence);
+    CHECK(w.mouse_log.size() == kTrackpadSequence.size());
+    for (std::size_t i = 0; i < w.mouse_log.size() && i < kTrackpadSequence.size(); ++i) {
+        CHECK(SameStep(w.mouse_log[i], kTrackpadSequence[i]));
+    }
+    CHECK(w.Idle());
+    CHECK(w.lines.empty());
+}
+
+void TestNoMotionLostOrDuplicatedAcrossBatches() {
+    // Splitting the same events into different batches (here: a tick between every event, or none) changes nothing.
+    Window together;
+    Script(together, kTrackpadSequence);
+    Window split;
+    for (const Window::MouseStep& step : kTrackpadSequence) {
+        split.Stamp(40);
+        if (step.type == SDL_EVENT_MOUSE_MOTION) {
+            split.Motion(step.which, step.x, step.y);
+        } else {
+            split.Press(step.which, step.button, step.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        }
+    }
+    CHECK(together.mouse_log.size() == split.mouse_log.size());
+    for (std::size_t i = 0; i < together.mouse_log.size() && i < split.mouse_log.size(); ++i) {
+        CHECK(SameStep(together.mouse_log[i], split.mouse_log[i]));
+    }
+}
+
+void TestAbsoluteTrackpadClickIsNeverAContact() {
+    Window w;
+    w.Motion(kAbsolutePointer, 700.0f, 300.0f);
+    w.Press(kAbsolutePointer, SDL_BUTTON_LEFT, true);
+    CHECK(!w.Sample().touch && (w.Sample().buttons & BTN_SQUARE) != 0);
+    w.Press(kAbsolutePointer, SDL_BUTTON_LEFT, false);
+    CHECK(w.Idle());
+    CHECK(w.mouse_log.size() == 3);
+}
+
+void TestPassthroughTapsAreContactsEachTime() {
+    // Native touches, including consecutive taps on exactly the same pixel: one touchpad press per tap, never a mouse click.
+    Window w;
+    for (int i = 1; i <= 4; ++i) {
+        w.seen = 0;
+        Tap(w, GamescopeMode::Passthrough);
+        const std::uint32_t seen = TapButtons(w);
+        CHECK((seen & BTN_TOUCHPAD) != 0);
+        CHECK((seen & BTN_SQUARE) == 0);
+        CHECK(w.Idle());
+        w.Stamp(120);
+    }
+    CHECK(w.mouse_log.empty());
+}
+
+void TestSyntheticTouchMouseEventsAreSuppressedOncePerTap() {
+    Window w;
+    for (int i = 0; i < 3; ++i) {
+        Tap(w, GamescopeMode::Passthrough);
+        w.Stamp(120);
+    }
+    CHECK(w.mouse_log.empty());
+    CHECK(!w.HostCursorOwnedByMouse());
+    int suppressed = 0, detected = 0;
+    for (const std::string& line : w.lines) {
+        suppressed += Contains(line, "touchscreen_synthetic_mouse_suppressed") ? 1 : 0;
+        detected += Contains(line, "touchscreen_detected") ? 1 : 0;
+    }
+    CHECK(detected == 1 && suppressed >= 1);
+}
+
+void TestLegitimateClickAfterATouchStaysAClick() {
+    Window w;
+    Tap(w, GamescopeMode::Passthrough);
+    CHECK((TapButtons(w) & BTN_TOUCHPAD) != 0);
+    w.mouse_log.clear();
+    w.Press(kPhysical, SDL_BUTTON_LEFT, true);
+    CHECK((w.Sample().buttons & BTN_SQUARE) != 0);
+    w.Press(kPhysical, SDL_BUTTON_LEFT, false);
+    w.Motion(kAbsolutePointer, 5.0f, 5.0f);
+    CHECK(w.mouse_log.size() == 3);
+    CHECK(w.Idle());
+}
+
+void TestAndroidTouchCoreKeepsItsTelemetry() {
+    // dcp_touchscreen.c is shared with Android: the core and its telemetry set are the ones the branch started from.
+    CHECK(DCP_TOUCH_EVENT_COUNT == 3);
+    Window w;
+    w.Finger(SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f);
+    CHECK(w.Sample().touch);
+    w.Finger(SDL_EVENT_FINGER_UP, 0.5f, 0.5f, 40);
+    CHECK((TapButtons(w) & BTN_TOUCHPAD) != 0);
+    CHECK(w.Idle());
+    const std::string core = ReadSource("src/dcp_touchscreen.c");
+    CHECK(!Contains(core, "pointer_emulation") && !Contains(core, "dcp_touchscreen_down_finger"));
+    const std::string window = ReadSource("gpu/shim/window.cpp");
+    CHECK(!Contains(window, "PointerEmulation") && !Contains(window, "dcp_touch_emulation"));
+}
+
 } // namespace
 
 int main() {
@@ -958,6 +1098,13 @@ int main() {
     TestReassertStaysBounded();
     TestWindowSource();
     TestFailingReportLogIsDistinguishable();
+    TestAbsoluteAndRelativeMovementReachTheMouseUnchanged();
+    TestNoMotionLostOrDuplicatedAcrossBatches();
+    TestAbsoluteTrackpadClickIsNeverAContact();
+    TestPassthroughTapsAreContactsEachTime();
+    TestSyntheticTouchMouseEventsAreSuppressedOncePerTap();
+    TestLegitimateClickAfterATouchStaysAClick();
+    TestAndroidTouchCoreKeepsItsTelemetry();
     TestDocs();
     std::printf("touchscreen steamos tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -41,6 +41,7 @@ static int overlay_open;
 static int video_ready;
 static bool keyboard[512];
 static uint32_t mouse_buttons, screen_buttons;
+static DcpTouchSample screen_contact;
 static unsigned logged_in = 1;
 static uint32_t (*list_input)(void);
 static unsigned checks, failures;
@@ -169,8 +170,8 @@ void dcp_mouse_sample(DcpMouseState *state, DcpMouseSample *out) {
 DcpTouchscreen *dcp_touchscreen_global(void) { return (DcpTouchscreen *)dummy_state; }
 void dcp_touchscreen_sample(DcpTouchscreen *state, DcpTouchSample *out) {
     (void)state;
-    memset(out, 0, sizeof(*out));
-    out->buttons = screen_buttons;
+    *out = screen_contact;
+    out->buttons |= screen_buttons;
 }
 void dcp_touch_telemetry_record(DcpTouchEvent event) { (void)event; }
 void dcp_motion_record_read(uint64_t now_ns) { (void)now_ns; }
@@ -470,6 +471,34 @@ static void keyboard_mouse_touchscreen_unchanged(void) {
 }
 
 /* The launcher's saved value seeds the runtime through the loader's own call. */
+/* DCP-NW4MRP: a touchscreen contact, whichever route acquired it, reaches the game as player 1's touch surface finger, and a
+ * tap's click as the touchpad button, over a gamepad without a touchpad and with the mouse idle. */
+static void touchscreen_contact_reaches_game(void) {
+    FakePad *pad = device_of(1);
+    check(pad != NULL, "a gamepad holds player 1 for the touchscreen contact");
+    if (!pad) return;
+    memset(pad->buttons, 0, sizeof(pad->buttons));
+    static const struct { uint16_t x, y; } points[] = {{960, 471}, {0, 0}, {1919, 942}, {480, 700}};
+    for (size_t i = 0; i < sizeof(points) / sizeof(*points); ++i) {
+        memset(&screen_contact, 0, sizeof(screen_contact));
+        screen_contact.touch = 1;
+        screen_contact.x = points[i].x;
+        screen_contact.y = points[i].y;
+        screen_contact.id = (uint8_t)(10 + i);
+        const PadData d = read_player(1);
+        check(d.touch_count == 1 && d.touches[0].x == points[i].x && d.touches[0].y == points[i].y &&
+                  d.touches[0].id == screen_contact.id,
+              "the touchscreen contact is the game's touch finger at its own position");
+        check((d.buttons & BTN_TOUCHPAD) == 0, "a resting contact does not click the touchpad");
+    }
+    screen_contact.buttons = BTN_TOUCHPAD;
+    const PadData tap = read_player(1);
+    check(tap.touch_count == 1 && (tap.buttons & BTN_TOUCHPAD) != 0, "a tap clicks the touchpad where the finger is");
+    memset(&screen_contact, 0, sizeof(screen_contact));
+    const PadData lifted = read_player(1);
+    check(lifted.touch_count == 0 && (lifted.buttons & BTN_TOUCHPAD) == 0, "a lifted contact leaves no finger behind");
+}
+
 static void seeded_setting(void) {
     runtime_pad_set_nintendo_controls(1);
     check(dcpgpu_nintendo_controls() == 1, "the seeded setting reaches the pad");
@@ -557,6 +586,7 @@ int main(void) {
     model_matrix(third, "set 3");
     other_buttons_unchanged();
     keyboard_mouse_touchscreen_unchanged();
+    touchscreen_contact_reaches_game();
     seeded_setting();
     menu_buttons_and_lists();
     identical_virtual_pads();

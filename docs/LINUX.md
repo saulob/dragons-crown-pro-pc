@@ -106,6 +106,10 @@ gamescope=<yes|no> direct_devices=<n>`, then `gamescope_touch_claim roots=<n> co
 `gamescope_touch_claim_failed reason=<x11|display>`), the bounded `gamescope_touch_reassert`, and per touch
 `touchscreen_detected`, `touchscreen_touchpad_used` and `touchscreen_synthetic_mouse_suppressed`; bug reports DCP-8G6HDU
 and DCP-Y9F9QZ.
+Known limitation (DCP-NW4MRP, under investigation): when the Passthrough claim does not win, Gamescope delivers a touch as
+an absolute pointer warp plus a left click on the same pointer that serves the trackpads and mice, so the game cannot tell it
+from an absolute trackpad or from Gamescope's own warps, and the game treats it as an ordinary mouse input. Only Passthrough
+yields real touch events. The game does not try to guess the source of a pointer event.
 
 **Steam Deck trackpad** (Gaming Mode, `SteamDeck=1` under Gamescope): Steam Input presents the trackpads to the game as a
 mouse, and the Steam Virtual Gamepad (28de:11ff) has no touchpad, so the game cannot read them as a controller touchpad. With
