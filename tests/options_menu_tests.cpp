@@ -927,6 +927,8 @@ void TestLauncherParity() {
         "leaderboards_notice", "leaderboard_participation",
         "dcp_japanese_npc_voices",
         "controller_exit_shortcut",
+        "keyboard_player",
+        "controller_assignments",
         "controller_character_highlight",
         "controller_comms_wheel"};
     const auto has = [](const std::vector<std::string>& list, const std::string& key) {

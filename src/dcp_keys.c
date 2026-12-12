@@ -1,4 +1,6 @@
 #include "dcp_keys.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 
 #include <SDL3/SDL.h>
 #include <string.h>
@@ -368,4 +370,25 @@ int dcp_mouse_assign_target(DcpMouseMap *map, int button, int target, int *moved
     if (map->button[chosen]!=button && moved_from) *moved_from=map->button[chosen];
     map->button[chosen]=button;
     return 1;
+}
+
+static void apply_keyboard_player_line(const char *key, const char *value, void *user) {
+    if (strcmp(key,dcp_keyboard_player_key)) return;
+    const int setting=dcp_keyboard_player_from_name(value);
+    if (setting>=0) *(int *)user=setting;
+}
+
+int dcp_keyboard_player_load(const char *path) {
+    int setting=DCP_KEYBOARD_PLAYER_AUTO;
+    dcp_ini_visit(path,apply_keyboard_player_line,&setting);
+    return setting;
+}
+
+static void apply_pad_assign_line(const char *key, const char *value, void *user) {
+    if (!strcmp(key,dcp_pad_assign_key)) dcp_pad_assign_parse(value,(DcpPadRequests *)user);
+}
+
+void dcp_pad_assign_load(const char *path, DcpPadRequests *out) {
+    memset(out,0,sizeof(*out));
+    dcp_ini_visit(path,apply_pad_assign_line,out);
 }

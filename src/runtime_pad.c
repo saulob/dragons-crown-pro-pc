@@ -1,5 +1,5 @@
-/* libScePad on up to four SDL3 gamepads (pad handle N is player N), with a keyboard fallback for
- * player 1. SDL events are pumped by the window thread (gpu/shim/window.cpp); here state is only sampled.
+/* libScePad on up to four SDL3 gamepads (pad handle N is player N); the keyboard plays the player Keyboard Player names
+ * (player 1 by default). SDL events are pumped by the window thread (gpu/shim/window.cpp); here state is only sampled.
  *
  * Keyboard layout: dcp_keys.c holds the defaults; the launcher's bindings in dcp.ini and then DCP_KEY_MAP
  * (see apply_button_map) change them. */
@@ -10,6 +10,8 @@
 #include "dcpgpu.h"
 #include "dcp_exit_shortcut.h"
 #include "dcp_keys.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 #include "dcp_mouse.h"
 #include "dcp_pad_buttons.h"
 #include "dcp_pad_face.h"
@@ -104,6 +106,8 @@ static void touch_click(PadData *d, int right) {
 
 static DcpPadOwners owners;
 static int owners_ready;
+static int keyboard_slot; /* the slot the keyboard plays, -1 when Keyboard Player is Disabled; set once with `owners` */
+static DcpPadRequests requests; /* the player each controller model was assigned in the launcher; set once with `owners` */
 static int free_slot(void) { return dcp_pad_owners_free_slot(&owners); }
 
 int runtime_pad_player_of_instance(uint32_t instance) {
@@ -156,6 +160,17 @@ static void release_gamepad(int slot) {
     slots[slot].gamepad=NULL;
     dcp_pad_owners_release(&owners,slot);
 }
+static uint64_t model_key(SDL_JoystickID id) {
+    const SDL_GUID guid=SDL_GetGamepadGUIDForID(id);
+    return dcp_pad_assign_key_from_guid(guid.data,sizeof(guid.data));
+}
+static void assignment_note(const DcpPadAssignment *a, char *text, size_t size) {
+    text[0]=0;
+    if (a->displaced) snprintf(text,size,", Controller Assignment: moved off Player %d for the controller assigned to it",a->conflict_slot+1);
+    else if (a->reason==DCP_PAD_ASSIGN_REQUESTED) snprintf(text,size,", Controller Assignment: Player %d",a->requested);
+    else if (a->requested && a->conflict_slot>=0)
+        snprintf(text,size,", Controller Assignment: Player %d is kept by gamepad %d, using Player %d",a->requested,a->conflict_slot+1,a->slot+1);
+}
 static void open_assigned(const DcpPadAssignment *a) {
     SDL_Gamepad *g=SDL_OpenGamepad(a->device.instance);
     if (!g) {
@@ -166,41 +181,75 @@ static void open_assigned(const DcpPadAssignment *a) {
     slots[slot].gamepad=g;
     ++slots[slot].connected_count;
     const unsigned vendor=SDL_GetGamepadVendor(g), product=SDL_GetGamepadProduct(g);
-    printf("Runtime: gamepad %d connected: %s (%04x:%04x%s)\n",slot+1,SDL_GetGamepadName(g),vendor,product,
-           steam_virtual(vendor,product) ? ", Steam Input virtual gamepad" : "");
+    char note[160];
+    assignment_note(a,note,sizeof(note));
+    printf("Runtime: gamepad %d connected: %s (%04x:%04x%s)%s\n",slot+1,SDL_GetGamepadName(g),vendor,product,
+           steam_virtual(vendor,product) ? ", Steam Input virtual gamepad" : "",note);
     dcp_pad_telemetry_record(a);
     runtime_user_login(slot+1);
+}
+static uint64_t last_scan;
+static void load_keyboard_player(void) {
+    const int setting=dcp_keyboard_player_load(keys_file);
+    keyboard_slot=dcp_keyboard_player_slot(setting);
+    dcp_pad_owners_reserve(&owners,dcp_keyboard_player_reserved_slot(setting));
+    if (keyboard_slot>0) runtime_user_login(keyboard_slot+1);
+    printf("Runtime: Keyboard Player: %s\n",dcp_keyboard_player_name(setting));
+}
+static void load_controller_assignments(void) {
+    dcp_pad_assign_load(keys_file,&requests);
+    if (requests.count) printf("Runtime: Controller Assignment: %d saved\n",(int)requests.count);
+}
+/* Says once per connection what a controller that gets no player was left out for. */
+static void note_left_out(SDL_JoystickID id, const char *reason) {
+    static uint64_t noted[32];
+    static size_t next;
+    const uint64_t mark=(uint64_t)id<<1|(reason[0]=='d');
+    for (size_t i=0;i<sizeof(noted)/sizeof(*noted);++i) if (noted[i]==mark) return;
+    noted[next++%(sizeof(noted)/sizeof(*noted))]=mark;
+    const char *name=SDL_GetGamepadNameForID(id);
+    printf("Runtime: controller %s: %s (%04x:%04x)\n",reason,name ? name : "unknown",SDL_GetGamepadVendorForID(id),SDL_GetGamepadProductForID(id));
 }
 /* Called under lock. Ownership rules: dcp_pad_owner.h. A disconnected gamepad frees its slot, but the player stays
  * logged in, as on the PS4. */
 static void refresh_gamepads(void) {
+    if (!owners_ready) { dcp_pad_owners_init(&owners); owners_ready=1; load_keyboard_player(); load_controller_assignments(); }
     if (!sdl_ready) {
         if (!SDL_WasInit(SDL_INIT_GAMEPAD)) dcp_prepare_sdl_gamepad();
         sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
         if (sdl_ready>0) load_user_gamepad_mappings();
     }
     if (sdl_ready<0) return;
-    if (!owners_ready) { dcp_pad_owners_init(&owners); owners_ready=1; }
     for (int i=0;i<MAX_PADS;++i) {
         if (!slots[i].gamepad || SDL_GamepadConnected(slots[i].gamepad)) continue;
         printf("Runtime: gamepad %d disconnected\n",i+1);
         release_gamepad(i);
     }
-    static uint64_t last_scan;
     const uint64_t now=now_us();
-    if (free_slot()<0 || (last_scan && now-last_scan<250000)) return;
+    if ((free_slot()<0 && !requests.count) || (last_scan && now-last_scan<250000)) return;
     last_scan=now;
     log_unmapped_joysticks();
     int count=0;
     SDL_JoystickID *ids=SDL_GetGamepads(&count);
     DcpPadDevice devices[16];
+    uint64_t model_keys[16];
+    int wanted[16];
     size_t found=0;
-    for (int j=0;ids && j<count && found<sizeof(devices)/sizeof(*devices);++j)
+    for (int j=0;ids && j<count && found<sizeof(devices)/sizeof(*devices);++j) {
+        model_keys[found]=model_key(ids[j]);
         devices[found++]=(DcpPadDevice){ids[j],device_identity(ids[j]),SDL_GetGamepadPlayerIndexForID(ids[j])};
+    }
     SDL_free(ids);
-    DcpPadAssignment assigned[MAX_PADS];
-    const size_t n=dcp_pad_owners_assign(&owners,devices,found,assigned,MAX_PADS);
-    for (size_t i=0;i<n;++i) open_assigned(&assigned[i]);
+    dcp_pad_assign_resolve(&requests,model_keys,found,wanted);
+    DcpPadArrangement plan;
+    dcp_pad_owners_arrange(&owners,devices,wanted,found,&plan);
+    for (size_t i=0;i<plan.released_count;++i) {
+        SDL_CloseGamepad(slots[plan.released[i]].gamepad);
+        slots[plan.released[i]].gamepad=NULL;
+    }
+    for (size_t i=0;i<plan.assigned_count;++i) open_assigned(&plan.assigned[i]);
+    for (size_t i=0;i<found;++i) if (wanted[i]==DCP_PAD_REQUEST_DISABLED) note_left_out((SDL_JoystickID)devices[i].instance,"disabled by Controller Assignment");
+    for (size_t i=0;i<plan.unplaced_count;++i) note_left_out((SDL_JoystickID)plan.unplaced[i],"has no free player");
 }
 /* Button sources: a host button or key and the PS4 button it presses. The defaults below can be
  * changed per PS4 button with DCP_PAD_MAP (gamepad) and DCP_KEY_MAP (keyboard), e.g.
@@ -378,12 +427,12 @@ static void merge_touchscreen(PadData *d, const DcpTouchSample *screen) {
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
-/* Player 1 is always connected: the keyboard stands in for a missing gamepad. */
-static bool slot_connected(int slot) { return slot==0 || slots[slot].gamepad; }
+/* Player 1 is always connected, so the game never stops at a reconnect prompt; the keyboard's player is too. */
+static bool slot_connected(int slot) { return slot==0 || slot==keyboard_slot || slots[slot].gamepad; }
 
 int runtime_pad_slot_human(int slot) {
     if (slot==0) return 1;
-    return slot>0 && slot<MAX_PADS && slots[slot].gamepad;
+    return slot>0 && slot<MAX_PADS && (slot==keyboard_slot || slots[slot].gamepad);
 }
 static void sample_host(int slot, PadData *d) {
     memset(d,0,sizeof(*d));
@@ -397,7 +446,7 @@ static void sample_host(int slot, PadData *d) {
     pointer_owns_touch=0;
     if (slot==0) touchscreen_owns_touch=0;
     if (dcpgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
-    const bool *k=slot==0 && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+    const bool *k=slot==keyboard_slot && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     DcpMouseSample mouse={0};
     DcpTouchSample screen={0};
     if (slot==0) {
@@ -735,7 +784,7 @@ static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const voi
     if (!already) { s->opened=true; s->user=user; }
     pthread_mutex_unlock(&lock);
     if (already) return ERR_ALREADY_OPENED;
-    printf("Runtime: pad %d opened for user %d (%s)\n",player,user,player==1 ? "SDL gamepad or keyboard" : "SDL gamepad");
+    printf("Runtime: pad %d opened for user %d (%s)\n",player,user,player-1==keyboard_slot ? "SDL gamepad or keyboard" : "SDL gamepad");
     pthread_mutex_lock(&lock);
     pthread_mutex_unlock(&lock);
     return player;

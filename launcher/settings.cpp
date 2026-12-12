@@ -13,6 +13,8 @@
 
 #include "character_highlight_core.h"
 #include "dcp_comms.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 #include "dcp_keys.h"
 #include "dcp_launcher.h"
 #include "dcp_resolution.h"
@@ -66,6 +68,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kJapaneseMenuButtonsKey, "0"},
     {kControllerRumbleKey, "1"},
     {kNintendoControlsKey, "0"},
+    {kKeyboardPlayerKey, "auto"},
+    {kControllerAssignmentsKey, ""},
     {kControllerExitShortcutKey, "1"},
     {kMouseControlsKey, "1"},
     {kMouseSensitivityKey, "100"},
@@ -171,6 +175,13 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     }
     if (const std::string mouse_key(key); dcp_mouse_setting_key(mouse_key.c_str())) {
         return dcp_mouse_setting_value_valid(mouse_key.c_str(), std::string(value).c_str()) != 0;
+    }
+    if (key == kKeyboardPlayerKey) {
+        return dcp_keyboard_player_from_name(std::string(value).c_str()) >= 0;
+    }
+    if (key == kControllerAssignmentsKey) {
+        DcpPadRequests parsed;
+        return dcp_pad_assign_parse(std::string(value).c_str(), &parsed) != 0;
     }
     if (key == kControllerCharacterHighlightKey) {
         return highlight::ChordFromName(value) >= 0;

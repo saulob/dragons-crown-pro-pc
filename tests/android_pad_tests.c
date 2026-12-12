@@ -293,6 +293,39 @@ int main(void) {
     dcpgpu_set_nintendo_controls(0);
     runtime_pad_android_key(21, DCP_AKEY_BUTTON_Y, 0);
 
+    /* ISSUE108-F8C294: the desktop Keyboard Player reserves a player through dcp_pad_owners_reserve. Android never does, so its
+     * gamepads keep filling the lowest free player, up to four. */
+    check(owners_ready && owners.reserved == -1, "Android reserves no player for a keyboard");
+    DcpPadOwners fresh;
+    dcp_pad_owners_init(&fresh);
+    check(fresh.reserved == -1 && dcp_pad_owners_free_slot(&fresh) == 0, "a table nobody reserved from offers player 1 first");
+    const DcpPadDevice four[4] = {{1, 11, 0}, {2, 22, 1}, {3, 33, 2}, {4, 44, 3}};
+    DcpPadAssignment placed[4];
+    check(dcp_pad_owners_assign(&fresh, four, 4, placed, 4) == 4 && placed[0].slot == 0 && placed[1].slot == 1 &&
+              placed[2].slot == 2 && placed[3].slot == 3,
+          "four Android gamepads take players 1 to 4 in order");
+
+    /* ISSUE108-A6E391: Controller Assignment is desktop only. The Android runtime scans through dcp_pad_owners_assign, which
+     * asks nothing of any gamepad, so the order of the scan alone decides the players. */
+    DcpPadOwners plain, wished;
+    DcpPadArrangement plan;
+    dcp_pad_owners_init(&plain);
+    dcp_pad_owners_init(&wished);
+    DcpPadAssignment automatic[4];
+    check(dcp_pad_owners_assign(&plain, four, 4, automatic, 4) == 4, "an Android scan places four gamepads");
+    dcp_pad_owners_arrange(&wished, four, NULL, 4, &plan);
+    int same = plan.assigned_count == 4 && plan.released_count == 0 && plan.unplaced_count == 0;
+    for (size_t i = 0; same && i < 4; ++i)
+        same = plan.assigned[i].slot == automatic[i].slot && plan.assigned[i].reason == automatic[i].reason &&
+               automatic[i].requested == 0 && automatic[i].conflict_slot == -1 && !automatic[i].displaced;
+    check(same, "an Android scan never carries a requested player, a conflict or a move");
+    check(dcp_pad_owners_slot_of(&plain, 3) == 2 && dcp_pad_owners_free_slot(&plain) == -1, "an Android scan fills the table in order");
+    dcp_pad_owners_release(&plain, 1);
+    DcpPadAssignment returning[4];
+    check(dcp_pad_owners_assign(&plain, four, 4, returning, 4) == 1 && returning[0].slot == 1 && returning[0].device.instance == 2 &&
+              returning[0].reason == DCP_PAD_ASSIGN_RECLAIM,
+          "an Android gamepad that returns takes its player back");
+
     if (failures) {
         printf("FAIL  %d Android pad check(s) failed\n", failures);
         return 1;

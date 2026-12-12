@@ -514,6 +514,8 @@ use the same defaults).
 | `japanese_menu_buttons` | 1, 0 | 0 | at game start |
 | `controller_rumble` | 1, 0 | 1 | at game start; F1 changes it at once |
 | `nintendo_controls` | 1, 0 | 0 | at game start; F1 changes it at once |
+| `keyboard_player` | auto, 1, 2, 3, 4, disabled | auto | at game start; Windows and Linux only; a line that is missing or unusable reads as auto |
+| `controller_assignments` | `<model key>:player1` to `player4` or `disabled` entries joined by commas | empty | at game start; Windows and Linux only; models that are not listed are Auto; an unusable entry is skipped |
 | `controller_exit_shortcut` | 1, 0 | 1 | at game start; L1 + R1 + Options held 2 seconds on one controller closes the game |
 | `hotkey_exit_game` | a key name | `f9` | at game start; closes the game like the title's Exit Game row |
 | `hotkey_character_highlight` | a key name | `f7` | at game start; toggles Character Highlight for the primary local player |
@@ -1017,7 +1019,7 @@ and never writes them. The hooks, the menu and the player targeting are in [CHEA
 
 ## Controls
 
-Xbox controllers work without setup; the keyboard is always on. SDL offers a device as a gamepad only when it has a mapping, so a device without one (a remote-play virtual pad, for example) is logged once per connection as `Runtime: joystick without a gamepad mapping: name (guid ..., vid:pid)`. A line for that GUID in `gamecontrollerdb.txt` in the user folder (the format of SDL's `SDL_GameControllerDB`) makes it a gamepad at the next start; `SDL_GAMECONTROLLERCONFIG`, when set, keeps priority over that file. Under Wine/Proton (`wine_get_version` exported by `ntdll.dll`) the game process sets `SDL_JOYSTICK_HIDAPI=0` before SDL's gamepad subsystem starts (`src/dcp_sdl_compat.h`, called from `loader.c` ahead of the build lookup; issue #42, Bazzite Gaming Mode), for every supported build and language; an explicit `SDL_JOYSTICK_HIDAPI` is kept, and native Windows and Linux are unchanged. Whether Steam Input must also be off there is untested. The page lists the layout implemented in
+Xbox controllers work without setup; the keyboard plays Player 1 unless Keyboard Player says otherwise (Windows and Linux). SDL offers a device as a gamepad only when it has a mapping, so a device without one (a remote-play virtual pad, for example) is logged once per connection as `Runtime: joystick without a gamepad mapping: name (guid ..., vid:pid)`. A line for that GUID in `gamecontrollerdb.txt` in the user folder (the format of SDL's `SDL_GameControllerDB`) makes it a gamepad at the next start; `SDL_GAMECONTROLLERCONFIG`, when set, keeps priority over that file. Under Wine/Proton (`wine_get_version` exported by `ntdll.dll`) the game process sets `SDL_JOYSTICK_HIDAPI=0` before SDL's gamepad subsystem starts (`src/dcp_sdl_compat.h`, called from `loader.c` ahead of the build lookup; issue #42, Bazzite Gaming Mode), for every supported build and language; an explicit `SDL_JOYSTICK_HIDAPI` is kept, and native Windows and Linux are unchanged. Whether Steam Input must also be off there is untested. The page lists the layout implemented in
 `runtime_pad.c` (W A S D and the arrow keys for the sticks, Space, Left Shift, E, Q, 1, 3, R, F, Z, C, I K J L, Enter,
 Tab, Backspace) and that F10 opens the Cheats menu in the game (it also has the one-shot **Add 100 Skill Points**, **Add 1,000 Gold** and **Level Up (+1 Level)**, which are not settings). The dead zone is not a setting.
 
@@ -1059,9 +1061,37 @@ Behaviour in the game: in Hold mode, moving the mouse alone does nothing. A butt
 
 **Local multiplayer**: up to four SDL gamepads, player N on pad handle N and user N (`runtime_pad.c`, `runtime_services.c`).
 A gamepad that is found takes the lowest free slot and logs its user in once; the game opens that user's pad on the
-`LOGIN` event. The keyboard, `DCP_PAD_FILE`, pad recording and replay and the save list's controls belong to Player 1
-only. Unplugging a gamepad closes it and frees its slot, but no `LOGOUT` is sent: the player stays logged in, and the
+`LOGIN` event. `DCP_PAD_FILE`, pad recording and replay, the mouse, the touchscreen and the save list's controls belong to
+Player 1 only. Unplugging a gamepad closes it and frees its slot, but no `LOGOUT` is sent: the player stays logged in, and the
 next gamepad connected takes the lowest free slot, which is not necessarily the same player. A fifth gamepad is ignored.
+
+**Keyboard Player** (Controls page, desktop only; `keyboard_player`, applied at the next game start) says which player the
+keyboard's PS4 controls drive (`src/dcp_keyboard_player.h`, `runtime_pad.c`). Auto, the default and what every earlier
+`dcp.ini` reads as, plays Player 1 beside the first controller (or alone without one) and reserves no player: a controller
+always takes the lowest free player, so a DualShock 4 is Player 1 with a keyboard connected. Player 1 to 4 keeps that player
+for the keyboard: controllers take the lowest free player that is not reserved, and the last controller shares the keyboard's
+player only when every other player is taken, so no controller is dropped while a player is free (Keyboard Player 2 with
+one controller: controller Player 1, keyboard Player 2, which logs in at the start; Keyboard Player 1: keyboard Player 1,
+controller Player 2). Disabled removes the keyboard from the game's input; Player 1 stays connected and idle without a
+controller, and the keyboard still drives the F1 and F10 menus, the port's lists, text entry and every port hotkey. A
+controller that returns takes its own player back; connecting or removing controllers never moves another controller's
+player, and a removed controller leaves no button or axis held. Android has its own assignment and ignores the setting.
+
+**Controller Assignment** (Controls page, desktop only; `controller_assignments`, applied at the next game start) lists the
+controllers SDL sees in the launcher and lets each one be Auto, Player 1 to 4 or Disabled (`src/dcp_pad_assign.h`,
+`src/dcp_pad_owner.h`, `launcher/controller_assignment.cpp`). Nothing is assigned unless chosen, so Auto, the default and what
+every earlier `dcp.ini` reads as, keeps the automatic order above. A controller is named by the key of its SDL GUID (model and
+driver, never the maker's name or a list of known products), so an assignment survives restarts, other USB ports and
+reconnections, and covers every controller of the same model: Disabled turns all of them off, a player goes to the first one
+detected and the others stay Auto, because identical controllers cannot be told apart. Steam Input, DS4Windows, ViGEm and
+other virtual controllers are listed like any other and are never turned off by the port; Disabled on one leaves it out of
+the game. At the start the assigned controllers take their players first; a controller that arrives later takes its player
+and the Auto controller that held it moves to the lowest free player, or is left out when all four are taken, and says so in
+the log. Two controllers assigned to one player: the one that holds it, else the first detected, keeps it and the other takes
+the lowest free player; no controller is dropped while a player is free. An assigned controller beats the player Keyboard
+Player keeps and shares it with the keyboard. The list keeps sixteen models; **Forget** drops the entries of controllers
+that are not connected. The log has one `gamepad N connected` line per controller with its assignment, one line per
+controller left out, and `Runtime: Controller Assignment: N saved` at the start.
 The cheats act on every local human player, Players 1 to 4 (Infinite Gold, which is one pool for the save, excepted); the five Ally cheats act on AI-controlled party allies only, never on a human Player 2 to 4. Fill Health, Set Low Health, Add 100 Skill Points and Level Up (+1 Level) stay on Player 1; Online Play turns every cheat Off. The Experience Multiplier applies to every player's experience award; see [CHEATS.md](CHEATS.md).
 
 **Controller prompts**: PlayStation (original) or Xbox. The game draws its button prompts from one 1024 × 512 BC7

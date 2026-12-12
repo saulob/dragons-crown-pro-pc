@@ -61,7 +61,7 @@ find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
 
 # Keyboard and mouse bindings and the mouse and touch input state shared by the launcher, the runtime pad and the video core.
-add_library(dcp_keys STATIC src/character_highlight.cpp src/dcp_keys.c src/dcp_mouse.c src/dcp_touchscreen.c src/dcp_pointer_motion.c src/dcp_pad_owner.c)
+add_library(dcp_keys STATIC src/character_highlight.cpp src/dcp_keys.c src/dcp_keyboard_player.c src/dcp_pad_assign.c src/dcp_mouse.c src/dcp_touchscreen.c src/dcp_pointer_motion.c src/dcp_pad_owner.c)
 set_target_properties(dcp_keys PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp_keys PUBLIC src)
 target_link_libraries(dcp_keys PUBLIC SDL3::SDL3)
@@ -678,7 +678,7 @@ target_compile_definitions(dcp-pad-face-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SO
 target_compile_options(dcp-pad-face-tests PRIVATE -Wall -Wextra -Werror)
 
 # The pad the game reads, from the real src/runtime_pad.c on fake SDL gamepads (DCP-AJXDPZ); not part of the default build.
-add_executable(dcp-pad-runtime-tests EXCLUDE_FROM_ALL tests/pad_runtime_tests.c src/dcp_pad_owner.c)
+add_executable(dcp-pad-runtime-tests EXCLUDE_FROM_ALL tests/pad_runtime_tests.c src/dcp_pad_owner.c src/dcp_keyboard_player.c src/dcp_pad_assign.c)
 target_include_directories(dcp-pad-runtime-tests PRIVATE src)
 target_compile_options(dcp-pad-runtime-tests PRIVATE -Wall -Wextra -Werror)
 if (WIN32)

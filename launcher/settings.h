@@ -73,6 +73,11 @@ inline constexpr char kNintendoControlsKey[] = "nintendo_controls";
 // Earlier per-player keys: read once, folded into kNintendoControlsKey and dropped on the next write.
 inline constexpr const char* kLegacyNintendoControlsKeys[] = {"nintendo_controls_p1", "nintendo_controls_p2",
                                                               "nintendo_controls_p3", "nintendo_controls_p4"};
+// Which player the desktop keyboard plays: auto, 1 to 4 or disabled (src/dcp_keyboard_player.h); read when the game starts.
+inline constexpr char kKeyboardPlayerKey[] = "keyboard_player";
+// The player each controller model was assigned, "<model key>:<player1..4|disabled>" entries joined by commas; models that
+// are not listed are Auto (src/dcp_pad_assign.h). Desktop only; read when the game starts.
+inline constexpr char kControllerAssignmentsKey[] = "controller_assignments";
 // L1 + R1 + Options held for two seconds closes the game (src/dcp_exit_shortcut.h); On by default.
 inline constexpr char kControllerExitShortcutKey[] = "controller_exit_shortcut";
 inline constexpr char kMouseControlsKey[] = "mouse_controls";

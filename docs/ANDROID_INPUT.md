@@ -127,6 +127,10 @@ the device descriptor, Android's controller number) and every key and motion eve
 in through the shared UserService, so the game opens that player's pad. A removed gamepad frees its player, who stays
 logged in, as on a PS4; a returning gamepad takes its old player back when it is free. A fifth gamepad drives nobody.
 The on-screen controller and keys from devices that are not gamepads are Player 1's. Not checked on a device.
+The desktop's Keyboard Player setting (`keyboard_player`, `src/dcp_keyboard_player.h`) is not used here: Android never
+reserves a player for a keyboard, and keys from devices that are not gamepads stay Player 1's.
+The desktop's Controller Assignment (`controller_assignments`, `src/dcp_pad_assign.h`) is not used here either: Android scans with
+`dcp_pad_owners_assign`, which asks nothing of any gamepad, so the order of the scan alone decides the players.
 
 ## System integration
 

@@ -372,7 +372,26 @@ The buttons the game's prompts show. Xbox rewrites the button pictures in the in
 Xbox prompts are not available for this game build.	Os ícones do Xbox não estão disponíveis para esta versão do jogo.
 PlayStation (original)	PlayStation (original)
 Keyboard	Teclado
-Always on, together with the controller.	Sempre ativo, junto com o controle.
+Keyboard Player	Jogador do teclado
+The player the keyboard plays. Auto shares Player 1 with the first controller, or plays it alone without one, and never takes a player from a controller. Player 1 to 4 keeps that player for the keyboard while another is free; controllers take the others. Disabled turns the keyboard off as a game controller; hotkeys, the Options menu and text entry keep working. Applies at the next game start.	O jogador que o teclado controla. Automático divide o Jogador 1 com o primeiro controle, ou o controla sozinho quando não há controle, e nunca tira um jogador de um controle. Jogador 1 a 4 reserva esse jogador para o teclado enquanto houver outro livre; os controles ficam com os demais. Desativado desliga o teclado como controle do jogo; atalhos, o menu de opções e a digitação de texto continuam funcionando. Vale a partir do próximo início do jogo.
+Auto (Default)	Automático (padrão)
+Player 1	Jogador 1
+Player 2	Jogador 2
+Player 3	Jogador 3
+Player 4	Jogador 4
+Disabled	Desativado
+Controller Assignment	Atribuição de controles
+Chooses the player each connected controller plays. Auto keeps the automatic order. Controllers that Steam Input, DS4Windows or ViGEm add are listed like any other; set one to Disabled to leave it out. An assignment covers every controller of the same model, is kept while the controller is unplugged and applies at the next game start. A controller assigned to a player gets it even where Keyboard Player keeps it; the keyboard then shares that player.	Escolhe o jogador de cada controle conectado. Automático mantém a ordem automática. Controles adicionados pelo Steam Input, DS4Windows ou ViGEm aparecem como qualquer outro; defina um como Desativado para deixá-lo de fora. A atribuição vale para todos os controles do mesmo modelo, é mantida enquanto o controle estiver desconectado e vale a partir da próxima inicialização do jogo. Um controle atribuído a um jogador fica com ele mesmo onde o Jogador do teclado o reserva; o teclado então divide esse jogador.
+Two controllers ask for the same player: the first one detected gets it, and the other takes a free player.	Dois controles pedem o mesmo jogador: o primeiro detectado fica com ele e o outro assume um jogador livre.
+identical controllers: Disabled covers all of them, a player goes to the first detected.	controles idênticos: Desativado vale para todos, um jogador vai para o primeiro detectado.
+saved for controllers that are not connected.	salvas para controles que não estão conectados.
+Detected controllers	Controles detectados
+None. Connect a controller to assign it a player.	Nenhum. Conecte um controle para atribuir um jogador a ele.
+Saved assignments	Atribuições salvas
+Forget	Esquecer
+Forget the assignments of controllers that are not connected?	Esquecer as atribuições dos controles que não estão conectados?
+Forgot the assignments of controllers that are not connected.	Atribuições dos controles desconectados esquecidas.
+The list of saved assignments is full. Forget the ones that are not connected first.	A lista de atribuições salvas está cheia. Esqueça primeiro as dos controles desconectados.
 Keyboard defaults	Padrões do teclado
 Puts the keyboard controls and the port hotkeys back to their defaults.	Restaura os controles do teclado e os atalhos do port ao padrão.
 Reset to defaults	Restaurar padrões

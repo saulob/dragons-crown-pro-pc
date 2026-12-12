@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 
 #include "android_gpu_record.h"
 #include "character_art.h"
+#include "controller_assignment.h"
 #include "controller_prompts.h"
 #include "game_patches.h"
 #include "dcp_accent.h"
@@ -41,6 +43,8 @@
 #include "dcp_comms.h"
 #include "dcp_displays.h"
 #include "dcp_graphics.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 #include "dcp_resolution.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
@@ -230,6 +234,11 @@ constexpr char kVoiceLanguageHelp[] =
 constexpr char kControllerRumbleHelp[] = "Off disables controller vibration. Applies at the next game start.";
 constexpr char kNintendoControlsHelp[] =
     "Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.";
+constexpr char kKeyboardPlayerHelp[] =
+    "The player the keyboard plays. Auto shares Player 1 with the first controller, or plays it alone without one, and never "
+    "takes a player from a controller. Player 1 to 4 keeps that player for the keyboard while another is free; controllers "
+    "take the others. Disabled turns the keyboard off as a game controller; hotkeys, the Options menu and text entry keep "
+    "working. Applies at the next game start.";
 constexpr char kControllerExitShortcutHelp[] =
     "Hold L1 + R1 + Options for 2 seconds to close the game. Applies at the next game start.";
 constexpr char kControllerCommsWheelHelp[] =
@@ -472,6 +481,33 @@ std::string RequestedRenderer(const DcpLauncherConfig& config) {
 bool SoftwareRecovery(const DcpLauncherConfig& config) {
     return RequestedRenderer(config) == kLauncherRendererSoftware;
 }
+
+#ifndef __ANDROID__
+// The gamepads SDL lists in the launcher process, which the game lists the same way; one entry per model.
+std::vector<DetectedController> DetectControllers() {
+    std::vector<DetectedController> found;
+    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) {
+        return found;
+    }
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    for (int i = 0; ids && i < count; ++i) {
+        const SDL_GUID guid = SDL_GetGamepadGUIDForID(ids[i]);
+        const char* name = SDL_GetGamepadNameForID(ids[i]);
+        found.push_back({dcp_pad_assign_key_from_guid(guid.data, sizeof(guid.data)), name ? name : "Controller",
+                         SDL_GetGamepadVendorForID(ids[i]), SDL_GetGamepadProductForID(ids[i]), 1});
+    }
+    SDL_free(ids);
+    return GroupControllers(found);
+}
+
+void LoadUserControllerMappings(const std::filesystem::path& settings_file) {
+    const std::string mappings = (settings_file.parent_path() / "gamecontrollerdb.txt").string();
+    if (SDL_GetPathInfo(mappings.c_str(), nullptr)) {
+        SDL_AddGamepadMappingsFromFile(mappings.c_str());
+    }
+}
+#endif
 
 class LauncherApp {
 public:
@@ -1981,11 +2017,20 @@ private:
         ui.Toggle("Controller Rumble", kControllerRumbleHelp, kControllerRumbleKey, true, "Off", "On");
         ui.Toggle("Nintendo Controls", kNintendoControlsHelp, kNintendoControlsKey, false, "Off", "On");
 #ifndef __ANDROID__ // Android: the game reads gamepads and the touch overlay, which has its own settings
-        ui.Info("Keyboard", "Always on, together with the controller.");
+        std::vector<trg::Option> keyboard_players;
+        for (int setting = 0; setting < DCP_KEYBOARD_PLAYER_COUNT; ++setting) {
+            keyboard_players.push_back({dcp_keyboard_player_name(setting), dcp_keyboard_player_label(setting)});
+        }
+        ui.Choice("Keyboard Player", kKeyboardPlayerHelp, kKeyboardPlayerKey, dcp_keyboard_player_name(DCP_KEYBOARD_PLAYER_AUTO),
+                  keyboard_players);
         if (ui.ConfirmRow("Keyboard defaults", "Puts the keyboard controls and the port hotkeys back to their defaults.",
                           "Reset to defaults", "Put every key back to its default?", "Reset")) {
             ResetKeys(settings_);
             ui.SetStatus("Keys reset to defaults.");
+        }
+        if (ui.Section("Controller Assignment", true)) {
+            RefreshControllers();
+            DrawControllerAssignments(ui, controllers_);
         }
         if (ui.Section("Keyboard controls", true)) {
             ui.Help("Click a key, then press the new one. Esc cancels. A key can be used for more than one control.");
@@ -2022,6 +2067,20 @@ private:
                       dcp::highlight::kChords[dcp::highlight::kDefaultChord].name, chords);
         }
     }
+
+#ifndef __ANDROID__
+    void RefreshControllers() {
+        const auto now = std::chrono::steady_clock::now();
+        if (controllers_read_ != std::chrono::steady_clock::time_point{} && now - controllers_read_ < std::chrono::milliseconds(500)) {
+            return;
+        }
+        if (controllers_read_ == std::chrono::steady_clock::time_point{}) {
+            LoadUserControllerMappings(settings_.file());
+        }
+        controllers_read_ = now;
+        controllers_ = DetectControllers();
+    }
+#endif
 
     void TouchscreenControls(trg::Ui& ui) {
         std::vector<trg::Option> modes;
@@ -2594,6 +2653,8 @@ private:
     std::string install_failure_text_;
     PromptStyle prompts_installed_ = PromptStyle::kPlayStation;
     std::string mouse_capture_;  // the mouse binding row waiting for a button
+    std::vector<DetectedController> controllers_;  // the Controls page's Controller Assignment rows
+    std::chrono::steady_clock::time_point controllers_read_;
     int mouse_capture_frame_ = 0;
     bool xbox_available_ = false;
     std::vector<int> voice_languages_;

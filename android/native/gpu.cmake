@@ -42,7 +42,7 @@ endforeach()
 list(APPEND common ${gpu}/shim/common/logging/log.cpp)
 set(platform gpu_png_android.cpp gpu_sdl_android.cpp gpu_window_android.cpp
     game_settings_android.cpp ${root}/src/advanced_camera.c ${root}/src/ultrawide_hooks.c
-    ${root}/src/character_highlight.cpp ${root}/src/comms_text.c ${root}/src/dcp_keys.c ${root}/src/dcp_mouse.c
+    ${root}/src/character_highlight.cpp ${root}/src/comms_text.c ${root}/src/dcp_keys.c ${root}/src/dcp_keyboard_player.c ${root}/src/dcp_pad_assign.c ${root}/src/dcp_mouse.c
     ${root}/src/dcp_pointer_motion.c)
 
 add_library(dcpgpu_android STATIC ${video_core} ${recompiler} ${common} ${shim} ${platform}

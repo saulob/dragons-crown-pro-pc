@@ -1739,16 +1739,18 @@ void TestPadOwnershipSource() {
     const std::string pad = ReadSource("src/runtime_pad.c");
     const std::string owner = ReadSource("src/dcp_pad_owner.c");
     const std::string refresh = FunctionBody(pad, "static void refresh_gamepads(void) {");
-    CHECK(Contains(refresh, "dcp_pad_owners_assign(&owners,"));
+    CHECK(Contains(refresh, "dcp_pad_owners_arrange(&owners,"));
     CHECK(Contains(refresh, "SDL_GetGamepadPlayerIndexForID"));
     CHECK(!Contains(refresh, "SDL_OpenGamepad")); // opened only after a player is chosen
     for (const char* online : {"online", "network", "comms", "early_story", "lobby"}) {
         CHECK(!Contains(refresh, online));
         CHECK(!Contains(owner, online));
     }
-    // The keyboard, mouse and touchscreen stay player 1's.
-    CHECK(Contains(pad, "const bool *k=slot==0 && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;"));
-    CHECK(Contains(pad, "static bool slot_connected(int slot) { return slot==0 || slots[slot].gamepad; }"));
+    // The mouse and touchscreen stay player 1's; the keyboard is too until Keyboard Player says otherwise (keyboard_slot is 0
+    // without a setting).
+    CHECK(Contains(pad, "static int keyboard_slot;"));
+    CHECK(Contains(pad, "const bool *k=slot==keyboard_slot && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;"));
+    CHECK(Contains(pad, "static bool slot_connected(int slot) { return slot==0 || slot==keyboard_slot || slots[slot].gamepad; }"));
     // Opening a pad handle never changes who owns it.
     const std::string open = FunctionBody(pad, "static ABI int32_t pad_open(");
     CHECK(!open.empty());

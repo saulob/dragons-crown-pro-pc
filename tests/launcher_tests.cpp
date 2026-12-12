@@ -54,6 +54,9 @@
 #include "dcp_settings.h"
 #include "dcp_vulkan_compat.h"
 #include "dcp_title.h"
+#include "controller_assignment.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 #include "dcp_touchscreen.h"
 #include "dcp_voice.h"
 #include "default_message_hook.h"
@@ -2447,6 +2450,367 @@ void TestTouchscreenPortuguese() {
           translated.find("Toque direto do PS Vita") != std::string::npos);
     SetActiveLanguage("english");
     CHECK(std::string(Tr("Touchscreen Mode")) == "Touchscreen Mode" && std::string(Tr(help.c_str())) == help);
+}
+
+// Keyboard Player (ISSUE108-F8C294): Auto by default, for a missing line (every earlier dcp.ini), for a missing file and for
+// anything unusable; each player and Disabled only when chosen; kept by the key, mouse and full resets except the full one.
+void TestKeyboardPlayerSettings(const fs::path& base) {
+    const fs::path file = base / "keyboard_player" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    int managed = 0;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        managed += setting.key == kKeyboardPlayerKey && setting.default_value == "auto";
+    }
+    CHECK(managed == 1);
+    CHECK(std::string(kKeyboardPlayerKey) == dcp_keyboard_player_key && std::string(kKeyboardPlayerKey) == "keyboard_player");
+    const auto saved = [&] { return dcp_keyboard_player_load(file.string().c_str()); };
+
+    CHECK(dcp_keyboard_player_load(nullptr) == DCP_KEYBOARD_PLAYER_AUTO && dcp_keyboard_player_load("") == DCP_KEYBOARD_PLAYER_AUTO);
+    CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+    WriteAll(file, "mouse_controls = 1\nskip_intro = 1\nnintendo_controls = 1\n");
+    CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+    const std::pair<const char*, int> valid[] = {{"auto", DCP_KEYBOARD_PLAYER_AUTO}, {"1", DCP_KEYBOARD_PLAYER_1},
+                                                 {"2", DCP_KEYBOARD_PLAYER_2},       {"3", DCP_KEYBOARD_PLAYER_3},
+                                                 {"4", DCP_KEYBOARD_PLAYER_4},       {"disabled", DCP_KEYBOARD_PLAYER_DISABLED},
+                                                 {"DISABLED", DCP_KEYBOARD_PLAYER_DISABLED}, {"Auto", DCP_KEYBOARD_PLAYER_AUTO}};
+    for (const auto& [name, setting] : valid) {
+        WriteAll(file, std::string("keyboard_player = ") + name + "\n");
+        CHECK(saved() == setting);
+        CHECK(IsValidSetting(kKeyboardPlayerKey, name));
+    }
+    for (const char* unusable : {"", "banana", "0", "5", "-1", "player 2", "Player2", "yes", "on", "off", "1.0", "12"}) {
+        WriteAll(file, std::string("keyboard_player = ") + unusable + "\nskip_intro = 1\n");
+        CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+        CHECK(!IsValidSetting(kKeyboardPlayerKey, unusable));
+    }
+    WriteAll(file, "keyboard_player = 2\nkeyboard_player = banana\n");
+    CHECK(saved() == DCP_KEYBOARD_PLAYER_2);
+    WriteAll(file, "keyboard_player = 3 # the keyboard plays player 3\n");
+    CHECK(saved() == DCP_KEYBOARD_PLAYER_3);
+    WriteAll(file, "# keyboard_player = 4\n");
+    CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+
+    WriteAll(file, "keyboard_player = 2\n");
+    {
+        LauncherSettings settings(file);
+        CHECK(settings.Get(kKeyboardPlayerKey) == "2");
+        settings.SetBool(kMouseControlsKey, false);
+        ResetMouse(settings);
+        ResetKeys(settings);
+        CHECK(settings.Get(kKeyboardPlayerKey) == "2");
+        settings.Set(kKeyboardPlayerKey, "disabled");
+        CHECK(settings.Save());
+        CHECK(saved() == DCP_KEYBOARD_PLAYER_DISABLED);
+        settings.Set(kKeyboardPlayerKey, "1");
+        CHECK(settings.Save());
+        CHECK(saved() == DCP_KEYBOARD_PLAYER_1);
+        settings.ResetToDefaults();
+        CHECK(settings.Get(kKeyboardPlayerKey, "auto") == "auto");
+        CHECK(settings.Save());
+        CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+    }
+    WriteAll(file, "keyboard_player = banana\n");
+    {
+        const LauncherSettings settings(file);
+        CHECK(settings.Get(kKeyboardPlayerKey, "auto") == "auto");
+    }
+    WriteAll(file, "skip_intro = 1\n");
+    {
+        LauncherSettings settings(file);
+        CHECK(settings.Get(kKeyboardPlayerKey, "auto") == "auto");
+        CHECK(settings.Save());
+        CHECK(saved() == DCP_KEYBOARD_PLAYER_AUTO);
+    }
+    const std::string pad = ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "runtime_pad.c");
+    CHECK(pad.find("dcp_keyboard_player_load(keys_file)") != std::string::npos);
+    const std::string options = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "options.cpp");
+    CHECK(options.find("keyboard_player") == std::string::npos && options.find("kKeyboardPlayerKey") == std::string::npos);
+}
+
+// The Controls page: one Keyboard Player row in the keyboard group of the desktop launcher, in place of the old fixed note,
+// never on Android, never on the Gameplay page; one option per setting in the order of the enum, Auto the default.
+void TestKeyboardPlayerControlsPage() {
+    const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t gameplay = launcher.find("void PageGameplay(trg::Ui& ui) {");
+    const size_t controls = launcher.find("void PageControls(trg::Ui& ui) {");
+    const size_t touchscreen_controls = launcher.find("void TouchscreenControls(trg::Ui& ui) {");
+    CHECK(gameplay != std::string::npos && gameplay < controls && controls < touchscreen_controls);
+    CHECK(launcher.substr(gameplay, controls - gameplay).find("Keyboard Player") == std::string::npos);
+    const std::string page = launcher.substr(controls, touchscreen_controls - controls);
+    const size_t label = page.find("\"Keyboard Player\"");
+    CHECK(label != std::string::npos && page.find("\"Keyboard Player\"", label + 1) == std::string::npos);
+    const size_t desktop = page.find("#ifndef __ANDROID__");
+    const size_t end_desktop = page.find("\n#endif", desktop);
+    const size_t row = page.find("ui.Choice(\"Keyboard Player\", kKeyboardPlayerHelp, kKeyboardPlayerKey, dcp_keyboard_player_name(DCP_KEYBOARD_PLAYER_AUTO),");
+    CHECK(desktop != std::string::npos && row != std::string::npos && desktop < row && row < end_desktop);
+    CHECK(page.find("ui.Toggle(\"Nintendo Controls\"") < desktop);
+    CHECK(row < page.find("ui.ConfirmRow(\"Keyboard defaults\"") && row < page.find("ui.Section(\"Keyboard controls\", true)"));
+    const size_t options = page.rfind("for (int setting = 0; setting < DCP_KEYBOARD_PLAYER_COUNT; ++setting) {", row);
+    CHECK(options != std::string::npos && options > desktop);
+    CHECK(page.find("{dcp_keyboard_player_name(setting), dcp_keyboard_player_label(setting)}", options) < row);
+    CHECK(page.find("Always on, together with the controller.") == std::string::npos);
+    CHECK(launcher.find("constexpr char kKeyboardPlayerHelp[] =") != std::string::npos);
+    CHECK(launcher.find("Applies at the next game start.\";", launcher.find("constexpr char kKeyboardPlayerHelp[] =")) <
+          launcher.find("constexpr char kControllerExitShortcutHelp[] ="));
+
+    const char* names[] = {"auto", "1", "2", "3", "4", "disabled"};
+    const char* labels[] = {"Auto (Default)", "Player 1", "Player 2", "Player 3", "Player 4", "Disabled"};
+    CHECK(DCP_KEYBOARD_PLAYER_COUNT == 6);
+    for (int setting = 0; setting < DCP_KEYBOARD_PLAYER_COUNT; ++setting) {
+        CHECK(std::string(dcp_keyboard_player_name(setting)) == names[setting]);
+        CHECK(std::string(dcp_keyboard_player_label(setting)) == labels[setting]);
+    }
+    const std::string android = ReadAll(fs::path(DCP_SOURCE_DIR) / "android" / "native" / "runtime_pad_android.c");
+    CHECK(android.find("keyboard_player") == std::string::npos && android.find("dcp_pad_owners_reserve") == std::string::npos);
+}
+
+const char* const kKeyboardPlayerHelpText =
+    "The player the keyboard plays. Auto shares Player 1 with the first controller, or plays it alone without one, and never "
+    "takes a player from a controller. Player 1 to 4 keeps that player for the keyboard while another is free; controllers "
+    "take the others. Disabled turns the keyboard off as a game controller; hotkeys, the Options menu and text entry keep "
+    "working. Applies at the next game start.";
+
+void TestKeyboardPlayerPortuguese() {
+    using namespace localization;
+    SetActiveLanguage(kPortugueseBrazilKey);
+    CHECK(std::string(Tr("Keyboard Player")) == "Jogador do teclado");
+    const char* translated[] = {"Automático (padrão)", "Jogador 1", "Jogador 2", "Jogador 3", "Jogador 4", "Desativado"};
+    for (int setting = 0; setting < DCP_KEYBOARD_PLAYER_COUNT; ++setting) {
+        CHECK(std::string(Tr(dcp_keyboard_player_label(setting))) == translated[setting]);
+    }
+    const std::string help = Tr(kKeyboardPlayerHelpText);
+    CHECK(help != kKeyboardPlayerHelpText && help.find("Jogador 1") != std::string::npos && help.find("Desativado") != std::string::npos);
+    CHECK(std::string(Tr("Keyboard")) == "Teclado");
+    SetActiveLanguage("english");
+    CHECK(std::string(Tr("Keyboard Player")) == "Keyboard Player" && std::string(Tr(kKeyboardPlayerHelpText)) == kKeyboardPlayerHelpText);
+    for (int setting = 0; setting < DCP_KEYBOARD_PLAYER_COUNT; ++setting) {
+        CHECK(std::string(Tr(dcp_keyboard_player_label(setting))) == dcp_keyboard_player_label(setting));
+    }
+}
+
+// Controller Assignment (ISSUE108-A6E391): empty by default, for a missing line (every earlier dcp.ini), for a missing file
+// and for anything unusable; saved and read back through the launcher's own settings; kept by the key and mouse resets.
+std::string AssignmentKeyText(uint64_t key) {
+    char text[17];
+    dcp_pad_assign_key_text(key, text);
+    return text;
+}
+
+DcpPadRequests LoadAssignments(const fs::path& file) {
+    DcpPadRequests loaded;
+    dcp_pad_assign_load(file.string().c_str(), &loaded);
+    return loaded;
+}
+
+void TestControllerAssignmentSettings(const fs::path& base) {
+    const fs::path file = base / "controller_assignment" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    int managed = 0;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        managed += setting.key == kControllerAssignmentsKey && setting.default_value.empty();
+    }
+    CHECK(managed == 1);
+    CHECK(std::string(kControllerAssignmentsKey) == dcp_pad_assign_key && std::string(kControllerAssignmentsKey) == "controller_assignments");
+
+    const uint8_t ds4_guid[16] = {0x4c, 0x05, 0xcc, 0x09}, virtual_guid[16] = {0xde, 0x28, 0xff, 0x11};
+    const uint64_t ds4 = dcp_pad_assign_key_from_guid(ds4_guid, 16), virtual_pad = dcp_pad_assign_key_from_guid(virtual_guid, 16);
+    const std::string valid = AssignmentKeyText(ds4) + ":player1," + AssignmentKeyText(virtual_pad) + ":disabled";
+
+    CHECK(LoadAssignments(fs::path()).count == 0);
+    CHECK(LoadAssignments(file).count == 0);
+    WriteAll(file, "mouse_controls = 1\nskip_intro = 1\nnintendo_controls = 1\nkeyboard_player = 2\n");
+    CHECK(LoadAssignments(file).count == 0);
+    {
+        LauncherSettings settings(file);
+        CHECK(settings.Get(kControllerAssignmentsKey).empty());
+        CHECK(settings.Save());
+        CHECK(LoadAssignments(file).count == 0);
+    }
+
+    WriteAll(file, "controller_assignments = " + valid + "\n");
+    {
+        const DcpPadRequests loaded = LoadAssignments(file);
+        CHECK(loaded.count == 2 && dcp_pad_assign_lookup(&loaded, ds4) == 1 && dcp_pad_assign_lookup(&loaded, virtual_pad) == DCP_PAD_REQUEST_DISABLED);
+        CHECK(IsValidSetting(kControllerAssignmentsKey, valid) && IsValidSetting(kControllerAssignmentsKey, ""));
+        CHECK(LauncherSettings(file).Get(kControllerAssignmentsKey) == valid);
+    }
+    for (const std::string& unusable : {std::string("banana"), AssignmentKeyText(ds4) + ":player5", AssignmentKeyText(ds4) + ":auto",
+                                        std::string("0000000000000000:player1"), valid + ",zz:player2", std::string(","), AssignmentKeyText(ds4) + ":"}) {
+        CHECK(!IsValidSetting(kControllerAssignmentsKey, unusable));
+        WriteAll(file, "controller_assignments = " + unusable + "\nskip_intro = 1\n");
+        CHECK(LauncherSettings(file).Get(kControllerAssignmentsKey).empty());
+    }
+    WriteAll(file, "controller_assignments = " + AssignmentKeyText(ds4) + ":player2," + AssignmentKeyText(virtual_pad) + ":nope\n");
+    {
+        const DcpPadRequests loaded = LoadAssignments(file);
+        CHECK(loaded.count == 1 && dcp_pad_assign_lookup(&loaded, ds4) == 2);
+    }
+    WriteAll(file, "controller_assignments = " + AssignmentKeyText(ds4) + ":player3\ncontroller_assignments = " + valid + "\n");
+    CHECK(LoadAssignments(file).count == 2);
+    WriteAll(file, "# controller_assignments = " + valid + "\n");
+    CHECK(LoadAssignments(file).count == 0);
+    WriteAll(file, "controller_assignments = " + AssignmentKeyText(ds4) + ":PLAYER4 # the DualShock 4\n");
+    {
+        const DcpPadRequests loaded = LoadAssignments(file);
+        CHECK(dcp_pad_assign_lookup(&loaded, ds4) == 4);
+    }
+
+    WriteAll(file, "keyboard_player = 1\n");
+    {
+        LauncherSettings settings(file);
+        settings.Set(kControllerAssignmentsKey, valid);
+        settings.SetBool(kMouseControlsKey, false);
+        ResetMouse(settings);
+        ResetKeys(settings);
+        CHECK(settings.Get(kControllerAssignmentsKey) == valid);
+        CHECK(settings.Save());
+        CHECK(LoadAssignments(file).count == 2);
+        CHECK(LauncherSettings(file).Get(kControllerAssignmentsKey) == valid);
+        CHECK(LauncherSettings(file).Get(kKeyboardPlayerKey) == "1");
+        settings.ResetToDefaults();
+        CHECK(settings.Get(kControllerAssignmentsKey).empty());
+        CHECK(settings.Save());
+        CHECK(LoadAssignments(file).count == 0);
+    }
+
+    const std::string pad = ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "runtime_pad.c");
+    for (const char* needle : {"dcp_pad_assign_load(keys_file,&requests)", "dcp_pad_assign_resolve(&requests,model_keys,found,wanted)",
+                               "dcp_pad_owners_arrange(&owners,devices,wanted,found,&plan)", "Runtime: Controller Assignment: %d saved",
+                               "disabled by Controller Assignment", "has no free player", ", Controller Assignment: "}) {
+        CHECK(pad.find(needle) != std::string::npos);
+    }
+    const std::string options = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "options.cpp");
+    CHECK(options.find("controller_assignments") == std::string::npos && options.find("kControllerAssignmentsKey") == std::string::npos);
+}
+
+// The assignment is desktop only and never looks at a maker or a model: only the GUID's key names a model, the saved choice
+// decides the player.
+void TestControllerAssignmentSources() {
+    const fs::path root(DCP_SOURCE_DIR);
+    for (const char* file : {"src/dcp_pad_assign.c", "src/dcp_pad_assign.h", "src/dcp_pad_owner.c", "src/dcp_pad_owner.h",
+                             "launcher/controller_assignment.cpp", "launcher/controller_assignment.h"}) {
+        const std::string text = ReadAll(root / file);
+        CHECK(!text.empty());
+        CHECK(text.find("DEBUG_SAULO") == std::string::npos);
+        CHECK(text.find("0x28de") == std::string::npos && text.find("0x054c") == std::string::npos && text.find("0x045e") == std::string::npos);
+        CHECK(text.find("steam_virtual") == std::string::npos && text.find("Sony") == std::string::npos && text.find("Valve") == std::string::npos);
+    }
+    for (const char* file : {"src/dcp_pad_assign.c", "src/dcp_pad_owner.c"}) {
+        const std::string text = ReadAll(root / file);
+        CHECK(text.find("vendor") == std::string::npos && text.find("product") == std::string::npos);
+    }
+    const std::string pad = ReadAll(root / "src" / "runtime_pad.c");
+    const size_t refresh = pad.find("static void refresh_gamepads(void) {");
+    const size_t buttons = pad.find("/* Button sources: a host button");
+    CHECK(refresh != std::string::npos && refresh < buttons);
+    const std::string scan = pad.substr(refresh, buttons - refresh);
+    CHECK(scan.find("steam_virtual") == std::string::npos && scan.find("SDL_GetGamepadVendor") == std::string::npos);
+
+    const std::string launcher = ReadAll(root / "launcher" / "launcher.cpp");
+    const size_t controls = launcher.find("void PageControls(trg::Ui& ui) {");
+    const size_t touchscreen = launcher.find("void TouchscreenControls(trg::Ui& ui) {");
+    CHECK(controls != std::string::npos && controls < touchscreen);
+    const std::string page = launcher.substr(controls, touchscreen - controls);
+    const size_t desktop = page.find("#ifndef __ANDROID__");
+    const size_t end_desktop = page.find("\n#endif", desktop);
+    const size_t section = page.find("ui.Section(\"Controller Assignment\", true)");
+    CHECK(desktop != std::string::npos && section != std::string::npos && desktop < section && section < end_desktop);
+    CHECK(page.find("ui.Choice(\"Keyboard Player\"") < section && section < page.find("ui.Section(\"Keyboard controls\", true)"));
+    CHECK(page.find("DrawControllerAssignments(ui, controllers_);", section) != std::string::npos);
+    const size_t detect = launcher.find("std::vector<DetectedController> DetectControllers() {");
+    CHECK(detect != std::string::npos && launcher.rfind("#ifndef __ANDROID__", detect) > launcher.rfind("#endif", detect));
+    CHECK(launcher.find("SDL_GetGamepads(&count)", detect) != std::string::npos);
+
+    const std::string android = ReadAll(root / "android" / "native" / "runtime_pad_android.c");
+    CHECK(android.find("dcp_pad_assign") == std::string::npos && android.find("dcp_pad_owners_arrange") == std::string::npos &&
+          android.find("controller_assignments") == std::string::npos && android.find("dcp_pad_owners_reserve") == std::string::npos);
+    CHECK(android.find("dcp_pad_owners_assign(&owners") != std::string::npos);
+    const std::string android_build = ReadAll(root / "android" / "native" / "gpu.cmake");
+    CHECK(android_build.find("controller_assignment") == std::string::npos);
+    const std::string desktop_build = ReadAll(root / "launcher" / "CMakeLists.txt");
+    CHECK(desktop_build.find("controller_assignment.cpp") != std::string::npos);
+    const std::string docs = ReadAll(root / "docs" / "ANDROID_INPUT.md");
+    CHECK(docs.find("Controller Assignment") != std::string::npos);
+}
+
+const char* const kControllerAssignmentHelpText =
+    "Chooses the player each connected controller plays. Auto keeps the automatic order. Controllers that Steam Input, "
+    "DS4Windows or ViGEm add are listed like any other; set one to Disabled to leave it out. An assignment covers every "
+    "controller of the same model, is kept while the controller is unplugged and applies at the next game start. A "
+    "controller assigned to a player gets it even where Keyboard Player keeps it; the keyboard then shares that player.";
+
+void TestControllerAssignmentPortuguese() {
+    using namespace localization;
+    const char* english[] = {"Controller Assignment",
+                             "Two controllers ask for the same player: the first one detected gets it, and the other takes a free player.",
+                             "identical controllers: Disabled covers all of them, a player goes to the first detected.",
+                             "saved for controllers that are not connected.",
+                             "Detected controllers",
+                             "None. Connect a controller to assign it a player.",
+                             "Saved assignments",
+                             "Forget",
+                             "Forget the assignments of controllers that are not connected?",
+                             "Forgot the assignments of controllers that are not connected.",
+                             "The list of saved assignments is full. Forget the ones that are not connected first."};
+    SetActiveLanguage(kPortugueseBrazilKey);
+    for (const char* text : english) {
+        CHECK(std::string(Tr(text)) != text);
+    }
+    CHECK(std::string(Tr("Controller Assignment")) == "Atribuição de controles");
+    const std::string help = Tr(kControllerAssignmentHelpText);
+    CHECK(help != kControllerAssignmentHelpText && help.find("Desativado") != std::string::npos && help.find("Jogador do teclado") != std::string::npos);
+    for (int request = DCP_PAD_REQUEST_DISABLED; request <= 4; ++request) {
+        CHECK(std::string(Tr(dcp_pad_request_label(request))) != dcp_pad_request_label(request));
+    }
+    SetActiveLanguage("english");
+    for (const char* text : english) {
+        CHECK(std::string(Tr(text)) == text);
+    }
+    CHECK(std::string(Tr(kControllerAssignmentHelpText)) == kControllerAssignmentHelpText);
+}
+
+void TestControllerAssignmentLogic(const fs::path& base) {
+    const fs::path file = base / "controller_assignment_logic" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    WriteAll(file, "skip_intro = 1\n");
+    LauncherSettings settings(file);
+
+    const std::vector<DetectedController> raw = {{11, "Steam Virtual Gamepad", 0x28de, 0x11ff, 1}, {22, "DualShock 4", 0x054c, 0x09cc, 1},
+                                                 {22, "DualShock 4", 0x054c, 0x09cc, 1}, {33, "Xbox Controller", 0x045e, 0x0b12, 1}};
+    const std::vector<DetectedController> grouped = GroupControllers(raw);
+    CHECK(grouped.size() == 3 && grouped[0].key == 11 && grouped[1].key == 22 && grouped[1].count == 2 && grouped[2].key == 33 && grouped[2].count == 1);
+    CHECK(GroupControllers({}).empty());
+    CHECK(GroupControllers({{5, "A", 1, 2, 0}}).front().count == 1);
+
+    CHECK(ApplyAssignment(settings, 22, 1) && ApplyAssignment(settings, 11, DCP_PAD_REQUEST_DISABLED));
+    DcpPadRequests saved = LoadAssignments(file);
+    CHECK(saved.count == 0);
+    CHECK(settings.Save());
+    saved = LoadAssignments(file);
+    CHECK(saved.count == 2 && dcp_pad_assign_lookup(&saved, 22) == 1 && dcp_pad_assign_lookup(&saved, 11) == DCP_PAD_REQUEST_DISABLED);
+    CHECK(ApplyAssignment(settings, 22, DCP_PAD_REQUEST_AUTO));
+    CHECK(settings.Save());
+    saved = LoadAssignments(file);
+    CHECK(saved.count == 1 && dcp_pad_assign_lookup(&saved, 22) == 0 && dcp_pad_assign_lookup(&saved, 11) == DCP_PAD_REQUEST_DISABLED);
+
+    CHECK(ForgetAbsentAssignments(settings, grouped) == 0);
+    CHECK(ForgetAbsentAssignments(settings, {{33, "Xbox Controller", 0x045e, 0x0b12, 1}}) == 1);
+    CHECK(settings.Save());
+    CHECK(LoadAssignments(file).count == 0);
+
+    for (uint64_t key = 1; key <= DCP_PAD_ASSIGN_MAX; ++key) {
+        CHECK(ApplyAssignment(settings, key, 2));
+    }
+    const std::string before = settings.Get(kControllerAssignmentsKey);
+    CHECK(!ApplyAssignment(settings, 99, 3));
+    CHECK(settings.Get(kControllerAssignmentsKey) == before);
+    CHECK(ApplyAssignment(settings, 5, DCP_PAD_REQUEST_DISABLED) && ApplyAssignment(settings, 5, DCP_PAD_REQUEST_AUTO));
+    CHECK(ApplyAssignment(settings, 99, 3));
+    CHECK(ForgetAbsentAssignments(settings, {{99, "X", 1, 1, 1}}) == DCP_PAD_ASSIGN_MAX - 1);
+    CHECK(settings.Save());
+    saved = LoadAssignments(file);
+    CHECK(saved.count == 1 && dcp_pad_assign_lookup(&saved, 99) == 3);
+    CHECK(LauncherSettings(file).Get(kKeyboardPlayerKey, "auto") == "auto");
 }
 
 // The one gallery option: Off by default, in the Gameplay page after the skip offers, offered only where the Gallery
@@ -5710,6 +6074,158 @@ void TestLeaderboardPageFrames() {
     const bool isolated = real == user && real.parent_path() == temp && real.filename().string().starts_with(prefix);
     CHECK(isolated);
     if (isolated) fs::remove_all(real);
+}
+
+// The Keyboard Player row in real frames with no window: at every display scale and launcher size, in both languages, with each
+// saved value. The row never widens the page.
+void TestKeyboardPlayerRowFrames() {
+    for (const std::string_view language : {std::string_view("english"), kPortugueseBrazilKey}) {
+        localization::SetActiveLanguage(language);
+        for (const float scale : kDisplayScales) {
+            for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}, LogicalWindow{1920, 1080}}) {
+                for (const int setting : {int(DCP_KEYBOARD_PLAYER_AUTO), int(DCP_KEYBOARD_PLAYER_DISABLED)}) {
+                    ImGuiContext* context = ImGui::CreateContext();
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.IniFilename = nullptr;
+                    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+                    io.Fonts->AddFontDefault();
+                    ImGui::GetStyle().FontScaleDpi = scale;
+                    io.DisplaySize = ImVec2(window.width * scale, window.height * scale);
+                    MemorySettings settings;
+                    settings.Set(kKeyboardPlayerKey, dcp_keyboard_player_name(setting));
+                    trg::LauncherConfig config;
+                    config.settings = &settings;
+                    config.fonts.size = trg::layout::kTextBody;
+                    trg::Page controls;
+                    controls.name = "Controls";
+                    controls.draw = [](trg::Ui& ui) {
+                        std::vector<trg::Option> options;
+                        for (int entry = 0; entry < DCP_KEYBOARD_PLAYER_COUNT; ++entry) {
+                            options.push_back({dcp_keyboard_player_name(entry), dcp_keyboard_player_label(entry)});
+                        }
+                        ui.Choice("Keyboard Player", kKeyboardPlayerHelpText, kKeyboardPlayerKey,
+                                  dcp_keyboard_player_name(DCP_KEYBOARD_PLAYER_AUTO), options);
+                        ui.Toggle("Nintendo Controls", "Swaps Cross with Circle.", kNintendoControlsKey, false, "Off", "On");
+                    };
+                    config.pages.push_back(std::move(controls));
+                    auto launcher = std::make_unique<trg::Launcher>(std::move(config));
+                    for (int frame = 0; frame < 5; ++frame) {
+                        io.DeltaTime = 1.0f / 60.0f;
+                        ImGui::NewFrame();
+                        launcher->Frame();
+                        ImGui::Render();
+                    }
+                    ImGuiWindow* body = nullptr;
+                    for (ImGuiWindow* w : GImGui->Windows) {
+                        if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos) body = w;
+                    }
+                    CHECK(body != nullptr && body->ScrollMax.x == 0.0f && !body->ScrollbarX);
+                    CHECK(settings.Get(kKeyboardPlayerKey, "auto") == dcp_keyboard_player_name(setting));
+                    launcher.reset();
+                    ImGui::DestroyContext(context);
+                }
+            }
+        }
+    }
+    localization::SetActiveLanguage("english");
+}
+
+// The Controller Assignment rows in real frames with no window: every display scale and launcher size, both languages, with
+// no controller, one controller, identical controllers, a conflict and entries for controllers that are gone. The rows never
+// widen the page, every combo sits in the page in reading order, and a click on one opens its list.
+void TestControllerAssignmentFrames() {
+    struct Scenario {
+        const char* name;
+        std::vector<DetectedController> controllers;
+        std::vector<std::pair<uint64_t, int>> saved;
+    };
+    const std::string long_name = "Wireless Controller with a very long name that keeps going to test wrapping at every scale";
+    const std::vector<Scenario> scenarios = {
+        {"none", {}, {}},
+        {"issue", {{11, "Steam Virtual Gamepad", 0x28de, 0x11ff, 1}, {22, "DualShock 4", 0x054c, 0x09cc, 1}}, {{22, 1}}},
+        {"identical", {{22, "DualShock 4", 0x054c, 0x09cc, 2}}, {{22, DCP_PAD_REQUEST_DISABLED}}},
+        {"conflict", {{1, "A", 1, 1, 1}, {2, "A", 1, 2, 1}, {3, long_name, 3, 3, 1}, {4, "Xbox Controller", 0x045e, 0x0b12, 1}},
+         {{1, 1}, {2, 1}, {3, 4}, {77, 2}, {78, DCP_PAD_REQUEST_DISABLED}}},
+        {"absent", {}, {{70, 1}, {71, 2}, {72, 3}, {73, 4}, {74, DCP_PAD_REQUEST_DISABLED}}},
+    };
+    for (const std::string_view language : {std::string_view("english"), kPortugueseBrazilKey}) {
+        localization::SetActiveLanguage(language);
+        for (const float scale : kDisplayScales) {
+            for (const LogicalWindow& window : {LogicalWindow{900, 648}, LogicalWindow{1280, 720}, LogicalWindow{1920, 1080}}) {
+                for (const Scenario& scenario : scenarios) {
+                    ImGuiContext* context = ImGui::CreateContext();
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.IniFilename = nullptr;
+                    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+                    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+                    io.Fonts->AddFontDefault();
+                    ImGui::GetStyle().FontScaleDpi = scale;
+                    io.DisplaySize = ImVec2(window.width * scale, window.height * scale);
+                    MemorySettings settings;
+                    DcpPadRequests requests;
+                    std::memset(&requests, 0, sizeof(requests));
+                    for (const auto& [key, request] : scenario.saved) {
+                        dcp_pad_assign_set(&requests, key, request);
+                    }
+                    char text[DCP_PAD_ASSIGN_MAX * 32];
+                    dcp_pad_assign_format(&requests, text, sizeof(text));
+                    settings.Set(kControllerAssignmentsKey, text);
+                    std::vector<AssignmentControl> controls;
+                    trg::LauncherConfig config;
+                    config.settings = &settings;
+                    config.fonts.size = trg::layout::kTextBody;
+                    trg::Page page;
+                    page.name = "Controls";
+                    page.draw = [&](trg::Ui& ui) {
+                        controls.clear();
+                        if (ui.Section("Controller Assignment", true)) {
+                            DrawControllerAssignments(ui, GroupControllers(scenario.controllers), &controls);
+                        }
+                    };
+                    config.pages.push_back(std::move(page));
+                    auto launcher = std::make_unique<trg::Launcher>(std::move(config));
+                    const auto frames = [&](int count) {
+                        for (int frame = 0; frame < count; ++frame) {
+                            io.DeltaTime = 1.0f / 60.0f;
+                            ImGui::NewFrame();
+                            launcher->Frame();
+                            ImGui::Render();
+                        }
+                    };
+                    frames(5);
+                    ImGuiWindow* body = nullptr;
+                    for (ImGuiWindow* w : GImGui->Windows) {
+                        if (w->Active && std::string_view(w->Name).find("/##page_body_") != std::string_view::npos) body = w;
+                    }
+                    // ImGui rounds the stable content width up, so a scrollbar of 22.5 px leaves 0.5 px of horizontal scroll.
+                    CHECK(body != nullptr && body->ScrollMax.x < 1.0f && !body->ScrollbarX);
+                    CHECK(controls.size() == GroupControllers(scenario.controllers).size());
+                    float previous_top = -1.0f;
+                    for (size_t i = 0; body && i < controls.size(); ++i) {
+                        CHECK(controls[i].right > controls[i].left && controls[i].bottom > controls[i].top);
+                        CHECK(controls[i].left >= body->Pos.x && controls[i].right <= body->Pos.x + body->Size.x + 0.5f);
+                        CHECK(controls[i].top > previous_top);
+                        previous_top = controls[i].top;
+                    }
+                    CHECK(settings.Get(kControllerAssignmentsKey, "") == std::string(text));
+                    if (body && !controls.empty() && controls.front().bottom <= body->Pos.y + body->Size.y) {
+                        const AssignmentControl& first = controls.front();
+                        io.AddMousePosEvent((first.left + first.right) * 0.5f, (first.top + first.bottom) * 0.5f);
+                        frames(2);
+                        io.AddMouseButtonEvent(0, true);
+                        frames(1);
+                        io.AddMouseButtonEvent(0, false);
+                        frames(3);
+                        CHECK(GImGui->OpenPopupStack.Size == 1);
+                        CHECK(settings.Get(kControllerAssignmentsKey, "") == std::string(text));
+                    }
+                    launcher.reset();
+                    ImGui::DestroyContext(context);
+                }
+            }
+        }
+    }
+    localization::SetActiveLanguage("english");
 }
 
 void TestIntegrityBadgeFrames() {
@@ -13306,6 +13822,46 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-touchscreen|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    // dcp-launcher-tests keyboard-player: the ISSUE108-F8C294 Keyboard Player setting, Controls page, Portuguese text and
+    // real frames at every display scale, with the existing settings, defaults and localization checks they rely on.
+    if (argc == 2 && std::string(argv[1]) == "keyboard-player") {
+        const fs::path base = fs::temp_directory_path() / ("dcp_launcher_keyboard_player_" + std::to_string(getpid()));
+        fs::remove_all(base);
+        fs::create_directories(base);
+        TestSettings(base);
+        TestDefaultsAgree();
+        TestKeyboardPlayerSettings(base);
+        InGroup("keyboard-player", TestKeyboardPlayerControlsPage);
+        InGroup("keyboard-player", TestKeyboardPlayerPortuguese);
+        InGroup("keyboard-player", TestKeyboardPlayerRowFrames);
+        InGroup("keyboard-player", TestLauncherLocalization);
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-keyboard-player|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    // dcp-launcher-tests controller-assignment: the ISSUE108-A6E391 Controller Assignment setting, rows, Portuguese text and
+    // real frames at every display scale, with the existing settings, defaults and localization checks they rely on.
+    if (argc == 2 && std::string(argv[1]) == "controller-assignment") {
+        const fs::path base = fs::temp_directory_path() / ("dcp_launcher_controller_assignment_" + std::to_string(getpid()));
+        fs::remove_all(base);
+        fs::create_directories(base);
+        TestSettings(base);
+        TestDefaultsAgree();
+        TestKeyboardPlayerSettings(base);
+        TestControllerAssignmentSettings(base);
+        TestControllerAssignmentLogic(base);
+        InGroup("controller-assignment", TestControllerAssignmentSources);
+        InGroup("controller-assignment", TestControllerAssignmentPortuguese);
+        InGroup("controller-assignment", TestControllerAssignmentFrames);
+        InGroup("controller-assignment", TestLauncherLocalization);
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-controller-assignment|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "startup") {
         InGroup("startup", TestLauncherStartup);
         std::printf("%d checks, %d failed\n", g_checks, g_failures);
@@ -13498,6 +14054,13 @@ int main(int argc, char** argv) {
     TestTouchscreenModeSettings(base);
     TestTouchscreenControlsPage();
     TestTouchscreenPortuguese();
+    TestKeyboardPlayerSettings(base);
+    TestKeyboardPlayerControlsPage();
+    TestKeyboardPlayerPortuguese();
+    TestControllerAssignmentSettings(base);
+    TestControllerAssignmentLogic(base);
+    InGroup("controller-assignment", TestControllerAssignmentSources);
+    InGroup("controller-assignment", TestControllerAssignmentPortuguese);
     TestControllerRumbleSettings(base);
     TestNintendoControlsSettings(base);
     TestControllerExitShortcutSettings(base);
@@ -13547,6 +14110,8 @@ int main(int argc, char** argv) {
     InGroup("sidebar", TestSidebarScrollRange);
     InGroup("sidebar", TestSidebarScrollFrames);
     InGroup("leaderboards", TestLeaderboardPageFrames);
+    InGroup("keyboard-player", TestKeyboardPlayerRowFrames);
+    InGroup("controller-assignment", TestControllerAssignmentFrames);
     InGroup("integrity-badge-layout", TestIntegrityBadgeFrames);
     InGroup("layout", TestChromeLayout);
     InGroup("layout", TestLauncherDpiLayout);
