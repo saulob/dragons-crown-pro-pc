@@ -3971,7 +3971,8 @@ void TestLauncherStartup() {
     CHECK(loader.find("game_process,log_started ? log_path : NULL,launcher_renderer}") != std::string::npos);
     CHECK(loader.find("[--launcher-renderer %s]") != std::string::npos);
     CHECK(header.find("const char *launcher_renderer;") != std::string::npos && header.find("int dcp_launcher_renderer_known(") != std::string::npos);
-    const std::string requested = Between(app, "std::string RequestedRenderer(", "class LauncherApp {");
+    const std::string requested = Between(app, "std::string RequestedRenderer(", "bool SoftwareRecovery(");
+    CHECK(requested.find("launcher_renderer") != std::string::npos);
     CHECK(requested.find("settings") == std::string::npos && requested.find("Set(") == std::string::npos);
     // The game's Renderer is saved only by its own row, with one of its choices; the launcher's renderer never is.
     const size_t renderer_set = app.find("settings_.Set(kRendererKey");
@@ -3983,13 +3984,61 @@ void TestLauncherStartup() {
     CHECK((game == std::vector<std::string>{"--user", "u", kGameProcessArgument}));
 
     // Startup diagnostics: every step is a line of its own, flushed before the next driver call.
-    for (const char* part : {"RendererRequestLine(options.renderer, kWindows)", "RendererAttemptLine(", "RendererResultLine(selection)",
+    for (const char* part : {"RendererRequestLine(plan)", "RendererAttemptLine(", "RendererResultLine(selection)",
                              "StartupFailureLine(failure, detail)", "Launcher: startup: renderer trying=",
                              "dcp_startup_phase(\"launcher renderer selection\")", "std::fflush(nullptr);"}) {
         CHECK(host.find(part) != std::string::npos);
     }
-    CHECK(host.find("renderer trying=") < host.find("OpenRenderer(options, geometry, name)"));
+    CHECK(host.find("OpenRenderer(options, geometry, name, reached)") != std::string::npos);
+    CHECK(host.find("renderer trying=") < host.find("OpenRenderer(options, geometry, name, reached)"));
     CHECK(list.find("SummaryLine(report)") != std::string::npos);
+
+    // Issue #109: an attempt that never returns is on record before each step's driver call, and the next start reads it
+    // before the order is logged and tried.
+    const std::string open_host = Between(host, "bool LauncherHost::Open(", "// On a Windows GDI window");
+    const size_t read_marker = open_host.find("ReadRendererMarker(options.renderer_marker)");
+    const size_t planned = open_host.find("PlanLauncherRenderer(options.renderer, kWindows, found, another)");
+    const size_t recovery_logged = open_host.find("RendererRecoveryLine(plan)");
+    const size_t order_logged = open_host.find("LogLine(RendererRequestLine(plan));");
+    const size_t selected = open_host.find("SelectLauncherRenderer(\n        plan, options.renderer_marker,");
+    CHECK(read_marker != std::string::npos && planned != std::string::npos && recovery_logged != std::string::npos &&
+          order_logged != std::string::npos && selected != std::string::npos);
+    CHECK(read_marker < planned && planned < recovery_logged && recovery_logged < order_logged && order_logged < selected);
+    CHECK(open_host.find("options.another_instance()") != std::string::npos &&
+          open_host.find("found.state == RendererMarkerState::kStarted && options.another_instance") != std::string::npos);
+    CHECK(open_host.find("selection.marker_unwritable") != std::string::npos);
+    const std::string attempt = Between(host, "std::optional<RendererFailure> LauncherHost::OpenRenderer(", "bool LauncherHost::Open(");
+    CHECK(attempt.find("dcp_startup_phase(RendererPhase(name, stage));") < attempt.find("reached(stage);"));
+    const std::vector<std::pair<const char*, const char*>> steps = {
+        {"step(RendererStage::kPin);", "PinRendererModules(name, pinned_modules_)"},
+        {"step(RendererStage::kWindow);", "window_ = OpenWindow(options, geometry);"},
+        {"step(RendererStage::kCreate);", "SDL_CreateRenderer(window_,"},
+        {"step(RendererStage::kProbe);", "ProbeFirstFrame()"},
+        {"step(RendererStage::kBackend);", "ImGui::CreateContext()"}};
+    size_t previous = 0;
+    for (const auto& [step, call] : steps) {
+        const size_t at = attempt.find(step), made = attempt.find(call);
+        CHECK(at != std::string::npos && made != std::string::npos && previous <= at && at < made);
+        previous = made;
+    }
+    CHECK(attempt.find("return RendererFailure{RendererStage::kWindow, SdlError(\"window\")};") != std::string::npos);
+    // The launcher renderer's record never reaches the game's settings or its renderer.
+    CHECK(host.find("kRendererKey") == std::string::npos && host.find("dcp.ini") == std::string::npos &&
+          host.find("settings") == std::string::npos);
+    const std::string record = Between(app, "void RecordRendererAttempts(", "#ifndef __ANDROID__");
+    CHECK(record.find("/ kRendererMarker;") != std::string::npos && record.find("OtherProcessRunning(") != std::string::npos);
+    CHECK(record.find("#ifdef __ANDROID__") < record.find("options.renderer_marker ="));
+    CHECK(record.find("Set(") == std::string::npos && record.find("settings") == std::string::npos);
+    const std::string run_open = Between(app, "bool Run(Outcome& outcome) {", "host_.Open(options)");
+    CHECK(run_open.find("if (!options.hidden) {\n            RecordRendererAttempts(options, config_);") != std::string::npos);
+    // The record does not wait for game files: the window opens with none installed.
+    CHECK(run_open.find("files_") == std::string::npos && run_open.find("build_") == std::string::npos);
+    CHECK(LauncherWanted(false, true, false, false) && LauncherWanted(false, true, false, true));
+    CHECK(Between(app, "DcpLauncherResult ExplainInWindow(", "DcpLauncherResult PlayOrExplain(")
+              .find("RecordRendererAttempts(options, config);") != std::string::npos);
+    const std::string android_host = ReadAll(source / "android" / "native" / "launcher_host_android.cpp");
+    CHECK(!android_host.empty() && android_host.find("renderer_marker") == std::string::npos &&
+          android_host.find("RendererMarker") == std::string::npos);
 
     // The game's renderer setting: one list of renderers and Vulkan levels, Auto by default and the only fallback.
     std::vector<std::string> keys;
@@ -12890,7 +12939,7 @@ void TestSkippedLauncherPatches() {
     const size_t fail = launcher.find("if (!run.result.ok) {", play);
     const size_t go = launcher.find("return PlayOrExplain(config, settings);", play);
     CHECK(play != std::string::npos && fail != std::string::npos && go != std::string::npos && fail < go);
-    CHECK(launcher.find("return ExplainInWindow(\"Launcher\", kSavedPatchesFailed, kSavedPatchesAdvice, config.launcher_renderer);", fail) < go);
+    CHECK(launcher.find("return ExplainInWindow(\"Launcher\", kSavedPatchesFailed, kSavedPatchesAdvice, config);", fail) < go);
 
     std::error_code ec;
     fs::remove_all(base, ec);

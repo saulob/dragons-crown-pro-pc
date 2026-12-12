@@ -482,6 +482,18 @@ bool SoftwareRecovery(const DcpLauncherConfig& config) {
     return RequestedRenderer(config) == kLauncherRendererSoftware;
 }
 
+// A launcher window opened from the user folder remembers a renderer attempt that never returned (kRendererMarker).
+// Android's own host opens no SDL renderer.
+void RecordRendererAttempts(HostOptions& options, const DcpLauncherConfig& config) {
+#ifdef __ANDROID__
+    (void)options;
+    (void)config;
+#else
+    options.renderer_marker = PathFromUtf8(config.user_dir ? config.user_dir : "user") / kRendererMarker;
+    options.another_instance = [] { return OtherProcessRunning(trg::update::CurrentExecutablePath()); };
+#endif
+}
+
 #ifndef __ANDROID__
 // The gamepads SDL lists in the launcher process, which the game lists the same way; one entry per model.
 std::vector<DetectedController> DetectControllers() {
@@ -531,6 +543,9 @@ public:
         const char* shots = std::getenv("DCP_LAUNCHER_SHOTS");
         options.hidden = shots != nullptr;
         options.renderer = RequestedRenderer(config_);
+        if (!options.hidden) {
+            RecordRendererAttempts(options, config_);
+        }
         dcp_startup_phase("launcher opening");
         if (!host_.Open(options)) {
             return false;
@@ -2693,10 +2708,11 @@ DcpLauncherResult ReportLauncherFailure(const std::string& detail, bool software
     return DCP_LAUNCHER_BLOCKED;
 }
 
-DcpLauncherResult ExplainInWindow(const char* topic, const char* cause, const char* advice, const char* renderer) {
+DcpLauncherResult ExplainInWindow(const char* topic, const char* cause, const char* advice, const DcpLauncherConfig& config) {
     LauncherHost host;
     HostOptions options;
-    options.renderer = renderer && *renderer ? renderer : std::string(kLauncherRendererAuto);
+    options.renderer = RequestedRenderer(config);
+    RecordRendererAttempts(options, config);
     options.title = kPortTitle;
     options.width = 640;
     options.height = 300;
@@ -2728,7 +2744,7 @@ DcpLauncherResult PlayOrExplain(const DcpLauncherConfig& config, const LauncherS
     localization::SetActiveLanguage(LauncherLanguageKey(settings, settings.Get(kTextLanguageKey, "english")));
     char cause[320] = "", advice[320] = "";
     if (config.check_graphics && !config.check_graphics(cause, sizeof(cause), advice, sizeof(advice))) {
-        return ExplainInWindow("Graphics", cause, advice, config.launcher_renderer);
+        return ExplainInWindow("Graphics", cause, advice, config);
     }
     if (!SeparateGameProcess(config, settings)) {
         return DCP_LAUNCHER_PLAY;
@@ -2737,7 +2753,7 @@ DcpLauncherResult PlayOrExplain(const DcpLauncherConfig& config, const LauncherS
     if (StartGameProcess(config, error)) {
         return DCP_LAUNCHER_GAME_STARTED;
     }
-    return ExplainInWindow("Launcher", "Could not start the game.", TrValue(error).c_str(), config.launcher_renderer);
+    return ExplainInWindow("Launcher", "Could not start the game.", TrValue(error).c_str(), config);
 }
 
 constexpr char kSavedPatchesFailed[] =
@@ -2756,7 +2772,7 @@ DcpLauncherResult PlayWithSavedPatches(const DcpLauncherConfig& config, const La
                 run.result.detail.empty() ? "" : ": ", run.result.detail.c_str());
         }
         if (!run.result.ok) {
-            return ExplainInWindow("Launcher", kSavedPatchesFailed, kSavedPatchesAdvice, config.launcher_renderer);
+            return ExplainInWindow("Launcher", kSavedPatchesFailed, kSavedPatchesAdvice, config);
         }
     }
     return PlayOrExplain(config, settings);

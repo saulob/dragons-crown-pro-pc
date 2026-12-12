@@ -98,6 +98,46 @@ void LogLine(const std::string& line) {
     std::fflush(nullptr);
 }
 
+#ifdef _WIN32
+std::string WideToUtf8(const std::wstring& wide) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(static_cast<size_t>(size > 0 ? size : 0), '\0');
+    if (size > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), text.data(), size, nullptr, nullptr);
+    }
+    return text;
+}
+
+// A pinned module found by name before the system folder (the program's folder first) is a wrapper or an overlay, not the
+// system's Direct3D.
+void LogForeignRendererModules(std::string_view renderer) {
+    wchar_t system[MAX_PATH];
+    const UINT system_length = GetSystemDirectoryW(system, MAX_PATH);
+    if (system_length == 0 || system_length >= MAX_PATH) {
+        return;
+    }
+    const std::filesystem::path system_folder(std::wstring(system, system_length));
+    for (const std::string_view module : RendererModulesToPin(renderer)) {
+        const std::wstring wide(module.begin(), module.end());
+        const HMODULE handle = GetModuleHandleW(wide.c_str());
+        wchar_t path[32768];
+        const DWORD length = handle ? GetModuleFileNameW(handle, path, static_cast<DWORD>(std::size(path))) : 0;
+        if (length == 0 || length >= std::size(path)) {
+            continue;
+        }
+        const std::filesystem::path file(std::wstring(path, length));
+        std::error_code ec;
+        const bool system_copy = std::filesystem::equivalent(file.parent_path(), system_folder, ec);
+        if (!ec && !system_copy) {
+            LogLine("Launcher: startup: renderer module " + std::string(module) +
+                    " is not the system copy: " + WideToUtf8(file.wstring()));
+        }
+    }
+}
+#else
+void LogForeignRendererModules(std::string_view) {}
+#endif
+
 } // namespace
 
 #ifdef _WIN32
@@ -176,15 +216,23 @@ std::optional<RendererFailure> LauncherHost::ProbeFirstFrame() {
 }
 
 std::optional<RendererFailure> LauncherHost::OpenRenderer(const HostOptions& options, const Geometry& geometry,
-                                                          std::string_view name) {
+                                                          std::string_view name, const RendererStep& reached) {
+    const auto step = [&](RendererStage stage) {
+        dcp_startup_phase(RendererPhase(name, stage));
+        reached(stage);
+    };
+    step(RendererStage::kPin);
     const std::string unpinned = PinRendererModules(name, pinned_modules_);
     if (!unpinned.empty()) {
         return RendererFailure{RendererStage::kPin, "cannot keep " + unpinned + " loaded"};
     }
+    LogForeignRendererModules(name);
+    step(RendererStage::kWindow);
     window_ = OpenWindow(options, geometry);
     if (!window_) {
-        return RendererFailure{RendererStage::kCreate, SdlError("window")};
+        return RendererFailure{RendererStage::kWindow, SdlError("window")};
     }
+    step(RendererStage::kCreate);
     const std::string sdl_name(name);
     renderer_ = SDL_CreateRenderer(window_, sdl_name.empty() ? nullptr : sdl_name.c_str());
     if (!renderer_) {
@@ -192,11 +240,13 @@ std::optional<RendererFailure> LauncherHost::OpenRenderer(const HostOptions& opt
     }
     const char* created = SDL_GetRendererName(renderer_);
     renderer_name_ = created ? created : "";
+    step(RendererStage::kProbe);
     if (std::optional<RendererFailure> failure = ProbeFirstFrame()) {
         return failure;
     }
     ConfigureVsync();
 
+    step(RendererStage::kBackend);
     IMGUI_CHECKVERSION();
     imgui_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_);
@@ -259,16 +309,26 @@ bool LauncherHost::Open(const HostOptions& options) {
     }
 
     dcp_startup_phase("launcher renderer selection");
-    LogLine(RendererRequestLine(options.renderer, kWindows));
+    const RendererMarker found = ReadRendererMarker(options.renderer_marker);
+    const bool another = found.state == RendererMarkerState::kStarted && options.another_instance && options.another_instance();
+    const RendererPlan plan = PlanLauncherRenderer(options.renderer, kWindows, found, another);
+    if (const std::string recovery = RendererRecoveryLine(plan); !recovery.empty()) {
+        LogLine(recovery);
+    }
+    LogLine(RendererRequestLine(plan));
     const RendererSelection selection = SelectLauncherRenderer(
-        options.renderer, kWindows,
-        [&](std::string_view name) {
+        plan, options.renderer_marker,
+        [&](std::string_view name, const RendererStep& reached) {
             LogLine("Launcher: startup: renderer trying=" + AttemptLabel(name));
-            std::optional<RendererFailure> failure = OpenRenderer(options, geometry, name);
+            std::optional<RendererFailure> failure = OpenRenderer(options, geometry, name, reached);
             LogLine(RendererAttemptLine({std::string(name), failure}));
             return failure;
         },
         [this] { ReleaseWindow(); });
+    dcp_startup_phase("launcher renderer selection done");
+    if (selection.marker_unwritable) {
+        LogLine(std::string("Launcher: startup: renderer recovery file not writable file=") + kRendererMarker);
+    }
     LogLine(RendererResultLine(selection));
     if (!selection.opened) {
         return Fail(StartupFailure::kRenderer, RendererFailureText(selection));

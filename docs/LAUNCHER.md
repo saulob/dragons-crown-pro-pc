@@ -98,6 +98,16 @@ failure there releases everything that attempt created and the next renderer is 
 opens, a message box of the system (Windows `MessageBoxW`, SDL's message box on Linux) lists what failed and the process exits
 with code 1; the game is not started and the log is kept.
 
+**Interrupted renderer start (issue #109).** A driver that ends the process or hangs inside the Direct3D 11 attempt (SDL's
+accelerated attempt on Linux) returns no failure, so no fallback can follow it. While that attempt runs, `launcher_renderer.pending`
+in the user folder names it and the step it began (`pin`, `window`, `create`, `first_frame`, `imgui_backend`); it is removed as
+soon as the attempt returns, opened or failed. A start that finds the file left behind, with no other copy of the program
+running, leaves that renderer out of Auto and opens with software, and from then on every start does the same, so no start fails
+in turn. Starting once with `--launcher-renderer direct3d11` and getting the launcher, or deleting the file, brings Direct3D 11
+back. If another copy is running (a launcher that hung, or one opening at the same moment), that start uses software without
+recording anything. Software recovery mode, page screenshots and Android never read or write the file; the game's **Renderer**
+setting is not affected. A driver that hangs still leaves that process hidden and running until it is ended.
+
 **Software recovery mode.** For a system where the launcher does not open at all, start the program with the launcher forced and
 SDL's software renderer:
 
@@ -128,12 +138,14 @@ result code: the probe writes `gpu_probe.pending` into the user folder first and
 the file, skips the probe (the Graphics card row says so) and the launcher opens; delete the file to ask again. A driver that
 hangs inside the probe still freezes the launcher window, which is why software recovery mode skips it.
 
-**Log lines** (`Launcher: startup: ...`, flushed as they are written): `renderer requested=... order=...`, `renderer trying=...`,
-`renderer attempt=... result=ok|failed stage=pin|create|first_frame|imgui_backend reason=...`, `renderer effective=... fallback=0|1
-fallback_reason=...`, `failed kind=sdl_video|no_display|window|renderer detail=... phase=...`, `game renderer setting=...`, `home cache downloads=loaded|missing
+**Log lines** (`Launcher: startup: ...`, flushed as they are written): `renderer skipped=... reason=last_start_unfinished|earlier_start_unfinished|another_instance_running
+unfinished=<renderer>_<step> file=launcher_renderer.pending`, `renderer requested=... order=...`, `renderer trying=...`,
+`renderer module d3d11.dll|dxgi.dll is not the system copy: <path>` (a wrapper or overlay found first), `renderer attempt=...
+result=ok|failed stage=pin|window|create|first_frame|imgui_backend reason=...`, `renderer recovery file not writable`, `renderer
+effective=... fallback=0|1 fallback_reason=... skipped=...`, `failed kind=sdl_video|no_display|window|renderer detail=... phase=...`, `game renderer setting=...`, `home cache downloads=loaded|missing
 service=loaded|missing|expired`, `home refresh started|completed source=downloads|service ...`, `vulkan probe
 starting`, `vulkan probe status=... api=... code=... devices=... usable=...`, and the startup phase of a crash report
-(`Crash: startup phase:`). The CPU check lines (`CPU: missing ...`) and the game's own `Renderer:` and `GPU:` lines are separate,
+(`Crash: startup phase:`, `launcher renderer <renderer> <step>` during an attempt). The CPU check lines (`CPU: missing ...`) and the game's own `Renderer:` and `GPU:` lines are separate,
 which tells a processor failure, an SDL video failure, a Direct3D 11 or software failure, a Vulkan probe failure and a game
 renderer failure apart.
 

@@ -197,7 +197,10 @@ PLAYING
 - If the launcher window does not open, start the AppImage with
   --launcher --launcher-renderer software. It draws the launcher with software
   rendering for that start only and skips the Vulkan graphics card check; the
-  game's Renderer setting is not changed.
+  game's Renderer setting is not changed. If a start closed or froze while the
+  launcher was opening its window, the next start uses software rendering by
+  itself and keeps doing so; delete launcher_renderer.pending in the user
+  folder to try the accelerated renderer again.
 
 
 WHERE THINGS ARE

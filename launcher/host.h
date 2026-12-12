@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,6 +30,8 @@ struct HostOptions {
     std::optional<WindowPlacement> restore;  // used when it lies on a display
     bool hidden = false;                     // page screenshots without showing the window
     std::string renderer = std::string(kLauncherRendererAuto); // --launcher-renderer; never saved
+    std::filesystem::path renderer_marker;                     // kRendererMarker in the user folder; empty: no recovery
+    std::function<bool()> another_instance;                    // another copy of this program is running
 };
 
 // A message box of the system itself, for when no renderer opens. Independent of SDL's renderers and of Vulkan.
@@ -94,7 +98,8 @@ private:
     struct Geometry;
     bool Fail(StartupFailure failure, const std::string& detail);
     SDL_Window* OpenWindow(const HostOptions& options, const Geometry& geometry);
-    std::optional<RendererFailure> OpenRenderer(const HostOptions& options, const Geometry& geometry, std::string_view name);
+    std::optional<RendererFailure> OpenRenderer(const HostOptions& options, const Geometry& geometry, std::string_view name,
+                                                const RendererStep& reached);
     std::optional<RendererFailure> ProbeFirstFrame();
     void ReleaseWindow();
     bool PumpEvents();

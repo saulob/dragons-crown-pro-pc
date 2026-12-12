@@ -28,8 +28,9 @@
   dcp-net-tests) and the Early Story Online tests, and reports their result alone.
 .PARAMETER LauncherRenderer
   Builds and runs only the DCP-RFWKVY launcher renderer regression (the renderer group of dcp-launcher-tests: Direct3D 11
-  with the issue #45 module pins, software fallback, present stall telemetry, frame cap) and reports its result alone. The
-  normal run includes the same group.
+  with the issue #45 module pins, software fallback, present stall telemetry, frame cap) and the issue #109 interrupted
+  renderer start (the startup group of dcp-launcher-tests and dcp-launcher-startup-tests), and reports their result alone.
+  The normal run includes the same groups.
 .PARAMETER RecompLauncher
   Builds and runs the headless launcher, updater and manifest tests on Windows and, through WSL, tools/build.sh --recomplauncher. Requires Python and the official schema (DCP_RECOMPLAUNCHER_SCHEMA or cache\recomplauncher\recomplauncher.schema.json).
 .PARAMETER RecompLauncherBuildDir
@@ -620,7 +621,7 @@ $supportedBuilds = 'CUSA10454 1.00 USA', 'CUSA10454 1.01 USA', 'CUSA07001 1.00 J
 $tests = @(
     (Test-Step 'Windows memory tests (sparse backing, commitment, aliases, release)' 'dcp-memory-windows-tests'),
     (Test-Step 'launcher tests (profiles, install, update archives, languages, prompts, settings, and the launcher UI groups: icons, licenses, header art, DPI layout, scrollbar gutter, separators, sidebar, navigation, renderer, Online page)' 'dcp-launcher-tests' -Parity -Capture),
-    (Test-Step 'launcher startup without Vulkan (G8K2W: renderer fallback, recovery option, Vulkan probe scenarios, graphics card list)' 'dcp-launcher-startup-tests'),
+    (Test-Step 'launcher startup without Vulkan (G8K2W: renderer fallback, recovery option, Vulkan probe scenarios, graphics card list; issue #109: interrupted renderer start)' 'dcp-launcher-startup-tests'),
     (Test-Step 'launcher static gate (source hygiene, TRG patch chain, compiler warnings, Windows and Linux syntax-only compiles)' -Script 'tests\launcher_gate_tests.ps1' -Capture `
         -Arguments (@('-BuildDir', $buildDir) + @(if ($SkipLinux) { '-SkipLinux' }))),
     (Test-Step 'PT-BR localization checks (ptbr.py selftest, validate, parity)' -Block { Invoke-PtBrLocalizationChecks } -Capture -Key 'PT-BR localization checks'),
@@ -803,7 +804,7 @@ $bossBattleTelemetrySuites = @('dcp-boss-battle-telemetry-tests', 'dcp-boss-batt
                                'dcp-boss-battle-record-tests', 'dcp-boss-battle-menu-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
 $leaderboardsSuites = @('dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-tests', 'dcp-feature-sites-tests', 'dcp-trophy-tests', 'dcp-launcher-tests')
 $earlyStorySessionSuites = 'dcp-net-tests', 'dcp-early-story-tests'
-$launcherRendererSuites = @('dcp-launcher-tests')
+$launcherRendererSuites = @('dcp-launcher-tests', 'dcp-launcher-startup-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
 $startupBootsBuildTargets = @('dragons_crown_pro')
 $gameInstallBuildTargets = @('dcp-game-install-tests', 'dcp-executable-identity-tests', 'launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj')
@@ -891,7 +892,10 @@ if ($VoiceLanguage) {
 } elseif ($LauncherRenderer) {
     $tests = @(
         (Test-Step 'DCP-RFWKVY launcher renderer and presentation (dcp-launcher-tests renderer)' 'dcp-launcher-tests' -Capture `
-            -Key 'dcp-launcher-tests renderer' -Arguments @('renderer'))
+            -Key 'dcp-launcher-tests renderer' -Arguments @('renderer')),
+        (Test-Step 'issue #109 launcher startup wiring (dcp-launcher-tests startup: recovery record, steps, Android and game renderer untouched)' 'dcp-launcher-tests' -Capture `
+            -Key 'dcp-launcher-tests startup' -Arguments @('startup')),
+        ($tests | Where-Object { $_.Exe -eq 'dcp-launcher-startup-tests' })
     )
     $requiredSuites = $launcherRendererSuites
 } elseif ($HeadlessCli) {
@@ -1188,6 +1192,10 @@ if ($LauncherRenderer) {
     if ($rendererState -ne 'PASS' -and -not $failed.Contains('dcp-launcher-tests renderer')) { $failed.Add('dcp-launcher-tests renderer') }
     Write-Host ''
     Write-Host "DCP-RFWKVY launcher renderer and presentation: $rendererState" -ForegroundColor Cyan
+    $startupLine = @($captured['dcp-launcher-tests startup']) | Where-Object { "$_" -like 'GROUP|launcher-startup|*' } | Select-Object -First 1
+    $startupState = if ($startupLine) { "$startupLine".Split('|')[2] } else { 'FAIL (no result)' }
+    if ($startupState -ne 'PASS' -and -not $failed.Contains('dcp-launcher-tests startup')) { $failed.Add('dcp-launcher-tests startup') }
+    Write-Host "Issue #109 launcher startup wiring: $startupState" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
