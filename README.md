@@ -19,6 +19,11 @@
 ## Features
 
 - **Android (ARM64), new and experimental**: the same game, launcher, settings, saves and online play on Android phones and tablets, with an on-screen controller, the screen as the PS4 touchpad and support for Bluetooth and USB controllers. The game's x86-64 code is translated to ARM64 while it runs, and the graphics use Vulkan, with a bundled Mesa Turnip driver on Qualcomm Adreno GPUs. It has been tested only on a small number of devices, so it is not promised to work on yours. See [Android](#android)
+
+<img width="1280" height="960" alt="Android" src="https://github.com/user-attachments/assets/cb54af63-7565-4b2a-851d-a4ee65de659e" />
+
+<img width="1280" height="960" alt="Android" src="https://github.com/user-attachments/assets/c69c8ebe-c19b-4380-a451-be5ef25c3167" />
+  
 - **Saves page**: manage the installed game's saves: see each SAVE0.DAT at a glance (status, CRC, DATA slots, characters), make backups, restore one, export it, and import a PS4 or a PS3 save, always with a backup of the save being replaced. Characters are edited on the Editor page. See [Saves](#saves)
 - **Character Editor** (new, exclusive to this PC port): on the launcher's **Editor** page, pick a save and a character, then recolor individual parts of its appearance, hide supported parts, or edit its name, level, skill points, HP and stats. Each saved character keeps its own look, and other players with a compatible version see it online. See [Editor](#editor)
 - **Comms Wheel (Quick Chat)** (new): eight quick messages for online rooms (Ready, Hello, Need help, Let's go, Group up, Follow me, Good job, Thanks), shown in the game's own greeting balloon, from a controller or the keyboard, with no typing or voice chat. See [Comms Wheel (Quick Chat)](#comms-wheel-quick-chat)
