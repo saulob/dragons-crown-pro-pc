@@ -2746,7 +2746,8 @@ void TestAppearanceStubs() {
     enum : size_t { kAtlas = 0x100, kUnitOf = 0x180, kItemOf = 0x1c0, kGetterA = 0x200, kGetterB = 0x280, kSelect = 0x300,
                     kCopy = 0x400, kSet = 0x500, kName = 0x580, kWeaponName = 0x600, kShieldName = 0x640,
                     kWeaponGetters = 0x680, kNative = 0x800, kArmsDefault = 0x840, kArmsOther = 0x880, kShieldDefault = 0x8c0,
-                    kShieldOther = 0x900, kWeaponPreview = 0x940, kShieldPreview = 0x9a0, kImage = 0x1000 };
+                    kShieldOther = 0x900, kWeaponPreview = 0x940, kShieldPreview = 0x9a0, kKindOneSet = 0xa00, kClone = 0xa40,
+                    kCloneStride = 0x80, kCloneCall = 52, kImage = 0x1000 };
     uint8_t* image = ExecutableMemory(0x4000);
     if (!image) {
         std::printf("no executable memory: appearance stub execution skipped\n");
@@ -2822,6 +2823,17 @@ void TestAppearanceStubs() {
                          0xff, 0xff, 0x01, 0x23, 0x70, 0x40, 0x0f, 0xbe, 0x79, 0x27, 0xe8, 0, 0, 0, 0, 0x41, 0x5e, 0xc3});
         PutRel(image, at + 27, function);
     }
+    // clone(actor, effect, class, preset): the Teleport afterimage path, its explicit set call byte for byte the game's.
+    Put(image + kKindOneSet, {0xc3});
+    for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
+        const size_t at = kClone + c * kCloneStride;
+        Put(image + at, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x83, 0xec, 0x48, 0x49, 0x89, 0xfc, 0x49,
+                         0x89, 0xf6, 0x41, 0x89, 0xd5, 0x89, 0x4d, 0xbc, 0x41, 0x0f, 0xbf, 0x94, 0x24, 0xb8, 0x07, 0x00, 0x00, 0x4c,
+                         0x89, 0xf7, 0xe8, 0, 0, 0, 0, 0x8b, 0x55, 0xbc, 0x4c, 0x89, 0xf7, 0x44, 0x89, 0xee, 0xe8, 0, 0, 0, 0,
+                         0x48, 0x83, 0xc4, 0x48, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0xc3});
+        PutRel(image, at + 38, kKindOneSet);
+        PutRel(image, at + kCloneCall, kSet);
+    }
 
     AppearanceSites sites{};
     CHECK(appearance_hooks_locate(image, kImage, &sites) == 1);
@@ -2831,6 +2843,7 @@ void TestAppearanceStubs() {
     CHECK(sites.unit_weapon[1][0] == weapon_getters[2] + 72 && sites.unit_weapon[1][1] == weapon_getters[3] + 72);
     CHECK(sites.select_weapon[0] == kWeaponPreview + 27 && sites.select_weapon[1] == kShieldPreview + 27);
     CHECK(sites.weapon_name[0] == kWeaponName && sites.weapon_name[1] == kShieldName);
+    for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) CHECK(sites.effect_clone[c] == kClone + c * kCloneStride + kCloneCall);
 
     using Getter = const char*(GUEST_HOOK_ABI*)(uint64_t owner);
     using Preview = const char*(GUEST_HOOK_ABI*)(uint64_t holder);
@@ -2915,6 +2928,54 @@ void TestAppearanceStubs() {
     copy(effect_address, owner(zora));
     CHECK(std::string(name(effect_address)) == "NATIVE");
 
+    // Issue #107: an effect given its actor's own class and preset (Teleport) wears that character's look; the same
+    // explicit set from any other caller, another character or another class stays native.
+    using Clone = void(GUEST_HOOK_ABI*)(uint64_t actor, uint64_t effect, int klass, int color);
+    for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
+        const Clone clone = reinterpret_cast<Clone>(image + kClone + c * kCloneStride);
+        std::fill(effect.begin(), effect.end(), uint8_t(0));
+        clone(owner(vivian), effect_address, 1, 3);
+        CHECK(effect[0x38e6] == 2 && effect[0x38e8] == 1 && effect[0x38ea] == 3);
+        CHECK(std::string(name(effect_address)) == served[0].entry);
+        clone(owner(nicky), effect_address, 1, 3);
+        CHECK(std::string(name(effect_address)) == served[1].entry);
+        set(effect_address, 1, 3);
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+        clone(owner(zora), effect_address, 1, 3);
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+        clone(owner(vivian), effect_address, 2, 3);
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+        clone(owner(vivian), effect_address, 1, 3);
+        copy(effect_address, owner(zora));
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+    }
+
+    // The Teleport casters themselves: two Wizards of one preset with different looks, a Sorceress, a plain Wizard.
+    const FakeCharacter merlin(5, 2, IdentityFor(2, 0x21)), gandalf(5, 2, IdentityFor(2, 0x22)), circe(4, 0, IdentityFor(2, 0x23));
+    const FakeCharacter plain_wizard(5, 2, IdentityFor(2, 0x24));
+    g_fake_party = {&vivian, &nicky, &zora, &merlin, &gandalf, &circe, &plain_wizard};
+    const AppearanceInstance casters[] = {
+        InstanceFor(IdentityFor(2, 0x21), 5, 2, "PLAYER/WIZARD02_D3C01_CCCCCCCC.FTX", "DATA 3 slot 1 Wizard colour 2"),
+        InstanceFor(IdentityFor(2, 0x22), 5, 2, "PLAYER/WIZARD02_D3C02_DDDDDDDD.FTX", "DATA 3 slot 2 Wizard colour 2"),
+        InstanceFor(IdentityFor(2, 0x23), 4, 0, "PLAYER/SORCERESS00_D3C03_EEEEEEEE.FTX", "DATA 3 slot 3 Sorceress colour 0"),
+    };
+    appearance_hooks_set_instances(casters, 3);
+    for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
+        const Clone clone = reinterpret_cast<Clone>(image + kClone + c * kCloneStride);
+        clone(owner(merlin), effect_address, 5, 2);
+        CHECK(std::string(name(effect_address)) == casters[0].entry);
+        clone(owner(gandalf), effect_address, 5, 2);
+        CHECK(std::string(name(effect_address)) == casters[1].entry);
+        clone(owner(circe), effect_address, 4, 0);
+        CHECK(std::string(name(effect_address)) == casters[2].entry);
+        clone(owner(plain_wizard), effect_address, 5, 2);
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+        clone(owner(vivian), effect_address, 1, 3); // vivian's look is no longer served
+        CHECK(std::string(name(effect_address)) == "NATIVE");
+    }
+    appearance_hooks_set_instances(served, 2);
+    g_fake_party = {&vivian, &nicky, &zora};
+
     appearance_hooks_set_instances(nullptr, 0);
     CHECK(std::string(getter_a(owner(vivian))) == "NATIVE");
     CHECK(weapon(weapon_getters[0], owner(vivian)) == "PLAYER/FIGHTER00_ARMS01.FTX");
@@ -2962,14 +3023,15 @@ void TestAppearanceSites(const fs::path& source_dir) {
         const char* folder;
         uint64_t unit[2], select, copy, set, name;
         uint64_t weapon_unit[2][2], weapon_select[2], weapon_name[2];
+        uint64_t clone[APPEARANCE_CLONE_HOOK_COUNT]; // zero: not read from a local image yet
     };
     static const Expected kBuilds[] = {
         {"v1.03", {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
-         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}},
+         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
         {"CUSA10454-1.01", {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
-         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}},
+         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
         {"CUSA07001-1.00", {0x107f8d, 0x2df19d}, 0x39e991, 0x30d5c0, 0x30d660, 0x30d34e,
-         {{0x107ee8, 0x2df0f8}, {0x107f48, 0x2df158}}, {0x39e91d, 0x39e972}, {0x24f30, 0x25070}},
+         {{0x107ee8, 0x2df0f8}, {0x107f48, 0x2df158}}, {0x39e91d, 0x39e972}, {0x24f30, 0x25070}, {0x1adcab, 0x1add69, 0x1adef9}},
         {"CUSA07001-1.02", {0x10826d, 0x2df56d}, 0x39edd1, 0x30d990, 0x30da30, 0x30d71e,
          {{0x1081c8, 0x2df4c8}, {0x108228, 0x2df528}}, {0x39ed5d, 0x39edb2}, {0x24f50, 0x25090}},
         {"CUSA07001-1.03", {0x1082bd, 0x2df5bd}, 0x39ee21, 0x30d9e0, 0x30da80, 0x30d76e,
@@ -2995,6 +3057,10 @@ void TestAppearanceSites(const fs::path& source_dir) {
             CHECK(sites.unit_weapon[w][0] == build.weapon_unit[w][0] && sites.unit_weapon[w][1] == build.weapon_unit[w][1]);
             CHECK(sites.select_weapon[w] == build.weapon_select[w] && sites.weapon_name[w] == build.weapon_name[w]);
         }
+        for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
+            if (build.clone[0]) CHECK(sites.effect_clone[c] == build.clone[c]);
+            else CHECK(sites.effect_clone[0] != 0 && sites.effect_clone[c] >= sites.effect_clone[0] && sites.effect_clone[c] - sites.effect_clone[0] < 0x400);
+        }
         const size_t size = image.size(), room = appearance_hooks_stub_bytes();
         image.resize(size + 0x1000 + room);
         auto wizard = InstanceFor(IdentityFor(0, 3), 5, 0, "UP", "");
@@ -3005,7 +3071,8 @@ void TestAppearanceSites(const fs::path& source_dir) {
         for (const uint64_t site : sites.menu_portrait) CHECK(site > 0 && site < size && image[site] == 0xe9);
         for (const uint64_t site : {sites.unit_atlas[0], sites.unit_atlas[1], sites.select_atlas, sites.effect_copy,
                                     sites.effect_set, sites.effect_atlas, sites.unit_weapon[0][0], sites.unit_weapon[0][1],
-                                    sites.unit_weapon[1][0], sites.unit_weapon[1][1], sites.select_weapon[0], sites.select_weapon[1]}) {
+                                    sites.unit_weapon[1][0], sites.unit_weapon[1][1], sites.select_weapon[0], sites.select_weapon[1],
+                                    sites.effect_clone[0], sites.effect_clone[1], sites.effect_clone[2]}) {
             CHECK(image[site] == 0xe9);
         }
         appearance_hooks_set_weapon_names(nullptr, nullptr);
@@ -4588,13 +4655,23 @@ void TestPartMappingTables() {
     CHECK(dress && bodice && boots && dress->label == "Dress" && bodice->label == "Bodice");
     if (!dress || !bodice || !boots) return;
     for (const uint32_t id : {506u, 516u, 526u, 536u, 541u, 548u, 549u, 560u, 659u, 695u}) CHECK(dress->OwnsPiece(id));
-    for (const uint32_t id : {1000u, 1012u, 1421u, 80u, 8u, 700u}) CHECK(!dress->OwnsPiece(id));
+    for (const uint32_t id : {1000u, 1012u, 1421u, 80u, 8u, 800u}) CHECK(!dress->OwnsPiece(id));
     CHECK(bodice->OwnsPiece(1012) && bodice->OwnsPiece(1200) && bodice->piece_regions == uint16_t(1u));
+    // Issue #107: the riding skirt, the cloth of the moving torso and sleeve pieces, the idle hat and the sliding boots have
+    // owners of their own; the sash, bust and hand pieces, outlined in the bodice's region only, do not follow the Bodice.
+    for (const uint32_t id : {700u, 707u, 710u, 717u}) CHECK(dress->OwnsPiece(id));
+    for (const uint32_t id : {1017u, 1052u, 1093u, 1206u, 1297u, 1301u, 1310u, 1312u, 1332u, 1600u, 1603u}) CHECK(bodice->OwnsPiece(id));
+    for (const uint32_t id : {1009u, 1019u, 1024u, 1053u, 1057u, 1212u, 1272u, 1322u, 1400u, 1601u, 1610u, 3000u}) CHECK(!bodice->OwnsPiece(id));
+    for (const uint32_t id : {1432u, 1520u, 1529u, 1531u, 1534u}) CHECK(boots->OwnsPiece(id) && !bodice->OwnsPiece(id));
+    for (const uint32_t id : {360u, 363u, 368u, 371u, 372u, 373u}) CHECK(feather->OwnsPiece(id) && !hair->OwnsPiece(id) && !armor->OwnsPiece(id));
+    for (const uint32_t id : {321u, 325u}) CHECK(hair->OwnsPiece(id) && !feather->OwnsPiece(id));
+    const CustomPart* cape = FindCustomPart(CharacterClass::kDwarf, "cape");
+    CHECK(cape && cape->OwnsPiece(800) && !cape->OwnsPiece(262) && cape->tone_pieces.empty());
     CHECK(FindCustomPart(CharacterClass::kSorceress, "dress_lining") == nullptr && FindCustomPart(CharacterClass::kSorceress, "skirt_inside") == nullptr);
     const CustomPart* hair_s = FindCustomPart(CharacterClass::kSorceress, "hair");
     CHECK(hair_s && hair_s->OwnsPiece(134) && hair_s->OwnsPiece(18) && hair_s->OwnsPiece(212) && !hair_s->OwnsPiece(1) && !hair_s->OwnsPiece(80));
     const std::span<const uint32_t> hat = FindCustomPart(CharacterClass::kSorceress, "hat")->pieces;
-    for (const uint32_t id : {80u, 81u, 89u, 91u, 92u, 99u, 66u, 70u}) CHECK(std::find(hat.begin(), hat.end(), id) != hat.end());
+    for (const uint32_t id : {80u, 81u, 89u, 91u, 92u, 99u, 66u, 70u, 1610u, 1616u}) CHECK(std::find(hat.begin(), hat.end(), id) != hat.end());
     for (const uint32_t id : {1u, 8u, 78u, 79u, 100u, 500u}) CHECK(std::find(hat.begin(), hat.end(), id) == hat.end());
 
     // A piece shared by parts is split by texel: at most one part takes all of it, the others take regions or a mark,
@@ -4611,7 +4688,7 @@ void TestPartMappingTables() {
             used |= bit;
         }
         const std::span<const CustomPart> parts = CustomPartsOf(klass);
-        for (uint32_t id = 0; id < 1600; ++id) {
+        for (uint32_t id = 0; id < 1700; ++id) {
             std::vector<const CustomPart*> owners;
             for (const CustomPart& part : parts) {
                 if (part.OwnsPiece(id)) owners.push_back(&part);
@@ -4655,9 +4732,9 @@ void TestPartMappingTables() {
 }
 
 void TestPartCacheVersion(const fs::path& base, const fs::path& source_dir) {
-    CHECK(kPieceCacheVersion == "pieces-22" && kRegionCacheVersion == "regions-2");
+    CHECK(kPieceCacheVersion == "pieces-23" && kRegionCacheVersion == "regions-2");
     const std::string part_source = ReadSource("launcher/appearance_custom.cpp") + ReadSource("launcher/appearance_custom.h");
-    for (const char* old : {"pieces-3", "pieces-4", "pieces-5", "pieces-6", "pieces-7", "pieces-8", "pieces-9\"", "pieces-10", "pieces-11", "pieces-12", "pieces-13", "pieces-14", "pieces-15", "pieces-16", "pieces-17", "pieces-18", "pieces-19", "pieces-20", "regions-1"}) {
+    for (const char* old : {"pieces-3", "pieces-4", "pieces-5", "pieces-6", "pieces-7", "pieces-8", "pieces-9\"", "pieces-10", "pieces-11", "pieces-12", "pieces-13", "pieces-14", "pieces-15", "pieces-16", "pieces-17", "pieces-18", "pieces-19", "pieces-20", "pieces-21", "pieces-22", "regions-1"}) {
         CHECK(part_source.find(old) == std::string::npos);
     }
     // A 16-bit plane round-trips, and a plane of another key or size is refused.
@@ -4695,14 +4772,14 @@ void TestPartCacheVersion(const fs::path& base, const fs::path& source_dir) {
     };
     const fs::path pieces_file = sources.cache_dir / "pieces_Amazon_0.bin";
     const fs::path regions_file = sources.cache_dir / "regions_Amazon_0.bin";
-    age(pieces_file, "|Amazon|pieces-22", "|Amazon|pieces-21");
+    age(pieces_file, "|Amazon|pieces-23", "|Amazon|pieces-22");
     age(regions_file, "|Amazon|regions-2", "|Amazon|regions-1");
     {
         CharacterArt rebuilt(sources);
         const std::vector<RegionMap>* maps = rebuilt.Regions(CharacterClass::kAmazon);
         CHECK(maps != nullptr && maps->front().pieces == fresh && maps->front().region == fresh_regions);
     }
-    for (const auto& [file, key] : {std::pair{pieces_file, std::string("|Amazon|pieces-22")}, std::pair{regions_file, std::string("|Amazon|regions-2")}}) {
+    for (const auto& [file, key] : {std::pair{pieces_file, std::string("|Amazon|pieces-23")}, std::pair{regions_file, std::string("|Amazon|regions-2")}}) {
         std::vector<uint8_t> renewed;
         CHECK(ReadBytes(file, renewed));
         CHECK(std::search(renewed.begin(), renewed.end(), key.begin(), key.end()) != renewed.end());
@@ -5514,6 +5591,149 @@ SpriteImage RenderGamePose(CpkArchive& cpk, const std::vector<RegionMap>& maps, 
         };
     }
     return RenderSprite(request);
+}
+
+// What a look does to the texels the in-game model draws for the `selected` pieces in every pose, on each body surface
+// of preset 0's atlas; texels that other pieces' quads also cover (`excluded`) are left out.
+struct PoseTexels {
+    size_t texels = 0, cleared = 0, changed = 0, region1 = 0, region1_cleared = 0;
+    size_t cleared_apart = 0; // cleared outside region 1 and not next to it
+};
+PoseTexels LookInPoses(CharacterArt& art, CpkArchive& cpk, CharacterClass klass, const std::function<bool(uint32_t)>& selected,
+                       const std::function<bool(uint32_t)>& excluded, const CustomLook& look) {
+    PoseTexels result;
+    const std::vector<RegionMap>* maps = art.Regions(klass);
+    const std::optional<Mbs> game = ParseMbs(cpk.Read(*cpk.Find(GameModelName(klass))));
+    CHECK(maps != nullptr && game.has_value());
+    if (!maps || !game) return result;
+    const std::span<const BodySurface> bodies = BodySurfacesOf(klass);
+    const BodyAtlas atlas = ReadBodyAtlas(cpk, klass, 0);
+    for (size_t b = 0; b < bodies.size() && b < maps->size() && b < atlas.surfaces.size(); ++b) {
+        const RegionMap& map = (*maps)[b];
+        std::vector<uint8_t> mask(size_t(map.width) * size_t(map.height), 0); // 1 selected, 2 excluded
+        for (const MbsLayer& layer : game->layers) {
+            const bool take = selected(layer.id), drop = excluded(layer.id);
+            if (layer.texture != bodies[b].texture || (!take && !drop)) continue;
+            float x0 = 1.0f, y0 = 1.0f, x1 = 0.0f, y1 = 0.0f;
+            for (const MbsPoint& c : game->sources[layer.source].corners) {
+                x0 = std::min(x0, c.x), y0 = std::min(y0, c.y), x1 = std::max(x1, c.x), y1 = std::max(y1, c.y);
+            }
+            if (x0 < 0.0f || y0 < 0.0f || x1 > 1.0f || y1 > 1.0f) continue;
+            const int right = std::min(map.width, int(std::ceil(x1 * float(map.width))));
+            const int bottom = std::min(map.height, int(std::ceil(y1 * float(map.height))));
+            for (int y = int(y0 * float(map.height)); y < bottom; ++y) {
+                for (int x = int(x0 * float(map.width)); x < right; ++x) {
+                    uint8_t& m = mask[size_t(y) * size_t(map.width) + size_t(x)];
+                    m = drop ? uint8_t(2) : std::max<uint8_t>(m, 1);
+                }
+            }
+        }
+        const LookShader shader(klass, look, map, [&](int x, int y) { return atlas.surfaces[b].Texel(x, y); });
+        for (int y = 0; y < map.height; ++y) {
+            for (int x = 0; x < map.width; ++x) {
+                if (mask[size_t(y) * size_t(map.width) + size_t(x)] != 1) continue;
+                const std::array<uint8_t, 4> native = atlas.surfaces[b].Texel(x, y);
+                if (native[3] < 64) continue;
+                std::array<uint8_t, 4> texel = native;
+                shader.ApplyAt(x, y, texel);
+                const bool region1 = map.At(x, y) == 1;
+                bool near_region1 = region1;
+                for (int dy = -1; dy <= 1 && !near_region1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (x + dx >= 0 && y + dy >= 0 && x + dx < map.width && y + dy < map.height && map.At(x + dx, y + dy) == 1) near_region1 = true;
+                    }
+                }
+                ++result.texels;
+                result.cleared_apart += texel[3] == 0 && !near_region1;
+                result.cleared += texel[3] == 0;
+                result.changed += texel != native;
+                result.region1 += region1;
+                result.region1_cleared += region1 && texel[3] == 0;
+            }
+        }
+    }
+    return result;
+}
+
+// Issue #107, Sorceress: every pose's bodice, skirt and boots are their own parts, so hiding or painting the Hat, Hat
+// Band, Bodice or Boots touches no other part's texel.
+void TestSorceressPoses(CharacterArt& art, CpkArchive& cpk) {
+    const CharacterClass klass = CharacterClass::kSorceress;
+    const CustomPart* hat = FindCustomPart(klass, "hat");
+    const CustomPart* bodice = FindCustomPart(klass, "bodice");
+    const CustomPart* dress = FindCustomPart(klass, "dress");
+    const CustomPart* boots = FindCustomPart(klass, "boots");
+    CHECK(hat && bodice && dress && boots);
+    if (!hat || !bodice || !dress || !boots) return;
+    const auto is_hat = [&](uint32_t id) { return std::find(hat->pieces.begin(), hat->pieces.end(), id) != hat->pieces.end(); };
+    const auto clothes = [&](uint32_t id) { return bodice->OwnsPiece(id) || dress->OwnsPiece(id) || boots->OwnsPiece(id); };
+    const auto not_clothes = [&](uint32_t id) { return !clothes(id); };
+    const PoseTexels hatless = LookInPoses(art, cpk, klass, clothes, not_clothes, Hidden(0, {"hat"}));
+    CHECK(hatless.texels > 200000 && hatless.changed == 0);
+    const PoseTexels bandless = LookInPoses(art, cpk, klass, clothes, not_clothes, Hidden(0, {"hat_band"}));
+    CHECK(bandless.texels == hatless.texels && bandless.cleared * 1000 <= bandless.texels);
+    const PoseTexels hats = LookInPoses(art, cpk, klass, is_hat, [&](uint32_t id) { return !is_hat(id); }, Hidden(0, {"hat", "hat_band"}));
+    CHECK(hats.texels > 10000 && hats.cleared * 100 >= hats.texels * 99);
+
+    // The Bodice is the cloth of its pieces, all of it, and at most the ring of texels its filtered edge samples.
+    const auto torso = [&](uint32_t id) { return bodice->OwnsPiece(id); };
+    const auto not_torso = [&](uint32_t id) { return !bodice->OwnsPiece(id); };
+    const PoseTexels bare = LookInPoses(art, cpk, klass, torso, not_torso, Hidden(0, {"bodice"}));
+    CHECK(bare.region1 > 100000 && bare.region1_cleared == bare.region1 && bare.cleared_apart == 0);
+    // Any other piece, the sash, bust and hand pieces outlined in the Bodice's region included, never follows it.
+    for (const CustomLook& look : {Hidden(0, {"bodice"}), Painted(0, {"bodice"})}) {
+        const PoseTexels others = LookInPoses(art, cpk, klass, not_torso, torso, look);
+        CHECK(others.texels > 500000 && others.changed == 0);
+    }
+
+    // Boots hidden or painted: the legs, arms and faces keep every texel; every boot texel goes.
+    const auto not_boots = [&](uint32_t id) { return !boots->OwnsPiece(id); };
+    const auto booted = [&](uint32_t id) { return boots->OwnsPiece(id); };
+    for (const CustomLook& look : {Hidden(0, {"boots"}), Painted(0, {"boots"})}) {
+        const PoseTexels skin = LookInPoses(art, cpk, klass, not_boots, booted, look);
+        CHECK(skin.texels > 500000 && skin.changed == 0);
+    }
+    const PoseTexels unbooted = LookInPoses(art, cpk, klass, booted, not_boots, Hidden(0, {"boots"}));
+    CHECK(unbooted.texels > 50000 && unbooted.cleared == unbooted.texels);
+    const PoseTexels skirts = LookInPoses(art, cpk, klass, [&](uint32_t id) { return dress->OwnsPiece(id); },
+                                          [&](uint32_t id) { return !dress->OwnsPiece(id); }, Hidden(0, {"dress"}));
+    CHECK(skirts.texels > 100000 && skirts.cleared == skirts.texels);
+}
+
+// Issue #107, Amazon: every feather pose (guard and block too) and the ponytail segments are whole pieces of their part,
+// never the armour's.
+void TestAmazonPoses(CharacterArt& art, CpkArchive& cpk) {
+    const CharacterClass klass = CharacterClass::kAmazon;
+    const CustomPart* feather = FindCustomPart(klass, "feather");
+    const CustomPart* hair = FindCustomPart(klass, "hair");
+    CHECK(feather && hair);
+    if (!feather || !hair) return;
+    const auto feathers = [&](uint32_t id) { return feather->OwnsPiece(id); };
+    const auto strands = [](uint32_t id) { return id >= 321 && id <= 325; };
+    for (const auto& [pieces, owner] : {std::pair{std::function<bool(uint32_t)>(feathers), "feather"}, std::pair{std::function<bool(uint32_t)>(strands), "hair"}}) {
+        const auto others = [&](uint32_t id) { return !pieces(id); };
+        for (const char* other : {"armor", "skin", "bikini", "eye", owner == std::string_view("hair") ? "feather" : "hair"}) {
+            CHECK(LookInPoses(art, cpk, klass, pieces, others, Hidden(0, {other})).changed == 0);
+            CHECK(LookInPoses(art, cpk, klass, pieces, others, Painted(0, {other})).changed == 0);
+        }
+        const PoseTexels gone = LookInPoses(art, cpk, klass, pieces, others, Hidden(0, {owner}));
+        CHECK(gone.texels > 2000 && gone.cleared == gone.texels);
+    }
+}
+
+// Issue #107, Dwarf: the somersault poses (260-265) bake cape, helmet, feathers and body into one piece with nothing
+// painted under the cape, so the Cape's look leaves them as drawn; its own pieces go whole.
+void TestDwarfPoses(CharacterArt& art, CpkArchive& cpk) {
+    const CharacterClass klass = CharacterClass::kDwarf;
+    const auto curled = [](uint32_t id) { return id >= 260 && id <= 265; };
+    const auto not_curled = [](uint32_t id) { return id < 260 || id > 265; };
+    for (const CustomLook& look : {Hidden(0, {"cape"}), Painted(0, {"cape"})}) {
+        const PoseTexels balls = LookInPoses(art, cpk, klass, curled, not_curled, look);
+        CHECK(balls.texels > 50000 && balls.changed == 0);
+    }
+    const auto cape = [](uint32_t id) { return id >= 800 && id <= 899; };
+    const PoseTexels capes = LookInPoses(art, cpk, klass, cape, [&](uint32_t id) { return !cape(id); }, Hidden(0, {"cape"}));
+    CHECK(capes.texels > 10000 && capes.cleared == capes.texels);
 }
 
 // For one class, every Selected Part and every base colour: Hidden clears the part's own texels on the atlas the game
@@ -9030,6 +9250,18 @@ std::vector<EditorUnit> RealPartsUnits(const fs::path& base, const fs::path& sou
     return units;
 }
 
+std::vector<EditorUnit> RealPoseUnits(const fs::path& base, const fs::path& source) {
+    using enum CharacterClass;
+    std::vector<EditorUnit> units;
+    const auto add = [&](const char* name, int weight, CharacterClass klass, void (*test)(CharacterArt&, CpkArchive&)) {
+        units.push_back({name, weight, {LearnUnit(klass)}, [=] { WithPartArt(base, source, {klass}, test); }});
+    };
+    add("sorceress", 12, kSorceress, TestSorceressPoses);
+    add("amazon", 8, kAmazon, TestAmazonPoses);
+    add("dwarf", 12, kDwarf, TestDwarfPoses);
+    return units;
+}
+
 EditorGroup SingleUnit(const char* name, int weight, std::function<void()> run) { return {name, false, {{"all", weight, {}, std::move(run)}}}; }
 
 void TestWizardHoodStyle(const fs::path& base) {
@@ -9467,6 +9699,7 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
         {"editor-real-hooks", true, {{"all", 1, {}, [=] { TestAppearanceSites(source); }}}},
         {"editor-real-overlay", true, RealOverlayUnits(base, source)},
         {"editor-real-parts", true, RealPartsUnits(base, source)},
+        {"editor-real-poses", true, RealPoseUnits(base, source)},
     };
 }
 
@@ -9753,6 +9986,8 @@ int main(int argc, char** argv) {
         selected = {"editor-appearance-store"};
     } else if (mode == "wizard-hood") {
         selected = {"editor-wizard-hood"};
+    } else if (mode == "appearance-poses") {
+        selected = {"editor-identity", "editor-looks", "editor-real-hooks", "editor-real-poses"};
     } else if (mode == "release") {
         for (const EditorGroup& group : EditorGroups(base, source)) selected.insert(group.name);
     } else if (mode == "quick") {
@@ -9767,7 +10002,7 @@ int main(int argc, char** argv) {
         fs::remove_all(base);
         return 0;
     } else if (mode != "all") {
-        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | wizard-hood | appearance-translation [synthetic] | units]\n"
+        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | wizard-hood | appearance-poses | appearance-translation [synthetic] | units]\n"
                     "DCP_TEST_JOBS=N runs the release units in N processes at a time.\n");
         return 2;
     }

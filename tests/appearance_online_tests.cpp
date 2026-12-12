@@ -771,6 +771,27 @@ void TestHooks() {
     CHECK(effect_atlas() == mine.entry);
     copy_look(b);
     CHECK(effect_atlas() == "PLAYER/FIGHTER00_NET2.FTX");
+    // Issue #107: an effect given its actor's own class and preset (Teleport) wears the actor's seat look, remote ones too.
+    const auto clone_look = [&](const FakeSeat& actor) {
+        GuestRegs regs{};
+        regs.rdi = effect_address;
+        regs.r12 = FakeSeat::Address(actor.owner);
+        regs.rsi = actor.unit[0xcb];
+        regs.rdx = actor.unit[0xcc];
+        appearance_effect_clone(&regs);
+        appearance_effect_set(&regs);
+        const uint16_t klass = actor.unit[0xcb], color = actor.unit[0xcc];
+        std::memcpy(effect.data() + 0x38e8, &klass, 2);
+        std::memcpy(effect.data() + 0x38ea, &color, 2);
+    };
+    clone_look(host_a);
+    CHECK(effect_atlas() == "PLAYER/FIGHTER00_NET1.FTX");
+    clone_look(me);
+    CHECK(effect_atlas() == mine.entry);
+    clone_look(plain);
+    CHECK(effect_atlas() == "native");
+    clone_look(b);
+    CHECK(effect_atlas() == "PLAYER/FIGHTER00_NET2.FTX");
     looks.Clear(2);
     CHECK(effect_atlas() == "native" && Atlas(b) == "native");
 

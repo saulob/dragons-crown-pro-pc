@@ -344,7 +344,7 @@ std::optional<std::vector<uint16_t>> ParsePiecePlane(std::span<const uint8_t> by
                                                      int height);
 // Cache keys: a change to the region learning or to any part table must change these.
 inline constexpr std::string_view kRegionCacheVersion = "regions-2";
-inline constexpr std::string_view kPieceCacheVersion = "pieces-22";
+inline constexpr std::string_view kPieceCacheVersion = "pieces-23";
 
 // How much of the hidden helmet's blurred shading the bare head keeps: metal is shinier than skin.
 inline constexpr float kBareContrast = 0.6f;

@@ -51,6 +51,14 @@ static const short kEffectSet[] = {
 };
 enum { kEffectSetLength = 7 };
 
+/* An actor's effect (the Wizard's and Sorceress's Teleport afterimages) given the actor's own class and preset: the
+ * actor in r12, the class in esi, the preset in edx, then the explicit set call. */
+static const short kEffectClone[] = {
+    0x41, 0x0f, 0xbf, 0x94, 0x24, 0xb8, 0x07, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xe8, ANY,  ANY,
+    ANY,  ANY,  0x8b, 0x55, ANY,  0x4c, 0x89, 0xf7, 0x44, 0x89, 0xee, 0xe8, ANY,  ANY,  ANY,  ANY,
+};
+enum { kEffectCloneCall = 26 };
+
 /* The atlas descriptor's name: class and preset words, then a tail jump to the atlas name function. */
 static const short kEffectAtlas[] = {0x8b, 0xb7, 0xe8, 0x38, 0x00, 0x00, 0x0f, 0xbf, 0xfe, 0xc1, 0xfe, 0x10, 0xe9, ANY, ANY, ANY, ANY};
 enum { kEffectAtlasJump = 12, kEffectAtlasLength = 9 };
@@ -126,6 +134,19 @@ static void locate_menu_portraits(const uint8_t *image, uint64_t size, Appearanc
     }
     for (size_t s = 0; s < COUNT(shapes); ++s) if (!found[s]) return;
     memcpy(sites->menu_portrait, found, sizeof(found));
+}
+
+/* Optional: without all of them an actor's own-look effects stay native, as before. */
+static void locate_effect_clones(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
+    uint64_t found[APPEARANCE_CLONE_HOOK_COUNT] = {0};
+    size_t count = 0;
+    for (uint64_t at = 0; at + COUNT(kEffectClone) <= size; ++at) {
+        if (image[at] != 0x41 || !shape_at(image, size, at, kEffectClone, COUNT(kEffectClone))) continue;
+        if (branch_target(image, at + kEffectCloneCall) != (int64_t)sites->effect_set) continue;
+        if (count == COUNT(found)) return;
+        found[count++] = at + kEffectCloneCall;
+    }
+    if (count == COUNT(found)) memcpy(sites->effect_clone, found, sizeof(found));
 }
 
 /* Which weapon name function starts at `function`: the one that loads that default texture name, or -1. */
@@ -223,6 +244,7 @@ int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites
         weapons_found &= weapon_units[w] == 2 && weapon_selects[w] == 1 && sites->weapon_name[w] != 0;
     if (units == 2 && selects == 1 && copies == 1 && sets == 1 && atlases == 1 && weapons_found) {
         locate_menu_portraits(image, size, sites);
+        locate_effect_clones(image, size, sites);
         return 1;
     }
     memset(sites, 0, sizeof(*sites));
@@ -448,14 +470,18 @@ static void unbind_effect(uint64_t effect) {
     }
 }
 
-static void bind_effect(uint64_t effect, const AppearanceInstance *instance) {
+static void bind_effect_number(uint64_t effect, uint64_t number) {
     unbind_effect(effect);
-    const uint64_t packed = effect | instance_number(instance) << 48;
+    const uint64_t packed = effect | number << 48;
     for (int p = 0; p < kEffectProbes; ++p) {
         uint64_t expected = 0;
         if (atomic_compare_exchange_strong(&effect_bindings[effect_slot(effect, p)], &expected, packed)) return;
     }
     atomic_store(&effect_bindings[effect_slot(effect, 0)], packed);
+}
+
+static void bind_effect(uint64_t effect, const AppearanceInstance *instance) {
+    bind_effect_number(effect, instance_number(instance));
 }
 
 static const AppearanceInstance *effect_instance(uint64_t effect) {
@@ -475,8 +501,30 @@ void GUEST_HOOK_ABI appearance_effect_copy(GuestRegs *regs) {
     else unbind_effect(effect);
 }
 
+/* Set by a clone site just before its explicit set call on the same thread, consumed by that call: a number, not a
+ * pointer, so a remote look that changes in between is looked up again when drawn. */
+static _Thread_local struct {
+    uint64_t effect, number;
+} pending_clone;
+
+void GUEST_HOOK_ABI appearance_effect_clone(GuestRegs *regs) {
+    const uint64_t effect = regs->rdi, actor = regs->r12;
+    pending_clone.effect = 0;
+    if (!effect || effect > kAddressMask || !actor || !hooks_active()) return;
+    const uint64_t unit = guest_u64(actor + OWNER_UNIT);
+    const AppearanceInstance *instance = unit ? instance_of_unit(unit, (int16_t)regs->rsi, (int16_t)regs->rdx) : NULL;
+    if (!instance) return;
+    pending_clone.effect = effect;
+    pending_clone.number = instance_number(instance);
+}
+
 void GUEST_HOOK_ABI appearance_effect_set(GuestRegs *regs) {
-    if (regs->rdi && regs->rdi <= kAddressMask) unbind_effect(regs->rdi);
+    const uint64_t effect = regs->rdi;
+    const uint64_t clone = pending_clone.effect == effect ? pending_clone.number : 0;
+    pending_clone.effect = 0;
+    if (!effect || effect > kAddressMask) return;
+    if (clone) bind_effect_number(effect, clone);
+    else unbind_effect(effect);
 }
 
 void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs) {
@@ -489,7 +537,7 @@ void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs) {
 }
 
 size_t appearance_hooks_stub_bytes(void) {
-    return (APPEARANCE_HOOK_COUNT + APPEARANCE_MENU_HOOK_COUNT) * guest_hook_stub_size();
+    return (APPEARANCE_HOOK_COUNT + APPEARANCE_CLONE_HOOK_COUNT + APPEARANCE_MENU_HOOK_COUNT) * guest_hook_stub_size();
 }
 
 int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const AppearanceSites *sites, uint8_t *stubs,
@@ -521,6 +569,18 @@ int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, cons
     }
     appearance_hooks_set_weapon_names((AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[0]),
                                       (AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[1]));
+    size_t used = APPEARANCE_HOOK_COUNT * guest_hook_stub_size();
+    GuestHook clones[APPEARANCE_CLONE_HOOK_COUNT];
+    int clones_found = 1;
+    for (size_t c = 0; c < COUNT(clones); ++c) {
+        clones[c] = (GuestHook){"effect look clone", (uint32_t)sites->effect_clone[c], 5, {0}, appearance_effect_clone};
+        clones_found &= clones[c].offset && clones[c].offset + UINT64_C(5) <= size;
+        if (clones_found) memcpy(clones[c].original, image + clones[c].offset, clones[c].length);
+    }
+    if (!clones_found || stubs_size < used ||
+        guest_hooks_install(image, size, entry, NULL, clones, COUNT(clones), stubs + used, stubs_size - used, &bad) != GUEST_HOOK_OK)
+        printf("Appearance runtime: effect look clone sites unavailable; Teleport afterimages stay native\n");
+    used += APPEARANCE_CLONE_HOOK_COUNT * guest_hook_stub_size();
     for (size_t i = 0; i < instance_count; ++i) {
         if (!instances[i].wizard_menu_portrait) continue;
         GuestHook menu[APPEARANCE_MENU_HOOK_COUNT] = {
@@ -528,7 +588,6 @@ int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, cons
             {"menu party portrait", (uint32_t)sites->menu_portrait[1], 5, {0}, appearance_unit_menu_portrait},
             {"menu record portrait", (uint32_t)sites->menu_portrait[2], 5, {0}, appearance_record_menu_portrait},
         };
-        const size_t used = APPEARANCE_HOOK_COUNT * guest_hook_stub_size();
         for (size_t m = 0; m < COUNT(menu); ++m) {
             if (!menu[m].offset || menu[m].offset + UINT64_C(5) > size || stubs_size < used) {
                 printf("Appearance runtime: Wizard menu portrait sites unavailable\n");

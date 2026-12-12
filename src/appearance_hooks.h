@@ -27,6 +27,7 @@ enum {
     APPEARANCE_WEAPON_COUNT = 2, /* the weapon, then the Fighter's shield */
     APPEARANCE_HOOK_COUNT = 12,
     APPEARANCE_MENU_HOOK_COUNT = 3,
+    APPEARANCE_CLONE_HOOK_COUNT = 3,
     APPEARANCE_RECIPE_BYTES = 84, /* appearance_net.h kMaxBytes */
     APPEARANCE_SEAT_OWNER = 0x21e0, /* in a party seat: -1 empty, 0 this client, 1 another online player */
     APPEARANCE_SEAT_LOCAL = 0,
@@ -62,6 +63,7 @@ typedef struct {
     uint64_t unit_atlas[2], select_atlas, effect_copy, effect_set, effect_atlas;
     uint64_t unit_weapon[APPEARANCE_WEAPON_COUNT][2], select_weapon[APPEARANCE_WEAPON_COUNT], weapon_name[APPEARANCE_WEAPON_COUNT];
     uint64_t menu_portrait[APPEARANCE_MENU_HOOK_COUNT];
+    uint64_t effect_clone[APPEARANCE_CLONE_HOOK_COUNT]; /* explicit sets that copy the actor's own class and preset */
 } AppearanceSites;
 
 /* 1 when every site is found exactly where its shape is unique and all name calls reach the same atlas function. */
@@ -107,6 +109,7 @@ void GUEST_HOOK_ABI appearance_unit_atlas(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_select_atlas(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_copy(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_set(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_effect_clone(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_unit_weapon(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_unit_shield(GuestRegs *regs);

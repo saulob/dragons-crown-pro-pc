@@ -209,7 +209,7 @@ constexpr uint32_t kAmazonHair[] = {10, 11, 12, 13, 30, 31, 51, 52, 70, 71, 90, 
                                     150, 151, 170, 172, 190, 200, 201, 202, 203, 204, 205, 206, 207, 210, 211, 212,
                                     213, 214, 215, 216, 217, 220, 221, 222, 223, 224, 225, 226, 227, 240, 241, 242,
                                     243, 244, 245, 250, 251, 252, 253, 254, 255, 260, 261, 262, 263, 264, 265, 282,
-                                    283, 284, 286, 287, 300, 301, 302, 320};
+                                    283, 284, 286, 287, 300, 301, 302, 320, 321, 322, 323, 324, 325};
 constexpr uint32_t kAmazonHeads[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 181};
 constexpr uint32_t kAmazonFace[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 181, 22, 42, 43, 44, 45, 48, 62, 82, 102,
                                     103, 122, 123, 124, 125, 126, 127, 142, 162, 183};
@@ -217,7 +217,8 @@ constexpr uint32_t kAmazonSkin[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 18
                                     527, 530, 531};
 constexpr uint32_t kAmazonThighs[] = {524, 527, 530, 531};
 constexpr uint32_t kAmazonArmor[] = {502, 503, 504, 505, 506, 521, 522, 525, 526};
-constexpr uint32_t kAmazonFeather[] = {362};
+// Every pose's feather, guard and block poses included.
+constexpr uint32_t kAmazonFeather[] = {360, 361, 362, 363, 365, 366, 367, 368, 370, 371, 372, 373};
 // Upper arms and armor pieces: the arm bands and bracelets painted on them share colour regions with skin.
 constexpr uint32_t kAmazonBanded[] = {500, 501, 502, 503, 504, 505, 506, 521, 522, 525, 526};
 constexpr CustomPart kAmazonParts[] = {
@@ -357,10 +358,21 @@ constexpr uint32_t kSorceressHair[] = {8, 9, 18, 19, 29, 38, 39, 57, 58, 59, 100
                                        165, 170, 171, 172, 173, 180, 181, 182, 183, 184, 185, 190, 191, 192, 193,
                                        194, 195, 196, 197, 200, 201, 202, 203, 204, 205, 210, 211, 212};
 constexpr uint32_t kSorceressHat[] = {66, 70, 71, 72, 73, 74, 75, 76, 77, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-                                           89, 91, 92, 93, 94, 95, 96, 97, 98, 99};
-constexpr uint32_t kSorceressBodice[] = {1010, 1011, 1012, 1013, 1014, 1200, 1201, 1202, 1250, 1251, 1252};
-constexpr uint32_t kSorceressBoots[] = {1420, 1421, 1422, 1423, 1424, 1425, 1426, 1427, 1428,
-                                        1470, 1472, 1473, 1474, 1475, 1476, 1477, 1478, 1482};
+                                      89, 91, 92, 93, 94, 95, 96, 97, 98, 99, 1610, 1611, 1612, 1613, 1614, 1615, 1616};
+// Torso, sleeve and sleeve-trail pieces that paint the bodice's cloth; sash, bust and hand pieces have only outlines in
+// its region and stay out.
+constexpr uint32_t kSorceressBodice[] = {1010, 1011, 1012, 1013, 1014, 1017, 1022, 1027, 1032, 1035, 1038, 1042, 1049,
+                                         1052, 1056, 1062, 1066, 1067, 1072, 1075, 1076, 1079, 1082, 1086, 1092, 1093,
+                                         1096, 1097, 1200, 1201, 1202, 1204, 1205, 1206, 1209, 1210, 1211, 1213, 1215,
+                                         1216, 1218, 1219, 1220, 1221, 1223, 1224, 1226, 1228, 1231, 1232, 1234, 1235,
+                                         1236, 1237, 1240, 1241, 1243, 1244, 1245, 1247, 1248, 1250, 1251, 1252, 1254,
+                                         1255, 1257, 1258, 1260, 1261, 1264, 1265, 1267, 1268, 1270, 1271, 1274, 1275,
+                                         1276, 1277, 1281, 1282, 1284, 1285, 1287, 1288, 1291, 1292, 1294, 1295, 1297,
+                                         1298, 1301, 1302, 1307, 1308, 1310, 1311, 1312, 1320, 1321, 1323, 1324, 1326,
+                                         1327, 1328, 1329, 1331, 1332, 1600, 1602, 1603};
+constexpr uint32_t kSorceressBoots[] = {1420, 1421, 1422, 1423, 1424, 1425, 1426, 1427, 1428, 1432,
+                                        1470, 1472, 1473, 1474, 1475, 1476, 1477, 1478, 1482,
+                                        1520, 1521, 1522, 1523, 1524, 1525, 1526, 1527, 1528, 1529, 1531, 1534};
 // Heads, and the eye and mouth pieces drawn over them.
 constexpr uint32_t kSorceressFace[] = {0,  1,  2,  3,  4,  5,  6,  7,  11, 12, 13, 14, 15, 16, 21, 22, 23, 24,
                                        25, 26, 30, 31, 32, 33, 34, 35, 40, 41, 42, 51, 52, 53, 60, 61, 62};
@@ -371,7 +383,7 @@ constexpr CustomPart kSorceressParts[] = {
      .piece_regions = kSorceressSkinRegions},
     {.key = "eye", .label = "Eyes", .pieces = kSorceressFace, .piece_regions = R(1) | R(2) | R(3) | R(5) | R(6),
      .mark = PaintedMark::kPainted},
-    {.key = "dress", .label = "Dress", .reveals_unpainted = true, .piece_range = {500, 699}},
+    {.key = "dress", .label = "Dress", .reveals_unpainted = true, .piece_range = {500, 799}},
     {"bodice", "Bodice", 0, true, kSorceressBodice, R(1)},
     {.key = "lace", .label = "Bust Lace", .reveals_unpainted = true, .piece_regions = kSorceressSkinRegions,
      .mark = PaintedMark::kDyed, .piece_range = {1000, 1099}},

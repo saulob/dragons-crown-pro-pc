@@ -16,6 +16,9 @@
 #                              copy kept before replacing, file state after a rollback, the Appearance Editor after every
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
 #                              and parity tests (no game build)
+#   tools/build.sh --appearance-poses build and run the issue #107 appearance regression (Teleport effect hooks, part
+#                              ownership in every pose of the Sorceress, Amazon and Dwarf) with the online appearance
+#                              tests and the supported-build parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
@@ -34,7 +37,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -47,6 +50,7 @@ while (($#)); do
         --editor) editor=1 ;;
         --save-page) save_page=1 ;;
         --appearance-store) appearance_store=1 ;;
+        --appearance-poses) appearance_poses=1 ;;
         --launcher) launcher=1 ;;
         --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
@@ -362,9 +366,24 @@ if ((appearance_store)); then
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests" || failed=1
     run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests" || failed=1
     run_test 'online appearance tests' "$build_dir/bin/dcp-appearance-online-tests" || failed=1
+    run_test 'supported-build parity tests' "$build_dir/bin/dcp-build-parity-tests" || failed=1
     run_test 'runtime file overlay tests' "$build_dir/bin/dcp-runtime-overlay-tests" || failed=1
     run_test 'Launcher UI language tests' "$build_dir/bin/dcp-launcher-tests" launcher-language || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
+fi
+if ((appearance_poses)); then
+    step 'Building the issue #107 appearance test targets'
+    ninja -C "$build_dir" -j 4 dcp-save-editor-tests dcp-appearance-online-tests dcp-build-parity-tests
+    failed=0
+    group_log=$(mktemp)
+    if ! run_test 'issue #107 appearance groups' "$build_dir/bin/dcp-save-editor-tests" appearance-poses | tee "$group_log"; then failed=1; fi
+    for group in editor-identity editor-looks editor-real-hooks editor-real-poses; do
+        grep -q "^GROUP|$group|PASS|" "$group_log" || { echo "FAIL: did not print GROUP|$group|PASS"; failed=1; }
+    done
+    rm -f "$group_log"
+    run_test 'online appearance tests' "$build_dir/bin/dcp-appearance-online-tests" || failed=1
+    run_test 'supported-build parity tests' "$build_dir/bin/dcp-build-parity-tests" || failed=1
     exit "$failed"
 fi
 if ((launcher)); then
