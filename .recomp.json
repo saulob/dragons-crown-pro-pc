@@ -3,17 +3,58 @@
   "game": "Dragon's Crown Pro",
   "system": "PS4",
   "type": "recomp",
-  "original": {
-    "revision": "01.03",
-    "serial": "CUSA10454"
-  },
+  "original": [
+    {
+      "region": "USA",
+      "revision": "01.00",
+      "serial": "CUSA10454"
+    },
+    {
+      "region": "USA",
+      "revision": "01.01",
+      "serial": "CUSA10454"
+    },
+    {
+      "region": "Japan",
+      "revision": "01.00",
+      "serial": "CUSA07001"
+    },
+    {
+      "region": "Japan",
+      "revision": "01.02",
+      "serial": "CUSA07001"
+    },
+    {
+      "region": "Japan",
+      "revision": "01.03",
+      "serial": "CUSA07001"
+    },
+    {
+      "region": "Asia",
+      "revision": "01.00",
+      "serial": "CUSA10209"
+    },
+    {
+      "region": "Asia",
+      "revision": "01.02",
+      "serial": "CUSA10209"
+    },
+    {
+      "region": "Europe",
+      "revision": "01.03",
+      "serial": "CUSA10487"
+    }
+  ],
   "project": "Dragon's Crown Pro PC Port",
   "status": "released",
   "targets": [
-    "Windows"
+    "Windows x64",
+    "Linux x86-64",
+    "Steam Deck",
+    "Android ARM64"
   ],
   "toolchain": "shadPS4-derived runtime",
-  "approach": "Original PS4 x86-64 game code running directly on Windows through replacement PS4 system libraries and a Vulkan renderer derived from shadPS4",
+  "approach": "Original PS4 x86-64 game code running directly on Windows and Linux (and on Android through the FEXCore x86-64 to ARM64 translator) through replacement PS4 system libraries and a Vulkan renderer derived from shadPS4",
   "maintainers": [
     {
       "name": "saulob",
@@ -26,6 +67,10 @@
       "url": "https://github.com/saulob/dragons-crown-pro-pc/releases/latest"
     },
     {
+      "label": "Release v2.0.0",
+      "url": "https://github.com/saulob/dragons-crown-pro-pc/releases/tag/v2.0.0"
+    },
+    {
       "label": "Reddit announcement",
       "url": "https://www.reddit.com/r/recomps/comments/1x6arff/dragons_crown_pro_native_pc_port_released_ps4_pro/"
     }
@@ -34,7 +79,15 @@
     "launcher",
     "Vulkan",
     "4K",
-    "SMAA"
+    "SMAA",
+    "Online Co-op",
+    "Character Editor",
+    "Boss Battle",
+    "Cheats",
+    "Linux",
+    "Steam Deck",
+    "Android",
+    "touchscreen"
   ],
-  "notes": "Public native Windows release with TRG launcher, direct installation from the user's own compatible PS4 package, 60 FPS gameplay, rendering up to 4K, SMAA, anisotropic filtering, FSR1/RCAS, GPU selection and Xbox controller support. No game files are included."
+  "notes": "Public native release v2.0.0 for Windows x64, the primary tested platform. Experimental native Linux x86-64 and Steam Deck AppImage, and experimental Android ARM64 (Android 11 or newer with Vulkan, tested on a small number of devices only; Qualcomm Adreno 6xx and 7xx with Android 14 or newer use a bundled Mesa Turnip driver). Android runs the Dragon's Crown Pro PS4 version, not the PS Vita version; its game code is translated to ARM64 by FEXCore. Supports eight PS4 builds: USA CUSA10454 1.00 and 1.01, Japan CUSA07001 1.00, 1.02 and 1.03, Asia and Hong Kong CUSA10209 1.00 and 1.02, and Europe CUSA10487 1.03 (experimental, from one reporter's package and not yet played). Online Co-op works across Windows, Linux, Steam Deck and Android for compatible port versions; Android online play is experimental. Features include the Character Editor on the launcher's Editor page, Boss Battle with 20 bosses and Fight All, cheats with a rebindable in-game menu, controller and keyboard support with Xbox or PlayStation prompts, mouse controls, physical controller and touchscreen support on Android, render resolutions up to 4K, SMAA, FSR 1 and RCAS, the TRG launcher with direct installation from the user's own compatible PS4 package, local trophies and a self-updater. No game files are included."
 }
