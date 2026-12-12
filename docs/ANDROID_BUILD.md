@@ -39,7 +39,7 @@ FEXCore (its libc++ has no `std::atomic_ref`), so the project uses NDK r30 (see
 | compileSdk / targetSdk | 35 / 35 | `android/app/build.gradle` |
 | minSdk | 30 | `memfd_create` and stable scoped storage from API 30 |
 | build-tools | 35.0.0 | `zipalign`, `apksigner` in the verification step |
-| Package version | the project `VERSION` in `CMakeLists.txt` (currently 1.7.0), name suffix `-android-dev` | parsed by `android/app/build.gradle`; the v2.0.0 number is set only at release |
+| Package version | the project `VERSION` in `CMakeLists.txt` (currently 2.0.0), name suffix `-android-dev` | parsed by `android/app/build.gradle` |
 | Application id | `io.github.dragonscrownpropc.dev` (development id) | `android/app/build.gradle` |
 
 No `gradle-wrapper.jar` is committed. `tools/build-android.ps1` runs an installed Gradle 8.9 (on `PATH`, or the
@@ -119,7 +119,7 @@ native bridge):
 .\tools\build-android.ps1 -Abi x86_64
 ```
 
-Other forms: `-Configuration Release` (release preparation: unsigned APK) and `-Clean` (deletes the selected ABI's
+Other forms: `-Configuration Release` (the public package; see [Release identity and signing](#release-identity-and-signing)) and `-Clean` (deletes the selected ABI's
 Gradle and CMake output only, after checking the paths are inside `build\android`). Without `-Fex` the arm64 package
 builds and runs its diagnostics, but every guest CPU check reports that FEXCore is not built in. `-Fex` with
 `-Abi x86_64` is refused.
@@ -128,7 +128,7 @@ builds and runs its diagnostics, but every guest CPU check reports that FEXCore 
 |---|---|---|
 | Purpose | the Android port | development and diagnostics on x86-64 Android |
 | Guest CPU backend | FEXCore JIT (`src/guest_cpu_fex.cpp`) | native x86-64 (`src/guest_cpu_native.c`) |
-| Application ID | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc.dev.x86_64` |
+| Application ID (Debug) | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc.dev.x86_64` |
 | Launcher label | Dragon's Crown Pro PC (Android dev) | Dragon's Crown Pro PC (Android dev x86-64) |
 | Gradle output | `build\android\gradle` | `build\android\gradle-x86_64` |
 | CMake output | `build\android\cxx` | `build\android\cxx-x86_64` |
@@ -250,7 +250,8 @@ info, so no Windows installation or developer path is embedded.
 
 ```
 build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-debug.apk
-build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-release-unsigned.apk   (-Configuration Release)
+build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-release.apk            (-Configuration Release, signed)
+build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-release-unsigned.apk   (-Configuration Release, no key set)
 build\android\apk\dragons-crown-pro-pc-android-x86_64-debug.apk                 (-Abi x86_64)
 ```
 
@@ -355,10 +356,47 @@ Two messages in the log are not errors and are left as they are:
   (`repository2/04`) for packages installed by Android Studio and by cmdline-tools 22.0. The build continues after it.
   The remedy is a newer AGP, which is a project-wide upgrade not made for a warning.
 
-## Signing
+## Release identity and signing
 
-Debug builds are signed with the SDK's local debug keystore (`apksigner verify` runs after the build). Release builds
-are unsigned. No production key exists, none is created by the script, and no APK is published.
+| | Debug (arm64-v8a) | Release (arm64-v8a) |
+|---|---|---|
+| Application ID | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc` |
+| Launcher label | Dragon's Crown Pro PC (Android dev) | Dragon's Crown Pro PC |
+| versionName | `<version>-android-dev` | `<version>` (2.0.0) |
+| versionCode | major × 10000 + minor × 100 + patch (20000) | the same |
+| Signed with | the SDK's local debug keystore | the maintainer's release key, configured outside the repository |
+
+The version comes only from `project(VERSION)` in `CMakeLists.txt`. Debug keeps the development ID through
+`applicationIdSuffix`, so the development app and the public app are separate Android packages with separate data;
+both can be installed at the same time. Debug builds are signed with the SDK's debug keystore and `apksigner verify`
+runs after the build.
+
+A Release build is signed when all four Gradle properties below are set, either in `%USERPROFILE%\.gradle\gradle.properties`
+(never the repository's `android\gradle.properties`) or as `ORG_GRADLE_PROJECT_<name>` environment variables. Setting only
+some of them stops the build; the keystore must exist and must be outside the repository. The script creates no key,
+prints no password, and never signs a Release APK with the debug key.
+
+```properties
+dcpReleaseStoreFile=D:/keys/dragons-crown-pro-pc-release.jks
+dcpReleaseStorePassword=...
+dcpReleaseKeyAlias=dragons-crown-pro-pc
+dcpReleaseKeyPassword=...
+```
+
+The APK is signed with the v2 and v3 schemes. Android installs an update over an existing app only when both are
+signed with the same key, so the same release key must sign every future release; losing it means players must
+uninstall (losing app data) to move to a newer APK.
+
+`android\release-certificate.txt` pins the release certificate: one line with the SHA-256 digest of the certificate
+(public information, not a secret; `#` comments are allowed). After the build, `-Configuration Release -Fex -Gpu`
+copies the APK to `dist\DragonsCrownProPC-v<version>-android-arm64.apk` with a `.sha256` file only when `apksigner`
+verifies it, it has exactly one signer, that signer is not the Android debug certificate and its digest equals the pin.
+Otherwise the build ends with `no public APK: <reason>` and `dist` holds no Android APK. Nothing is published.
+
+`.gitignore` excludes `*.jks`, `*.keystore`, `keystore.properties` and `signing.properties`.
+
+The public package is not debuggable, so `run-as` and `.\tools\android-logs.ps1` read only the development packages;
+players send the public app's logs with its Bug Report page.
 
 ## Install, logs and emulator
 

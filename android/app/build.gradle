@@ -21,6 +21,21 @@ def abis = prop('dcp.abis', 'arm64-v8a').split(',').collect { it.trim() }.findAl
 def x86Development = abis == ['x86_64']
 if (x86Development && prop('dcp.fexBuildDir', '')) throw new GradleException('FEXCore is ARM64-only; the x86_64 package uses the native guest CPU backend')
 def outputSuffix = abis == ['arm64-v8a'] ? '' : "-${abis.join('-')}"
+
+// Release signing comes only from outside the repository: Gradle user properties (~/.gradle/gradle.properties) or
+// ORG_GRADLE_PROJECT_<name> environment variables. Without all four, the release APK stays unsigned.
+def releaseSigningNames = ['dcpReleaseStoreFile', 'dcpReleaseStorePassword', 'dcpReleaseKeyAlias', 'dcpReleaseKeyPassword']
+def releaseSigningSet = releaseSigningNames.findAll { prop(it, '') }
+if (releaseSigningSet && releaseSigningSet.size() != releaseSigningNames.size()) {
+    throw new GradleException("release signing needs all of ${releaseSigningNames.join(', ')}; missing: ${(releaseSigningNames - releaseSigningSet).join(', ')}")
+}
+def releaseSigned = releaseSigningSet.size() == releaseSigningNames.size()
+if (releaseSigned && x86Development) throw new GradleException('the x86_64 development package is never release-signed')
+def releaseStore = releaseSigned ? new File(prop('dcpReleaseStoreFile', '')) : null
+if (releaseStore && !releaseStore.isFile()) throw new GradleException('dcpReleaseStoreFile does not name an existing keystore file')
+if (releaseStore && releaseStore.canonicalPath.startsWith(repoRoot.canonicalPath + File.separator)) {
+    throw new GradleException('the release keystore must be kept outside the repository')
+}
 // Ninja job pools keep the native build at 4 compile jobs: AGP runs Ninja without a -j limit.
 def cmakeArguments = ['-DANDROID_STL=c++_shared', '-DCMAKE_JOB_POOLS=compile=4;link=2',
                       '-DCMAKE_JOB_POOL_COMPILE=compile', '-DCMAKE_JOB_POOL_LINK=link']
@@ -47,13 +62,6 @@ if (prop('dcp.adrenotoolsBuildDir', '')) {
     if (x86Development) throw new GradleException('libadrenotools is ARM64-only')
     cmakeArguments += ["-DDCP_ADRENOTOOLS_SOURCE_DIR=${prop('dcp.adrenotoolsSourceDir', '')}",
                        "-DDCP_ADRENOTOOLS_BUILD_DIR=${prop('dcp.adrenotoolsBuildDir', '')}"]
-}
-
-def generatedRes = layout.buildDirectory.dir('generated/dcp-res')
-def iconTask = tasks.register('dcpIcon', Copy) {
-    from(new File(repoRoot, 'packaging/icons/app-icon-256.png'))
-    into(generatedRes.map { it.dir('drawable-nodpi') })
-    rename { 'app_icon.png' }
 }
 
 // License texts ship inside the package: the project license, the Android notices and, when FEXCore is linked, the
@@ -100,8 +108,9 @@ android {
     ndkVersion prop('dcp.ndkVersion', '')
 
     defaultConfig {
-        applicationId x86Development ? 'io.github.dragonscrownpropc.dev.x86_64' : 'io.github.dragonscrownpropc.dev'
-        manifestPlaceholders = [dcpAppLabel: x86Development ? "Dragon's Crown Pro PC (Android dev x86-64)" : "Dragon's Crown Pro PC (Android dev)"]
+        // The public identity; it never changes, or Android cannot update an installed release.
+        applicationId x86Development ? 'io.github.dragonscrownpropc.dev.x86_64' : 'io.github.dragonscrownpropc'
+        manifestPlaceholders = [dcpAppLabel: x86Development ? "Dragon's Crown Pro PC (Android dev x86-64)" : "Dragon's Crown Pro PC"]
         buildConfigField 'String', 'DCP_NATIVE_ABI', "\"${abis.join(',')}\""
         // The same value tools/build-android.ps1 writes into libdcp_android.so (dcp_build_fingerprint.h).
         def fingerprint = prop('dcp.buildFingerprint', 'unknown')
@@ -111,7 +120,7 @@ android {
         minSdk 30
         targetSdk 35
         versionCode projectVersion.code
-        versionName "${projectVersion.name}-android-dev"
+        versionName x86Development ? "${projectVersion.name}-android-dev" : projectVersion.name
         ndk {
             abiFilters(*abis)
         }
@@ -125,22 +134,40 @@ android {
 
     sourceSets {
         main {
-            res.srcDirs += [generatedRes.get().asFile]
             assets.srcDirs += [generatedAssets.get().asFile]
             if (adrenotoolsHooks) jniLibs.srcDirs += [adrenotoolsHooks]
             if (turnipAssets) assets.srcDirs += [turnipAssets]
         }
     }
 
+    signingConfigs {
+        if (releaseSigned) {
+            release {
+                storeFile releaseStore
+                storePassword prop('dcpReleaseStorePassword', '')
+                keyAlias prop('dcpReleaseKeyAlias', '')
+                keyPassword prop('dcpReleaseKeyPassword', '')
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            // Signed with the SDK's local debug keystore; never distributed.
+            // Signed with the SDK's local debug keystore and installed beside the public app; never distributed.
+            if (!x86Development) {
+                applicationIdSuffix '.dev'
+                versionNameSuffix '-android-dev'
+                manifestPlaceholders = [dcpAppLabel: "Dragon's Crown Pro PC (Android dev)"]
+            }
             debuggable true
             jniDebuggable true
         }
         release {
-            // Release preparation only: no signing config, so the output is an unsigned APK.
             minifyEnabled false
+            if (releaseSigned) signingConfig signingConfigs.release
         }
     }
 
@@ -169,4 +196,4 @@ android {
     }
 }
 
-tasks.named('preBuild') { dependsOn iconTask, licensesTask, launcherAssetsTask }
+tasks.named('preBuild') { dependsOn licensesTask, launcherAssetsTask }

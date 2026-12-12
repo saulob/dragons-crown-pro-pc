@@ -40,7 +40,7 @@ final class GameImporter {
     private final File filesDir;
     private final InstallProgress progress = new InstallProgress();
     private final Publisher publisher;
-    private volatile boolean cancelled;
+    private final InstallCancel cancel = new InstallCancel(NativeBridge::nativeBeginInstall, NativeBridge::nativeCancelInstall);
     private long copied, copyTotal;
 
     GameImporter(ContentResolver resolver, File filesDir, Publisher publisher) {
@@ -56,8 +56,7 @@ final class GameImporter {
 
     /** From any thread: the copy stops at its next buffer, the installer at its next block; staging is removed. */
     void cancel() {
-        cancelled = true;
-        NativeBridge.nativeCancelInstall();
+        cancel.cancel();
     }
 
     /** {@code reinstall}: a full installation even when the package's build is the active, ready one. */
@@ -212,7 +211,7 @@ final class GameImporter {
     }
 
     private String nativeInstall(int fd, String name, String source, boolean prepared, boolean reinstall) {
-        if (cancelled) return result(CANCELLED, "install cancelled before it started; nothing was changed");
+        if (!cancel.begin()) return result(CANCELLED, "install cancelled before it started; nothing was changed");
         String[] outcome = NativeBridge.nativeInstallGame(fd, name, source, gameDir(filesDir).getAbsolutePath(), prepared,
                 reinstall, listener);
         return outcome[0] + "\n" + outcome[1];
@@ -303,7 +302,7 @@ final class GameImporter {
     }
 
     private void list(Uri tree, InstallSource.Node dir, int depth, int[] entries) throws IOException {
-        if (cancelled) throw new InterruptedIOException("install cancelled by the user");
+        if (cancel.cancelled()) throw new InterruptedIOException("install cancelled by the user");
         if (depth > InstallSource.MAX_DEPTH) throw new IOException("the folder is nested too deeply to be a game folder");
         Uri uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir.id);
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -343,7 +342,7 @@ final class GameImporter {
                 if (in == null) throw new IOException("cannot open " + path);
                 byte[] buffer = new byte[BUFFER_BYTES];
                 for (int n; (n = in.read(buffer)) > 0; ) {
-                    if (cancelled) throw new InterruptedIOException("install cancelled by the user");
+                    if (cancel.cancelled()) throw new InterruptedIOException("install cancelled by the user");
                     out.write(buffer, 0, n);
                     written += n;
                     copied += n;

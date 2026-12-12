@@ -230,6 +230,37 @@ function Test-OpensslVersion([string]$VersionFile, [string]$Version) {
     return $null
 }
 
+# Only an arm64-v8a Release with FEXCore and the video core, signed once by the pinned release certificate, is public.
+function Get-PublicApkError([string]$Configuration, [string]$Abi, [bool]$Fex, [bool]$Gpu, [int]$SignerExitCode,
+    [string]$SignerOutput, [string]$PinnedDigest) {
+    if ($Configuration -ne 'Release') { return 'a Debug APK is never a public artifact' }
+    if ($Abi -ne 'arm64-v8a') { return "the $Abi package is a development package, never a public artifact" }
+    if (-not $Fex -or -not $Gpu) { return 'a public APK needs -Fex and -Gpu' }
+    if ($SignerExitCode -ne 0) { return 'the APK is not signed (apksigner verify failed); an unsigned APK is never a public artifact' }
+    if ($SignerOutput -notmatch '(?m)^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true\s*$') {
+        return 'the APK has no APK Signature Scheme v2 or v3 signature'
+    }
+    $subjects = @([regex]::Matches($SignerOutput, '(?m)^Signer #\d+ certificate DN: (.+?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    if ($subjects.Count -ne 1) { return "the APK has $($subjects.Count) signer certificates; a public APK has exactly one" }
+    if ($subjects[0] -match '(?i)(^|,\s*)CN=Android Debug(,|$)') { return 'the APK is signed with an Android debug key, not the release key' }
+    $digests = @([regex]::Matches($SignerOutput, '(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
+    if ($digests.Count -ne 1) { return 'apksigner reported no certificate SHA-256 digest' }
+    if (-not $PinnedDigest) { return "no release certificate is pinned in android\release-certificate.txt (this APK's certificate is $($digests[0]))" }
+    if ($digests[0] -ne $PinnedDigest.ToLowerInvariant()) {
+        return "the APK is signed by certificate $($digests[0]), not the pinned release certificate $PinnedDigest; Android would refuse it as an update"
+    }
+    return $null
+}
+
+# android\release-certificate.txt: the SHA-256 digest of the public release certificate (not a secret), or $null.
+function Read-ReleaseCertificatePin([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $lines = @(Get-Content -LiteralPath $Path | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    if ($lines.Count -eq 1 -and $lines[0] -match '^[0-9a-fA-F]{64}$') { return $lines[0].ToLowerInvariant() }
+    if ($lines.Count -eq 0) { return $null }
+    throw "$Path must hold one SHA-256 digest (64 hexadecimal characters)"
+}
+
 # An earlier build's output may be removed only when it is a file directly inside the output directory.
 function Test-RemovableOutput([string]$Path, [string]$Directory) {
     if (-not $Path -or -not $Directory) { return $false }
@@ -239,4 +270,29 @@ function Test-RemovableOutput([string]$Path, [string]$Directory) {
     $parent = [IO.Path]::GetDirectoryName($full)
     return $parent -and $parent.Equals($dir, [StringComparison]::OrdinalIgnoreCase) -and
         [IO.Path]::GetFileName($full) -notin @('', '.', '..') -and -not (Test-Path -LiteralPath $full -PathType Container)
+}
+
+# One program with a finite wall-clock limit: its output lines and exit code, or TimedOut with the process (and what it
+# started) stopped. Only the process started here is ever stopped.
+function Invoke-BoundedProcess([string]$File, [string[]]$Arguments, [int]$TimeoutSeconds) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $File
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $process = [Diagnostics.Process]::Start($info)
+    $processId = $process.Id
+    $out = $process.StandardOutput.ReadToEndAsync()
+    $err = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+    if (-not $finished) {
+        try { $process.Kill($true) } catch { }
+        $null = $process.WaitForExit(10000)
+    }
+    $lines = @(($out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()) -split "\r?\n" | Where-Object { $_ })
+    [pscustomobject]@{ TimedOut = (-not $finished); ExitCode = $(if ($finished) { $process.ExitCode } else { $null }); Lines = $lines
+                       Seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1); ProcessId = $processId }
 }

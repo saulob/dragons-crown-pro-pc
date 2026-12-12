@@ -137,6 +137,8 @@ final class NativeBridge {
                                              boolean reinstall, InstallListener listener);
     /** From any thread: the running install or benchmark stops at its next block and removes its staging folders. */
     static native void nativeCancelInstall();
+    /** Clears a finished installation's cancel request; only through InstallCancel.begin, before nativeInstallGame. */
+    static native void nativeBeginInstall();
     static native String nativeInstalledGameInfo(String gameDir);
     /** Bounded storage benchmark in an isolated temp folder under {@code gameDir}. */
     static native String nativeStorageBenchmark(String gameDir);

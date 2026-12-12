@@ -41,8 +41,6 @@ controls are shown. No gamepad is needed.
 
 The game opens Player 1's pad for user 1 and reads it through the returned handle. As on the desktop, that handle is
 1 (`scePadOpen` returns the player number); other users are not logged in on Android, so their pads stay closed.
-Debug builds log the touch path at four points, each only when the state changes and for a limited number of lines:
-`DEBUG_SAULO pad java`, `pad jni`, `pad native virtual` and `pad guest read`.
 
 The menu button at the top (larger than the other controls) or Android Back opens the game menu. Its title and its Resume and
 Exit Game buttons stay fixed while the settings between them scroll, so both stay reachable on any screen size:

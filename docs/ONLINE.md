@@ -672,7 +672,11 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
   a character, and is never multiplied by them. **Gold Held** is the largest balance among the DATA slots, holding at least
   one character, of the saves whose flags are 0 (clean). Without a clean save the largest balance is sent with its flags,
   so it never ranks and a previously ranked balance leaves the board. It is the account's current balance as last synced:
-  spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented.
+  spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented. The lobby keeps
+  one Gold Held record per account, and its cheat and Editor flags only grow, as a character's do: a later snapshot that
+  reports the balance clean or unknown (a lost or reset `online_integrity.dat`) never takes them back, and a snapshot
+  without gold hides a flagged record without forgetting its flags. Unknown with no flags recorded becomes clean on a
+  later clean report. These flags hold back the Gold Held record only, never the account's characters.
 - *Body.* `leaderboards.characters`: `format` 2, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
   the game names it, `integrity` 0-3 or absent when unknown), `gold` `{amount 0-99,999,999, integrity}`. A snapshot with a
   save that cannot be read (the game may be writing it) is never sent; a PC with no character sends nothing, so it never

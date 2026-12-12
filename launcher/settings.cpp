@@ -180,8 +180,10 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
         return dcp_keyboard_player_from_name(std::string(value).c_str()) >= 0;
     }
     if (key == kControllerAssignmentsKey) {
+        // The game's contract (dcp_pad_assign_load): unusable entries are skipped, the usable ones still apply.
         DcpPadRequests parsed;
-        return dcp_pad_assign_parse(std::string(value).c_str(), &parsed) != 0;
+        dcp_pad_assign_parse(std::string(value).c_str(), &parsed);
+        return value.empty() || parsed.count > 0;
     }
     if (key == kControllerCharacterHighlightKey) {
         return highlight::ChordFromName(value) >= 0;

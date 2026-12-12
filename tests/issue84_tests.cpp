@@ -183,7 +183,7 @@ void TestStaticPipelineKeyAudit() {
     CHECK(Contains(cache_cpp, "key.write_masks[cb] ="));
     CHECK(Contains(pipe_cpp, "state_route.dynamic_color_write_mask\n                    ? vk::ColorComponentFlagBits::eR"));
     CHECK(Contains(pipe_cpp, ": key.write_masks[i],"));
-    CHECK(Contains(pipe_cpp, ".pDepthStencilState = state_route.static_depth_stencil_state ? &depth_stencil_info : nullptr"));
+    CHECK(Contains(pipe_cpp, ".pDepthStencilState =\n            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr"));
 
     // Provoking vertex First/Last mapping and per-pipeline property query.
     CHECK(Contains(cache_cpp, "key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;"));
@@ -231,7 +231,8 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 6u,
     };
-    const StoreIdentity current{
+    // v1.7.0 keys lack the static dynamic-state fields of devices without extended_dynamic_state.
+    const StoreIdentity v170{
         .vendor_id = 0x5143,
         .device_id = 0x1234,
         .driver_id = 10,
@@ -239,13 +240,22 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 7u,
     };
+    const StoreIdentity current{
+        .vendor_id = 0x5143,
+        .device_id = 0x1234,
+        .driver_id = 10,
+        .shader_binary_version = 8u,
+        .shader_meta_version = 8u,
+        .pipeline_key_version = 8u,
+    };
     const auto old_blob = EncodeStoreIdentity(v141);
     const auto cur_blob = EncodeStoreIdentity(current);
     CHECK(CheckStore(old_blob, current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v161), current) == StoreVerdict::Incompatible);
+    CHECK(CheckStore(EncodeStoreIdentity(v170), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(cur_blob, current) == StoreVerdict::Reuse);
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp"),
-                   "PipelineKeyVersion = 7u;"));
+                   "PipelineKeyVersion = 8u;"));
 }
 
 void TestDiagnostics() {

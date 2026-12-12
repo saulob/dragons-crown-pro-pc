@@ -88,6 +88,15 @@ void TestFormatConversionAndRowPitch() {
           "R16G16B16A16Sfloat channels decoded");
 }
 
+void TestOffUnlessRequested() {
+    Check(!DcpPixelDiag::EnabledByValue(nullptr), "enable: no variable keeps diagnostics off");
+    Check(!DcpPixelDiag::EnabledByValue(""), "enable: an empty value keeps diagnostics off");
+    Check(!DcpPixelDiag::EnabledByValue("0"), "enable: 0 keeps diagnostics off");
+    Check(DcpPixelDiag::EnabledByValue("1"), "enable: 1 turns diagnostics on");
+    Check(std::strcmp(DcpPixelDiag::kEnableVariable, "DCP_PIXEL_DIAG") == 0,
+          "enable: the variable name is unchanged");
+}
+
 void TestScheduleAndBounds() {
     DcpPixelDiag::SampleSchedule sched;
     Check(sched.PollSlot(0.5) == -1, "schedule: before 1s not armed");
@@ -179,6 +188,7 @@ void TestAndroidPreRotationGeometry() {
 int main() {
     TestBlackAndNonBlackStats();
     TestFormatConversionAndRowPitch();
+    TestOffUnlessRequested();
     TestScheduleAndBounds();
     TestSessionImageNames();
     TestVideoOutViewChannelOrder();

@@ -466,13 +466,6 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadVi
                                                                                       jint touchpad, jint lx, jint ly,
                                                                                       jint rx, jint ry, jint l2,
                                                                                       jint r2) {
-    // DEBUG_SAULO: the first state changes that reach JNI, to tell a Java-side loss from a native one.
-    static std::atomic<int> debug_saulo_lines {0};
-    static std::atomic<int> debug_saulo_last {-1};
-    const int debug_saulo_key = buttons ^ (touchpad << 24) ^ ((lx >= 0) << 28) ^ ((rx >= 0) << 29);
-    if (debug_saulo_last.exchange(debug_saulo_key) != debug_saulo_key && debug_saulo_lines.fetch_add(1) < 24)
-        dcp_log("DEBUG_SAULO pad jni: buttons=%#x touchpad=%d left=%d,%d right=%d,%d l2=%d r2=%d", buttons, touchpad, lx,
-                ly, rx, ry, l2, r2);
     runtime_pad_android_virtual(static_cast<uint32_t>(buttons), touchpad, lx, ly, rx, ry, l2, r2);
 }
 
@@ -727,7 +720,6 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAudio
 JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeInstallGame(
     JNIEnv* env, jclass, jint fd, jstring name, jstring source, jstring game_dir, jboolean prepared, jboolean reinstall,
     jobject listener) {
-    g_install_cancel = false;
     dcp::android::InstallRequest request;
     request.fd = fd;
     request.name = String(env, name);
@@ -773,6 +765,11 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nat
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCancelInstall(JNIEnv*, jclass) {
     g_install_cancel = true;
+}
+
+// Not cleared by nativeInstallGame itself: a cancel between Java's check and that call would be lost.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeBeginInstall(JNIEnv*, jclass) {
+    g_install_cancel = false;
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeInstalledGameInfo(JNIEnv* env, jclass,

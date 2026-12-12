@@ -120,11 +120,18 @@ void TestGameProcessOrder() {
     CHECK(Count(pad, "dcp_hidapi_action") == 0 && Count(pad, "dcp_running_under_wine") == 0);
 }
 
-void TestLauncherSeparate() {
+// Controller Assignment keys come from the SDL GUIDs the launcher lists, so it opens gamepads with the game's policy.
+void TestLauncherSameGamepadPolicy() {
     const std::string host = ReadSource("launcher/host.cpp");
-    CHECK(host.find("dcp_sdl_compat") == std::string::npos);
-    CHECK(host.find("dcp_prepare_sdl_gamepad") == std::string::npos);
+    CHECK(Count(host, "#include \"dcp_sdl_compat.h\"") == 1);
+    CHECK(Count(host, "dcp_prepare_sdl_gamepad();") == 1);
+    CHECK(Pos(host, "dcp_prepare_sdl_gamepad();") < Pos(host, "SDL_InitSubSystem(SDL_INIT_GAMEPAD)"));
+    CHECK(Count(host, "SDL_INIT_GAMEPAD") == 1);
+    CHECK(Count(host, "dcp_hidapi_action") == 0 && Count(host, "SDL_HINT_JOYSTICK_HIDAPI") == 0);
     CHECK(host.find("SDL_Quit()") != std::string::npos);
+    const std::string launcher = ReadSource("launcher/launcher.cpp");
+    CHECK(Pos(launcher, "SDL_GetGamepadGUIDForID") != std::string::npos);
+    CHECK(launcher.find("SDL_InitSubSystem(SDL_INIT_GAMEPAD)") == std::string::npos);
 }
 
 void TestEveryBuildAndLanguageSharesThePath() {
@@ -386,7 +393,7 @@ int main() {
     TestNativeAndWineMatrix();
     TestPolicyIsHostOnly();
     TestGameProcessOrder();
-    TestLauncherSeparate();
+    TestLauncherSameGamepadPolicy();
     TestEveryBuildAndLanguageSharesThePath();
     TestEnumerationUnchanged();
     if (g_failures) {

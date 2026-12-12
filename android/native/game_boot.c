@@ -19,6 +19,7 @@
 #include "vulkan_probe.h"
 #ifdef DCP_ANDROID_GPU
 #include "vulkan_driver.h"
+#include "dcp_keys.h"
 #include "dcpgpu.h"
 #include "game_surface.h"
 #endif
@@ -478,6 +479,17 @@ static void record_lib_stat(LibSummary *libs, unsigned *count, size_t max_libs, 
 }
 
 #ifdef DCP_ANDROID_GPU
+static void note_pixel_diagnostics(const char *key, const char *value, void *user) {
+    if (strcmp(key, "pixel_diagnostics") == 0) *(int *)user = value[0] == '1';
+}
+
+/* Android apps get no user environment, so the desktop's variable is requested by an explicit dcp.ini line. */
+static int pixel_diagnostics_requested(const char *settings_file) {
+    int requested = 0;
+    dcp_ini_visit(settings_file, note_pixel_diagnostics, &requested);
+    return requested;
+}
+
 /* The video core starts once per process, before imports are resolved: its GNM and VideoOut functions are then
  * ordinary host imports behind guest veneers. A Vulkan device it cannot use ends the process with the reason. */
 static int start_video_core(const DcpActiveGame *active, const char *user_dir, uint32_t sdk_version, uint32_t features,
@@ -507,7 +519,9 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
     static char settings[4300];
     snprintf(settings, sizeof(settings), "%s/dcp.ini", user_dir);
     const char *log_file = dcp_log_path();
-    if (log_file && log_file[0]) {
+    if (pixel_diagnostics_requested(settings) && log_file && log_file[0]) {
+        setenv("DCP_PIXEL_DIAG", "1", 1);
+        say(o, "pixel diagnostics: on (pixel_diagnostics = 1 in dcp.ini); samples stall the GPU and write PNGs\n");
         const char *slash = strrchr(log_file, '/');
         if (slash && slash > log_file) {
             char diag_dir[4300];
@@ -521,7 +535,7 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
         }
     }
     const DcpGpuConfig config = {"Dragon's Crown Pro", active->title_id, user_dir, settings, sdk_version, 0, 1920, 1080,
-                                 features};
+                                 features, 0};
     dcpgpu_register_kernel();
     g_gpu_active = 1; /* page tracking faults start while the rasterizer registers guest memory */
     if (dcpgpu_init(&config) != 0) {
@@ -644,7 +658,7 @@ static void *cancel_after_save(void *arg) {
         usleep(20000);
     }
     const int still_busy = runtime_savedata_busy();
-    dcp_log("DEBUG_SAULO save shutdown: waited %llu ms, open save writes=%d, %s",
+    dcp_log("game boot: save shutdown: waited %llu ms, open save writes=%d, %s",
             (unsigned long long)(mono_ms() - started), runtime_file_save_writes(),
             still_busy ? "save still busy; stopping anyway (the next mount restores the previous save)" : "no save in progress");
     g_cancel_flag = 1;

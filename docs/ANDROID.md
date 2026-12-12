@@ -1,28 +1,31 @@
 # Android (ARM64)
 
-Status: **experimental foundation, not built yet.** Phase 01 (2026-12-05) was research and architecture. Phase 02
-(2026-12-06) added a development Android application with a native ARM64 library, device and Vulkan diagnostics, a
-guest-CPU interface with FEXCore, native and "unavailable" backends, synthetic CPU self-tests, a manual Vulkan smoke
-test, a game import and check, and `tools/build-android.ps1`. No APK has been built and nothing has run on a device
-or emulator yet, so there is no claim here that any of it works on Android, let alone that the game boots, renders
-or plays. The Android port targets the **Dragon's Crown Pro PC v2.0.0** release.
+Status: **experimental, first released in v2.0.0.** The Android port runs the game's own x86-64 code on ARM64 through
+FEXCore (an embedded CPU translator), with the same PS4 runtime replacement, Vulkan video core, launcher, settings,
+saves and online client as the Windows and Linux builds. It is not a general emulator and does not emulate a PS4.
 
-| Milestone | State |
-|---|---|
-| Android application (development launcher) | implemented, not built |
-| Native ARM64 initialization (library, JNI, logs) | implemented, not built |
-| FEXCore initialization | implemented, not built |
-| Synthetic x86-64 execution (self-tests) | implemented, not built; desktop equivalent implemented, not built |
-| Guest-to-host callbacks | implemented in the self-tests, not built |
-| Vulkan capability detection | implemented, not built |
-| Vulkan rendering (clear-color smoke test) | implemented, not built |
-| Game installation on the device (PKG, game folder, prepared folder) | validated on Realme RMX3630 (257.5 MiB/s complete USA PKG, 29.7 s total) |
-| PS4 executable loading | Loader check validated on Realme RMX3630 (`boot.bin` loaded, 380,784 internal relocations, 340 GiB range reserved) |
-| Real game entry-point boot (FEXCore + shared HLE runtime + veneers) | implemented (AND-08-BOOT), awaiting device build and physical-device run |
-| Android Vulkan/GNM video core (`-Gpu` package) | integrated into the app and its native library links; the APK is not yet packaged or run; the Mali-G57 MC2 is still unsupported (see [ANDROID_VULKAN.md](ANDROID_VULKAN.md)) |
-| Vulkan driver: bundled Turnip 26.3.1 through libadrenotools on Adreno 6xx/7xx with Android 14+, system driver, imported package; Mali experimental | implemented, not built or run on a device; test target Motorola Edge 30 (see [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers)) |
-| Physical controller (DualShock 4, Xbox-compatible) | implemented (AND-13), untested (see [ANDROID_INPUT.md](ANDROID_INPUT.md)) |
-| First rendered game frame, gameplay | not reached |
+What is true of v2.0.0, and what is not:
+
+- The package is an ARM64 (`arm64-v8a`) APK for Android 11 (API 30) and newer, aligned for 16 KiB pages. Its CPU
+  translator needs a kernel with 4 KiB pages, so devices that run a 16 KiB-page kernel stop at startup, before any game code or graphics start, with
+  `STOP: guest CPU backend ... FEXCore needs 4 KiB pages` on screen and in the log. FEXCore hard-codes a 4 KiB page
+  (`FEX_PAGE_SIZE`) in its code cache, lookup tables and allocators; the runtime and the APK alignment are not the limit.
+- The game is installed on the device from the player's own PKG or extracted game folder with the desktop installer;
+  nothing is downloaded and no game data is in the APK.
+- The maintainer has run the port on physical devices. There is no automated Android device test: the repository's
+  automated checks are host-side (native model tests, Java tests and package validation scripts). Performance, device
+  compatibility and long-session stability are not established, and no list of working devices exists.
+- Qualcomm Adreno is the target GPU, through a bundled Mesa Turnip driver. Arm Mali and other GPUs run on the system driver and
+  are experimental: the Mali-G57 MC2 tested during bring-up did not meet the renderer's requirements at the time (see
+  [ANDROID_VULKAN.md](ANDROID_VULKAN.md)).
+- Desktop-only rows (window modes, Keyboard Player, Controller Assignment, OpenGL and Direct3D 11, overlay programs and the desktop
+  updater) are not shown on Android.
+- The public APK is `io.github.dragonscrownpropc` ("Dragon's Crown Pro PC", versionCode 20000), signed with the
+  maintainer's release key; development builds are `io.github.dragonscrownpropc.dev` and keep their own data. Updating
+  over an earlier install needs the same key ([ANDROID_BUILD.md](ANDROID_BUILD.md#release-identity-and-signing)).
+
+The phase documents below were written during the bring-up and keep their dated wording ("not built", "untested");
+where they disagree with this page, this page and the source are current.
 
 The port stays in this repository and shares its runtime, video core, launcher logic, online client, and per-build
 data with the Windows and Linux builds. Android is a third platform of the same project, not a fork. Only PS4 builds of

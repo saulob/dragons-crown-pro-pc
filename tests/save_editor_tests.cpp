@@ -2845,6 +2845,32 @@ void TestAppearanceStubs() {
     CHECK(sites.weapon_name[0] == kWeaponName && sites.weapon_name[1] == kShieldName);
     for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) CHECK(sites.effect_clone[c] == kClone + c * kCloneStride + kCloneCall);
 
+    // An executable whose Teleport sites are not exactly the three known ones keeps every one of them native, while the
+    // rest of the Character Editor still installs: one site calling elsewhere, a fourth matching site, or no stub room
+    // left for them (never some of the three).
+    for (int variant = 0; variant < 3; ++variant) {
+        std::vector<uint8_t> refused(image, image + 0x4000);
+        size_t room = appearance_hooks_stub_bytes();
+        if (variant == 2) {
+            room = APPEARANCE_HOOK_COUNT * guest_hook_stub_size() + guest_hook_stub_size();
+        } else if (variant == 0) {
+            PutRel(refused.data(), kClone + kCloneStride + kCloneCall, kKindOneSet);
+        } else {
+            const size_t extra = size_t(kClone) + size_t(APPEARANCE_CLONE_HOOK_COUNT) * size_t(kCloneStride);
+            CHECK(extra + kCloneStride <= kImage);
+            std::memcpy(refused.data() + extra, refused.data() + kClone, kCloneStride);
+            PutRel(refused.data(), extra + 38, kKindOneSet);
+            PutRel(refused.data(), extra + kCloneCall, kSet);
+        }
+        AppearanceSites partial{};
+        CHECK(appearance_hooks_locate(refused.data(), kImage, &partial) == 1);
+        for (const uint64_t site : partial.effect_clone) CHECK(variant == 2 ? site != 0 : site == 0);
+        CHECK(appearance_hooks_install(refused.data(), kImage, 0, &partial, refused.data() + 0x2000, room) == 1);
+        for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) CHECK(refused[kClone + c * kCloneStride + kCloneCall] == 0xe8);
+        CHECK(refused[kSet] == 0xe9 && refused[kCopy] == 0xe9);
+        appearance_hooks_set_weapon_names(nullptr, nullptr);
+    }
+
     using Getter = const char*(GUEST_HOOK_ABI*)(uint64_t owner);
     using Preview = const char*(GUEST_HOOK_ABI*)(uint64_t holder);
     using Copy = void(GUEST_HOOK_ABI*)(uint64_t effect, uint64_t owner);
@@ -2997,10 +3023,7 @@ uint64_t ReadLe64At(std::ifstream& in) {
 }
 
 // The memory image inside build/image/<folder>/boot.bin (layout written by launcher/boot_image.cpp).
-std::vector<uint8_t> BootImage(const fs::path& source_dir, const std::string& folder, uint64_t* entry) {
-    fs::path path = source_dir / "build" / "image" / folder / "boot.bin";
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) path = source_dir / "build" / "research" / "image" / folder / "boot.bin";
+std::vector<uint8_t> BootImageAt(const fs::path& path, uint64_t* entry) {
     std::ifstream in(path, std::ios::binary);
     char magic[8] = {};
     if (!in || !in.read(magic, 8) || std::memcmp(magic, "DCPBOOT1", 8) != 0) return {};
@@ -3018,36 +3041,70 @@ std::vector<uint8_t> BootImage(const fs::path& source_dir, const std::string& fo
     return image;
 }
 
+// The executable a boot image was made from, by the eboot SHA-256 its image.json records (never by folder name).
+std::string ImageEbootSha256(const fs::path& folder) {
+    std::ifstream in(folder / "image.json", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string field = "\"eboot_sha256\": \"";
+    const size_t at = text.find(field);
+    return at == std::string::npos || text.size() < at + field.size() + 64 ? std::string() : text.substr(at + field.size(), 64);
+}
+
 void TestAppearanceSites(const fs::path& source_dir) {
     struct Expected {
-        const char* folder;
+        const char* build;
+        const char* eboot_sha256;
         uint64_t unit[2], select, copy, set, name;
         uint64_t weapon_unit[2][2], weapon_select[2], weapon_name[2];
-        uint64_t clone[APPEARANCE_CLONE_HOOK_COUNT]; // zero: not read from a local image yet
+        uint64_t clone[APPEARANCE_CLONE_HOOK_COUNT]; // the Teleport sites, read from each executable's real image
     };
     static const Expected kBuilds[] = {
-        {"v1.03", {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
+        {"CUSA10454 1.00 USA", "f9bff150c4c28507096e7e143a07492063ed89bf05ac6cb995a55a0946e3508a",
+         {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
          {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
-        {"CUSA10454-1.01", {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
+        {"CUSA10454 1.01 USA", "434b3bb43f407990f7b861ed57b8007ba459d63af25b1511ce7489be94c908c0",
+         {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
          {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
-        {"CUSA07001-1.00", {0x107f8d, 0x2df19d}, 0x39e991, 0x30d5c0, 0x30d660, 0x30d34e,
+        {"CUSA07001 1.00 Japan", "e838e5c551f4ea2d13a13246dcd5474a888c56aa8abf5110f1219c0ceb0ae05f",
+         {0x107f8d, 0x2df19d}, 0x39e991, 0x30d5c0, 0x30d660, 0x30d34e,
          {{0x107ee8, 0x2df0f8}, {0x107f48, 0x2df158}}, {0x39e91d, 0x39e972}, {0x24f30, 0x25070}, {0x1adcab, 0x1add69, 0x1adef9}},
-        {"CUSA07001-1.02", {0x10826d, 0x2df56d}, 0x39edd1, 0x30d990, 0x30da30, 0x30d71e,
-         {{0x1081c8, 0x2df4c8}, {0x108228, 0x2df528}}, {0x39ed5d, 0x39edb2}, {0x24f50, 0x25090}},
-        {"CUSA07001-1.03", {0x1082bd, 0x2df5bd}, 0x39ee21, 0x30d9e0, 0x30da80, 0x30d76e,
-         {{0x108218, 0x2df518}, {0x108278, 0x2df578}}, {0x39edad, 0x39ee02}, {0x24f50, 0x25090}},
-        {"CUSA10209-1.00", {0x10811d, 0x2df32d}, 0x39eb01, 0x30d750, 0x30d7f0, 0x30d4de,
-         {{0x108078, 0x2df288}, {0x1080d8, 0x2df2e8}}, {0x39ea8d, 0x39eae2}, {0x24e10, 0x24f50}},
+        {"CUSA07001 1.02 Japan", "e512685aef4fa1e50eafec8c9699b611992356cbae84e9b0147febceb49843fe",
+         {0x10826d, 0x2df56d}, 0x39edd1, 0x30d990, 0x30da30, 0x30d71e,
+         {{0x1081c8, 0x2df4c8}, {0x108228, 0x2df528}}, {0x39ed5d, 0x39edb2}, {0x24f50, 0x25090}, {0x1adfeb, 0x1ae0a9, 0x1ae239}},
+        {"CUSA07001 1.03 Japan", "dccfd331b02d462f6586330664b230a887928ed1b3909f8625b49623630d1a64",
+         {0x1082bd, 0x2df5bd}, 0x39ee21, 0x30d9e0, 0x30da80, 0x30d76e,
+         {{0x108218, 0x2df518}, {0x108278, 0x2df578}}, {0x39edad, 0x39ee02}, {0x24f50, 0x25090}, {0x1ae03b, 0x1ae0f9, 0x1ae289}},
+        {"CUSA10209 1.00 Asia/Hong Kong", "d37cbc39d84524dd38b818a18bba26ec556bb13e075c493fc927163fec8d039b",
+         {0x10811d, 0x2df32d}, 0x39eb01, 0x30d750, 0x30d7f0, 0x30d4de,
+         {{0x108078, 0x2df288}, {0x1080d8, 0x2df2e8}}, {0x39ea8d, 0x39eae2}, {0x24e10, 0x24f50}, {0x1ade3b, 0x1adef9, 0x1ae089}},
     };
+    std::vector<fs::path> folders;
+    for (const fs::path& root : {source_dir / "build" / "image", source_dir / "build" / "research" / "image"}) {
+        std::error_code ec;
+        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            if (fs::is_regular_file(it->path() / "boot.bin", ec)) folders.push_back(it->path());
+        }
+    }
+    std::sort(folders.begin(), folders.end());
     int checked = 0;
-    for (const Expected& build : kBuilds) {
-        uint64_t entry = 0;
-        std::vector<uint8_t> image = BootImage(source_dir, build.folder, &entry);
-        if (image.empty()) {
-            std::printf("boot image %s not present, skipping its appearance sites\n", build.folder);
+    for (const fs::path& folder : folders) {
+        const std::string sha256 = ImageEbootSha256(folder);
+        const Expected* found = nullptr;
+        for (const Expected& candidate : kBuilds) {
+            if (sha256 == candidate.eboot_sha256) found = &candidate;
+        }
+        if (!found) {
+            std::printf("boot image %s: eboot %s is not a pinned build, skipping\n", folder.filename().string().c_str(),
+                        sha256.empty() ? "unknown" : sha256.c_str());
             continue;
         }
+        const Expected& build = *found;
+        uint64_t entry = 0;
+        std::vector<uint8_t> image = BootImageAt(folder / "boot.bin", &entry);
+        CHECK(!image.empty());
+        if (image.empty()) continue;
         ++checked;
+        std::printf("boot image %s is %s\n", folder.filename().string().c_str(), build.build);
         AppearanceSites sites{};
         CHECK(appearance_hooks_locate(image.data(), image.size(), &sites) == 1);
         CHECK(sites.unit_atlas[0] == build.unit[0] && sites.unit_atlas[1] == build.unit[1]);
@@ -3058,8 +3115,12 @@ void TestAppearanceSites(const fs::path& source_dir) {
             CHECK(sites.select_weapon[w] == build.weapon_select[w] && sites.weapon_name[w] == build.weapon_name[w]);
         }
         for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
-            if (build.clone[0]) CHECK(sites.effect_clone[c] == build.clone[c]);
-            else CHECK(sites.effect_clone[0] != 0 && sites.effect_clone[c] >= sites.effect_clone[0] && sites.effect_clone[c] - sites.effect_clone[0] < 0x400);
+            CHECK(sites.effect_clone[c] == build.clone[c]);
+            CHECK(build.clone[c] + 5 <= image.size());
+            if (build.clone[c] + 5 > image.size()) continue;
+            int32_t rel = 0;
+            std::memcpy(&rel, image.data() + build.clone[c] + 1, sizeof(rel));
+            CHECK(image[build.clone[c]] == 0xe8 && int64_t(build.clone[c] + 5) + rel == int64_t(build.set));
         }
         const size_t size = image.size(), room = appearance_hooks_stub_bytes();
         image.resize(size + 0x1000 + room);
@@ -4428,7 +4489,9 @@ void TestAppearanceUx() {
 
     // Character Editor: one way into Appearance, in the summary row at the right, after the portrait and text.
     const std::string editor = FunctionBody(page, "void EditorPage::DrawCharacterEditor(");
-    CHECK(Count(page, "Tr(\"Edit Appearance\")") == 1 && Count(page, "RequestAppearance();") == 1);
+    // The only other request is Retry, shown after a failed load.
+    CHECK(Count(page, "Tr(\"Edit Appearance\")") == 1 && Count(page, "RequestAppearance();") == 2);
+    CHECK(editor.find("if (appearance_failed_) {") < editor.find("if (ImGui::Button(Tr(\"Retry\"))) {\n            RequestAppearance();"));
     CHECK(editor.find("TitleWithButton(ui, Tr(\"Character Editor\"), Tr(\"Back to Characters\"), ButtonIcon::kBack)") < editor.find("DrawArt("));
     CHECK(editor.find("DrawArt(") < editor.find("Tr(\"Edit Appearance\")"));
     CHECK(editor.find("LayoutCharacterSummary(") < editor.find("Tr(\"Edit Appearance\")"));
@@ -4450,8 +4513,13 @@ void TestAppearanceUx() {
     CHECK(advance.find("AppearanceJobCurrent()") != std::string::npos && advance.find("serial != 0") != std::string::npos);
     const std::string collect = FunctionBody(page, "void EditorPage::CollectAppearanceLoad(");
     CHECK(collect.find("art_->Adopt(") < collect.find("nav_.FinishAppearance(true)"));
-    CHECK(collect.find("nav_.FinishAppearance(false);") != std::string::npos && collect.find("appearance_failed_ = true;") != std::string::npos);
-    CHECK(collect.find("Editor: appearance could not be loaded: ") != std::string::npos);
+    // A failed load, the loading timeout and Cancel all end through FailAppearance.
+    const std::string fail = FunctionBody(page, "void EditorPage::FailAppearance(");
+    CHECK(collect.find("FailAppearance(prepared.error);") > collect.find("nav_.FinishAppearance(true)"));
+    CHECK(fail.find("nav_.FinishAppearance(false);") != std::string::npos && fail.find("appearance_failed_ = true;") != std::string::npos);
+    CHECK(fail.find("Editor: appearance could not be loaded: ") != std::string::npos && fail.find("appearance_job_.reset();") != std::string::npos);
+    CHECK(loading.find("FailAppearance(\"the character art was not ready after ") != std::string::npos &&
+          loading.find("FailAppearance(\"cancelled\");") != std::string::npos);
     for (const std::string& body : {request, loading, advance, collect, editor}) {
         CHECK(body.find("ApplyAll") == std::string::npos && body.find("ApplyChanges") == std::string::npos &&
               body.find("SetLook(") == std::string::npos && body.find(".Save()") == std::string::npos &&
@@ -5969,29 +6037,53 @@ struct LocalBuild {
     const char* name;
     std::vector<fs::path> archives;
 
-    bool Present() const {
+    std::vector<fs::path> Missing() const {
         std::error_code ec;
-        return std::all_of(archives.begin(), archives.end(), [&](const fs::path& archive) { return fs::is_regular_file(archive, ec); });
+        std::vector<fs::path> missing;
+        for (const fs::path& archive : archives) {
+            if (!fs::is_regular_file(archive, ec)) missing.push_back(archive);
+        }
+        return missing;
     }
+    bool Present() const { return Missing().empty(); }
 };
+
+// The installed folder's archives when they are all here, else the research copy of the regional archive over the shared
+// DRACRO.CPK (identical in every region, sha256 06dfa89f...: build/research/archaeology/meta/base_cpk_hashes.txt; the Fighter
+// entries are in it, never in a regional archive), else the installed folder's, which names what is missing.
+std::vector<fs::path> FirstComplete(const std::vector<std::vector<fs::path>>& candidates) {
+    std::error_code ec;
+    for (const std::vector<fs::path>& archives : candidates) {
+        if (std::all_of(archives.begin(), archives.end(), [&](const fs::path& archive) { return fs::is_regular_file(archive, ec); })) return archives;
+    }
+    return candidates.front();
+}
+
 std::vector<LocalBuild> FighterHornBuilds(const fs::path& source_dir) {
     const fs::path prepared = source_dir / "game" / "prepared";
-    const fs::path us101 = source_dir / "build" / "research" / "archaeology" / "data" / "RU101" / "DRACRO_US.CPK";
+    const fs::path research = source_dir / "build" / "research" / "archaeology" / "data";
+    const fs::path us101 = research / "RU101" / "DRACRO_US.CPK";
+    const fs::path jp_base = prepared / "CUSA07001-1.00" / "DRACRO.CPK";
+    const fs::path shared_base = FirstComplete({{jp_base}, {prepared / "v1.03" / "DRACRO.CPK"}})[0];
     return {
         {"CUSA10454 1.00 USA", {prepared / "v1.03" / "DRACRO_US.CPK", prepared / "v1.03" / "DRACRO.CPK"}},
         {"CUSA10454 1.01 USA", {us101, prepared / "v1.03" / "DRACRO.CPK"}},
         {"CUSA07001 1.00 Japan", {prepared / "CUSA07001-1.00" / "DRACRO.CPK"}},
-        {"CUSA07001 1.02 Japan", {prepared / "CUSA07001-1.02" / "DRACRO_PATCH_JP.CPK", prepared / "CUSA07001-1.02" / "DRACRO.CPK"}},
-        {"CUSA07001 1.03 Japan", {prepared / "CUSA07001-1.03" / "DRACRO_PATCH_JP.CPK", prepared / "CUSA07001-1.03" / "DRACRO.CPK"}},
-        {"CUSA10209 1.00 Asia/Hong Kong", {prepared / "CUSA10209-1.00" / "DRACRO_CK.CPK", prepared / "CUSA10209-1.00" / "DRACRO.CPK"}},
+        {"CUSA07001 1.02 Japan", FirstComplete({{prepared / "CUSA07001-1.02" / "DRACRO_PATCH_JP.CPK", prepared / "CUSA07001-1.02" / "DRACRO.CPK"},
+                                                 {research / "JP102" / "DRACRO_PATCH_JP.CPK", jp_base}})},
+        {"CUSA07001 1.03 Japan", FirstComplete({{prepared / "CUSA07001-1.03" / "DRACRO_PATCH_JP.CPK", prepared / "CUSA07001-1.03" / "DRACRO.CPK"},
+                                                 {research / "JP103" / "DRACRO_PATCH_JP.CPK", jp_base}})},
+        {"CUSA10209 1.00 Asia/Hong Kong", FirstComplete({{prepared / "CUSA10209-1.00" / "DRACRO_CK.CPK", prepared / "CUSA10209-1.00" / "DRACRO.CPK"},
+                                                           {research / "HK100" / "DRACRO_CK.CPK", shared_base}})},
         {"CUSA10209 1.02 Asia/Hong Kong", {prepared / "CUSA10209-1.02" / "DRACRO_PATCH_CK.CPK", prepared / "CUSA10209-1.02" / "DRACRO.CPK"}},
+        {"CUSA10487 1.03 Europe", {prepared / "CUSA10487-1.03" / "DRACRO_EU.CPK", prepared / "CUSA10487-1.03" / "DRACRO.CPK"}},
     };
 }
 
 void TestFighterHornBuild(const fs::path& base, const fs::path& source_dir, size_t index) {
     const LocalBuild build = FighterHornBuilds(source_dir)[index];
     if (!build.Present()) {
-        std::printf("%s: no local files, Helmet/Horns not validated on it\n", build.name);
+        std::printf("%s: REAL DATA UNAVAILABLE, Helmet/Horns not validated on real files\n", build.name);
         return;
     }
     const CharacterClass klass = CharacterClass::kFighter;
@@ -6008,17 +6100,22 @@ void TestFighterHornBuild(const fs::path& base, const fs::path& source_dir, size
             CHECK(open.back()->Open(archive));
         }
         std::vector<std::vector<uint8_t>> contents;
+        std::set<std::string> suppliers;
         for (const std::string& entry : entries) {
             std::vector<uint8_t> bytes;
-            for (const auto& archive : open) {
-                if (const auto found = archive->Find(entry)) {
-                    bytes = archive->Read(*found);
+            for (size_t a = 0; a < open.size(); ++a) {
+                if (const auto found = open[a]->Find(entry)) {
+                    bytes = open[a]->Read(*found);
+                    suppliers.insert(build.archives[a].filename().string());
                     break;
                 }
             }
             CHECK(!bytes.empty());
             contents.push_back(std::move(bytes));
         }
+        std::string supplied;
+        for (const std::string& name : suppliers) supplied += (supplied.empty() ? "" : " + ") + name;
+        std::printf("%s: Fighter entries from %s\n", build.name, supplied.c_str());
         uint64_t hash = 0;
         for (const std::vector<uint8_t>& bytes : contents) hash = hash * 31 + Fnv1a(bytes);
         std::printf("%s: Fighter model and atlases %016llx\n", build.name, static_cast<unsigned long long>(hash));
@@ -6046,9 +6143,88 @@ void TestFighterHornBuild(const fs::path& base, const fs::path& source_dir, size
     }
 }
 
-void TestFighterHornBuildsPresent(const fs::path& source_dir) {
+std::string HornCoverageRow(const LocalBuild& build) {
+    std::string evidence;
+    const std::vector<fs::path> missing = build.Missing();
+    for (const fs::path& archive : missing.empty() ? build.archives : missing) {
+        evidence += (evidence.empty() ? "" : "+") + archive.filename().string();
+    }
+    return std::string("HORNS_COVERAGE|") + build.name + "|" + (missing.empty() ? "REAL" : "REAL DATA UNAVAILABLE") + "|" + evidence;
+}
+
+bool StrictRegionalRequested() {
+    const char* value = std::getenv("DCP_STRICT_REGIONAL");
+    return value && *value && std::strcmp(value, "0") != 0;
+}
+
+// The coverage contract: all eight supported builds are listed, the reference build (CUSA10454 1.00) must have real files,
+// every other build with real files is tested on them (a failure there fails), and the rest are reported as unavailable.
+// DCP_STRICT_REGIONAL=1 (tools\test.ps1 -StrictRegional) requires real files for every build.
+void TestFighterHornCoverage(const fs::path& source_dir) {
     const std::vector<LocalBuild> builds = FighterHornBuilds(source_dir);
-    CHECK(std::count_if(builds.begin(), builds.end(), [](const LocalBuild& build) { return build.Present(); }) >= 6);
+    CHECK(builds.size() == 8);
+    CHECK(!builds.empty() && std::string(builds.front().name) == "CUSA10454 1.00 USA" && builds.front().Present());
+    for (const LocalBuild& build : builds) std::printf("%s\n", HornCoverageRow(build).c_str());
+    if (StrictRegionalRequested()) {
+        for (const LocalBuild& build : builds) CHECK(build.Present());
+    }
+}
+
+void TestFighterHornBuildDiscovery(const fs::path& base) {
+    const fs::path root = base / "horn_discovery";
+    const auto touch = [](const fs::path& file) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << 'x';
+    };
+    const auto find = [&](const char* name) {
+        for (const LocalBuild& build : FighterHornBuilds(root)) {
+            if (std::string(build.name) == name) return build;
+        }
+        return LocalBuild{name, {}};
+    };
+    const fs::path prepared = root / "game" / "prepared";
+    const fs::path research = root / "build" / "research" / "archaeology" / "data";
+    CHECK(FighterHornBuilds(root).size() == 8);
+    for (const LocalBuild& build : FighterHornBuilds(root)) CHECK(!build.Present() && !build.Missing().empty());
+
+    touch(prepared / "CUSA07001-1.00" / "DRACRO.CPK");
+    touch(research / "JP102" / "DRACRO_PATCH_JP.CPK");
+    CHECK(find("CUSA07001 1.00 Japan").Present());
+    LocalBuild jp102 = find("CUSA07001 1.02 Japan");
+    CHECK(jp102.Present() && jp102.archives.size() == 2 && jp102.archives[0] == research / "JP102" / "DRACRO_PATCH_JP.CPK" &&
+          jp102.archives[1] == prepared / "CUSA07001-1.00" / "DRACRO.CPK");
+    LocalBuild jp103 = find("CUSA07001 1.03 Japan");
+    CHECK(!jp103.Present() && jp103.Missing().size() == 2 && jp103.archives[0] == prepared / "CUSA07001-1.03" / "DRACRO_PATCH_JP.CPK");
+
+    touch(prepared / "CUSA07001-1.02" / "DRACRO_PATCH_JP.CPK");
+    touch(prepared / "CUSA07001-1.02" / "DRACRO.CPK");
+    jp102 = find("CUSA07001 1.02 Japan");
+    CHECK(jp102.Present() && jp102.archives[0] == prepared / "CUSA07001-1.02" / "DRACRO_PATCH_JP.CPK");
+
+    LocalBuild hk = find("CUSA10209 1.00 Asia/Hong Kong");
+    CHECK(!hk.Present() && hk.Missing().size() == 2);
+    touch(research / "HK100" / "DRACRO_CK.CPK");
+    hk = find("CUSA10209 1.00 Asia/Hong Kong");
+    CHECK(hk.Present() && hk.archives[0] == research / "HK100" / "DRACRO_CK.CPK" && hk.archives[1] == prepared / "CUSA07001-1.00" / "DRACRO.CPK");
+    LocalBuild hk102 = find("CUSA10209 1.02 Asia/Hong Kong");
+    CHECK(!hk102.Present() && hk102.Missing().size() == 2);
+    LocalBuild europe = find("CUSA10487 1.03 Europe");
+    CHECK(!europe.Present() && europe.Missing().size() == 2);
+
+    CHECK(HornCoverageRow(hk).rfind("HORNS_COVERAGE|CUSA10209 1.00 Asia/Hong Kong|REAL|DRACRO_CK.CPK+DRACRO.CPK", 0) == 0);
+    CHECK(HornCoverageRow(hk102) == "HORNS_COVERAGE|CUSA10209 1.02 Asia/Hong Kong|REAL DATA UNAVAILABLE|DRACRO_PATCH_CK.CPK+DRACRO.CPK");
+    CHECK(HornCoverageRow(europe) == "HORNS_COVERAGE|CUSA10487 1.03 Europe|REAL DATA UNAVAILABLE|DRACRO_EU.CPK+DRACRO.CPK");
+
+    const fs::path other = base / "horn_discovery_usa_base";
+    touch(other / "build" / "research" / "archaeology" / "data" / "HK100" / "DRACRO_CK.CPK");
+    touch(other / "game" / "prepared" / "v1.03" / "DRACRO.CPK");
+    for (const LocalBuild& build : FighterHornBuilds(other)) {
+        if (std::string(build.name) == "CUSA10209 1.00 Asia/Hong Kong") {
+            CHECK(build.Present() && build.archives[1] == other / "game" / "prepared" / "v1.03" / "DRACRO.CPK");
+        }
+    }
+    CHECK(!FighterHornBuilds(other).front().Present());
+    CHECK(FighterHornBuilds(root).size() == SupportedBuilds().size());
 }
 
 // Helmet and Horns through the preview and the served atlas, in every Base Color: hiding, colouring, Random and Reset
@@ -9215,7 +9391,7 @@ std::vector<EditorUnit> RealPartsUnits(const fs::path& base, const fs::path& sou
     std::vector<EditorUnit> units;
     units.push_back({"feather", 5, {LearnUnit(kAmazon)}, [=] { TestFeather(base, source); }});
     units.push_back({"no-headgear", 1, {}, [=] { TestNoHeadgear(base, source); }});
-    units.push_back({"horns-builds", 1, {}, [=] { TestFighterHornBuildsPresent(source); }});
+    units.push_back({"horns-coverage", 1, {}, [=] { TestFighterHornCoverage(source); }});
     const std::vector<LocalBuild> builds = FighterHornBuilds(source);
     for (size_t i = 0; i < builds.size(); ++i) {
         std::string name = "horns-" + std::string(builds[i].name);
@@ -9665,6 +9841,7 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
              TestWeaponEntries();
              TestColorPickerModel();
              TestRegionMapFile();
+             TestFighterHornBuildDiscovery(base);
          }),
         SingleUnit("editor-art", 1,
          [] {

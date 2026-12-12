@@ -2550,6 +2550,8 @@ void TestKeyboardPlayerControlsPage() {
     CHECK(page.find("{dcp_keyboard_player_name(setting), dcp_keyboard_player_label(setting)}", options) < row);
     CHECK(page.find("Always on, together with the controller.") == std::string::npos);
     CHECK(launcher.find("constexpr char kKeyboardPlayerHelp[] =") != std::string::npos);
+    CHECK(launcher.rfind("#ifndef __ANDROID__", launcher.find("constexpr char kKeyboardPlayerHelp[] =")) + 100 > launcher.find("constexpr char kKeyboardPlayerHelp[] =") &&
+          launcher.find("#endif\nconstexpr char kControllerExitShortcutHelp[] =") != std::string::npos);
     CHECK(launcher.find("Applies at the next game start.\";", launcher.find("constexpr char kKeyboardPlayerHelp[] =")) <
           launcher.find("constexpr char kControllerExitShortcutHelp[] ="));
 
@@ -2635,10 +2637,31 @@ void TestControllerAssignmentSettings(const fs::path& base) {
         CHECK(LauncherSettings(file).Get(kControllerAssignmentsKey) == valid);
     }
     for (const std::string& unusable : {std::string("banana"), AssignmentKeyText(ds4) + ":player5", AssignmentKeyText(ds4) + ":auto",
-                                        std::string("0000000000000000:player1"), valid + ",zz:player2", std::string(","), AssignmentKeyText(ds4) + ":"}) {
+                                        std::string("0000000000000000:player1"), std::string(","), AssignmentKeyText(ds4) + ":"}) {
         CHECK(!IsValidSetting(kControllerAssignmentsKey, unusable));
         WriteAll(file, "controller_assignments = " + unusable + "\nskip_intro = 1\n");
         CHECK(LauncherSettings(file).Get(kControllerAssignmentsKey).empty());
+    }
+    // The launcher shows and keeps exactly the entries the game applies, usable ones beside unusable ones.
+    for (const std::string& text : {valid, valid + ",zz:player2", AssignmentKeyText(ds4) + ":player2," + AssignmentKeyText(virtual_pad) + ":nope",
+                                    AssignmentKeyText(ds4) + ":player1," + AssignmentKeyText(ds4) + ":player3", "," + valid,
+                                    AssignmentKeyText(ds4) + ":Player4 # the DualShock 4", std::string("banana"), std::string()}) {
+        WriteAll(file, "controller_assignments = " + text + "\n");
+        const DcpPadRequests game = LoadAssignments(file);
+        DcpPadRequests shown;
+        dcp_pad_assign_parse(LauncherSettings(file).Get(kControllerAssignmentsKey).c_str(), &shown);
+        bool same = shown.count == game.count;
+        for (size_t i = 0; same && i < game.count; ++i) {
+            same = shown.entries[i].key == game.entries[i].key && shown.entries[i].request == game.entries[i].request;
+        }
+        CHECK(same);
+    }
+    WriteAll(file, "controller_assignments = " + AssignmentKeyText(ds4) + ":player2," + AssignmentKeyText(virtual_pad) + ":nope\n");
+    {
+        LauncherSettings settings(file);
+        CHECK(ApplyAssignment(settings, virtual_pad, DCP_PAD_REQUEST_DISABLED) && settings.Save());
+        const DcpPadRequests kept = LoadAssignments(file);
+        CHECK(kept.count == 2 && dcp_pad_assign_lookup(&kept, ds4) == 2 && dcp_pad_assign_lookup(&kept, virtual_pad) == DCP_PAD_REQUEST_DISABLED);
     }
     WriteAll(file, "controller_assignments = " + AssignmentKeyText(ds4) + ":player2," + AssignmentKeyText(virtual_pad) + ":nope\n");
     {
@@ -3817,7 +3840,7 @@ void TestLauncherRenderer() {
     const std::string host = ReadAll(source / "launcher" / "host.cpp");
     const std::string open = Between(host, "std::optional<RendererFailure> LauncherHost::OpenRenderer(", "bool LauncherHost::Open(");
     CHECK(!open.empty());
-    const size_t pin = open.find("PinRendererModules(name, pinned_modules_)");
+    const size_t pin = open.find("PinRendererModules(name, {PinModule, ForeignModulePath})");
     const size_t pin_skip = open.find("return RendererFailure{RendererStage::kPin", pin);
     const size_t window = open.find("OpenWindow(options, geometry)", pin);
     const size_t made = open.find("SDL_CreateRenderer(window_,", window);
@@ -3843,7 +3866,9 @@ void TestLauncherRenderer() {
     std::transform(host_lower.begin(), host_lower.end(), host_lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     CHECK(host_lower.find("vulkan") == std::string::npos && host_lower.find("sdl_window_opengl") == std::string::npos);
     const std::string pin_module = Between(host, "bool PinModule(std::string_view name) {", "int64_t ThreadCpuNs()");
-    CHECK(pin_module.find("LoadLibraryW(") != std::string::npos);
+    CHECK(pin_module.find("LoadLibraryExW(") != std::string::npos &&
+          pin_module.find("LOAD_LIBRARY_SEARCH_SYSTEM32") != std::string::npos);
+    CHECK(host.find("LoadLibraryW(") == std::string::npos && host.find("SetDefaultDllDirectories") == std::string::npos);
     CHECK(pin_module.find("GET_MODULE_HANDLE_EX_FLAG_PIN") != std::string::npos);
     CHECK(host.find("FreeLibrary") == std::string::npos);
     CHECK(host.find("RendererSelectedLine(renderer_name_, selection.fallback, pinned_modules_)") != std::string::npos);
@@ -4010,7 +4035,7 @@ void TestLauncherStartup() {
     const std::string attempt = Between(host, "std::optional<RendererFailure> LauncherHost::OpenRenderer(", "bool LauncherHost::Open(");
     CHECK(attempt.find("dcp_startup_phase(RendererPhase(name, stage));") < attempt.find("reached(stage);"));
     const std::vector<std::pair<const char*, const char*>> steps = {
-        {"step(RendererStage::kPin);", "PinRendererModules(name, pinned_modules_)"},
+        {"step(RendererStage::kPin);", "PinRendererModules(name, {PinModule, ForeignModulePath})"},
         {"step(RendererStage::kWindow);", "window_ = OpenWindow(options, geometry);"},
         {"step(RendererStage::kCreate);", "SDL_CreateRenderer(window_,"},
         {"step(RendererStage::kProbe);", "ProbeFirstFrame()"},

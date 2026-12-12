@@ -234,11 +234,13 @@ constexpr char kVoiceLanguageHelp[] =
 constexpr char kControllerRumbleHelp[] = "Off disables controller vibration. Applies at the next game start.";
 constexpr char kNintendoControlsHelp[] =
     "Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.";
+#ifndef __ANDROID__ // the Android launcher has no Keyboard Player row
 constexpr char kKeyboardPlayerHelp[] =
     "The player the keyboard plays. Auto shares Player 1 with the first controller, or plays it alone without one, and never "
     "takes a player from a controller. Player 1 to 4 keeps that player for the keyboard while another is free; controllers "
     "take the others. Disabled turns the keyboard off as a game controller; hotkeys, the Options menu and text entry keep "
     "working. Applies at the next game start.";
+#endif
 constexpr char kControllerExitShortcutHelp[] =
     "Hold L1 + R1 + Options for 2 seconds to close the game. Applies at the next game start.";
 constexpr char kControllerCommsWheelHelp[] =

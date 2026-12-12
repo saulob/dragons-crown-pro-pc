@@ -202,15 +202,15 @@ extern "C" const char* dcpgpu_last_error(void) {
 }
 
 // Stable capability identity verified in the packaged native library by tools/build-android.ps1.
+// dcpgpu_init prints it, so optimized and gc-sections builds keep the string exactly when the video core is linked.
 static const char kVideoCoreCapabilityIdentity[] = "DCP_CAPABILITY:VIDEO_CORE=vulkan-shadps4-v1";
-static volatile const char* g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
 
 extern "C" const char* dcpgpu_video_core_identity(void) {
-    return const_cast<const char*>(g_video_core_identity_anchor);
+    return kVideoCoreCapabilityIdentity;
 }
 
 extern "C" int dcpgpu_available(void) {
-    return g_video_core_identity_anchor != nullptr ? 1 : 0;
+    return 1;
 }
 
 // Each renderer needs its own kind of window, so Auto asks whether Vulkan can run before there is one.
@@ -287,7 +287,7 @@ extern "C" void dcpgpu_headless_stats(DcpHeadlessStats* out) {
 }
 
 extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
-    g_video_core_identity_anchor = kVideoCoreCapabilityIdentity;
+    std::printf("GPU: %s\n", kVideoCoreCapabilityIdentity);
     {
         std::scoped_lock lock{g_last_error_mutex};
         g_last_error.clear();

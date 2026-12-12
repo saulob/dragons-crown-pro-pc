@@ -257,7 +257,7 @@ Test-Case ($jniSource.Contains('nativeGameMenuKey') -and $jniSource.Contains('na
 $launcherCmake = Get-Content -LiteralPath (Join-Path $root 'launcher\CMakeLists.txt') -Raw
 $launcherLibs = @([regex]::Matches($launcherCmake, '(?s)add_library\((?:dcp_launcher_core|dcp_launcher) STATIC(.*?)\)\s*\n') | ForEach-Object { $_.Groups[1].Value }) -join ' '
 $launcherSources = @([regex]::Matches($launcherLibs, '(?<![}\w/.])([A-Za-z_][\w/]*\.(?:cpp|c))\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-$launcherHostOnly = @('host.cpp', 'updater/third_party/miniz/miniz.c')
+$launcherHostOnly = @('host.cpp', 'updater/third_party/miniz/miniz.c', 'controller_assignment.cpp')
 $pageNames = @([regex]::Match($android, '(?s)set\(launcher_pages(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
 $updaterNames = @([regex]::Match($android, '(?s)set\(launcher_updater(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
 $launcherAbsent = @($launcherSources | Where-Object {
@@ -381,10 +381,137 @@ Test-Case ($missing.Count -eq 0) "Android text: every localized Android string h
 $launcherText = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
 $launcherGated = @([regex]::Matches($launcherText, '(?s)#ifndef __ANDROID__ //[^\n]*\n(.*?)#endif') | ForEach-Object { $_.Groups[1].Value }) -join "`n"
 $gatedRows = @([regex]::Matches($launcherGated, 'ui\.(?!Help\b|SetStatus\b)\w+\(\s*"([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-$launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics card', 'Keyboard', 'Keyboard defaults', 'Keyboard controls', 'Mouse', 'Touchscreen', 'Port hotkeys', 'Frame rate in title', 'Render resolution in title')
+$launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics card', 'Keyboard', 'Keyboard Player', 'Controller Assignment', 'Keyboard defaults', 'Keyboard controls', 'Mouse', 'Touchscreen', 'Port hotkeys', 'Frame rate in title', 'Render resolution in title')
 $unexplainedRows = @($gatedRows | Where-Object { $launcherHiddenAllowed -notcontains $_ })
 Test-Case ($gatedRows.Count -ge 5 -and $unexplainedRows.Count -eq 0) "Android launcher: every launcher row hidden on Android is a platform difference $($unexplainedRows -join ', ')"
 Test-Case (-not [regex]::IsMatch($launcherGated, 'Online|Trophies|Boss Battle|Cooking|Ultrawide|CameraRows|VSync|Controller shortcuts|Comms|Leaderboard|Language')) 'Android launcher: Online Play and the shared settings are never hidden'
+$debugResidue = @(Get-ChildItem -LiteralPath (Join-Path $root 'android') -Recurse -File -Include *.java, *.c, *.cpp, *.h, *.cmake, CMakeLists.txt, *.gradle, *.xml |
+        Where-Object { $_.FullName -notmatch '\\(build|\.cxx|\.gradle)\\' -and (Select-String -LiteralPath $_.FullName -Pattern 'DEBUG_SAULO|debug_saulo|debugSaulo' -Quiet) } | ForEach-Object { $_.Name })
+Test-Case ($debugResidue.Count -eq 0) "Android sources: no temporary DEBUG_SAULO diagnostics $($debugResidue -join ', ')"
+
+# Public identity and release signing: the release keeps one application ID and one certificate for every update.
+$gradleText = Get-Content -LiteralPath (Join-Path $root 'android\app\build.gradle') -Raw
+$debugType = [regex]::Match($gradleText, '(?s)\n        debug \{.*?\n        \}').Value
+$releaseType = [regex]::Match($gradleText, '(?s)\n        release \{\r?\n            minifyEnabled.*?\n        \}').Value
+Test-Case ($gradleText.Contains("x86Development ? 'io.github.dragonscrownpropc.dev.x86_64' : 'io.github.dragonscrownpropc'") -and
+    $gradleText.Contains("x86Development ? `"Dragon's Crown Pro PC (Android dev x86-64)`" : `"Dragon's Crown Pro PC`"")) 'Android identity: the release is io.github.dragonscrownpropc, labelled Dragon''s Crown Pro PC'
+Test-Case ($gradleText.Contains('versionCode projectVersion.code') -and $gradleText.Contains('versionName x86Development ? "${projectVersion.name}-android-dev" : projectVersion.name') -and
+    $gradleText.Contains("code: match.group(1).toInteger() * 10000 + match.group(2).toInteger() * 100 + match.group(3).toInteger()")) 'Android identity: versionName and versionCode come from the CMakeLists.txt VERSION (2.0.0 -> 20000)'
+Test-Case ($debugType.Contains("applicationIdSuffix '.dev'") -and $debugType.Contains("versionNameSuffix '-android-dev'") -and
+    $debugType.Contains("(Android dev)")) 'Android identity: Debug keeps the development ID io.github.dragonscrownpropc.dev beside the release'
+Test-Case ($releaseType -and $releaseType.Contains('if (releaseSigned) signingConfig signingConfigs.release') -and -not $releaseType.Contains('signingConfigs.debug') -and
+    -not $gradleText.Contains('signingConfigs.debug')) 'Android signing: the release is never signed with the debug key'
+Test-Case ($gradleText -match "prop\('dcpReleaseStorePassword', ''\)" -and $gradleText -notmatch '(?i)(storePassword|keyPassword)\s+[''"]' -and
+    $gradleText.Contains('the release keystore must be kept outside the repository')) 'Android signing: credentials come from outside the repository, never literals'
+$gitignoreText = Get-Content -LiteralPath (Join-Path $root '.gitignore') -Raw
+$unignored = @(@('*.jks', '*.keystore', 'keystore.properties', 'signing.properties') | Where-Object { $gitignoreText -notmatch "(?m)^$([regex]::Escape($_))\s*$" })
+Test-Case ($unignored.Count -eq 0) ".gitignore: keystores and signing properties are never tracked $($unignored -join ', ')"
+$trackedSigning = @(& git -C $root ls-files -- '*.jks' '*.keystore' '*.p12' 'keystore.properties' 'signing.properties' 2>$null)
+Test-Case ($trackedSigning.Count -eq 0) "repository: no keystore or signing file is tracked $($trackedSigning -join ', ')"
+$cmakeVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw), '(?m)^project\(dragons_crown_pro_pc VERSION (\d+)\.(\d+)\.(\d+)')
+Test-Case ($cmakeVersion.Success -and ([int]$cmakeVersion.Groups[1].Value * 10000 + [int]$cmakeVersion.Groups[2].Value * 100 + [int]$cmakeVersion.Groups[3].Value) -gt 10700) 'Android identity: the versionCode is above every development build of 1.7.0 (10700)'
+
+$pinned = 'ab' * 32
+$debugSigner = "Verified using v1 scheme (JAR signing): false`nVerified using v2 scheme (APK Signature Scheme v2): true`nVerified using v3 scheme (APK Signature Scheme v3): true`nNumber of signers: 1`nSigner #1 certificate DN: C=US, O=Android, CN=Android Debug`nSigner #1 certificate SHA-256 digest: $('cd' * 32)`n"
+$releaseSigner = $debugSigner.Replace('C=US, O=Android, CN=Android Debug', 'CN=Dragon''s Crown Pro PC, O=saulob').Replace('cd' * 32, $pinned)
+Test-Case ($null -eq (Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 $releaseSigner $pinned)) 'public APK: a Release signed once by the pinned release certificate is accepted'
+$releaseSignerV3Only = $releaseSigner -replace 'v2 scheme \(APK Signature Scheme v2\): true', 'v2 scheme (APK Signature Scheme v2): false'
+Test-Case ($releaseSignerV3Only -ne $releaseSigner -and $null -eq (Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 $releaseSignerV3Only $pinned)) 'public APK: a v3-only signature is accepted (minSdk 30: AGP omits v2 when v3 covers every supported Android)'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 1 '' $pinned) -match 'not signed') 'public APK: an unsigned APK is refused'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 $debugSigner $pinned) -match 'debug key') 'public APK: an APK signed by the Android debug key is refused'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 $releaseSigner ('ef' * 32)) -match 'not the pinned release certificate') 'public APK: another release certificate is refused (Android would not update)'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 $releaseSigner $null) -match 'no release certificate is pinned') 'public APK: without a pinned certificate nothing is public'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 ($releaseSigner -replace 'v2\): true', 'v2): false' -replace 'v3\): true', 'v3): false') $pinned) -match 'v2 or v3') 'public APK: a v1-only signature is refused'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $true $true 0 ($releaseSigner + "Signer #2 certificate DN: CN=Other`nSigner #2 certificate SHA-256 digest: $('01' * 32)`n") $pinned) -match 'exactly one') 'public APK: a second signer is refused'
+Test-Case ((Get-PublicApkError 'Debug' 'arm64-v8a' $true $true 0 $releaseSigner $pinned) -match 'Debug') 'public APK: a Debug build is refused'
+Test-Case ((Get-PublicApkError 'Release' 'x86_64' $true $true 0 $releaseSigner $pinned) -match 'development package') 'public APK: the x86_64 development package is refused'
+Test-Case ((Get-PublicApkError 'Release' 'arm64-v8a' $false $true 0 $releaseSigner $pinned) -match '-Fex and -Gpu') 'public APK: a package without FEXCore or the video core is refused'
+$pinFile = Join-Path $Scratch 'release-certificate.txt'
+Test-Case ($null -eq (Read-ReleaseCertificatePin $pinFile)) 'certificate pin: a missing file pins nothing'
+[IO.File]::WriteAllText($pinFile, "# release certificate`n$($pinned.ToUpperInvariant())`n")
+Test-Case ((Read-ReleaseCertificatePin $pinFile) -eq $pinned) 'certificate pin: one digest, comments ignored, case folded'
+[IO.File]::WriteAllText($pinFile, "not-a-digest`n")
+$pinThrew = $false
+try { Read-ReleaseCertificatePin $pinFile | Out-Null } catch { $pinThrew = $true }
+Test-Case $pinThrew 'certificate pin: a malformed file stops the build'
+Remove-Item -LiteralPath $pinFile -Force
+$buildScript = Get-Content -LiteralPath (Join-Path $root 'tools\build-android.ps1') -Raw
+Test-Case ($buildScript.Contains('Get-PublicApkError $Configuration $Abi ([bool]$Fex) ([bool]$Gpu) $signerExit $signerOutput $pin') -and
+    $buildScript.Contains('DragonsCrownProPC-v$portVersion-android-arm64.apk') -and
+    ([regex]::Matches($buildScript, 'Copy-Item -LiteralPath \$apk -Destination \$publicApk').Count -eq 1)) 'build-android.ps1: the public APK is written only after the signature check'
+
+# Pixel diagnostics stall the GPU and write PNGs: off on every platform unless explicitly requested.
+$pixelDiagSource = Get-Content -LiteralPath (Join-Path $root 'gpu\shadps4\video_core\renderer_vulkan\vk_pixel_diag.cpp') -Raw
+$pixelEnabled = [regex]::Match($pixelDiagSource, '(?s)\nbool Enabled\(\) \{.*?\n\}').Value
+Test-Case ($pixelEnabled -and -not $pixelEnabled.Contains('__ANDROID__') -and -not $pixelEnabled.Contains('return true') -and
+    $pixelEnabled.Contains('EnabledByValue(std::getenv(DcpPixelDiag::kEnableVariable))')) 'pixel diagnostics: one environment gate on every platform, never on by default on Android'
+$bootSource = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
+$diagBlock = [regex]::Match($bootSource, '(?s)if \(pixel_diagnostics_requested\(settings\) && log_file && log_file\[0\]\) \{.*?\n    \}').Value
+Test-Case ($diagBlock -and $diagBlock.Contains('setenv("DCP_PIXEL_DIAG", "1", 1)') -and $diagBlock.Contains('dcpgpu_set_diag_dir(') -and
+    ([regex]::Matches($bootSource, 'DCP_PIXEL_DIAG').Count -eq 1) -and ([regex]::Matches($bootSource, 'dcpgpu_set_diag_dir\(').Count -eq 1)) 'pixel diagnostics: Android sets the variable and the PNG folder only when dcp.ini asks for them'
+Test-Case ($bootSource -match 'strcmp\(key, "pixel_diagnostics"\) == 0\) \*\(int \*\)user = value\[0\] == ''1''') 'pixel diagnostics: only pixel_diagnostics = 1 turns them on'
+
+# Install cancellation: only InstallCancel.begin clears the native request, under the lock a cancel takes.
+$installEntry = [regex]::Match($jniSource, '(?s)NativeBridge_nativeInstallGame\(.*?\n\}').Value
+$importerSource = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\GameImporter.java') -Raw
+Test-Case ($installEntry -and -not $installEntry.Contains('g_install_cancel = false') -and
+    $jniSource -match '(?s)NativeBridge_nativeBeginInstall\(JNIEnv\*, jclass\) \{\s*g_install_cancel = false;\s*\}') 'install cancel: the native installer never clears a cancel itself'
+Test-Case ($importerSource.Contains('new InstallCancel(NativeBridge::nativeBeginInstall, NativeBridge::nativeCancelInstall)') -and
+    $importerSource.IndexOf('if (!cancel.begin())') -ge 0 -and $importerSource.IndexOf('if (!cancel.begin())') -lt $importerSource.IndexOf('NativeBridge.nativeInstallGame(') -and
+    -not $importerSource.Contains('volatile boolean cancelled')) 'install cancel: GameImporter starts the native installer only through InstallCancel.begin'
+
+# 16 KiB-page kernels: FEXCore assumes 4 KiB pages, so the boot refuses them before any guest mapping or Vulkan work.
+$fexSource = Get-Content -LiteralPath (Join-Path $root 'src\guest_cpu_fex.cpp') -Raw
+$fexInit = [regex]::Match($fexSource, '(?s)int guest_cpu_init\(char\* error, size_t error_size\) \{.*?\n\}').Value
+Test-Case ($fexInit -and $fexInit -match '(?s)const long page = sysconf\(_SC_PAGESIZE\);\s*if \(page != 4096\) \{\s*std::snprintf\(g_init_error, sizeof\(g_init_error\), "FEXCore needs 4 KiB pages' -and
+    $fexInit.IndexOf('page != 4096') -lt $fexInit.IndexOf('InitializeConfigs')) '16 KiB pages: FEXCore init refuses a non-4 KiB kernel before touching FEX'
+$cpuInit = $bootSource.IndexOf('guest_cpu_init(cpu_error, sizeof(cpu_error))')
+Test-Case ($cpuInit -gt 0 -and $bootSource.Contains('say(o, "STOP: guest CPU backend (%s) unavailable: %s\n"') -and
+    $cpuInit -lt $bootSource.IndexOf('runtime_memory_reserve();') -and $cpuInit -lt $bootSource.IndexOf('runtime_low_map(') -and
+    $cpuInit -lt $bootSource.IndexOf('if (start_video_core(')) '16 KiB pages: the boot stops with the reason before guest memory, the image or the video core'
+$probeSource = Get-Content -LiteralPath (Join-Path $root 'android\native\device_probe.c') -Raw
+Test-Case ($probeSource -match '(?s)if \(f->page_size != 4096\) \{.*?FEXCore runs only on 4 KiB-page kernels.*?\+\+blockers;') '16 KiB pages: the device report lists the page size as a blocker'
+
+# Launcher icon: the dragon head, from the preserved source, as adaptive, round and legacy icons in every density.
+function Get-PngSize([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 24 -or [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') { return $null }
+    @(([int]$bytes[18] * 256 + $bytes[19]), ([int]$bytes[22] * 256 + $bytes[23]))
+}
+$resDir = Join-Path $root 'android\app\src\main\res'
+$iconSource = Join-Path $root 'android\app\branding\android-dragon-icon.png'
+$iconSourceSize = if (Test-Path -LiteralPath $iconSource) { Get-PngSize $iconSource } else { $null }
+Test-Case ($iconSourceSize -and $iconSourceSize[0] -eq 460 -and $iconSourceSize[1] -eq 460) 'Android icon: the 460x460 source image is kept under android\app\branding'
+Test-Case (-not (Test-Path -LiteralPath (Join-Path $root 'android-dragon-icon.png'))) 'Android icon: no copy of the source image stays in the repository root'
+$iconDensities = [ordered]@{ mdpi = 1.0; hdpi = 1.5; xhdpi = 2.0; xxhdpi = 3.0; xxxhdpi = 4.0 }
+$iconBad = @()
+foreach ($density in $iconDensities.Keys) {
+    $scale = $iconDensities[$density]
+    foreach ($entry in @(@('ic_launcher_foreground.png', 108), @('ic_launcher.png', 48), @('ic_launcher_round.png', 48))) {
+        $path = Join-Path $resDir "mipmap-$density\$($entry[0])"
+        $size = if (Test-Path -LiteralPath $path) { Get-PngSize $path } else { $null }
+        $expected = [int]($entry[1] * $scale)
+        if (-not $size -or $size[0] -ne $expected -or $size[1] -ne $expected) { $iconBad += "$density/$($entry[0])" }
+    }
+}
+Test-Case ($iconBad.Count -eq 0) "Android icon: foreground (108 dp), legacy and round (48 dp) PNGs exist at every density with the right size $($iconBad -join ', ')"
+foreach ($adaptiveName in 'ic_launcher.xml', 'ic_launcher_round.xml') {
+    $adaptivePath = Join-Path $resDir "mipmap-anydpi-v26\$adaptiveName"
+    $adaptiveText = if (Test-Path -LiteralPath $adaptivePath) { Get-Content -LiteralPath $adaptivePath -Raw } else { '' }
+    Test-Case ($adaptiveText.Contains('<adaptive-icon') -and $adaptiveText.Contains('@color/ic_launcher_background') -and
+        $adaptiveText.Contains('@mipmap/ic_launcher_foreground')) "Android icon: $adaptiveName is an adaptive icon with a background and a foreground"
+}
+$backgroundPath = Join-Path $resDir 'values\ic_launcher_background.xml'
+Test-Case ((Test-Path -LiteralPath $backgroundPath) -and (Get-Content -LiteralPath $backgroundPath -Raw) -match 'name="ic_launcher_background">#[0-9A-Fa-f]{6}<') 'Android icon: the adaptive background color is defined'
+Test-Case ($manifestText.Contains('android:icon="@mipmap/ic_launcher"') -and $manifestText.Contains('android:roundIcon="@mipmap/ic_launcher_round"')) 'Android icon: the manifest names the icon and the round icon'
+$appGradle = Get-Content -LiteralPath (Join-Path $root 'android\app\build.gradle') -Raw
+$iconBuildTypes = [regex]::Match($appGradle, '(?s)buildTypes\s*\{.*?\n    \}')
+Test-Case ($iconBuildTypes.Success -and -not $iconBuildTypes.Value.Contains('icon') -and -not $appGradle.Contains('app_icon') -and -not $manifestText.Contains('@drawable/app_icon')) 'Android icon: debug and release use the same icon and the desktop icon is no longer copied in'
+$desktopIcons = @('packaging\icons\app-icon.ico', 'packaging\icons\app-icon-256.png', 'packaging\icons\app-icon.svg', 'assets\launcher\header-art.png')
+$desktopMissing = @($desktopIcons | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root $_)) })
+$desktopSame = @($desktopIcons | Where-Object { $_ -match '\.png$' -and (Test-Path -LiteralPath (Join-Path $root $_)) -and
+    (Get-FileHash -LiteralPath (Join-Path $root $_)).Hash -eq (Get-FileHash -LiteralPath $iconSource).Hash })
+Test-Case ($desktopMissing.Count -eq 0 -and $desktopSame.Count -eq 0) "Android icon: the desktop icons and launcher art are present and are not the Android icon $($desktopMissing -join ', ')"
 
 # libpng: the desktop's release, pinned, fetched, built and licensed with the video core.
 $depsText = Get-Content -LiteralPath (Join-Path $root 'android\deps.txt') -Raw
@@ -644,6 +771,38 @@ Test-Case ($null -eq (Test-OpensslVersion (New-VersionFile 'VERSION-ok.dat' '7')
 Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-old.dat' '6') '3.5.7')) 'openssl: another release is rejected'
 Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-pre.dat' '7' 'alpha1') '3.5.7')) 'openssl: a pre-release is rejected'
 Test-Case ($null -ne (Test-OpensslVersion (Join-Path $Scratch 'absent.dat') '3.5.7')) 'openssl: a tree without VERSION.dat is rejected'
+
+# The identity must survive optimization, gc-sections and strip: a small fixture built like the release library.
+Test-Case ($dcpgpuSource -match 'dcpgpu_init\(const DcpGpuConfig\* config\) \{\s*std::printf\("GPU: %s\\n", kVideoCoreCapabilityIdentity\);' -and $dcpgpuSource -notmatch 'identity_anchor') 'video core capability: dcpgpu_init uses the identity, no write-only anchor the optimizer can drop'
+$fixtureClang = if ($ndk) { Get-ChildItem -Path (Join-Path $ndk 'toolchains\llvm\prebuilt\*\bin\clang++.exe') -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (-not $fixtureClang) {
+    Write-Output 'SKIP  video core capability fixture: the pinned NDK is needed'
+} else {
+    $fixtureSource = Join-Path $PSScriptRoot 'fixtures\video_core_identity.cpp'
+    function Build-IdentityFixture([string]$Name, [string[]]$Extra) {
+        $output = Join-Path $Scratch "$Name.so"
+        $arguments = @('--target=aarch64-linux-android30', '-O2', '-ffunction-sections', '-fdata-sections', '-fvisibility=hidden',
+            '-shared', '-fuse-ld=lld', '-Wl,--gc-sections,--exclude-libs,ALL', '-s', "-DFIXTURE_IDENTITY=`"$($script:AndroidVideoCoreCapability)`"") + $Extra + @($fixtureSource, '-o', $output)
+        $run = Invoke-BoundedProcess $fixtureClang.FullName $arguments 120
+        if ($run.TimedOut -or $run.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $output)) { return $null }
+        return [IO.File]::ReadAllBytes($output)
+    }
+    $kept = Build-IdentityFixture 'identity-used' @()
+    $dropped = Build-IdentityFixture 'identity-write-only' @('-DFIXTURE_WRITE_ONLY_ANCHOR')
+    Test-Case ($null -ne $kept -and $null -eq (Test-VideoCorePackage -NativeBytes $kept -GpuRequested $true)) 'video core capability fixture: kept by an optimized, gc-sections, stripped library'
+    Test-Case ($null -ne $dropped -and $null -ne (Test-VideoCorePackage -NativeBytes $dropped -GpuRequested $true)) 'video core capability fixture: a write-only anchor is dropped and the package check rejects the library'
+}
+
+$bootSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\android\native\game_boot.c')
+Test-Case ($bootSource -match 'const DcpGpuConfig config = \{[^;]*features, 0\};') 'the Android video core config sets every field (headless is 0: a window and a real renderer), no -Wmissing-field-initializers'
+$shellPath = (Get-Process -Id $PID).Path
+$quick = Invoke-BoundedProcess $shellPath @('-NoProfile', '-NonInteractive', '-Command', '"on stdout"; [Console]::Error.WriteLine("on stderr"); exit 3') 60
+Test-Case (-not $quick.TimedOut -and $quick.ExitCode -eq 3 -and ($quick.Lines -contains 'on stdout') -and ($quick.Lines -contains 'on stderr')) 'a bounded program that ends returns its exit code and both output streams'
+$slow = Invoke-BoundedProcess $shellPath @('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 120') 2
+Test-Case ($slow.TimedOut -and $null -eq $slow.ExitCode -and $slow.Seconds -lt 30) 'a bounded program that does not end is reported as timed out within its limit'
+Test-Case ($null -eq (Get-Process -Id $slow.ProcessId -ErrorAction SilentlyContinue)) 'and the process that timed out is stopped'
+$probeText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\tools\build-android.ps1')
+Test-Case ($probeText.Contains('Invoke-BoundedProcess $clang') -and $probeText.Contains('$FexProbeTimeoutSeconds = 180')) 'the FEX toolchain probes run under the finite limit'
 
 if ($script:Failures) {
     Write-Output "FAIL  $($script:Failures) Android package validator check(s) failed"

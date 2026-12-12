@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Cross-platform headless tests for the portable runtime primitives introduced for Android boot:
- * kernel equeue (user/edge/timer/hrtimer/kqueue/cancel), thread name/counts, _nanosleep, runtime_stop,
- * and filesystem mount/read telemetry in an isolated temp directory. */
+ * kernel equeue (user/edge/timer/hrtimer/kqueue/cancel, delete and slot lifetime), thread name/counts,
+ * _nanosleep, runtime_stop, and filesystem mount/read telemetry in an isolated temp directory. */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "guest_cpu.h"
@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef _WIN32
@@ -226,6 +227,228 @@ static void test_equeue(void) {
     CHECK(eq_delete(kq) == 0);
 }
 
+static void sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000);
+#endif
+}
+
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+
+static EqWait g_wait;
+static PosixKevent g_kevent;
+static EqDelete g_delete;
+
+typedef struct {
+    int64_t eq;
+    int timed;
+    uint32_t timo_us;
+    int kevent;
+    int32_t rc;
+    int out;
+    int32_t err;
+    EqEvent ev[4];
+    int done;
+    pthread_t thread;
+} WaitJob;
+
+static void *wait_job_main(void *arg) {
+    WaitJob *job = (WaitJob *)arg;
+    if (job->kevent) {
+        job->rc = g_kevent((int32_t)job->eq, NULL, 0, job->ev, 4, NULL);
+        job->err = *runtime_errno();
+    } else {
+        job->rc = g_wait(job->eq, job->ev, 4, &job->out, job->timed ? &job->timo_us : NULL);
+    }
+    __atomic_store_n(&job->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void start_wait(WaitJob *job, int64_t eq, int timed, uint32_t timo_us, int kevent) {
+    memset(job, 0, sizeof(*job));
+    job->eq = eq;
+    job->timed = timed;
+    job->timo_us = timo_us;
+    job->kevent = kevent;
+    job->out = -1;
+    if (pthread_create(&job->thread, NULL, wait_job_main, job) != 0) {
+        printf("FAIL: cannot start an equeue waiter thread\n");
+        exit(1);
+    }
+}
+
+static int wait_done(WaitJob *job, int timeout_ms) {
+    const uint64_t end = now_ms() + (uint64_t)timeout_ms;
+    while (!__atomic_load_n(&job->done, __ATOMIC_ACQUIRE)) {
+        if (now_ms() >= end) return 0;
+        sleep_ms(1);
+    }
+    return 1;
+}
+
+/* Joins a waiter within timeout_ms; a waiter that never returns is released through the cooperative stop so the
+ * test fails instead of hanging, and the process exits if even that does not end it. */
+static int finish_wait(WaitJob *job, int timeout_ms) {
+    const int in_time = wait_done(job, timeout_ms);
+    if (!in_time) {
+        test_cancel_flag = 1;
+        runtime_equeue_cancel_all();
+        if (!wait_done(job, 2000)) {
+            printf("FAIL: an equeue waiter is still blocked after the stop request\n");
+            exit(1);
+        }
+        test_cancel_flag = 0;
+    }
+    pthread_join(job->thread, NULL);
+    return in_time;
+}
+
+typedef struct {
+    int64_t eq;
+    int *go;
+    int32_t rc;
+} DeleteJob;
+
+static void *delete_job_main(void *arg) {
+    DeleteJob *job = (DeleteJob *)arg;
+    while (!__atomic_load_n(job->go, __ATOMIC_ACQUIRE)) {
+    }
+    job->rc = g_delete(job->eq);
+    return NULL;
+}
+
+static void test_equeue_lifecycle(void) {
+    EqCreate eq_create = (EqCreate)runtime_equeue_resolve("D0OdFMjp46I#libkernel");
+    EqAddUser eq_add_user = (EqAddUser)runtime_equeue_resolve("4R6-OvI2cEA#libkernel");
+    EqTriggerUser eq_trigger = (EqTriggerUser)runtime_equeue_resolve("F6e0kwo4cnk#libkernel");
+    EqDeleteUser eq_del_user = (EqDeleteUser)runtime_equeue_resolve("LJDwdSNTnDg#libkernel");
+    EqAddTimer eq_add_timer = (EqAddTimer)runtime_equeue_resolve("57ZK+ODEXWY#libkernel");
+    PosixKqueue kqueue_fn = (PosixKqueue)runtime_equeue_resolve("nh2IFMgKTv8#libkernel");
+    g_wait = (EqWait)runtime_equeue_resolve("fzyMKs9kim0#libkernel");
+    g_kevent = (PosixKevent)runtime_equeue_resolve("RW-GEfpnsqg#libkernel");
+    g_delete = (EqDelete)runtime_equeue_resolve("jpFjmgAC5AE#libkernel");
+    CHECK(eq_create && eq_add_user && eq_trigger && eq_del_user && eq_add_timer && kqueue_fn && g_wait && g_kevent &&
+          g_delete);
+    test_cancel_flag = 0;
+    runtime_set_cancel_flag(&test_cancel_flag);
+    EqEvent ev[4];
+    int out = 0;
+    uint32_t zero_us = 0;
+    WaitJob job, jobs[3];
+
+    /* Timeout: an empty queue returns ETIMEDOUT after about the requested time. */
+    int64_t eq = 0;
+    CHECK(eq_create(&eq, "life-timeout") == 0);
+    uint64_t t0 = now_ms();
+    uint32_t short_us = 20000;
+    CHECK(g_wait(eq, ev, 4, &out, &short_us) == ERR(60) && out == 0);
+    const uint64_t waited = now_ms() - t0;
+    CHECK(waited >= 15 && waited < 2000);
+
+    /* A wait without timeout ends with EBADF when its queue is deleted. */
+    start_wait(&job, eq, 0, 0, 0);
+    sleep_ms(50);
+    CHECK(!__atomic_load_n(&job.done, __ATOMIC_ACQUIRE));
+    CHECK(g_delete(eq) == 0);
+    CHECK(finish_wait(&job, 2000));
+    CHECK(job.rc == ERR(9) && job.out == 0);
+
+    /* A long timed wait ends promptly, not at its timeout. */
+    CHECK(eq_create(&eq, "life-timed") == 0);
+    start_wait(&job, eq, 1, 5000000, 0);
+    sleep_ms(50);
+    t0 = now_ms();
+    CHECK(g_delete(eq) == 0);
+    CHECK(finish_wait(&job, 2000));
+    CHECK(job.rc == ERR(9) && job.out == 0 && now_ms() - t0 < 1000);
+
+    /* Every waiter of a deleted queue is released. */
+    CHECK(eq_create(&eq, "life-many") == 0);
+    for (int i = 0; i < 3; ++i) start_wait(&jobs[i], eq, 0, 0, 0);
+    sleep_ms(50);
+    CHECK(g_delete(eq) == 0);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(finish_wait(&jobs[i], 2000));
+        CHECK(jobs[i].rc == ERR(9) && jobs[i].out == 0);
+    }
+
+    /* kevent without timeout on a deleted kqueue: -1 with errno EBADF. */
+    const int32_t kq = kqueue_fn();
+    CHECK(kq >= 0x40000);
+    start_wait(&job, kq, 0, 0, 1);
+    sleep_ms(50);
+    CHECK(g_delete(kq) == 0);
+    CHECK(finish_wait(&job, 2000));
+    CHECK(job.rc == -1 && job.err == 9);
+
+    /* A waiter on a deleted queue never receives the events of the queue created after it. */
+    int64_t old_eq = 0, new_eq = 0;
+    CHECK(eq_create(&old_eq, "life-old") == 0);
+    start_wait(&job, old_eq, 0, 0, 0);
+    sleep_ms(50);
+    CHECK(g_delete(old_eq) == 0);
+    CHECK(eq_create(&new_eq, "life-new") == 0 && new_eq != old_eq);
+    void *marker = (void *)(uintptr_t)0xB0B0;
+    CHECK(eq_add_user(new_eq, 5) == 0 && eq_trigger(new_eq, 5, marker) == 0);
+    CHECK(finish_wait(&job, 2000));
+    CHECK(job.rc == ERR(9) && job.out == 0);
+    CHECK(g_wait(new_eq, ev, 4, &out, &zero_us) == 0 && out == 1 && ev[0].ident == 5 && ev[0].udata == marker);
+
+    /* Stale handles stay invalid, also after their slot has been reused. */
+    CHECK(g_delete(new_eq) == 0);
+    int64_t previous = new_eq;
+    int unique = 1;
+    for (int i = 0; i < 70; ++i) {
+        int64_t h = 0;
+        CHECK(eq_create(&h, "life-cycle") == 0);
+        if (h <= previous) unique = 0;
+        previous = h;
+        CHECK(g_delete(h) == 0);
+    }
+    CHECK(unique);
+    CHECK(g_wait(old_eq, ev, 4, &out, &zero_us) == ERR(9));
+    CHECK(eq_add_user(old_eq, 1) == ERR(9) && eq_trigger(old_eq, 1, NULL) == ERR(9));
+    CHECK(eq_del_user(old_eq, 1) == ERR(9) && eq_add_timer(old_eq, 1, 1000, NULL) == ERR(9));
+    CHECK(g_delete(old_eq) == ERR(9) && g_delete(new_eq) == ERR(9));
+    *runtime_errno() = 0;
+    CHECK(g_kevent((int32_t)old_eq, NULL, 0, ev, 4, NULL) == -1 && *runtime_errno() == 9);
+
+    /* Concurrent deletes of one queue: exactly one succeeds. */
+    int concurrent_ok = 1;
+    for (int i = 0; i < 20; ++i) {
+        int go = 0;
+        CHECK(eq_create(&eq, "life-race") == 0);
+        DeleteJob a = {eq, &go, 0}, b = {eq, &go, 0};
+        pthread_t ta, tb;
+        CHECK(pthread_create(&ta, NULL, delete_job_main, &a) == 0);
+        CHECK(pthread_create(&tb, NULL, delete_job_main, &b) == 0);
+        __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
+        pthread_join(ta, NULL);
+        pthread_join(tb, NULL);
+        if (!((a.rc == 0 && b.rc == ERR(9)) || (a.rc == ERR(9) && b.rc == 0))) concurrent_ok = 0;
+    }
+    CHECK(concurrent_ok);
+
+    /* Shutdown: the cooperative stop ends a wait without timeout, and the queue can still be deleted. */
+    CHECK(eq_create(&eq, "life-stop") == 0);
+    start_wait(&job, eq, 0, 0, 0);
+    sleep_ms(30);
+    test_cancel_flag = 1;
+    runtime_equeue_cancel_all();
+    CHECK(finish_wait(&job, 2000));
+    CHECK(job.rc == ERR(85) && job.out == 0);
+    test_cancel_flag = 0;
+    CHECK(g_delete(eq) == 0);
+
+    runtime_set_cancel_flag(NULL);
+}
+
 static void *ABI named_worker(void *arg) {
     (void)arg;
     return (void *)(uintptr_t)0x99;
@@ -317,6 +540,7 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_runtime_dispatch();
     test_equeue();
+    test_equeue_lifecycle();
     test_thread_and_kernel_additions();
     test_filesystem_telemetry();
     printf("%d checks, %d failed\n", checks, failures);

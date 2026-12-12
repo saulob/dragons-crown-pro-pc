@@ -15,7 +15,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/app_icon"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="${dcpAppLabel}"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:hasFragileUserData="false">

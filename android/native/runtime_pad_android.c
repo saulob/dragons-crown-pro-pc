@@ -83,26 +83,6 @@ static int on_screen_enabled;
 enum { TOUCHSCREEN_PAD = 1 }; /* the touchscreen is player 1's: pad handle 1, slots[0] */
 static int direct_touch = 1;
 
-/* DEBUG_SAULO: the first touch interactions at each stage, bounded. */
-#define DEBUG_SAULO_PAD_LINES 48
-static int debug_saulo_lines;
-static int debug_saulo_due(void) { return __atomic_fetch_add(&debug_saulo_lines, 1, __ATOMIC_RELAXED) < DEBUG_SAULO_PAD_LINES; }
-/* Under `lock`. */
-static void debug_saulo_read(int32_t handle, const PadData *d) {
-    static uint32_t last_buttons = UINT32_MAX;
-    static uint8_t last_connected = 0xff, last_lx, last_ly, last_touch;
-    const int stick_moved = d->left_x != last_lx || d->left_y != last_ly;
-    if (d->buttons == last_buttons && d->connected == last_connected && d->touch_count == last_touch && !stick_moved) return;
-    last_buttons = d->buttons;
-    last_connected = d->connected;
-    last_lx = d->left_x;
-    last_ly = d->left_y;
-    last_touch = d->touch_count;
-    if (!debug_saulo_due()) return;
-    printf("DEBUG_SAULO pad guest read: handle=%d connected=%u buttons=%#x left=%u,%u right=%u,%u l2=%u r2=%u touches=%u\n",
-           handle, d->connected, d->buttons, d->left_x, d->left_y, d->right_x, d->right_y, d->l2, d->r2, d->touch_count);
-}
-
 static uint64_t now_us(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -268,14 +248,8 @@ void runtime_pad_android_virtual(uint32_t buttons, int touchpad, int lx, int ly,
                                (uint8_t)(l2 < 0 ? 0 : l2 > 255 ? 255 : l2),
                                (uint8_t)(r2 < 0 ? 0 : r2 > 255 ? 255 : r2)};
     pthread_mutex_lock(&lock);
-    const int changed = now.buttons != on_screen.held.buttons || now.touchpad != on_screen.held.touchpad ||
-                        (now.lx < 0) != (on_screen.held.lx < 0);
     dcp_virtual_input_set(&on_screen, &now, now_us());
-    const int enabled = on_screen_enabled;
     pthread_mutex_unlock(&lock);
-    if (changed && debug_saulo_due())
-        printf("DEBUG_SAULO pad native virtual: enabled=%d buttons=%#x touchpad=%d left=%d,%d right=%d,%d\n", enabled,
-               now.buttons, now.touchpad, now.lx, now.ly, now.rx, now.ry);
 }
 
 void runtime_pad_android_virtual_enabled(int enabled) {
@@ -413,7 +387,7 @@ static void apply_comms_wheel(PadData *d) {
 }
 #endif
 
-static void game_read(int32_t handle, int slot, PadData *out) {
+static void game_read(int slot, PadData *out) {
     static int hold_after_capture;
     fill_state(slot, out, 1);
     __atomic_add_fetch(&pad_reads, 1, __ATOMIC_RELAXED);
@@ -438,7 +412,6 @@ static void game_read(int32_t handle, int slot, PadData *out) {
             else hold_after_capture = 0;
         }
     }
-    debug_saulo_read(handle, out);
     pthread_mutex_unlock(&lock);
 }
 
@@ -461,14 +434,9 @@ uint32_t runtime_pad_android_gamepad_buttons(int player) {
 
 static ABI int32_t pad_read_state(int32_t handle, PadData *out) {
     const int slot = open_slot(handle);
-    if (slot < 0) {
-        static int debug_saulo_closed;
-        if (__atomic_fetch_add(&debug_saulo_closed, 1, __ATOMIC_RELAXED) < 4)
-            printf("DEBUG_SAULO pad guest read: handle=%d is not open\n", handle);
-        return ERR_INVALID_HANDLE;
-    }
+    if (slot < 0) return ERR_INVALID_HANDLE;
     if (!out) return ERR_INVALID_ARG;
-    game_read(handle, slot, out);
+    game_read(slot, out);
     return 0;
 }
 
@@ -476,7 +444,7 @@ static ABI int32_t pad_read(int32_t handle, PadData *out, int32_t count) {
     const int slot = open_slot(handle);
     if (slot < 0) return ERR_INVALID_HANDLE;
     if (!out || count < 1) return ERR_INVALID_ARG;
-    game_read(handle, slot, out);
+    game_read(slot, out);
     return 1;
 }
 

@@ -90,8 +90,8 @@ still starts the game directly.
 The launcher never needs Vulkan. Its own window is drawn by an SDL renderer and Dear ImGui; the game's renderer (the **Renderer**
 setting) is a separate choice that the launcher only edits.
 
-**Launcher renderer.** The order is Direct3D 11 then SDL's software renderer on Windows (`d3d11.dll` and `dxgi.dll` stay pinned
-for Direct3D 11, issue #45), and SDL's first working renderer then software on Linux. A renderer counts as opened only after
+**Launcher renderer.** The order is Direct3D 11 then SDL's software renderer on Windows (`d3d11.dll` and `dxgi.dll` are loaded
+from the Windows system folder and stay pinned for Direct3D 11, issue #45), and SDL's first working renderer then software on Linux. A renderer counts as opened only after
 its window, the renderer itself, one texture upload, clear, draw and present, and the Dear ImGui backends all succeeded; any
 failure there releases everything that attempt created and the next renderer is tried (`launcher/launcher_renderer.h`,
 `LauncherHost::OpenRenderer` in `launcher/host.cpp`). Direct3D 11 is not required to be a modern feature level. If no renderer
@@ -140,7 +140,7 @@ hangs inside the probe still freezes the launcher window, which is why software 
 
 **Log lines** (`Launcher: startup: ...`, flushed as they are written): `renderer skipped=... reason=last_start_unfinished|earlier_start_unfinished|another_instance_running
 unfinished=<renderer>_<step> file=launcher_renderer.pending`, `renderer requested=... order=...`, `renderer trying=...`,
-`renderer module d3d11.dll|dxgi.dll is not the system copy: <path>` (a wrapper or overlay found first), `renderer attempt=...
+`renderer module d3d11.dll|dxgi.dll is not the system copy: <path>` (a module of that name was already loaded, such as a wrapper or an overlay), `renderer attempt=...
 result=ok|failed stage=pin|window|create|first_frame|imgui_backend reason=...`, `renderer recovery file not writable`, `renderer
 effective=... fallback=0|1 fallback_reason=... skipped=...`, `failed kind=sdl_video|no_display|window|renderer detail=... phase=...`, `game renderer setting=...`, `home cache downloads=loaded|missing
 service=loaded|missing|expired`, `home refresh started|completed source=downloads|service ...`, `vulkan probe

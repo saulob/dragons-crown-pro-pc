@@ -68,8 +68,13 @@ typedef struct {
 #define MAX_EQUEUES 64
 #define MAX_EVENTS 128
 
+/* A deleted queue leaves the table (used = 0) and is closed, but its slot is reused only after every call that
+ * acquired it (refs) has returned, so a waiter never sees its mutex reinitialized or another queue's events. */
 typedef struct {
     int used;
+    int initialized;
+    int closed;
+    int refs;
     int64_t handle;
     char name[33];
     pthread_mutex_t lock;
@@ -115,6 +120,28 @@ static Equeue *find_equeue_locked(int64_t handle) {
     return NULL;
 }
 
+static Equeue *acquire_equeue(int64_t handle) {
+    pthread_mutex_lock(&table_lock);
+    Equeue *eq = find_equeue_locked(handle);
+    if (eq) ++eq->refs;
+    pthread_mutex_unlock(&table_lock);
+    return eq;
+}
+
+static void release_equeue(Equeue *eq) {
+    pthread_mutex_lock(&table_lock);
+    --eq->refs;
+    pthread_mutex_unlock(&table_lock);
+}
+
+/* Locks an acquired queue; returns 0 (unlocked) when it was deleted meanwhile. */
+static int lock_open_equeue(Equeue *eq) {
+    pthread_mutex_lock(&eq->lock);
+    if (!eq->closed) return 1;
+    pthread_mutex_unlock(&eq->lock);
+    return 0;
+}
+
 static int supported_filter(int16_t filter) {
     return filter == EQ_FILTER_TIMER || filter == EQ_FILTER_USER || filter == EQ_FILTER_HRTIMER ||
            filter == EQ_FILTER_VIDEO_OUT || filter == EQ_FILTER_GRAPHICS_CORE;
@@ -124,22 +151,28 @@ static int64_t alloc_equeue(const char *name) {
     pthread_mutex_lock(&table_lock);
     Equeue *slot = NULL;
     for (size_t i = 0; i < MAX_EQUEUES; ++i)
-        if (!table[i].used) { slot = &table[i]; break; }
+        if (!table[i].used && table[i].refs == 0) { slot = &table[i]; break; }
     if (!slot) {
         pthread_mutex_unlock(&table_lock);
         return -1;
     }
-    memset(slot, 0, sizeof(*slot));
+    if (!slot->initialized) {
+        pthread_mutex_init(&slot->lock, NULL);
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        pthread_condattr_setclock(&cattr, EQ_WAIT_CLOCK);
+        pthread_cond_init(&slot->cond, &cattr);
+        pthread_condattr_destroy(&cattr);
+        slot->initialized = 1;
+    }
+    pthread_mutex_lock(&slot->lock);
+    slot->closed = 0;
+    slot->count = 0;
+    pthread_mutex_unlock(&slot->lock);
     slot->used = 1;
     slot->handle = next_handle++;
     if (name) snprintf(slot->name, sizeof(slot->name), "%s", name);
     else snprintf(slot->name, sizeof(slot->name), "kqueue%d", (int)slot->handle);
-    pthread_mutex_init(&slot->lock, NULL);
-    pthread_condattr_t cattr;
-    pthread_condattr_init(&cattr);
-    pthread_condattr_setclock(&cattr, EQ_WAIT_CLOCK);
-    pthread_cond_init(&slot->cond, &cattr);
-    pthread_condattr_destroy(&cattr);
     ++equeues_created;
     const int64_t h = slot->handle;
     pthread_mutex_unlock(&table_lock);
@@ -257,6 +290,10 @@ static int wait_events(Equeue *eq, GuestKernelEvent *ev, int num, const uint32_t
     pthread_mutex_lock(&eq->lock);
     int count = 0;
     for (;;) {
+        if (eq->closed) {
+            count = -1;
+            break;
+        }
         const uint64_t now = mono_ns();
         uint64_t next_timer = UINT64_MAX;
         advance_timers_locked(eq, now, &next_timer);
@@ -297,18 +334,21 @@ static ABI int32_t eq_delete(int64_t handle) {
         return EQ_EBADF;
     }
     eq->used = 0;
+    pthread_mutex_lock(&eq->lock);
+    eq->closed = 1;
+    eq->count = 0;
     pthread_cond_broadcast(&eq->cond);
+    pthread_mutex_unlock(&eq->lock);
     pthread_mutex_unlock(&table_lock);
     return 0;
 }
 
 static ABI int32_t eq_wait(int64_t handle, GuestKernelEvent *ev, int num, int *out, uint32_t *timo) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
+    Equeue *eq = acquire_equeue(handle);
     if (!eq) return EQ_EBADF;
-    if (!ev) return EQ_EFAULT;
-    if (num < 1) {
+    if (!ev || num < 1) {
+        release_equeue(eq);
+        if (!ev) return EQ_EFAULT;
         if (out) *out = 0;
         return EQ_EINVAL;
     }
@@ -316,110 +356,83 @@ static ABI int32_t eq_wait(int64_t handle, GuestKernelEvent *ev, int num, int *o
     runtime_thread_wait_begin("event queue", (uint64_t)handle, __builtin_return_address(0));
     const int count = wait_events(eq, ev, num, timo, &cancelled);
     runtime_thread_wait_end();
+    release_equeue(eq);
+    if (count < 0) {
+        if (out) *out = 0;
+        return EQ_EBADF;
+    }
     if (out) *out = count;
     if (cancelled && count == 0) return EQ_ECANCELED;
     return count == 0 ? EQ_ETIMEDOUT : 0;
 }
 
+/* Runs `op` on the open queue under its lock: EBADF when the handle is unknown or the queue was deleted meanwhile. */
+#define EQ_LOCKED_OP(handle, ok_result, fail_result, op)                                                             \
+    do {                                                                                                         \
+        Equeue *eq_ = acquire_equeue(handle);                                                                    \
+        if (!eq_) return EQ_EBADF;                                                                               \
+        if (!lock_open_equeue(eq_)) {                                                                            \
+            release_equeue(eq_);                                                                                 \
+            return EQ_EBADF;                                                                                     \
+        }                                                                                                        \
+        Equeue *const eq = eq_;                                                                                  \
+        const int ok_ = (op);                                                                                    \
+        pthread_mutex_unlock(&eq->lock);                                                                         \
+        release_equeue(eq);                                                                                      \
+        return ok_ ? (ok_result) : (fail_result);                                                                \
+    } while (0)
+
 static ABI int32_t eq_add_user(int64_t handle, int id) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
     GuestKernelEvent ev = {.ident = (uint64_t)(int64_t)id, .filter = EQ_FILTER_USER, .flags = EQ_FLAG_ADD};
-    pthread_mutex_lock(&eq->lock);
-    const int ok = add_event_locked(eq, &ev, 0, 0);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOMEM;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOMEM, add_event_locked(eq, &ev, 0, 0));
 }
 
 static ABI int32_t eq_add_user_edge(int64_t handle, int id) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
     GuestKernelEvent ev = {
         .ident = (uint64_t)(int64_t)id, .filter = EQ_FILTER_USER, .flags = EQ_FLAG_ADD | EQ_FLAG_CLEAR};
-    pthread_mutex_lock(&eq->lock);
-    const int ok = add_event_locked(eq, &ev, 0, 0);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOMEM;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOMEM, add_event_locked(eq, &ev, 0, 0));
 }
 
 static ABI int32_t eq_trigger_user(int64_t handle, int id, void *udata) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
-    pthread_mutex_lock(&eq->lock);
-    const int ok = trigger_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_USER, udata);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOENT;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOENT, trigger_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_USER, udata));
 }
 
 static ABI int32_t eq_delete_user(int64_t handle, int id) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
-    pthread_mutex_lock(&eq->lock);
-    const int ok = remove_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_USER);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOENT;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOENT, remove_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_USER));
+}
+
+static int add_timer_locked(Equeue *eq, const GuestKernelEvent *ev, uint64_t interval_ns) {
+    const int ok = add_event_locked(eq, ev, 1, interval_ns);
+    pthread_cond_broadcast(&eq->cond);
+    return ok;
 }
 
 static ABI int32_t eq_add_timer(int64_t handle, int id, uint32_t usec, void *udata) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
     GuestKernelEvent ev = {
         .ident = (uint64_t)(uint32_t)id, .filter = EQ_FILTER_TIMER, .flags = EQ_FLAG_ADD, .udata = udata};
-    pthread_mutex_lock(&eq->lock);
-    const int ok = add_event_locked(eq, &ev, 1, (uint64_t)usec * 1000u);
-    pthread_cond_broadcast(&eq->cond);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOMEM;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOMEM, add_timer_locked(eq, &ev, (uint64_t)usec * 1000u));
 }
 
 static ABI int32_t eq_delete_timer(int64_t handle, int id) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
-    pthread_mutex_lock(&eq->lock);
-    const int ok = remove_event_locked(eq, (uint64_t)(uint32_t)id, EQ_FILTER_TIMER);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOENT;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOENT, remove_event_locked(eq, (uint64_t)(uint32_t)id, EQ_FILTER_TIMER));
 }
 
 static ABI int32_t eq_add_hrtimer(int64_t handle, int id, const GuestTimespec *ts, void *udata) {
     pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
+    const int known = find_equeue_locked(handle) != NULL;
     pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
+    if (!known) return EQ_EBADF;
     if (!ts || ts->sec < 0 || ts->nsec < 0) return EQ_EINVAL;
     const uint64_t ns = (uint64_t)ts->sec * UINT64_C(1000000000) + (uint64_t)ts->nsec;
     GuestKernelEvent ev = {.ident = (uint64_t)(int64_t)id,
                            .filter = EQ_FILTER_HRTIMER,
                            .flags = EQ_FLAG_ADD | EQ_FLAG_ONESHOT,
                            .udata = udata};
-    pthread_mutex_lock(&eq->lock);
-    const int ok = add_event_locked(eq, &ev, 1, ns);
-    pthread_cond_broadcast(&eq->cond);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOMEM;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOMEM, add_timer_locked(eq, &ev, ns));
 }
 
 static ABI int32_t eq_delete_hrtimer(int64_t handle, int id) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked(handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) return EQ_EBADF;
-    pthread_mutex_lock(&eq->lock);
-    const int ok = remove_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_HRTIMER);
-    pthread_mutex_unlock(&eq->lock);
-    return ok ? 0 : EQ_ENOENT;
+    EQ_LOCKED_OP(handle, 0, EQ_ENOENT, remove_event_locked(eq, (uint64_t)(int64_t)id, EQ_FILTER_HRTIMER));
 }
 
 static ABI void *eq_get_udata(const GuestKernelEvent *ev) { return ev ? ev->udata : NULL; }
@@ -436,16 +449,9 @@ static ABI int32_t posix_kqueue(void) {
     return (int32_t)h;
 }
 
-static ABI int32_t posix_kevent(int32_t handle, const GuestKernelEvent *changelist, uint64_t nchanges,
-                                GuestKernelEvent *eventlist, uint64_t nevents, const GuestTimespec *timeout) {
-    pthread_mutex_lock(&table_lock);
-    Equeue *eq = find_equeue_locked((int64_t)handle);
-    pthread_mutex_unlock(&table_lock);
-    if (!eq) {
-        *runtime_errno() = 9; /* EBADF */
-        return -1;
-    }
-    pthread_mutex_lock(&eq->lock);
+/* Called with eq->lock held; releases it before waiting. */
+static int32_t kevent_on_queue(Equeue *eq, const GuestKernelEvent *changelist, uint64_t nchanges,
+                               GuestKernelEvent *eventlist, uint64_t nevents, const GuestTimespec *timeout) {
     for (uint64_t i = 0; i < nchanges; ++i) {
         const GuestKernelEvent ev = changelist[i];
         if (!supported_filter(ev.filter)) continue;
@@ -492,7 +498,28 @@ static ABI int32_t posix_kevent(int32_t handle, const GuestKernelEvent *changeli
         micros = total_us > UINT32_MAX ? UINT32_MAX : (uint32_t)total_us;
         timo_ptr = &micros;
     }
-    return wait_events(eq, eventlist, (int)nevents, timo_ptr, NULL);
+    const int count = wait_events(eq, eventlist, (int)nevents, timo_ptr, NULL);
+    if (count < 0) {
+        *runtime_errno() = 9; /* EBADF: deleted while waiting */
+        return -1;
+    }
+    return count;
+}
+
+static ABI int32_t posix_kevent(int32_t handle, const GuestKernelEvent *changelist, uint64_t nchanges,
+                                GuestKernelEvent *eventlist, uint64_t nevents, const GuestTimespec *timeout) {
+    Equeue *eq = acquire_equeue((int64_t)handle);
+    if (eq && !lock_open_equeue(eq)) {
+        release_equeue(eq);
+        eq = NULL;
+    }
+    if (!eq) {
+        *runtime_errno() = 9; /* EBADF */
+        return -1;
+    }
+    const int32_t result = kevent_on_queue(eq, changelist, nchanges, eventlist, nevents, timeout);
+    release_equeue(eq);
+    return result;
 }
 
 void runtime_equeue_cancel_all(void) {

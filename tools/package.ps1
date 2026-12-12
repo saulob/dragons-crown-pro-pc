@@ -270,9 +270,9 @@ $debugFile = Join-Path $symbols 'dragons_crown_pro.debug'
 & $objcopy --only-keep-debug $loader $debugFile
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --only-keep-debug failed' }
 & $objcopy --strip-debug "--add-gnu-debuglink=$debugFile" $loader (Join-Path $stage 'dragons_crown_pro.exe')
+if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --strip-debug failed' }
 $markerError = Test-PortVersionMarker ([IO.File]::ReadAllBytes((Join-Path $stage 'dragons_crown_pro.exe'))) $version 'dragons_crown_pro.exe'
 if ($markerError) { Stop-Tool "$markerError (run without -SkipBuild)" }
-if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --strip-debug failed' }
 
 Write-Step 'Staging trg-updater.exe without debug information'
 $updaterDebug = Join-Path $symbols 'trg-updater.debug'
@@ -369,7 +369,6 @@ try {
 } finally { $stream.Dispose() }
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    $entries = @($archive.Entries | ForEach-Object { $_.FullName })
     if ($IncludeManifest) {
         $entry = $archive.GetEntry("$name/$RecompManifest")
         if (-not $entry) { Stop-Tool 'The ZIP is missing recomplauncher.json' }
@@ -381,9 +380,8 @@ try {
         } finally { $content.Dispose(); $sha256.Dispose() }
     }
 } finally { $archive.Dispose() }
-$expected = @($files | ForEach-Object { "$name/" + $_.FullName.Substring($stage.Length + 1).Replace('\', '/') })
-if (Compare-Object $expected $entries) { Stop-Tool 'The ZIP does not hold exactly the staged files' }
-if ($entries | Where-Object { $_ -match '^[\\/]|\.\.|:|\\' }) { Stop-Tool 'The ZIP holds an unsafe entry name' }
+$differences = @(Compare-ReleaseStageWithZip $stage $zip $name)
+if ($differences.Count) { Write-Problems $differences; Stop-Tool 'The ZIP does not hold exactly the staged files' }
 $hash = Get-FileSha256 $zip
 Write-Text $shaFile "$hash  $name.zip`n"
 

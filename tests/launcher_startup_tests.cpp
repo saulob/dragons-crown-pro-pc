@@ -197,6 +197,88 @@ std::string ReadText(const fs::path& file) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+struct ScriptedModules {
+    std::vector<std::string> calls;
+    std::vector<std::string> unloadable;
+    std::vector<std::pair<std::string, std::string>> loaded_elsewhere;  // module, file already loaded before the pin
+
+    RendererModuleCalls Calls() {
+        return {[this](std::string_view module) {
+                    calls.push_back("keep:" + std::string(module));
+                    for (const std::string& bad : unloadable) {
+                        if (bad == module) {
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+                [this](std::string_view module) {
+                    calls.push_back("origin:" + std::string(module));
+                    for (const auto& [name, file] : loaded_elsewhere) {
+                        if (name == module) {
+                            return file;
+                        }
+                    }
+                    return std::string();
+                }};
+    }
+};
+
+void TestRendererModulePins() {
+    {
+        ScriptedModules system;
+        const RendererModulePins pins = PinRendererModules("direct3d11", system.Calls());
+        CHECK(pins.pinned == 2 && pins.unpinned.empty() && pins.foreign.empty());
+        CHECK((system.calls == std::vector<std::string>{"keep:d3d11.dll", "origin:d3d11.dll", "keep:dxgi.dll", "origin:dxgi.dll"}));
+    }
+    {
+        ScriptedModules system;
+        system.loaded_elsewhere = {{"dxgi.dll", "C:\\Games\\Dragon's Crown Pro\\dxgi.dll"}};
+        const RendererModulePins pins = PinRendererModules("direct3d11", system.Calls());
+        CHECK(pins.pinned == 2 && pins.unpinned.empty() && pins.foreign.size() == 1);
+        CHECK(pins.foreign[0] == "Launcher: startup: renderer module dxgi.dll is not the system copy: C:\\Games\\Dragon's Crown Pro\\dxgi.dll");
+    }
+    {
+        ScriptedModules system;
+        system.unloadable = {"d3d11.dll"};
+        const RendererModulePins pins = PinRendererModules("direct3d11", system.Calls());
+        CHECK(pins.pinned == 0 && pins.unpinned == "d3d11.dll" && pins.foreign.empty());
+        CHECK(system.calls == std::vector<std::string>{"keep:d3d11.dll"});
+    }
+    {
+        ScriptedModules system;
+        system.unloadable = {"dxgi.dll"};
+        const RendererModulePins pins = PinRendererModules("direct3d11", system.Calls());
+        CHECK(pins.pinned == 1 && pins.unpinned == "dxgi.dll");
+    }
+    for (const char* renderer : {"software", ""}) {
+        ScriptedModules system;
+        const RendererModulePins pins = PinRendererModules(renderer, system.Calls());
+        CHECK(pins.pinned == 0 && pins.unpinned.empty() && system.calls.empty());
+    }
+    {
+        // A system copy that cannot be loaded leaves Direct3D 11 out and the launcher opens with software.
+        ScriptedModules system;
+        system.unloadable = {"d3d11.dll"};
+        std::vector<std::string> events;
+        const RendererSelection selection = SelectLauncherRenderer(
+            "auto", true,
+            [&](std::string_view name) -> std::optional<RendererFailure> {
+                events.push_back("open:" + std::string(name));
+                const RendererModulePins pins = PinRendererModules(name, system.Calls());
+                if (!pins.unpinned.empty()) {
+                    return RendererFailure{RendererStage::kPin, "cannot keep " + pins.unpinned + " loaded"};
+                }
+                return std::nullopt;
+            },
+            [&] { events.push_back("discard"); });
+        CHECK(selection.opened && selection.effective == "software" && selection.fallback);
+        CHECK((events == std::vector<std::string>{"open:direct3d11", "discard", "open:software"}));
+        CHECK(Contains(RendererResultLine(selection), "fallback_reason=direct3d11_pin"));
+        CHECK(Contains(RendererAttemptLine(selection.attempts[0]), "stage=pin reason=cannot keep d3d11.dll loaded"));
+    }
+}
+
 // Only a folder of these tests directly inside the temporary folder is ever removed.
 void RemoveTestFolder(const fs::path& folder) {
     std::error_code ec;
@@ -737,6 +819,7 @@ int main() {
     TestRendererValues();
     TestRendererOrder();
     TestRendererSelection();
+    TestRendererModulePins();
     TestRendererStagesAndPhases();
     TestRendererMarkerFormat();
     TestRendererPlan();

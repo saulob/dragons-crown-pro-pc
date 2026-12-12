@@ -115,6 +115,63 @@ test('DCP-65HD6C: a later snapshot never takes back a character\'s reported chea
   assert.deepEqual(env.host.sql.all('SELECT id, synced FROM lb_characters ORDER BY id'), rows);
 });
 
+test('RELEASE200-C8F491: Gold Held keeps reported cheat and Editor flags; unknown never clears them, and only gold is held back', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  const b = player(env, 'Bob');
+  const u = player(env, 'Una');
+  const gold = (client) => client.call('leaderboards.me').gold;
+  const ranked = () => board(a, { board: 'gold_held' }).rows.map((r) => [r.name, r.amount]);
+  sync(a, [character(1, { level: 30 })], { amount: 900_000, integrity: 2 });
+  sync(b, [character(2, { level: 20 })], { amount: 800_000, integrity: 1 });
+  sync(u, [character(3)], { amount: 700_000, integrity: null });
+  assert.deepEqual(ranked(), []);
+  // A lost or reset local integrity file: the client now reports the same balances clean or unknown.
+  sync(a, [character(1, { level: 30 })], { amount: 900_000, integrity: 0 });
+  sync(b, [character(2, { level: 20 })], { amount: 800_001 });
+  assert.deepEqual(gold(a), { amount: 900_000, integrity: 2, rank: null });
+  assert.deepEqual(gold(b), { amount: 800_001, integrity: 1, rank: null });
+  sync(b, [character(2, { level: 20 })], { amount: 800_002, integrity: 2 });
+  assert.equal(gold(b).integrity, 3);
+  // Unknown with nothing proven is cleared by a later clean report.
+  sync(u, [character(3)], { amount: 700_000, integrity: 0 });
+  env.advance(6_000);
+  assert.deepEqual(ranked(), [['Una', 700_000]]);
+  sync(u, [character(3)], { amount: 700_000, integrity: null });
+  env.advance(6_000);
+  assert.deepEqual(ranked(), []);
+  // The account's clean character still ranks: the gold flags taint the Gold Held record only.
+  assert.deepEqual(board(a, { board: 'character_level' }).rows.map((r) => [r.name, r.level]), [['Alice', 30], ['Bob', 20], ['Una', 10]]);
+  // A snapshot without gold hides a flagged record and keeps its flags; a clean record is removed as before.
+  assert.equal(sync(a, [character(1, { level: 30 })], null).changed, true);
+  assert.equal(gold(a), null);
+  assert.equal(sync(a, [character(1, { level: 30 })], null).changed, false);
+  sync(a, [character(1, { level: 30 })], { amount: 10, integrity: 0 });
+  assert.deepEqual(gold(a), { amount: 10, integrity: 2, rank: null });
+  sync(u, [character(3)], { amount: 5, integrity: 0 });
+  sync(u, [character(3)], null);
+  assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM lb_gold WHERE account = ?', u.account).n, 0);
+  // The same snapshot again writes nothing.
+  const before = env.host.sql.get('SELECT synced FROM lb_gold WHERE account = ?', a.account);
+  env.advance(1_000);
+  assert.equal(sync(a, [character(1, { level: 30 })], { amount: 10, integrity: 0 }).changed, false);
+  assert.deepEqual(env.host.sql.get('SELECT synced FROM lb_gold WHERE account = ?', a.account), before);
+  env.advance(6_000);
+  assert.deepEqual(ranked(), []);
+});
+
+test('RELEASE200-C8F491: a Gold Held table from before the present column is migrated and keeps its rows', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  sync(a, [character(1)], { amount: 1000, integrity: 0 });
+  const sql = env.host.sql;
+  sql.run('ALTER TABLE lb_gold DROP COLUMN present');
+  new Leaderboards(sql, () => env.clock.now, {});
+  new Leaderboards(sql, () => env.clock.now, {});
+  assert.deepEqual(sql.get('SELECT amount, integrity, present FROM lb_gold WHERE account = ?', a.account),
+    { amount: 1000, integrity: 0, present: 1 });
+});
+
 test('a reused slot is a new character: the snapshot replaces the old one', () => {
   const env = makeLobby();
   const a = player(env, 'Alice');
@@ -171,12 +228,12 @@ test('Gold Held is one balance per account: clean only, never per character, and
   sync(c, [character(5)], { amount: 800_000 });
   const gold = board(a, { board: 'gold_held' });
   assert.deepEqual(gold.rows.map((r) => [r.name, r.amount]), [['Alice', 500_000]]);
-  sync(b, [character(4)], { amount: 300_000, integrity: 0 });
+  sync(c, [character(5)], { amount: 300_000, integrity: 0 });
   env.advance(6_000);
-  assert.deepEqual(board(a, { board: 'gold_held' }).rows.map((r) => [r.name, r.amount]), [['Alice', 500_000], ['Bob', 300_000]]);
+  assert.deepEqual(board(a, { board: 'gold_held' }).rows.map((r) => [r.name, r.amount]), [['Alice', 500_000], ['Cid', 300_000]]);
   sync(a, [character(1), character(2), character(3)], { amount: 100, integrity: 0 });
   env.advance(6_000);
-  assert.deepEqual(board(a, { board: 'gold_held' }).rows.map((r) => [r.name, r.amount]), [['Bob', 300_000], ['Alice', 100]]);
+  assert.deepEqual(board(a, { board: 'gold_held' }).rows.map((r) => [r.name, r.amount]), [['Cid', 300_000], ['Alice', 100]]);
   assert.equal(a.call('leaderboards.rankings', { board: 'gold_held', period: 'month' }).code, 'bad_request');
   const mine = a.call('leaderboards.me').gold;
   assert.deepEqual(mine, { amount: 100, integrity: 0, rank: 2 });

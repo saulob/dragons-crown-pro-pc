@@ -256,7 +256,7 @@ from it; its rows stay and come back when it is turned on.
 | `lb_trophies`, `lb_trophy_hunters` | clean unlocks, once per account, set and trophy; per period | as above |
 | `lb_participation` | Leaderboard Participation per account | always |
 | `lb_characters` | one row per account and character id: name, class, level, difficulty, flags, the level reached clean | replaced by each snapshot |
-| `lb_gold` | Gold Held: one balance per account with its flags | replaced by each snapshot |
+| `lb_gold` | Gold Held: one balance per account with its flags, which only grow; `present` 0 hides a flagged balance a snapshot no longer holds (column added on start, no Wrangler migration) | replaced by each snapshot, flags kept |
 | `lb_events` | ids of stage and trophy events, for deduplication | 90 days |
 | `lb_encounters`, `lb_encounter_members`, `lb_pending`, `lb_notes` | online fight verdicts, waiting results, reasons a result did not rank | 30 days / 7 days / always |
 

@@ -302,9 +302,12 @@ void TestRendererUsesRoutes() {
 
     const std::string pipeline = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
     CHECK(Contains(pipeline, "if (state_route.dynamic_color_write_mask) {\n        dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);"));
-    CHECK(Contains(pipeline, "if (state_route.dynamic_depth_bounds) {\n        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);"));
+    // eDepthBoundsTestEnable is an extended_dynamic_state state; eDepthBounds is core.
+    CHECK(Contains(pipeline, "if (state_route.dynamic_depth_bounds) {\n        if (eds1) {\n            dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);\n        }\n        dynamic_states.push_back(vk::DynamicState::eDepthBounds);"));
     CHECK(Contains(pipeline, "if (state_route.dynamic_vertex_input) {\n        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);"));
-    CHECK(Contains(pipeline, ".pDepthStencilState = state_route.static_depth_stencil_state ? &depth_stencil_info : nullptr"));
+    // Without VK_EXT_extended_dynamic_state the depth-stencil state is baked from the key, so the struct is always attached.
+    CHECK(Contains(pipeline, ".pDepthStencilState =\n            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr"));
+    CHECK(Contains(pipeline, ".depthTestEnable = bool(key.static_state.depth_test_enable),"));
     CHECK(Contains(pipeline, "state_route.dynamic_color_write_mask\n                    ? vk::ColorComponentFlagBits::eR"));
     CHECK(Contains(pipeline, "if (!state_route.provoking_vertex_state) {\n        raster_chain.unlink<vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT>();"));
     CHECK(Contains(pipeline, "GpuCompat::NeedsMixedSamplesInfo(\n        state_route,"));
@@ -342,7 +345,7 @@ void TestShaderPaths() {
         ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
     CHECK(Contains(serialization, "ShaderBinaryVersion = 8u;"));
     CHECK(Contains(serialization, "ShaderMetaVersion = 8u;"));
-    CHECK(Contains(serialization, "PipelineKeyVersion = 7u;"));
+    CHECK(Contains(serialization, "PipelineKeyVersion = 8u;"));
 }
 
 } // namespace

@@ -151,6 +151,18 @@ void Aes() {
     dcp::crypto::AesKey aes;
     uint8_t odd[15] = {};
     Check(aes.Init(dcp::crypto::AesMode::kEcb, round_key) && !aes.Decrypt(odd, sizeof(odd)), "partial blocks are refused");
+    // One contract on every backend: ECB ignores an IV, CBC refuses to run without one.
+    std::vector<uint8_t> with_iv = plain, without_iv = plain;
+    dcp::crypto::AesKey ecb;
+    uint8_t ignored[16] = {1, 2, 3};
+    Check(ecb.Init(dcp::crypto::AesMode::kEcb, key.data()) && ecb.Encrypt(with_iv.data(), with_iv.size(), ignored) &&
+              ecb.Encrypt(without_iv.data(), without_iv.size()) && with_iv == cipher && without_iv == cipher,
+          "ECB ignores an IV");
+    std::vector<uint8_t> no_iv = sp_plain;
+    dcp::crypto::AesKey cbc_no_iv;
+    Check(cbc_no_iv.Init(dcp::crypto::AesMode::kCbc, sp_key.data()) && !cbc_no_iv.Encrypt(no_iv.data(), no_iv.size()) &&
+              !cbc_no_iv.Decrypt(no_iv.data(), no_iv.size()),
+          "CBC without an IV is refused");
 }
 
 void Rsa() {

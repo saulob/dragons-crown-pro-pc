@@ -348,7 +348,17 @@ std::vector<std::pair<std::string, bool>> EditorGroupTable() {
 void TestModeGroupCounts() {
     const auto table = EditorGroupTable();
 #ifdef DCP_SOURCE_DIR
-    CHECK(table.size() == 17);
+    CHECK(table.size() == 18);
+    // The release gate requires every group the suite has, on Windows and on Linux.
+    std::ifstream runner(fs::path(DCP_SOURCE_DIR) / "tools" / "test.ps1");
+    std::stringstream runner_text;
+    runner_text << runner.rdbuf();
+    const std::string script = runner_text.str();
+    const size_t list = script.find("$requiredEditorGroups = ");
+    const std::string required = list == std::string::npos ? std::string() : script.substr(list, script.find("\n\n", list) - list);
+    static const std::regex quoted("'[a-z-]+'");
+    CHECK(size_t(std::distance(std::sregex_iterator(required.begin(), required.end(), quoted), std::sregex_iterator())) == table.size());
+    for (const auto& [name, needs_game] : table) CHECK(required.find("'" + name + "'") != std::string::npos);
     size_t quick = 0;
     for (const auto& [name, needs_game] : table) quick += needs_game ? 0 : 1;
     CHECK(quick > 0 && quick < table.size());
@@ -545,7 +555,7 @@ void TestEditorUnits() {
     };
     for (const char* test : {"TestAmazonParts", "TestSorceressParts", "TestSorceressSplit", "TestFighterParts", "TestFighterHelmetAndHorns", "TestFighterBareHead",
                              "TestFighterHelmetContexts", "TestDwarfParts", "TestDwarfHeadAndGear", "TestWizardParts", "TestElfParts", "TestElfMaterials",
-                             "TestClassWeapons", "TestEveryPartHides", "TestFeather", "TestNoHeadgear", "TestFighterHornBuild(", "TestFighterHornBuildsPresent",
+                             "TestClassWeapons", "TestEveryPartHides", "TestFeather", "TestNoHeadgear", "TestFighterHornBuild(", "TestFighterHornCoverage",
                              "TestAppearancePrepare", "TestPartCacheVersion"}) {
         CHECK(Contains(body("RealPartsUnits("), test));
     }

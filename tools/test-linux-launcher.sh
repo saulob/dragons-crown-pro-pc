@@ -21,8 +21,9 @@ failed=0
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 jobs="$(nproc)"
+((jobs > 4)) && jobs=4
 count=0
-# check <compiler arguments>: one compile in the background, at most one per processor; the output is kept in call order.
+# check <compiler arguments>: one compile in the background, at most four at once; the output is kept in call order.
 check() {
     while (($(jobs -rp | wc -l) >= jobs)); do wait -n || true; done
     count=$((count + 1))

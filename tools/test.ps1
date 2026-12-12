@@ -175,7 +175,13 @@
   (build\test-history\timings.json, local and disposable); it is marked as low confidence while that history is missing.
   DCP_TEST_JOBS sets how many Character Editor units run at a time (default: a quarter of the processors, at most 8).
 
-  Every test runs even after one fails; the exit code is non-zero when any of them failed. The tests that decide the
+  -StrictRegional (DCP_STRICT_REGIONAL=1 for tools/build.sh) requires real Helmet/Horns files for all eight builds; without it
+  the reference build must be real, every other build with real files is tested on them, and the rest print
+  REAL DATA UNAVAILABLE (HORNS_COVERAGE rows).
+
+  Every test runs even after one fails; the exit code is non-zero when any of them failed. The whole output of every
+  failed group is kept in build\test-history\failures\<group>.log, and the Linux gate (tools/build.sh --test-only) goes on
+  after a failed group and lists every failed one at its end. The tests that decide the
   supported-build parity contract (the profile and capability matrix, update archives and languages, render size, True
   Ultrawide, LZCNT, System type, Skip Offers, startup save and cheat mappings, Online Play structure, unknown builds) are
   marked in the summary: if one fails, no build is reported as passing. The release matrix prints one row per supported
@@ -210,7 +216,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
       [switch]$RecompLauncher, [string]$RecompLauncherBuildDir)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -267,7 +273,7 @@ function Get-Node {
 
 $requiredEditorGroups = 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-wizard-hood', 'editor-looks',
                         'editor-art', 'editor-localization', 'editor-ui-model', 'appearance-translation', 'editor-real-save', 'editor-real-art', 'editor-real-hooks',
-                        'editor-real-overlay', 'editor-real-parts'
+                        'editor-real-overlay', 'editor-real-parts', 'editor-real-poses'
 
 # One platform's Character Editor output: the GROUP lines of dcp-save-editor-tests, the APPEARANCE_TRANSLATION rows
 # (title|version|language|mode|evidence|result) and the check counts of the two suites that run beside it.
@@ -276,10 +282,13 @@ function Read-EditorRun([string[]]$Lines) {
     $rows = New-Object System.Collections.Generic.List[object]
     $saves = [ordered]@{}
     $counts = @{}
+    $horns = [ordered]@{}
     foreach ($line in $Lines) {
         $parts = "$line".Trim().Split('|')
         if ($parts.Count -ge 4 -and $parts[0] -eq 'GROUP' -and ($parts[1] -like 'editor-*' -or $parts[1] -eq 'appearance-translation')) {
             $groups[$parts[1]] = [pscustomobject]@{ State = $parts[2]; Checks = ($parts[3] -replace '^checks=', ''); Detail = ($parts[3..($parts.Count - 1)] -join ' ') }
+        } elseif ($parts.Count -eq 4 -and $parts[0] -eq 'HORNS_COVERAGE') {
+            $horns[$parts[1]] = [pscustomobject]@{ State = $parts[2]; Evidence = $parts[3] }
         } elseif ($parts.Count -eq 5 -and $parts[0] -eq 'EDITOR_SAVE') {
             $saves["$($parts[1]) $($parts[2])"] = [pscustomobject]@{ Evidence = $parts[3]; Result = $parts[4] }
         } elseif ($parts.Count -eq 7 -and $parts[0] -eq 'APPEARANCE_TRANSLATION') {
@@ -288,7 +297,7 @@ function Read-EditorRun([string[]]$Lines) {
             $counts[$Matches[1]] = "$($Matches[2]) checks, $($Matches[3]) failures"
         }
     }
-    [pscustomobject]@{ Groups = $groups; Rows = $rows.ToArray(); Saves = $saves; Counts = $counts }
+    [pscustomobject]@{ Groups = $groups; Rows = $rows.ToArray(); Saves = $saves; Counts = $counts; Horns = $horns }
 }
 
 function Write-EditorRun([string]$Platform, $Run) {
@@ -299,6 +308,7 @@ function Write-EditorRun([string]$Platform, $Run) {
             -ForegroundColor $(if ($state -eq 'PASS') { 'Green' } elseif ($state -eq 'NO_DATA') { 'Yellow' } else { 'Red' })
     }
     foreach ($key in $Run.Saves.Keys) { Write-Host ('  EDITOR_SAVE|{0}|{1}|{2}|{3}' -f $Platform, $key, $Run.Saves[$key].Evidence, $Run.Saves[$key].Result) -ForegroundColor $(if ($Run.Saves[$key].Result -eq 'PASS') { 'Green' } else { 'Red' }) }
+    foreach ($key in $Run.Horns.Keys) { Write-Host ('  EDITOR_HORNS|{0}|{1}|{2}|{3}' -f $Platform, $key, $Run.Horns[$key].State, $Run.Horns[$key].Evidence) -ForegroundColor $(if ($Run.Horns[$key].State -eq 'REAL') { 'Green' } else { 'Yellow' }) }
     foreach ($key in $Run.Counts.Keys) { Write-Host ('  EDITOR_SUITE|{0}|{1}|{2}' -f $Platform, $key, $Run.Counts[$key]) -ForegroundColor Green }
 }
 
@@ -319,6 +329,9 @@ function Get-EditorProblems($Run) {
     }
     if ($Run.Rows.Count -eq 0) { 'no APPEARANCE_TRANSLATION rows' }
     if ($Run.Saves.Count -eq 0) { 'no EDITOR_SAVE rows' }
+    if ($Run.Horns.Count -and $Run.Horns.Count -ne 8) { "HORNS_COVERAGE lists $($Run.Horns.Count) builds, not the eight supported" }
+    if ($Run.Horns.Contains('CUSA10454 1.00 USA') -and $Run.Horns['CUSA10454 1.00 USA'].State -ne 'REAL') { 'the reference build CUSA10454 1.00 USA has no real Helmet/Horns data' }
+    if ($StrictRegional) { foreach ($name in $Run.Horns.Keys | Where-Object { $Run.Horns[$_].State -ne 'REAL' }) { "strict regional validation: $name has REAL DATA UNAVAILABLE" } }
     foreach ($name in $Run.Saves.Keys | Where-Object { $Run.Saves[$_].Result -ne 'PASS' }) { "save profile $name FAIL" }
     foreach ($row in $Run.Rows | Where-Object { $_.Result -ne 'PASS' }) { "$($row.Build) $($row.Language) $($row.Result)" }
 }
@@ -339,6 +352,9 @@ function Get-EditorParity($Windows, $Linux) {
     $windowsSaves = @($Windows.Saves.Keys | ForEach-Object { "$_|$($Windows.Saves[$_].Evidence)|$($Windows.Saves[$_].Result)" })
     $linuxSaves = @($Linux.Saves.Keys | ForEach-Object { "$_|$($Linux.Saves[$_].Evidence)|$($Linux.Saves[$_].Result)" })
     foreach ($diff in @(Compare-Object $windowsSaves $linuxSaves)) { $differences.Add("save row $($diff.InputObject) only on $(if ($diff.SideIndicator -eq '<=') { 'Windows' } else { 'Linux' })") }
+    $windowsHorns = @($Windows.Horns.Keys | ForEach-Object { "$_|$($Windows.Horns[$_].State)" })
+    $linuxHorns = @($Linux.Horns.Keys | ForEach-Object { "$_|$($Linux.Horns[$_].State)" })
+    foreach ($diff in @(Compare-Object $windowsHorns $linuxHorns)) { $differences.Add("Helmet/Horns coverage $($diff.InputObject) only on $(if ($diff.SideIndicator -eq '<=') { 'Windows' } else { 'Linux' })") }
     foreach ($key in $Windows.Counts.Keys) {
         if ($Linux.Counts[$key] -ne $Windows.Counts[$key]) { $differences.Add("${key}: '$($Windows.Counts[$key])' on Windows, '$($Linux.Counts[$key])' on Linux") }
     }
@@ -442,7 +458,7 @@ function Get-LinuxScriptCommand([string]$Script, [string[]]$Options = @()) {
 function Get-LinuxBuildCommand([string]$Option) {
     $target = Get-LinuxTarget
     if ($target.Skip) { return Skipped $target.Skip }
-    $jobs = if ($FullSequential) { 'DCP_TEST_JOBS=1 ' } else { '' }
+    $jobs = $(if ($FullSequential) { 'DCP_TEST_JOBS=1 ' } else { '' }) + $(if ($StrictRegional) { 'DCP_STRICT_REGIONAL=1 ' } else { '' })
     [pscustomobject]@{ Skip = ''; File = 'wsl.exe'
                        Arguments = @('-d', $target.Distro, '--exec', 'bash', '-c', "cd '$($target.Root)' && ${jobs}DCP_TEST_PROGRESS=1 bash tools/build.sh $Option 2>&1") }
 }
@@ -553,7 +569,7 @@ function Invoke-AndroidDiagnosticsTests {
     try {
         $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
         $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
-            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'),
+            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'),
             (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
         if ($r.Code -eq 0) {
             $r = Invoke-Native $java @('-cp', $classes, 'io.github.dragonscrownpropc.AndroidDiagnosticsTests', $scratch) $true $script:RepoRoot
@@ -1120,6 +1136,8 @@ $script:Progress = New-ProgressReporter $groups 0 $interactive {
 } 0 $script:StartClock
 Write-Host $(if ($interactive) { 'Progress: animated line (set DCP_TEST_ANIMATE=0 for plain lines)' } else { 'Progress: plain RUNNING lines every 30 s (set DCP_TEST_ANIMATE=1 to force the animated line)' }) -ForegroundColor DarkGray
 $previousJobs = $env:DCP_TEST_JOBS
+$previousStrict = $env:DCP_STRICT_REGIONAL
+if ($StrictRegional) { $env:DCP_STRICT_REGIONAL = '1' } else { Remove-Item Env:\DCP_STRICT_REGIONAL -ErrorAction SilentlyContinue }
 if ($FullSequential) { $env:DCP_TEST_JOBS = '1' }
 elseif (-not $env:DCP_TEST_JOBS) { $env:DCP_TEST_JOBS = "$([Math]::Max(1, [Math]::Min(8, [Math]::Floor([Environment]::ProcessorCount / 4))))" }
 $previousLobbyUrl = $env:DCP_TEST_LOBBY
@@ -1146,6 +1164,7 @@ try {
 } finally {
     Stop-LiveNative
     if ($null -ne $previousJobs) { $env:DCP_TEST_JOBS = $previousJobs } else { Remove-Item Env:\DCP_TEST_JOBS -ErrorAction SilentlyContinue }
+    if ($null -ne $previousStrict) { $env:DCP_STRICT_REGIONAL = $previousStrict } else { Remove-Item Env:\DCP_STRICT_REGIONAL -ErrorAction SilentlyContinue }
     Clear-ProgressLine $script:Progress
     Write-Host ''
     Write-RunReport $finishedRun

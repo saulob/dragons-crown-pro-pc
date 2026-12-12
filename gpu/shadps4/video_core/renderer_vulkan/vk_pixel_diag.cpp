@@ -119,15 +119,9 @@ void SetOutputDirectory(const char* dir, const char* session_log_path) {
 }
 
 bool Enabled() {
-#ifdef __ANDROID__
-    return true;
-#else
-    static const bool env_on = [] {
-        const char* v = std::getenv("DCP_PIXEL_DIAG");
-        return v && v[0] == '1';
-    }();
+    static const bool env_on =
+        DcpPixelDiag::EnabledByValue(std::getenv(DcpPixelDiag::kEnableVariable));
     return env_on;
-#endif
 }
 
 void CountDraw() {

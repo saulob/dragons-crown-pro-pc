@@ -198,6 +198,43 @@ function Test-Sha256([string]$Path, [string]$Expected) {
     return (Get-FileSha256 $Path) -ieq $Expected
 }
 
+# What differs between a staged folder and the ZIP made from it: every staged file must be an entry under $Name/ with the
+# same bytes, and nothing else. Empty only when both hold files and all match.
+function Compare-ReleaseStageWithZip([string]$Stage, [string]$ZipPath, [string]$Name) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) { return @("missing ZIP: $ZipPath") }
+    if (-not (Test-Path -LiteralPath $Stage -PathType Container)) { return @("missing stage: $Stage") }
+    $base = [IO.Path]::GetFullPath($Stage).TrimEnd('\', '/')
+    $staged = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
+        $staged[$file.FullName.Substring($base.Length + 1).Replace('\', '/')] = $file.FullName
+    }
+    if ($staged.Count -eq 0) { return @("the stage holds no files: $Stage") }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $full = $entry.FullName
+            if ($full -match '^[\\/]|\.\.|:|\\') { $problems.Add("unsafe ZIP entry: $full"); continue }
+            if (-not $full.StartsWith("$Name/", [StringComparison]::Ordinal)) { $problems.Add("ZIP entry outside $Name/: $full"); continue }
+            $relative = $full.Substring($Name.Length + 1)
+            if (-not $seen.Add($relative)) { $problems.Add("duplicate ZIP entry: $relative"); continue }
+            if (-not $staged.ContainsKey($relative)) { $problems.Add("not in the stage: $relative"); continue }
+            if ($entry.Length -ne (Get-Item -LiteralPath $staged[$relative]).Length) { $problems.Add("size differs: $relative"); continue }
+            $stream = $entry.Open()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+            finally { $stream.Dispose(); $sha.Dispose() }
+            if ($hash -ne (Get-FileSha256 $staged[$relative])) { $problems.Add("content differs: $relative") }
+        }
+    } finally { $archive.Dispose() }
+    foreach ($relative in $staged.Keys) {
+        if (-not $seen.Contains($relative)) { $problems.Add("missing from the ZIP: $relative") }
+    }
+    return $problems.ToArray()
+}
+
 # The version a built binary tells the lobby (src/net/online_version.cpp, kPortVersionMarker) against $Version.
 # Returns $null when it is exactly $Version, or an error description.
 function Test-PortVersionMarker([byte[]]$Bytes, [string]$Version, [string]$Name) {

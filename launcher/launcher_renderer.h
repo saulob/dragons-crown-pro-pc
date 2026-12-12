@@ -52,6 +52,37 @@ inline std::vector<std::string_view> RendererModulesToPin(std::string_view rende
     return {};
 }
 
+// The host's system calls for one module; tests script them.
+struct RendererModuleCalls {
+    std::function<bool(std::string_view)> keep;                 // load the system folder's copy and pin it
+    std::function<std::string(std::string_view)> foreign_path;  // the loaded file when it is not the system folder's
+};
+
+struct RendererModulePins {
+    int pinned = 0;
+    std::string unpinned;               // the first module that could not be kept loaded; empty when all were
+    std::vector<std::string> foreign;   // log lines of kept modules that are not the system copy
+};
+
+inline std::string RendererForeignModuleLine(std::string_view module, std::string_view path) {
+    return "Launcher: startup: renderer module " + std::string(module) + " is not the system copy: " + std::string(path);
+}
+
+inline RendererModulePins PinRendererModules(std::string_view renderer, const RendererModuleCalls& calls) {
+    RendererModulePins result;
+    for (const std::string_view module : RendererModulesToPin(renderer)) {
+        if (!calls.keep(module)) {
+            result.unpinned = std::string(module);
+            return result;
+        }
+        ++result.pinned;
+        if (const std::string path = calls.foreign_path(module); !path.empty()) {
+            result.foreign.push_back(RendererForeignModuleLine(module, path));
+        }
+    }
+    return result;
+}
+
 enum class RendererStage { kPin, kWindow, kCreate, kProbe, kBackend };
 
 inline const char* RendererStageName(RendererStage stage) {

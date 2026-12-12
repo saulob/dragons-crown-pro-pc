@@ -61,6 +61,21 @@ bool Sha256Stream::Finish(uint8_t (&digest)[32]) {
 
 struct AesKey::Impl {
     BCRYPT_KEY_HANDLE handle = nullptr;
+    AesMode mode = AesMode::kEcb;
+
+    // The OpenSSL backend's contract: ECB ignores an IV (BCrypt would reject one), CBC requires one.
+    bool Run(bool encrypt, uint8_t* data, size_t size, uint8_t* iv) const {
+        if (!handle || (mode == AesMode::kCbc && !iv)) {
+            return false;
+        }
+        const PUCHAR chain = mode == AesMode::kCbc ? iv : nullptr;
+        const ULONG length = chain ? 16 : 0;
+        ULONG done = 0;
+        const ULONG bytes = ULONG(size);
+        const NTSTATUS status = encrypt ? BCryptEncrypt(handle, data, bytes, nullptr, chain, length, data, bytes, &done, 0)
+                                        : BCryptDecrypt(handle, data, bytes, nullptr, chain, length, data, bytes, &done, 0);
+        return BCRYPT_SUCCESS(status);
+    }
 };
 
 AesKey::AesKey() : impl_(new Impl) {}
@@ -73,21 +88,14 @@ AesKey::~AesKey() {
 
 bool AesKey::Init(AesMode mode, const uint8_t* key) {
     BCRYPT_ALG_HANDLE algorithm = mode == AesMode::kEcb ? BCRYPT_AES_ECB_ALG_HANDLE : BCRYPT_AES_CBC_ALG_HANDLE;
+    impl_->mode = mode;
     return BCRYPT_SUCCESS(
         BCryptGenerateSymmetricKey(algorithm, &impl_->handle, nullptr, 0, const_cast<PUCHAR>(key), 16, 0));
 }
 
-bool AesKey::Encrypt(uint8_t* data, size_t size, uint8_t* iv) {
-    ULONG done = 0;
-    return impl_->handle && BCRYPT_SUCCESS(BCryptEncrypt(impl_->handle, data, ULONG(size), nullptr, iv, iv ? 16 : 0,
-                                                         data, ULONG(size), &done, 0));
-}
+bool AesKey::Encrypt(uint8_t* data, size_t size, uint8_t* iv) { return impl_->Run(true, data, size, iv); }
 
-bool AesKey::Decrypt(uint8_t* data, size_t size, uint8_t* iv) {
-    ULONG done = 0;
-    return impl_->handle && BCRYPT_SUCCESS(BCryptDecrypt(impl_->handle, data, ULONG(size), nullptr, iv, iv ? 16 : 0,
-                                                         data, ULONG(size), &done, 0));
-}
+bool AesKey::Decrypt(uint8_t* data, size_t size, uint8_t* iv) { return impl_->Run(false, data, size, iv); }
 
 bool RsaDecryptPkcs1(const uint8_t* modulus, const uint8_t* prime1, const uint8_t* prime2, const uint8_t* cipher,
                      std::vector<uint8_t>& message) {

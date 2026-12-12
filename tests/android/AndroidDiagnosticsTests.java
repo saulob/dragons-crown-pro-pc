@@ -64,6 +64,7 @@ public final class AndroidDiagnosticsTests {
         installProgress();
         installRate();
         installResults();
+        installCancel();
         installSource(new File(scratch, "install"));
         driverPackages(new File(scratch, "drivers"));
         TouchControlsTests.run(new File(scratch, "touch"));
@@ -386,6 +387,57 @@ public final class AndroidDiagnosticsTests {
         InstallSource.Node dir = marker ? folder(name, "eboot.bin", InstallSource.PREPARED_MARKER) : folder(name, "eboot.bin");
         dir.children.add(folder("sce_sys", "param.sfo"));
         return dir;
+    }
+
+    /** A cancel between the Java check and the native installer is never lost. */
+    private static void installCancel() throws InterruptedException {
+        final boolean[] nativeFlag = {true}; // a finished installation's request is still raised
+        InstallCancel first = new InstallCancel(() -> nativeFlag[0] = false, () -> nativeFlag[0] = true);
+        check(first.begin() && !nativeFlag[0], "install cancel: a new installation clears the previous request");
+        first.cancel();
+        check(first.cancelled() && nativeFlag[0], "install cancel: a cancel after the start reaches the native installer");
+        check(!first.begin() && nativeFlag[0], "install cancel: a cancelled installation never clears the request again");
+        InstallCancel early = new InstallCancel(() -> nativeFlag[0] = false, () -> nativeFlag[0] = true);
+        early.cancel();
+        check(!early.begin() && nativeFlag[0], "install cancel: a cancel before the start stops it before the native call");
+
+        // Racing threads: whatever the order, a cancelled installation either never starts or leaves the flag raised.
+        for (int round = 0; round < 200; ++round) {
+            final java.util.concurrent.atomic.AtomicBoolean flag = new java.util.concurrent.atomic.AtomicBoolean(true);
+            InstallCancel racing = new InstallCancel(() -> flag.set(false), () -> flag.set(true));
+            final boolean[] started = new boolean[1];
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            Thread starter = new Thread(() -> {
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                started[0] = racing.begin();
+            });
+            Thread canceller = new Thread(() -> {
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                racing.cancel();
+            });
+            starter.start();
+            canceller.start();
+            go.countDown();
+            starter.join(5_000);
+            canceller.join(5_000);
+            if (starter.isAlive() || canceller.isAlive()) {
+                check(false, "install cancel: the racing threads did not finish");
+                return;
+            }
+            if (!flag.get()) {
+                check(false, "install cancel: round " + round + " lost the cancel (started=" + started[0] + ")");
+                return;
+            }
+        }
+        check(true, "install cancel: 200 racing rounds kept every cancel");
     }
 
     private static void installSource(File dir) throws IOException {

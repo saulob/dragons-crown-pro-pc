@@ -21,6 +21,7 @@
 #include "backends/imgui_impl_sdl3.h"
 #include "backends/imgui_impl_sdlrenderer3.h"
 #include "dcp_displays.h"
+#include "dcp_sdl_compat.h"
 #include "launcher_renderer.h"
 #include "startup_phase.h"
 
@@ -34,8 +35,8 @@ Rect ToRect(const SDL_Rect& rect) {
 #ifdef _WIN32
 bool PinModule(std::string_view name) {
     const std::wstring wide(name.begin(), name.end());
-    // Resolved like SDL_LoadObject resolves it, so the pinned module is the one the renderer uses.
-    if (!LoadLibraryW(wide.c_str())) {
+    // The system copy, so a dxgi.dll or d3d11.dll beside the executable is never pinned; SDL's by-name load reuses it.
+    if (!LoadLibraryExW(wide.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
         return false;
     }
     HMODULE pinned = nullptr;
@@ -70,17 +71,6 @@ int64_t NowNs() {
     return static_cast<int64_t>(SDL_GetTicksNS());
 }
 
-// The first module that could not be kept loaded; empty when all are.
-std::string PinRendererModules(std::string_view renderer, int& pinned) {
-    for (const std::string_view module : RendererModulesToPin(renderer)) {
-        if (!PinModule(module)) {
-            return std::string(module);
-        }
-        ++pinned;
-    }
-    return {};
-}
-
 #ifdef _WIN32
 constexpr bool kWindows = true;
 #else
@@ -108,34 +98,29 @@ std::string WideToUtf8(const std::wstring& wide) {
     return text;
 }
 
-// A pinned module found by name before the system folder (the program's folder first) is a wrapper or an overlay, not the
-// system's Direct3D.
-void LogForeignRendererModules(std::string_view renderer) {
+// A module already loaded under the same name before the pin (a wrapper or an overlay) is reused instead of the system copy.
+std::string ForeignModulePath(std::string_view module) {
     wchar_t system[MAX_PATH];
     const UINT system_length = GetSystemDirectoryW(system, MAX_PATH);
     if (system_length == 0 || system_length >= MAX_PATH) {
-        return;
+        return {};
     }
-    const std::filesystem::path system_folder(std::wstring(system, system_length));
-    for (const std::string_view module : RendererModulesToPin(renderer)) {
-        const std::wstring wide(module.begin(), module.end());
-        const HMODULE handle = GetModuleHandleW(wide.c_str());
-        wchar_t path[32768];
-        const DWORD length = handle ? GetModuleFileNameW(handle, path, static_cast<DWORD>(std::size(path))) : 0;
-        if (length == 0 || length >= std::size(path)) {
-            continue;
-        }
-        const std::filesystem::path file(std::wstring(path, length));
-        std::error_code ec;
-        const bool system_copy = std::filesystem::equivalent(file.parent_path(), system_folder, ec);
-        if (!ec && !system_copy) {
-            LogLine("Launcher: startup: renderer module " + std::string(module) +
-                    " is not the system copy: " + WideToUtf8(file.wstring()));
-        }
+    const std::wstring wide(module.begin(), module.end());
+    const HMODULE handle = GetModuleHandleW(wide.c_str());
+    wchar_t path[32768];
+    const DWORD length = handle ? GetModuleFileNameW(handle, path, static_cast<DWORD>(std::size(path))) : 0;
+    if (length == 0 || length >= std::size(path)) {
+        return {};
     }
+    const std::filesystem::path file(std::wstring(path, length));
+    std::error_code ec;
+    const bool system_copy = std::filesystem::equivalent(file.parent_path(), std::wstring(system, system_length), ec);
+    return !ec && !system_copy ? WideToUtf8(file.wstring()) : std::string();
 }
 #else
-void LogForeignRendererModules(std::string_view) {}
+std::string ForeignModulePath(std::string_view) {
+    return {};
+}
 #endif
 
 } // namespace
@@ -222,11 +207,14 @@ std::optional<RendererFailure> LauncherHost::OpenRenderer(const HostOptions& opt
         reached(stage);
     };
     step(RendererStage::kPin);
-    const std::string unpinned = PinRendererModules(name, pinned_modules_);
-    if (!unpinned.empty()) {
-        return RendererFailure{RendererStage::kPin, "cannot keep " + unpinned + " loaded"};
+    const RendererModulePins pins = PinRendererModules(name, {PinModule, ForeignModulePath});
+    pinned_modules_ += pins.pinned;
+    for (const std::string& line : pins.foreign) {
+        LogLine(line);
     }
-    LogForeignRendererModules(name);
+    if (!pins.unpinned.empty()) {
+        return RendererFailure{RendererStage::kPin, "cannot keep " + pins.unpinned + " loaded"};
+    }
     step(RendererStage::kWindow);
     window_ = OpenWindow(options, geometry);
     if (!window_) {
@@ -272,6 +260,8 @@ bool LauncherHost::Open(const HostOptions& options) {
         return Fail(StartupFailure::kSdlVideo, SdlError("SDL video"));
     }
     video_ = true;
+    // The game's backend choice, so Controller Assignment sees the same SDL GUIDs the game does under Proton/Wine.
+    dcp_prepare_sdl_gamepad();
     gamepad_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 
     const std::vector<Display> displays = ListDisplays();

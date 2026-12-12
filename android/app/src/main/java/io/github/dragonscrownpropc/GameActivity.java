@@ -106,7 +106,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private final TouchControllerOverlay.Host touchHost = new TouchControllerOverlay.Host() {
         @Override
         public void pad(TouchLayout.Pad pad) {
-            debugSauloPad(pad);
             NativeBridge.nativePadVirtual(pad.buttons, pad.touchpad, pad.lx, pad.ly, pad.rx, pad.ry, pad.l2, pad.r2);
         }
 
@@ -214,20 +213,6 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         gamepad = any;
         boolean visible = touchSettings.controlsVisible(any);
         if (touchApplied == null || touchApplied != visible) applyTouchSettings();
-    }
-
-    private int debugSauloLines;
-    private String debugSauloLast = "";
-
-    /** DEBUG_SAULO: the first on-screen controller states, bounded. */
-    private void debugSauloPad(TouchLayout.Pad pad) {
-        String key = pad.buttons + "/" + pad.touchpad + "/" + (pad.lx >= 0) + "/" + (pad.rx >= 0);
-        if (key.equals(debugSauloLast) || debugSauloLines >= 24) return;
-        debugSauloLast = key;
-        debugSauloLines++;
-        NativeBridge.nativeLog("DEBUG_SAULO pad java: buttons=0x" + Integer.toHexString(pad.buttons) + " touchpad="
-                + pad.touchpad + " left=" + pad.lx + "," + pad.ly + " right=" + pad.rx + "," + pad.ry
-                + " controls=" + touchApplied);
     }
 
     private void applyTouchSettings() {

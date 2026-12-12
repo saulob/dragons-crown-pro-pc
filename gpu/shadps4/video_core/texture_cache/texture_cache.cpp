@@ -1611,21 +1611,31 @@ void TextureCache::GarbageCollectImages() {
 }
 
 void TextureCache::GarbageCollectSamplers() {
+    std::unique_lock lock{samplers_mutex};
     total_used_samplers = samplers.size();
     DcpPresent::g_progress.live_samplers.store(total_used_samplers, std::memory_order_relaxed);
-    if (total_used_samplers < trigger_gc_samplers) {
+    if (total_used_samplers + retired_samplers.Count() < trigger_gc_samplers) {
         return;
     }
-    std::scoped_lock lock{samplers_mutex};
-    if (!sampler_gc_reported) {
-        sampler_gc_reported = true;
-        std::printf("GPU: sampler collection started: %llu samplers live, device limit %u\n",
-                    (unsigned long long)total_used_samplers, instance.GetMaxSamplerAllocationCount());
-    }
-    const SamplerGcThresholds limits{trigger_gc_samplers, pressure_gc_samplers, critical_gc_samplers};
-    // Read once: the collection never waits for the GPU.
+    lock.unlock();
+    // Collected samplers exist until their deferred operation runs: run every one the GPU has passed.
     scheduler.GetWorkSemaphore()->Refresh();
     const u64 completed_tick = scheduler.GetWorkSemaphore()->KnownGpuTick();
+    scheduler.PopPendingOperations();
+    lock.lock();
+    retired_samplers.Release(completed_tick);
+    total_used_samplers = samplers.size();
+    const auto allocated = [&] { return total_used_samplers + retired_samplers.Count(); };
+    if (allocated() < trigger_gc_samplers) {
+        return;
+    }
+    if (!sampler_gc_reported) {
+        sampler_gc_reported = true;
+        std::printf("GPU: sampler collection started: %llu samplers live, %llu awaiting destruction, device limit %u\n",
+                    (unsigned long long)total_used_samplers, (unsigned long long)retired_samplers.Count(),
+                    instance.GetMaxSamplerAllocationCount());
+    }
+    const SamplerGcThresholds limits{trigger_gc_samplers, pressure_gc_samplers, critical_gc_samplers};
     // vkDestroySampler requires every submitted command that uses the sampler to be complete.
     const auto in_flight = [&](u64 hash) { return samplers.at(hash).last_use_tick > completed_tick; };
     const auto retire = [this](u64 hash) {
@@ -1633,20 +1643,33 @@ void TextureCache::GarbageCollectSamplers() {
         sampler_lru_cache.Free(it->second.lru_id);
         // A draw stamped before a submit can be recorded into a later tick: destroyed once the GPU passed it.
         scheduler.DeferOperation([doomed = std::make_shared<Sampler>(std::move(it.value()))] {});
+        retired_samplers.Add(scheduler.CurrentTick());
         samplers.erase(it);
         --total_used_samplers;
     };
 
     // Try to remove anything old enough and not high priority.
-    SamplerGcPlan plan = PlanSamplerGc(total_used_samplers, limits, false, gc_tick);
+    SamplerGcPlan plan = PlanSamplerGc(allocated(), limits, false, gc_tick);
     CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight, retire);
 
-    if (total_used_samplers >= critical_gc_samplers) {
+    if (allocated() >= critical_gc_samplers) {
         // If we are still over the critical limit, run an aggressive GC
-        plan = PlanSamplerGc(total_used_samplers, limits, true, gc_tick);
+        plan = PlanSamplerGc(allocated(), limits, true, gc_tick);
         CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight,
                         retire);
     }
+
+    // Near the device limit, wait for the oldest submitted retirements instead of creating past the limit.
+    const u64 wait_tick =
+        retired_samplers.TickToReach(total_used_samplers, critical_gc_samplers, scheduler.CurrentTick());
+    if (wait_tick == 0) {
+        return;
+    }
+    lock.unlock();
+    scheduler.Wait(wait_tick);
+    scheduler.PopPendingOperations();
+    lock.lock();
+    retired_samplers.Release(wait_tick);
 }
 
 void TextureCache::RunGarbageCollector() {

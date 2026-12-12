@@ -191,6 +191,66 @@ function Test-PackageGate {
     Check ($output -match 'stale ANGLE file: libGLESv2.dll') 'the package gate rejects a stale ANGLE'
 }
 
+# The ZIP against the stage it was written from: names, sizes and bytes, over small text files.
+function Test-ZipMatchesStage {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $name = 'DragonsCrownProPC-v9.8.7-windows-x64'
+    $dir = Join-Path $work 'zip-check'
+    $stage = Join-Path $dir $name
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage 'licenses'), (Join-Path $stage 'assets\launcher') | Out-Null
+    $files = [ordered]@{ 'dragons_crown_pro.exe' = 'game program'; 'SDL3.dll' = 'library'; 'licenses\THIRD-PARTY-LICENSES.txt' = 'licences'; 'assets\launcher\header-art.png' = 'image' }
+    foreach ($relative in $files.Keys) { [IO.File]::WriteAllText((Join-Path $stage $relative), $files[$relative]) }
+    function New-Zip([string]$Path, [hashtable]$Entries) {
+        $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($entry in $Entries.Keys) {
+                $writer = New-Object IO.StreamWriter($archive.CreateEntry($entry).Open())
+                try { $writer.Write($Entries[$entry]) } finally { $writer.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+    }
+    $matching = @{}
+    foreach ($relative in $files.Keys) { $matching["$name/" + $relative.Replace('\', '/')] = $files[$relative] }
+    $zip = Join-Path $dir 'matching.zip'
+    New-Zip $zip $matching
+    Check (@(Compare-ReleaseStageWithZip $stage $zip $name).Count -eq 0) 'a ZIP of exactly the staged files matches'
+
+    [IO.File]::WriteAllText((Join-Path $stage 'dragons_crown_pro.exe'), 'game PROGRAM')
+    $problems = @(Compare-ReleaseStageWithZip $stage $zip $name)
+    Check ($problems.Count -eq 1 -and $problems[0] -eq 'content differs: dragons_crown_pro.exe') 'a staged program changed after the ZIP, same size, is found'
+    [IO.File]::WriteAllText((Join-Path $stage 'dragons_crown_pro.exe'), 'game program')
+
+    $changed = $matching.Clone()
+    $changed["$name/SDL3.dll"] = 'another library'
+    New-Zip (Join-Path $dir 'changed.zip') $changed
+    Check ((@(Compare-ReleaseStageWithZip $stage (Join-Path $dir 'changed.zip') $name) -join ';') -eq 'size differs: SDL3.dll') 'a packed file of another size is found'
+
+    $extra = $matching.Clone()
+    $extra["$name/version.dll"] = 'not staged'
+    $extra['outside.txt'] = 'outside'
+    $extra["$name/../escape.dll"] = 'escape'
+    New-Zip (Join-Path $dir 'extra.zip') $extra
+    $problems = @(Compare-ReleaseStageWithZip $stage (Join-Path $dir 'extra.zip') $name) -join ';'
+    foreach ($text in "not in the stage: version.dll", "ZIP entry outside $name/: outside.txt", "unsafe ZIP entry: $name/../escape.dll") {
+        Check ($problems.Contains($text)) "the ZIP check reports $text"
+    }
+
+    $missing = $matching.Clone()
+    $missing.Remove("$name/licenses/THIRD-PARTY-LICENSES.txt")
+    New-Zip (Join-Path $dir 'missing.zip') $missing
+    Check ((@(Compare-ReleaseStageWithZip $stage (Join-Path $dir 'missing.zip') $name) -join ';') -eq 'missing from the ZIP: licenses/THIRD-PARTY-LICENSES.txt') 'a staged file left out of the ZIP is found'
+
+    $empty = Join-Path $dir 'empty-stage'
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    New-Zip (Join-Path $dir 'empty.zip') @{}
+    Check (@(Compare-ReleaseStageWithZip $empty (Join-Path $dir 'empty.zip') $name).Count -gt 0) 'an empty stage and an empty ZIP are not a match'
+    Check (@(Compare-ReleaseStageWithZip $stage (Join-Path $dir 'absent.zip') $name).Count -gt 0) 'a missing ZIP is not a match'
+
+    $package = Read-Source 'tools/package.ps1'
+    $check = $package.IndexOf('Compare-ReleaseStageWithZip $stage $zip $name')
+    Check ($check -gt $package.IndexOf('CreateEntryFromFile') -and $check -lt $package.IndexOf('$hash = Get-FileSha256 $zip')) 'the package compares the ZIP with its stage before writing the SHA-256'
+}
+
 function Test-Boundaries {
     $package = Read-Source 'tools/package.ps1'
     $common = Read-Source 'tools/_common.ps1'
@@ -249,6 +309,7 @@ try {
     Test-Integrity
     Test-Staging
     Test-PackageGate
+    Test-ZipMatchesStage
     Test-Boundaries
     Test-NothingStartsTheGame
 }

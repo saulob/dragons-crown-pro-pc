@@ -2,11 +2,11 @@
 
 # Dragon's Crown Pro - PC Port
 
-### Dragon's Crown Pro, Vanillaware's PS4 side-scrolling beat 'em up, running natively on Windows, and experimentally on Linux and Steam Deck, with a new Boss Battle mode, Online Co-op, the TRG launcher and modern graphics and display options
+### Dragon's Crown Pro, Vanillaware's PS4 side-scrolling beat 'em up, running natively on Windows, and experimentally on Linux, Steam Deck and Android (ARM64), with a new Boss Battle mode, Online Co-op, the TRG launcher and modern graphics and display options
 
 [![Latest release](https://img.shields.io/github/v/release/saulob/dragons-crown-pro-pc?style=for-the-badge&label=release&color=e0bb32&labelColor=07101f&include_prereleases&cacheSeconds=300)](https://github.com/saulob/dragons-crown-pro-pc/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/saulob/dragons-crown-pro-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/dragons-crown-pro-pc/releases)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental%20%7C%20Android%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
 
 <a href="https://recomplauncher.com/game/dragons-crown-pro-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -18,6 +18,7 @@
 
 ## Features
 
+- **Android (ARM64), new and experimental**: the same game, launcher, settings, saves and online play on Android phones and tablets, with an on-screen controller, the screen as the PS4 touchpad and support for Bluetooth and USB controllers. The game's x86-64 code is translated to ARM64 while it runs, and the graphics use Vulkan, with a bundled Mesa Turnip driver on Qualcomm Adreno GPUs. It has been tested only on a small number of devices, so it is not promised to work on yours. See [Android](#android)
 - **Saves page**: manage the installed game's saves: see each SAVE0.DAT at a glance (status, CRC, DATA slots, characters), make backups, restore one, export it, and import a PS4 or a PS3 save, always with a backup of the save being replaced. Characters are edited on the Editor page. See [Saves](#saves)
 - **Character Editor** (new, exclusive to this PC port): on the launcher's **Editor** page, pick a save and a character, then recolor individual parts of its appearance, hide supported parts, or edit its name, level, skill points, HP and stats. Each saved character keeps its own look, and other players with a compatible version see it online. See [Editor](#editor)
 - **Comms Wheel (Quick Chat)** (new): eight quick messages for online rooms (Ready, Hello, Need help, Let's go, Group up, Follow me, Good job, Thanks), shown in the game's own greeting balloon, from a controller or the keyboard, with no typing or voice chat. See [Comms Wheel (Quick Chat)](#comms-wheel-quick-chat)
@@ -27,7 +28,7 @@
 - **Mouse Controls**: attack with the mouse buttons, give any mouse button any controller action (Cross, the shoulders, the D-pad and more), and hold **Pointer Control** (Middle Mouse), or choose **Always On** for a trackpad such as the Steam Deck's, to move the game's own red hand pointer with the mouse, with an adjustable **Mouse Sensitivity**
 - **Online Co-op**: play the game's own online multiplayer over the Internet, with Friend Codes, friend requests, an optional public **Lobby** to meet other players, and Join a Friend's room. See [Online Co-op](#online-co-op)
 - **Regions**: the US (`CUSA10454` 1.00 and 1.01), Japanese (`CUSA07001` 1.00, 1.02 and 1.03) Asia / Hong Kong (`CUSA10209` 1.00 and 1.02) and European (`CUSA10487` 1.03) PS4 releases. European support is new and experimental: it comes from one reporter's package and has not been played yet
-- **Native PC port**: the game's own x86-64 code runs directly on the PC. It is not an emulator. Windows is the primary tested platform, and there is an experimental native Linux / Steam Deck AppImage with the same intended feature set. Linux needs no Proton or Wine.
+- **Native PC port**: the game's own x86-64 code runs directly on the PC. It is not an emulator. Windows is the primary tested platform, and there is an experimental native Linux / Steam Deck AppImage with the same intended feature set. Linux needs no Proton or Wine. On Android the game's x86-64 code is translated to ARM64 by an embedded CPU translator (FEXCore), because the CPU there cannot run it directly; the PS4 system libraries are still replaced by the port's own runtime, not emulated.
 - **TRG launcher** that installs the game directly from your own `.pkg` file, with no Python or other tools needed, and remembers its window position
 - **Windowed** and **Borderless Fullscreen**, switched with **F11** while playing, with window size and monitor selection
 - **Graphics card selection**: any Vulkan graphics card the renderer can use
@@ -98,7 +99,7 @@ Dragon's Crown Pro includes Online Co-op. Add your friends with a Friend Code, t
 
 - The port's online service (running on Cloudflare) handles your online identity, Friends and friend requests, who is online, and finding and joining rooms.
 - The gameplay itself goes **directly between the players' PCs** (peer-to-peer). Only when two players cannot connect directly does the online service relay that one connection, automatically and only if it offers relay; players who connect directly never use it.
-- Players on different supported game builds and regions can play together, as long as their port versions use the same online protocol. A friend whose version cannot join yours is shown as **Incompatible**.
+- Players on different supported game builds and regions, and on Windows, Linux, Steam Deck and Android, can play together, as long as their port versions use the same online protocol. A friend whose version cannot join yours is shown as **Incompatible**.
 
 > **Online play is unlocked by the game, not at the first start.** Dragon's Crown does not offer online multiplayer to a new character right away. It becomes available only after the opening tutorial and story section. If the online options are missing early in a new save, that is the game's normal progression, not a problem with the port.
 >
@@ -176,7 +177,8 @@ The launcher's Bug Report page sends a report only when you press Send report: y
 
 - Windows 10 (version 1903 or newer) or Windows 11, 64-bit
 - **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, on an X11 or Wayland desktop, with glibc 2.31 or newer and a Vulkan loader (`libvulkan.so.1`) and graphics driver of at least Vulkan 1.1 (see [Linux and Steam Deck](#linux-and-steam-deck)). The game has been run on Ubuntu 24.04 (WSL2), and community testers report it working on Bazzite (KDE Plasma, Wayland, AMD RADV) and on a Steam Deck LCD; other distributions that are new enough may work
-- A processor with **AVX**: Intel Core 2nd generation (Sandy Bridge), AMD FX or newer. The game's PS4 code runs directly on it; LZCNT, MOVBE and BMI1, which some of these lack, are handled in software. On a processor without LZCNT, the USA 1.01 and Asia and Hong Kong 1.02 builds start only when their LZCNT instructions are exactly the ones of the other builds, which the game checks at start
+- **Or, experimental:** an Android 11 or newer (API 30) ARM64 phone or tablet with Vulkan, and about 6 GB of free storage for the installed game. Qualcomm Adreno GPUs are the target (the app bundles a Mesa Turnip driver for Adreno 6xx and 7xx on Android 14 and newer, and uses the system driver otherwise). Arm Mali and other GPUs are experimental and may not run the game. No minimum amount of RAM and no list of working devices has been established (see [Android](#android))
+- A processor with **AVX** (Windows and Linux; Android uses its own ARM64 CPU): Intel Core 2nd generation (Sandy Bridge), AMD FX or newer. The game's PS4 code runs directly on it; LZCNT, MOVBE and BMI1, which some of these lack, are handled in software. On a processor without LZCNT, the USA 1.01 and Asia and Hong Kong 1.02 builds start only when their LZCNT instructions are exactly the ones of the other builds, which the game checks at start
 - A graphics card and driver with **Vulkan 1.3**, `VK_EXT_robustness2`, `VK_KHR_push_descriptor` and `VK_EXT_vertex_attribute_divisor` on either platform (tested on an NVIDIA GeForce RTX 4070 and Intel UHD Graphics 730 on Windows). **Experimental:** cards limited to Vulkan 1.2 or 1.1 can use the Renderer's Vulkan 1.2 or Vulkan 1.1 option when they offer the extensions listed in [docs/GRAPHICS.md](docs/GRAPHICS.md#vulkan-compatibility); these profiles are not yet verified on such cards, and Vulkan 1.1 or 1.2 alone is not enough
 - **Your own legally obtained Dragon's Crown Pro package**: a decrypted PS4 `.pkg` file of this exact game version, and about 6 GB of free space for the installed game:
 
@@ -197,7 +199,7 @@ The Linux package is the same game and launcher, so the package requirements are
 
 ## Installing
 
-RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP from v1.7.0). Standalone installations are unchanged. If you are updating from v1.6.0 or earlier, extract the v1.7.0 ZIP over your installation once. Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
+RecompLauncher can set up your PS4 package or extracted game folder on releases with the embedded manifest (the Linux AppImage from v1.6.1; the Windows ZIP from v1.7.0). Standalone installations are unchanged. If you are updating from v1.6.0 or earlier, extract the latest ZIP over your installation once. Its **Start with** setting opens the game directly or brings up the native launcher. RecompLauncher manages updates for that installation and stores its settings and saves in its own data folder. See the [platform rollout and data paths](docs/LAUNCHER.md#recomplauncher).
 
 1. Download the Windows x64 ZIP (`DragonsCrownProPC-v<version>-windows-x64.zip`) from the [latest release](https://github.com/saulob/dragons-crown-pro-pc/releases/latest) and extract it anywhere you can write to.
 2. Run **dragons_crown_pro.exe**. The launcher opens.
@@ -259,6 +261,21 @@ To bring the launcher back after turning **Show this launcher** off, hold **Shif
 **Steam Deck:** install the game once from Desktop Mode, then add the AppImage with **Games > Add a Non-Steam Game to My Library** and start it from Gaming Mode. Nothing needs Proton. Requirements, differences from Windows and known limits are in [docs/LINUX.md](docs/LINUX.md).
 
 **Online Co-op on Linux and Steam Deck:** the Linux build has the same Online page, Friends, rooms, direct connections, Ping and cheat lock as Windows, from the same code, and Linux and Windows players can play together. Other players see your platform as Linux or Steam Deck. This is checked by automated tests and builds only: online play on a real Linux PC or Steam Deck has not been tested by the maintainer yet, so reports are very welcome. On a Steam Deck, set up the Online page (Online name, Friend Codes) in Desktop Mode, where a keyboard is at hand.
+
+### Android
+
+**Experimental.** The Android version is the same port, not a separate game: the launcher, installer, settings, saves, the Character Editor and Online Co-op are the code the desktop builds use. It needs an ARM64 device with Android 11 or newer and Vulkan, and it has been tested on a small number of devices only; performance and compatibility on other devices are unknown, and a device whose kernel uses 16 KiB memory pages cannot run it yet (the game stops at startup, before the game or its graphics start, and shows why). The game's x86-64 code runs through FEXCore, an embedded CPU translator, and the graphics use the same Vulkan video core as the desktop builds. On Qualcomm Adreno 6xx and 7xx GPUs with Android 14 or newer the app uses its bundled Mesa Turnip driver; on other GPUs it uses the system driver, which is experimental and may not run the game (see [docs/ANDROID_VULKAN.md](docs/ANDROID_VULKAN.md)).
+
+1. Download **DragonsCrownProPC-v&lt;version&gt;-android-arm64.apk** from the [latest release](https://github.com/saulob/dragons-crown-pro-pc/releases/latest) and install it. Android asks you to allow installs from your browser or file manager the first time.
+2. Open the app. On the **Play** page choose **Install game...** and pick your own Dragon's Crown Pro `.pkg` file or extracted game folder with Android's file picker; the same checks as on the desktop run before anything is installed, and the game is unpacked into the app's own storage (about 6 GB; this can take a while on a phone). Nothing is downloaded, and no game file is included in the APK.
+3. Wait until **Ready to play** appears, then press **PLAY**.
+
+- **Controls**: an on-screen controller (opacity, scale and layout can be changed from the game menu), the screen as the PS4 touchpad (**Direct Touch** by default), and Bluetooth or USB controllers. The button at the top of the screen or Android Back opens the game menu, which has Exit Game. Physical controllers and the on-screen controller can be used together. Android has no windowed or fullscreen choice, keyboard-player and controller-assignment rows, OpenGL or Direct3D 11 renderer, Allow overlay programs or desktop updater, so those rows are not shown.
+- **Saves**: the same files as on the desktop, kept in the app's storage. Use **Saves** to import a PS4 or PS3 save or a backup, or to export a save, with the launcher's file browser; a save being replaced is always backed up first. Files outside the app, for example in Download, are reachable only after you allow **All files access** for the app in Android's settings. Uninstalling the app deletes its data, so export your saves first.
+- **Updating**: install the newer APK over the old one. Android accepts it only when both APKs are signed with the same key, and keeps your game, saves and settings. The release app is **Dragon's Crown Pro PC** (`io.github.dragonscrownpropc`); every release is signed with the same key, so later APKs install over it.
+- **Coming from a development build**: test builds were a separate app, "Dragon's Crown Pro PC (Android dev)" (`io.github.dragonscrownpropc.dev`). The release app does not see its game, saves or settings, and nothing is moved or deleted for you; both can stay installed. Install your game again in the release app. To bring a save: allow **All files access** for both apps, in the development app open **Saves** and use **Export PS4 save** into a shared folder such as Download, then in the release app use **Import PS4 save** on that `SAVE0.DAT`. Character Editor looks (`character_appearance.dat`), settings and your Online name and Friend Code cannot be moved between the two apps in this version; set them again. Uninstall the development app only after the release app shows your save.
+- **Online**: Online Co-op uses the same service and protocol as Windows and Linux, and other players see your platform as Android. Online play on Android is experimental. **Share Device Diagnostics** (Gameplay page, Off by default) is the only Android-specific data sharing, described under [Privacy](#privacy).
+- **Problems**: the launcher's **Bug Report** page works as on the desktop, and every game run writes its own numbered log in the app's `logs` folder. See [Reporting problems](#reporting-problems) and [docs/ANDROID.md](docs/ANDROID.md).
 
 ### Windows SmartScreen
 
@@ -426,6 +443,8 @@ On Windows, a game crash also writes a `.dmp` crash file next to the log (`drago
 
 If the launcher says your Dragon's Crown Pro version is not supported yet, it has already written technical diagnostic information about that version to the latest log. Attach that log when you open the issue.
 
+For an Android problem, please send the report from the Bug Report page, and give the device model, the Android version and the GPU (the launcher's **About** page lists them); a crash leaves no `.dmp` file on Android, so the log is the evidence.
+
 For a Linux or Steam Deck problem, please also give your Linux distribution, your GPU and its driver (for example Mesa and RADV, or NVIDIA), and on a Steam Deck whether you were in Desktop Mode or Gaming Mode.
 
 ## Building it yourself
@@ -455,7 +474,7 @@ bash tools/package-linux.sh       # dist/DragonsCrownProPC-v<version>-x86_64.App
 
 `tools/build.sh --run` starts the loader that was built. Python is not needed. The AppImage is built on Ubuntu 20.04, whose glibc (2.31) is the oldest one it runs on, and `tools/package-linux.sh` checks every ELF file in it against that; `.github/workflows/linux-appimage.yml` does the same in GitHub Actions (started by hand, publishes nothing).
 
-The technical notes are in [docs](docs): [launcher and settings](docs/LAUNCHER.md), [online play](docs/ONLINE.md), [Linux port](docs/LINUX.md), [graphics](docs/GRAPHICS.md), [OpenGL renderer: origin and independence](docs/opengl-renderer.md), [Direct3D 11 renderer](docs/d3d11-renderer.md), [first boot](docs/FIRST_BOOT.md), [bootstrap](docs/BOOTSTRAP.md) and [references](docs/REFERENCES.md).
+The technical notes are in [docs](docs): [launcher and settings](docs/LAUNCHER.md), [online play](docs/ONLINE.md), [Linux port](docs/LINUX.md), [graphics](docs/GRAPHICS.md), [OpenGL renderer: origin and independence](docs/opengl-renderer.md), [Direct3D 11 renderer](docs/d3d11-renderer.md), [Android port](docs/ANDROID.md) (and its [build guide](docs/ANDROID_BUILD.md)), [first boot](docs/FIRST_BOOT.md), [bootstrap](docs/BOOTSTRAP.md) and [references](docs/REFERENCES.md).
 
 ## Sponsoring
 

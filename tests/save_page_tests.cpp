@@ -182,7 +182,13 @@ void TestRegistration() {
     CHECK(draw.find("DrawLoadingView(ui, \"Loading saves...\")") < draw.find("Refresh();"));
     CHECK(Body(page, "void SavePage::Refresh() {").find("DiscoverProSaves(") != std::string::npos);
     const std::string model = Source("launcher/save_page_model.cpp");
-    CHECK(page.find("directory_iterator") == std::string::npos && model.find("directory_iterator") == std::string::npos);
+    // Saves are discovered by DiscoverSaves alone; the model walks the tree only for interrupted-save journals.
+    const std::string recovery = Body(model, "int RecoverStoppedSaves(");
+    std::string outside_recovery = model;
+    if (!recovery.empty()) outside_recovery.erase(outside_recovery.find(recovery), recovery.size());
+    CHECK(page.find("directory_iterator") == std::string::npos && outside_recovery.find("directory_iterator") == std::string::npos);
+    CHECK(recovery.find("SAVE_JOURNAL_DIR") != std::string::npos && recovery.find("save_journal_recover(") != std::string::npos &&
+          recovery.find("DiscoveredSave") == std::string::npos);
     CHECK(model.find("DiscoverSaves(user_dir, active_title_id)") != std::string::npos);
 }
 

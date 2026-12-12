@@ -7,6 +7,7 @@
 #   tools/build.sh --release  build with the Release configuration
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
 #   tools/build.sh --test-only build and run the headless release tests without building the game or updating the image
+#                              DCP_STRICT_REGIONAL=1 requires real Helmet/Horns files for all eight builds (tools\test.ps1 -StrictRegional)
 #   tools/build.sh --image    only update the boot image with the loader that was just built
 #   tools/build.sh --editor   build and run only the Character Editor release tests (no game build)
 #   tools/build.sh --save-page build and run the Save page (PS3 layouts 36 and 38, RPCS3, backups of every region, Import
@@ -61,7 +62,7 @@ while (($#)); do
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -106,7 +107,7 @@ android_diagnostics_tests() {
     javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
-        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$root/tests/android/TouchControlsTests.java" \
         "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&
         timeout 60 java -cp "$work/classes" io.github.dragonscrownpropc.AndroidDiagnosticsTests "$work/scratch" || status=$?
@@ -132,14 +133,29 @@ android_package_tests() {
     return "$status"
 }
 
-# run_test <title> <executable> [arguments]: announces, runs and times one test.
+# run_test <title> <executable> [arguments]: announces, runs and times one test. With keep_going (the --test run), a failure
+# is recorded and the independent tests after it still run; finish_tests then fails the run.
+keep_going=0
+failed_tests=()
 run_test() {
-    local title=$1 begin
+    local title=$1 begin status=0
     shift
     [[ -n $title ]] && step "Running the $title"
     begin=$(now_ms)
-    "$@" || return $?
+    "$@" || status=$?
+    if ((status)); then
+        printf 'LINUX-STEP|%s|FAIL|exit=%s|ms=%s\n' "$(basename "$1")" "$status" "$(($(now_ms) - begin))"
+        ((keep_going)) || return "$status"
+        failed_tests+=("$(basename "$1") (exit code $status)")
+        return 0
+    fi
     printf 'LINUX-STEP|%s|ms=%s\n' "$(basename "$1")" "$(($(now_ms) - begin))"
+}
+finish_tests() {
+    ((${#failed_tests[@]})) || return 0
+    printf '\nLINUX-GATE|FAIL|%d test group(s) failed; the others ran to their end:\n' "${#failed_tests[@]}" >&2
+    printf '  %s\n' "${failed_tests[@]}" >&2
+    exit 1
 }
 
 # A headless boot of a local build (tests/headless_boot_tests.sh): its boot image in build/image or build/research/image
@@ -208,12 +224,19 @@ start_editor() {
     editor_log=$(mktemp)
     trap 'stop_editor' EXIT
     set -m # a process group of its own, so stop_editor reaches its units
-    run_test '' "$build_dir/bin/dcp-save-editor-tests" release > "$editor_log" 2>&1 &
+    keep_going=0 run_test '' "$build_dir/bin/dcp-save-editor-tests" release > "$editor_log" 2>&1 &
     editor_pid=$!
     set +m
 }
 stop_editor() {
-    [[ -n $editor_pid ]] && kill -- "-$editor_pid" 2>/dev/null
+    if [[ -n $editor_pid ]]; then
+        kill -- "-$editor_pid" 2>/dev/null
+        echo 'Character Editor release groups: stopped unfinished, because the run ended early (not a result of the groups)' >&2
+        if [[ -s $editor_log ]]; then
+            echo '--- output of the unfinished Character Editor groups ---' >&2
+            grep -v '^@@dcp-progress ' "$editor_log" >&2 || true
+        fi
+    fi
     [[ -n $editor_log ]] && rm -f "$editor_log"
     return 0
 }
@@ -225,7 +248,7 @@ wait_editor() {
     grep -v '^@@dcp-progress ' "$editor_log" || true
 }
 check_editor() {
-    ((editor_status == 0)) || die "The Character Editor release groups failed (exit code $editor_status, output above)."
+    ((editor_status == 0)) || failed_tests+=("Character Editor release groups (exit code $editor_status, output above)")
 }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This script builds for Linux x86_64 only (Windows: tools\build.ps1).'
@@ -484,7 +507,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -493,7 +516,9 @@ if ((!test_only)); then
 fi
 
 if ((test)); then
+    keep_going=1
     start_editor
+    run_test 'build.sh test-run function tests (a failing group does not hide the others, the summary, an unfinished editor run)' bash "$root/tests/build_sh_tests.sh" "$root"
     run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
     run_test 'launcher startup without Vulkan tests' "$build_dir/bin/dcp-launcher-startup-tests"
     run_test 'Korean localization tests (USA and Europe profiles, corpus, Hangul atlas and glyph table)' "$build_dir/bin/dcp-korean-localization-tests"
@@ -575,6 +600,7 @@ if ((test)); then
     run_test 'Android Vulkan smoke model tests (pattern, pixel readback reference, swapchain lifecycle decisions)' "$build_dir/bin/dcp-vulkan-smoke-model-tests"
     run_test 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas)' "$build_dir/bin/dcp-android-host-model-tests"
     run_test 'Android pad tests (guest pad handle, on-screen controller without a gamepad, taps, merge with a gamepad)' "$build_dir/bin/dcp-android-pad-tests"
+    run_test 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' "$build_dir/bin/dcp-pixel-diag-tests"
     run_test 'audio frames tests (8-channel mapping, volume, stereo fold, the Android sink ring)' "$build_dir/bin/dcp-audio-frames-tests"
     run_test 'crypto tests (SHA-1, SHA-256, HMAC, AES and RSA known answers on the platform backend)' "$build_dir/bin/dcp-crypto-tests"
     run_test 'Android game installation tests (stages, every build, invalid packages, cancellation, existing install kept)' "$build_dir/bin/dcp-android-install-tests"
@@ -627,11 +653,13 @@ if ((test)); then
     run_test 'present tests (swapchain images, present mode, flip pacing)' "$build_dir/bin/dcp-present-tests"
     run_test 'frame pacing tests (Frame rate setting, repeat cadence, limiter)' "$build_dir/bin/dcp-frame-pacing-tests"
     run_test 'copy pool tests' "$build_dir/bin/dcp-copy-pool-tests"
+    run_test 'IRQ controller tests (concurrent first use of every interrupt, handler order, shared instance)' "$build_dir/bin/dcp-irq-controller-tests"
     run_test 'OpenGL fast path tests (write watch with real faults, state tracker, stream ring, no context)' "$build_dir/bin/dcp-opengl-perf-tests"
     run_test 'updater network tests (504, dropped connections, stalls, redirects, retries on a loopback server)' "$build_dir/bin/dcp-update-network-tests"
     run_test 'online tests (JSON, identity, STUN, peer transport over loopback)' "$build_dir/bin/dcp-net-tests"
     run_test 'online HLE tests (needs DCP_TEST_LOBBY; skipped without it)' "$build_dir/bin/dcp-online-hle-tests"
     check_editor
+    finish_tests
 fi
 
 ((test_only)) && exit 0

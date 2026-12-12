@@ -60,6 +60,7 @@ foreach ($file in $tracked) {
     if ($text.Contains("`r")) { Fail $hygiene "$file has CR line endings (the repository is LF)" }
     if ($isGuard) { continue }
     if ($text -match 'DEBUG_SAULO') { Fail $hygiene "$file contains DEBUG_SAULO" }
+    if ($text -cmatch '\u00C2[\u00A0-\u00BF]') { Fail $hygiene "$file contains a double-encoded UTF-8 character ($($Matches[0]))" }
     if ($text -cmatch $absolutePath) { Fail $hygiene "$file contains a local absolute path ($($Matches[0]))" }
     if ($file -notmatch '^(launcher/third_party|launcher/updater/third_party)/' -and $text -match $diagnostics) {
         Fail $hygiene "$file contains a temporary UI diagnostic ($($Matches[0]))"
@@ -182,7 +183,7 @@ $windows = 'launcher-parity-windows'
 $units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_stats.cpp', 'launcher/home_art.cpp', 'launcher/home_community.cpp', 'launcher/home_portraits.cpp', 'launcher/home_page.cpp', 'launcher/launcher.cpp', 'launcher/online_page.cpp', 'launcher/trophy_page.cpp',
            'launcher/incident_page.cpp', 'launcher/incident_report.cpp', 'launcher/log_scrubber.cpp', 'launcher/my_reports.cpp',
            'launcher/report_history.cpp', 'launcher/headless.cpp', 'launcher/game_patches.cpp', 'launcher/save_page.cpp',
-           'launcher/save_page_model.cpp', 'launcher/save_import.cpp', 'launcher/save_zip.cpp', 'launcher/save_sfo.cpp', 'launcher/save_ps3.cpp', 'launcher/save_ps3_layout.cpp', 'tests/save_page_tests.cpp', 'launcher/editor_inventory.cpp', 'launcher/inventory_data.cpp', 'launcher/inventory_model.cpp', 'launcher/item_catalog.cpp', 'tests/inventory_editor_tests.cpp',
+           'launcher/save_page_model.cpp', 'launcher/save_import.cpp', 'launcher/save_zip.cpp', 'launcher/save_sfo.cpp', 'launcher/save_ps3.cpp', 'launcher/save_ps3_layout.cpp', 'tests/save_page_tests.cpp', 'tests/save_editor_tests.cpp', 'launcher/editor_inventory.cpp', 'launcher/inventory_data.cpp', 'launcher/inventory_model.cpp', 'launcher/item_catalog.cpp', 'tests/inventory_editor_tests.cpp',
            'launcher/host.cpp', 'launcher/updater/update_ui.cpp', 'tests/launcher_tests.cpp')
 $compile = @()
 if (-not $BuildDir -or -not (Test-Path -LiteralPath (Join-Path $BuildDir 'build.ninja'))) {

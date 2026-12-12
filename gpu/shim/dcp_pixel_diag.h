@@ -24,6 +24,12 @@ enum class Stage : std::uint8_t {
 inline constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count);
 inline constexpr std::array<std::uint32_t, 4> kSampleSeconds = {1u, 5u, 15u, 30u};
 inline constexpr std::uint32_t kMaxPngs = 16u;
+inline constexpr const char* kEnableVariable = "DCP_PIXEL_DIAG";
+
+// Off unless asked for on every platform: each sample stalls the GPU and may write PNGs.
+inline constexpr bool EnabledByValue(const char* value) noexcept {
+    return value != nullptr && value[0] == '1';
+}
 
 inline constexpr const char* StageName(Stage stage) noexcept {
     switch (stage) {

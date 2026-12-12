@@ -70,3 +70,9 @@ eboot.bin
 /android/local.properties
 /android/app/.cxx/
 *.iml
+
+# Android signing material is never tracked
+*.jks
+*.keystore
+keystore.properties
+signing.properties

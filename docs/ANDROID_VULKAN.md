@@ -431,3 +431,7 @@ The pixel diagnostics (`PixelDiag` lines and the `diag` PNGs next to the logs) s
 final images at 1, 5, 15 and 30 s. Each sample waits for the GPU and encodes PNGs on the render thread, which showed
 as 0.7-0.9 s frame gaps; once the final image of a sample has visible content the remaining samples are skipped. A
 black screen still gets all four.
+
+They are off by default on every platform: without the request there are no samples, no GPU waits, no PNGs and no
+`diag` folder. To investigate a black or wrong image, add `pixel_diagnostics = 1` to the game's `user\dcp.ini` on
+Android, or set `DCP_PIXEL_DIAG=1` before starting the game on Windows and Linux, and remove it afterwards.

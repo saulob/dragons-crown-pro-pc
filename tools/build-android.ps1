@@ -8,7 +8,7 @@
   platform-tools) are installed with the SDK Manager during a build, only what is missing, without administrator rights;
   the SDK licenses are shown by sdkmanager and accepted only by you, at its prompt. -Check installs nothing. No
   environment setting is changed.
-  The APK is copied to build\android\apk\dragons-crown-pro-pc-android-<abi>-<debug|release-unsigned>.apk, and its
+  The APK is copied to build\android\apk\dragons-crown-pro-pc-android-<abi>-<debug|release|release-unsigned>.apk, and its
   16 KiB alignment (zip entries and ELF segments) and the machine of every packaged library are verified. Each build
   gets a fingerprint (UTC time, commit, +local for local changes) that the Java code and libdcp_android.so both carry and
   that the APK must contain; the previous APK is removed before Gradle runs and the new one gets the final name only
@@ -20,7 +20,11 @@
   of its packages (shell utilities, perl, make) is missing with MSYS2's pacman.
   Each run writes one log, build\logs\build\build_NNN.log, shared with tools\build.ps1's numbering.
 .PARAMETER Configuration
-  Debug (signed with the SDK's local debug keystore) or Release (release preparation: an unsigned APK, never published).
+  Debug: application ID io.github.dragonscrownpropc.dev, signed with the SDK's local debug keystore, never published.
+  Release: application ID io.github.dragonscrownpropc. It is signed only when the four dcpRelease* Gradle properties
+  name the release keystore from outside the repository (docs\ANDROID_BUILD.md); otherwise it stays unsigned. Only an
+  arm64-v8a -Fex -Gpu Release signed by the certificate pinned in android\release-certificate.txt is copied to
+  dist\DragonsCrownProPC-v<version>-android-arm64.apk (with its .sha256); nothing is published.
 .PARAMETER Abi
   arm64-v8a (the target) or x86_64 (development package for x86-64 Android systems such as BlueStacks or the Android
   Emulator: the native x86-64 guest backend, never FEXCore; application ID io.github.dragonscrownpropc.dev.x86_64, so
@@ -94,7 +98,8 @@ $withAdrenotools = $Gpu -and $Abi -eq 'arm64-v8a'
 $abiSuffix = if ($Abi -eq 'arm64-v8a') { '' } else { "-$Abi" }
 $gradleOut = Join-Path $androidOut "gradle$abiSuffix"
 $cxxOut = Join-Path $androidOut "cxx$abiSuffix"
-$applicationId = if ($Abi -eq 'x86_64') { 'io.github.dragonscrownpropc.dev.x86_64' } else { 'io.github.dragonscrownpropc.dev' }
+$applicationId = if ($Abi -eq 'x86_64') { 'io.github.dragonscrownpropc.dev.x86_64' }
+    elseif ($Configuration -eq 'Debug') { 'io.github.dragonscrownpropc.dev' } else { 'io.github.dragonscrownpropc' }
 $elfMachine = @{ 'arm64-v8a' = 'AArch64'; 'x86_64' = 'Advanced Micro Devices X86-64' }[$Abi]
 
 function Get-SdkManager([string]$Sdk) {
@@ -320,6 +325,7 @@ function Remove-ProbeDirectory([string]$Path) {
 
 # Small compiler probes with the NDK's clang and the FEXCore flags, before any dependency is built: the C++ library and
 # CPU baseline capabilities (android\fex\toolchain_probe.cpp) and the real FEXCore headers once they are fetched.
+$FexProbeTimeoutSeconds = 180
 function Test-FexToolchain([string]$Ndk, [switch]$HeadersOnly) {
     $ErrorActionPreference = 'Continue'
     $llvm = Join-Path $Ndk 'toolchains\llvm\prebuilt\windows-x86_64'
@@ -343,8 +349,14 @@ function Test-FexToolchain([string]$Ndk, [switch]$HeadersOnly) {
         } elseif ($HeadersOnly) { return $true }
         foreach ($probe in $probes) {
             $objectArgs = if ($probe.Args -contains '-c') { @('-o', (Join-Path $tmp 'probe.o')) } else { @() }
-            $output = @(& $clang @common @($probe.Args) @objectArgs $probe.Source 2>&1 | ForEach-Object { "$_" })
-            if ($LASTEXITCODE -eq 0) { Write-Ok "probe: $($probe.Name)"; continue }
+            $run = Invoke-BoundedProcess $clang (@($common) + @($probe.Args) + @($objectArgs) + @($probe.Source)) $FexProbeTimeoutSeconds
+            $output = @($run.Lines)
+            if ($run.TimedOut) {
+                $ok = $false
+                Write-Bad "probe: $($probe.Name): clang++ did not finish within $FexProbeTimeoutSeconds s and was stopped; run again, and if it repeats check what is scanning or holding $fexSrc"
+                continue
+            }
+            if ($run.ExitCode -eq 0) { Write-Ok "probe: $($probe.Name)"; continue }
             $ok = $false
             $reasons = @($output | Where-Object { $_ -match 'DCP_PROBE: ([^"]+)' } | ForEach-Object { [regex]::Match($_, 'DCP_PROBE: ([^"]+)').Groups[1].Value } | Select-Object -Unique)
             if (-not $reasons.Count) { $reasons = @($output | Where-Object { $_ -match 'error' } | Select-Object -First 2 | ForEach-Object { $_.Replace($fexSrc, 'fex').Replace('\', '/') }) }
@@ -668,16 +680,21 @@ $gradleProps += "-Pdcp.opensslDir=$(ConvertTo-ToolPath $opensslTree)"
 Write-Step 'Build fingerprint'
 $variant = $Configuration.ToLowerInvariant()
 $apkDir = Join-Path $androidOut 'apk'
-$apkName = "dragons-crown-pro-pc-android-$Abi-$(if ($Configuration -eq 'Release') { 'release-unsigned' } else { 'debug' })"
-$finalApk = Join-Path $apkDir "$apkName.apk"
-$apk = Join-Path $apkDir "$apkName-unverified.apk"
-$buildInfo = Join-Path $apkDir "$apkName.build.txt"
-# A failed or rejected build leaves no APK under the name of a validated one.
-foreach ($stale in @($finalApk, $apk, $buildInfo)) {
+$apkBase = "dragons-crown-pro-pc-android-$Abi"
+$apkNames = if ($Configuration -eq 'Release') { @("$apkBase-release", "$apkBase-release-unsigned") } else { @("$apkBase-debug") }
+$gradleApkDir = Join-Path $gradleOut "app\outputs\apk\$variant"
+# A failed or rejected build leaves no APK under the name of a validated one, and no stale Gradle output to pick up.
+$staleOutputs = @($apkNames | ForEach-Object { (Join-Path $apkDir "$_.apk"), (Join-Path $apkDir "$_-unverified.apk"), (Join-Path $apkDir "$_.build.txt") })
+foreach ($stale in $staleOutputs) {
     if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
     if (-not (Test-RemovableOutput $stale $apkDir)) { Stop-Tool "refusing to remove $stale" }
     Remove-Item -LiteralPath $stale -Force
     Write-Ok "removed the previous build\android\apk\$(Split-Path $stale -Leaf)"
+}
+foreach ($stale in @("app-$variant.apk", "app-$variant-unsigned.apk" | ForEach-Object { Join-Path $gradleApkDir $_ })) {
+    if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
+    if (-not (Test-RemovableOutput $stale $gradleApkDir)) { Stop-Tool "refusing to remove $stale" }
+    Remove-Item -LiteralPath $stale -Force
 }
 $commit = ''
 $localChanges = $false
@@ -702,8 +719,14 @@ try {
 }
 if ($code -ne 0) { Stop-Tool "Gradle failed with exit code $code; no APK was produced (the previous one was removed)" }
 
-$built = Join-Path $gradleOut "app\outputs\apk\$variant\app-$variant$(if ($Configuration -eq 'Release') { '-unsigned' }).apk"
+$built = Join-Path $gradleApkDir "app-$variant.apk"
+$releaseSigned = $Configuration -eq 'Release' -and (Test-Path -LiteralPath $built -PathType Leaf)
+if ($Configuration -eq 'Release' -and -not $releaseSigned) { $built = Join-Path $gradleApkDir "app-$variant-unsigned.apk" }
 if (-not (Test-Path -LiteralPath $built)) { Stop-Tool "Gradle reported success but $built is missing" }
+$apkName = if ($Configuration -eq 'Debug') { "$apkBase-debug" } elseif ($releaseSigned) { "$apkBase-release" } else { "$apkBase-release-unsigned" }
+$finalApk = Join-Path $apkDir "$apkName.apk"
+$apk = Join-Path $apkDir "$apkName-unverified.apk"
+$buildInfo = Join-Path $apkDir "$apkName.build.txt"
 New-Item -ItemType Directory -Force -Path $apkDir | Out-Null
 Copy-Item -LiteralPath $built -Destination $apk -Force
 Write-Ok "APK to validate: $apk"
@@ -733,9 +756,22 @@ foreach ($lib in @(Get-ChildItem -LiteralPath $verify -Filter '*.so')) {
     if ($machine -notmatch [regex]::Escape($elfMachine)) { Stop-Tool "$($lib.Name) is not a $Abi library ($($machine.Trim()))" }
     Write-Ok "$($lib.Name): $elfMachine, $($loads.Count) LOAD segments, 16 KiB-aligned"
 }
+$signerOutput = ''
+$signerExit = 1
+if ($Configuration -eq 'Debug' -or $releaseSigned) {
+    $ErrorActionPreference = 'Continue'
+    $signerOutput = (& (Join-Path $buildToolsDir 'apksigner.bat') verify --verbose --print-certs $apk 2>&1 | Out-String)
+    $signerExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    Write-Host $signerOutput
+    if ($signerExit -ne 0) { Stop-Tool 'apksigner verify failed' }
+}
 if ($Configuration -eq 'Debug') {
-    if ((Invoke-Logged (Join-Path $buildToolsDir 'apksigner.bat') @('verify', '--print-certs', $apk)) -ne 0) { Stop-Tool 'apksigner verify failed' }
-    Write-Ok 'signed with the local debug keystore'
+    Write-Ok 'signed with the local debug keystore (development package, never published)'
+} elseif ($releaseSigned) {
+    Write-Ok 'signed by the release signing configuration'
+} else {
+    Write-Warn 'unsigned release APK (no release signing configuration): it cannot be installed and is never a public artifact'
 }
 
 Write-Step 'Validating the package contents'
@@ -830,6 +866,31 @@ $apkSha256 = Get-FileSha256 $apk
 Write-Ok "validated APK: $apk"
 Write-Ok "build fingerprint: $BuildFingerprint"
 Write-Ok "APK SHA-256: $apkSha256"
+
+if ($Configuration -eq 'Release') {
+    Write-Step 'Public release APK'
+    $dist = Join-Path $root 'dist'
+    $publicName = "DragonsCrownProPC-v$portVersion-android-arm64.apk"
+    $publicApk = Join-Path $dist $publicName
+    $publicSha = "$publicApk.sha256"
+    foreach ($stale in @($publicApk, $publicSha)) {
+        if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
+        if (-not (Test-RemovableOutput $stale $dist)) { Stop-Tool "refusing to remove $stale" }
+        Remove-Item -LiteralPath $stale -Force
+    }
+    $pin = Read-ReleaseCertificatePin (Join-Path $root 'android\release-certificate.txt')
+    $publicError = Get-PublicApkError $Configuration $Abi ([bool]$Fex) ([bool]$Gpu) $signerExit $signerOutput $pin
+    if ($publicError) {
+        Write-Warn "no public APK: $publicError"
+    } else {
+        New-Item -ItemType Directory -Force -Path $dist | Out-Null
+        Copy-Item -LiteralPath $apk -Destination $publicApk -Force
+        if ((Get-FileSha256 $publicApk) -ne $apkSha256) { Stop-Tool "the copy of the APK in dist differs from the validated APK" }
+        [IO.File]::WriteAllText($publicSha, "$apkSha256  $publicName`n", [Text.UTF8Encoding]::new($false))
+        Write-Ok "public APK (nothing was published): $publicApk"
+        Write-Ok "SHA-256: $apkSha256 ($publicName.sha256)"
+    }
+}
 
 Write-Host ''
 Write-Host "Install and watch the log (application ID $applicationId; device or emulator connected over ADB):"

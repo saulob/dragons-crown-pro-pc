@@ -56,6 +56,12 @@ bool Contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
 }
 
+size_t Occurrences(const std::string& text, const std::string& part) {
+    size_t count = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) ++count;
+    return count;
+}
+
 bool Has(const std::vector<std::string>& list, std::string_view item) {
     for (const std::string& entry : list) {
         if (entry == item) {
@@ -955,7 +961,9 @@ void TestLauncherRow() {
 void TestRendererUsesProfiles() {
     const std::string instance = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
     CHECK(Contains(instance, "compat = VulkanCompat::Negotiate(device_info, request.profile, request.overrides);"));
-    CHECK(Contains(instance, "throw DeviceInitializationError(VulkanCompat::FormatInitFailure("));
+    CHECK(Contains(instance, "throw DeviceInitializationError(\n            VulkanCompat::FormatInitFailure(empty_info, empty_decision, \"No physical devices found\"));"));
+    CHECK(Occurrences(instance, "const std::string failure = VulkanCompat::FormatInitFailure(") == 2 &&
+          Occurrences(instance, "throw DeviceInitializationError(failure);") == 2);
     CHECK(Contains(instance, "Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat));"));
     CHECK(Contains(instance, "SetHostShaderTarget(!compat.Modern());"));
     CHECK(Contains(instance, ".vulkanApiVersion = compat.Modern() ? TargetVulkanApiVersion : compat.api_version,"));
@@ -972,7 +980,9 @@ void TestRendererUsesProfiles() {
     CHECK(Contains(device, "d.vkCmdPushDescriptorSetKHR = &PushDescriptorSet;"));
     CHECK(Contains(device, "d.vkWaitSemaphores = d.vkWaitSemaphoresKHR;"));
     CHECK(Contains(device, "d.vkCmdSetCullMode = eds1 ? d.vkCmdSetCullModeEXT : nullptr;"));
-    CHECK(Contains(device, "d.vkCmdDrawIndirectCount = indirect_count ? d.vkCmdDrawIndirectCountKHR : nullptr;"));
+    CHECK(Contains(device, "const bool khr_indirect_count = decision.indirect_count == IndirectCountPath::Khr;"));
+    CHECK(Contains(device, "d.vkCmdDrawIndirectCount = khr_indirect_count ? d.vkCmdDrawIndirectCountKHR : nullptr;"));
+    CHECK(Contains(device, "d.vkCmdDrawIndexedIndirectCount = khr_indirect_count ? d.vkCmdDrawIndexedIndirectCountKHR : nullptr;"));
     CHECK(!Contains(device, "vkDeviceWaitIdle") && !Contains(device, "vkQueueWaitIdle"));
 
     const std::string cache = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp");

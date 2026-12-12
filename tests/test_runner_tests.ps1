@@ -106,6 +106,11 @@ try {
     foreach ($part in 'hidden detail', 'on the error stream', 'FAIL line 7', '    FAIL: bad (exit code 3, 0x00000003)') { Check ($block.Contains($part)) "the failed group shows '$part'" }
     Check ((State 'next') -eq 'PASS' -and (State 'Linux skipped') -eq 'SKIPPED' -and (State 'missing') -eq 'FAIL' -and $skipped['Linux skipped'] -eq 'no such platform') 'the lane goes on after a failure'
     Check ($output -contains '    SKIPPED: no such platform') 'a skip names its reason'
+    $logs = Join-Path $work 'history\failures'
+    $badLog = @(Get-Content -LiteralPath (Join-Path $logs 'bad.log') -ErrorAction SilentlyContinue)
+    Check ($badLog.Count -gt 0 -and $badLog[0].StartsWith('# bad (exit code 3, 0x00000003)') -and ($badLog -contains 'hidden detail') -and ($badLog -contains 'FAIL line 7')) 'a failed group keeps its whole output, hidden lines included'
+    Check (@(Get-ChildItem -LiteralPath $logs -File).Name -notcontains 'ok.log' -and @(Get-ChildItem -LiteralPath $logs -File).Name -notcontains 'next.log') 'a group that passed leaves no failure log'
+    Check (@($output -like '    output kept in *bad.log').Count -eq 1) 'the failure names where its output is kept'
     $null = Save-TestHistory $script:History
     $stored = @((New-TestHistory $script:History.Path).Groups.Keys | Sort-Object) -join ' '
     Check ($stored -eq 'windows|synthetic|next windows|synthetic|ok') "only passes are timed: $stored"
