@@ -246,6 +246,7 @@ std::optional<RendererFailure> LauncherHost::OpenRenderer(const HostOptions& opt
     if (!sdl_backend_) {
         return RendererFailure{RendererStage::kBackend, "ImGui SDL backend"};
     }
+    ReadEveryGamepad();
     renderer_backend_ = ImGui_ImplSDLRenderer3_Init(renderer_);
     if (!renderer_backend_) {
         return RendererFailure{RendererStage::kBackend, "ImGui renderer backend"};
@@ -263,6 +264,9 @@ bool LauncherHost::Open(const HostOptions& options) {
     // The game's backend choice, so Controller Assignment sees the same SDL GUIDs the game does under Proton/Wine.
     dcp_prepare_sdl_gamepad();
     gamepad_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!gamepad_) {
+        LogLine(SdlError("Launcher: input: gamepads unavailable"));
+    }
 
     const std::vector<Display> displays = ListDisplays();
     if (displays.empty()) {
@@ -324,6 +328,8 @@ bool LauncherHost::Open(const HostOptions& options) {
         return Fail(StartupFailure::kRenderer, RendererFailureText(selection));
     }
     std::printf("%s\n", RendererSelectedLine(renderer_name_, selection.fallback, pinned_modules_).c_str());
+    const char* video = SDL_GetCurrentVideoDriver();
+    std::printf("Launcher: input: video=%s\n", video ? video : "unknown");
 
     hidden_ = options.hidden;
     pacer_ = FramePacer(hidden_ ? 0 : kLauncherFrameNs);
@@ -437,6 +443,9 @@ bool LauncherHost::PumpEvents() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         ImGui_ImplSDL3_ProcessEvent(&event);
+        if (const std::string line = input_log_.Note(event); !line.empty()) {
+            LogLine(line);
+        }
         switch (event.type) {
         case SDL_EVENT_QUIT:
             quit_ = true;

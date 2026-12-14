@@ -98,6 +98,21 @@ check test "$(rc function)" = 1
 check contains "$work/function.out" after-ran
 check contains "$work/function.err" 'broken_function (exit code 5)'
 
+# A failed group's output is kept for reading afterwards, a passing group leaves none, and the exit status survives.
+run_case logs 'keep_going=1
+failure_logs=$(dirname "$0")/failures
+mkdir "$failure_logs"
+run_test "broken" bash -c "echo kept-stdout; echo kept-stderr >&2; exit 7"
+run_test "fine" bash -c "echo gone"
+finish_tests'
+check test "$(rc logs)" = 1
+check contains "$work/logs.out" 'LINUX-STEP|bash|FAIL|exit=7|'
+check contains "$work/logs.out" kept-stdout
+check contains "$work/failures/linux-1-bash.log" kept-stdout
+check contains "$work/failures/linux-1-bash.log" kept-stderr
+check test ! -e "$work/failures/linux-2-bash.log"
+check contains "$work/logs.err" 'linux-1-bash.log'
+
 # An editor run stopped before it finished: its output is shown, the message says it did not finish, and its group is gone.
 run_case editor 'editor_log=$(mktemp "$(dirname "$0")/editor-XXXXXX.log")
 printf "@@dcp-progress checks=1 detail=x\nGROUP|editor-save-parse|PASS|checks=3\nFAIL line 12: something\n" > "$editor_log"

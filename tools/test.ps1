@@ -569,7 +569,7 @@ function Invoke-AndroidDiagnosticsTests {
     try {
         $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
         $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
-            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'),
+            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'), (Join-Path $src 'PadAxis.java'),
             (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\DriverStoreTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
         if ($r.Code -eq 0) {
             $r = Invoke-Native $java @('-cp', $classes, 'io.github.dragonscrownpropc.AndroidDiagnosticsTests', $scratch) $true $script:RepoRoot
@@ -812,7 +812,7 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity)'
+$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input'
 $defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-launcher-tests')
 $defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
@@ -828,7 +828,7 @@ $defaultFocusGroups = [ordered]@{
                                             'PASS  ui: Automatic names the driver it is expected to load', 'PASS  ui: a difference between chosen and loaded is told apart',
                                             'PASS  ui: the phone GPU, not the name a Vulkan driver reports', 'PASS  ui: the last used driver is the one the last game start loaded',
                                             'PASS  Android host model tests')
-    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS')
+    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-controller-input|PASS')
     'Android diagnostics tests' = @('Android diagnostics tests: ')
     'Android package validator tests' = @('PASS  driver catalog: exactly the six mandatory drivers are bundled', 'PASS  driver catalog: Mali models each PanVK upstream declares',
                                           'PASS  driver pin: a PanVK descriptor needs its Mali models',
@@ -1875,6 +1875,7 @@ $launcherSummary = [ordered]@{
     'Navigation coherence' = Get-LauncherRow @('launcher-navigation')
     'Online page' = Get-LauncherRow @('launcher-online-page')
     'Mobile UI' = Get-LauncherRow @('launcher-mobile-ui')
+    'Controller input' = Get-LauncherRow @('launcher-controller-input')
     'Leaderboards page' = Get-LauncherRow @('launcher-leaderboards')
     'DCP-RFWKVY renderer' = Get-LauncherRow @('launcher-renderer')
     'G8K2W startup' = Get-LauncherRow @('launcher-startup')

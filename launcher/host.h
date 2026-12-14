@@ -12,6 +12,7 @@
 #include <imgui.h>
 
 #include "frame_pacer.h"
+#include "launcher_input.h"
 #include "launcher_renderer.h"
 #include "placement.h"
 
@@ -150,6 +151,7 @@ private:
     bool quit_ = false;
     FramePacer pacer_;
     LoopMonitor monitor_;
+    InputLog input_log_;
     std::string renderer_name_;
     int64_t frame_begin_ns_ = 0;
 };

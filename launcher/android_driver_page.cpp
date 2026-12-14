@@ -109,6 +109,22 @@ const char* PictureMark(const std::string& verdict) {
 
 bool WideButton(const char* label, float height) { return ImGui::Button(label, ImVec2(-FLT_MIN, height)); }
 
+// A tree node never wraps its label, so a long driver name would scroll the whole dialog sideways.
+std::string WrappedNodeLabel(const std::string& label) {
+    const float width =
+        ImGui::GetContentRegionAvail().x - ImGui::GetTreeNodeToLabelSpacing() - ImGui::GetStyle().FramePadding.x;
+    const char* at = label.c_str();
+    const char* const end = at + label.size();
+    std::string out;
+    while (at < end) {
+        const char* stop = ImGui::GetFont()->CalcWordWrapPosition(ImGui::GetFontSize(), at, end, width);
+        out.append(at, stop);
+        for (at = stop; at < end && *at == ' ';) ++at;
+        if (at < end) out += '\n';
+    }
+    return out;
+}
+
 } // namespace
 
 std::string ShortDriverName(const android_driver::Entry& entry) {
@@ -305,7 +321,7 @@ std::string AndroidDriverPage::Technical(const android_driver::Entry& entry, con
 
 void AndroidDriverPage::DriverEntry(const android_driver::Entry& entry, const std::string& why, float height) {
     ImGui::PushID(entry.Key().c_str());
-    const std::string label = DriverChoiceLabel(catalog, entry);
+    const std::string label = WrappedNodeLabel(DriverChoiceLabel(catalog, entry));
     if (ImGui::TreeNodeEx("##driver", ImGuiTreeNodeFlags_Framed | ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str())) {
         ImGui::TextWrapped("%s", Technical(entry, why).c_str());
         if (entry.Imported() && remove_ == entry.id) {

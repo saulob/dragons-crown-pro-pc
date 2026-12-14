@@ -1884,7 +1884,14 @@ void TestSlowPagesShowLoadingFirstAndReuseTheEditorView() {
 
     size_t spinners = 0;
     for (const auto& entry : fs::directory_iterator(kSource / "launcher")) {
-        if (entry.path().extension() == ".cpp") spinners += CountOf(ReadAll(entry.path()), "PathArcTo(");
+        if (entry.path().extension() != ".cpp") continue;
+        const std::string source = ReadAll(entry.path());
+        // The online list's two icons are the only other arcs, and neither moves.
+        if (entry.path().filename() == "online_lists.cpp") {
+            CHECK(CountOf(source, "PathArcTo(") == 2 && !Has(source, "GetTime()"));
+        } else {
+            spinners += CountOf(source, "PathArcTo(");
+        }
     }
     CHECK(spinners == 0);
 

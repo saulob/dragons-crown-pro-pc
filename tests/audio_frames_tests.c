@@ -106,8 +106,7 @@ static void test_ring_threads(void) {
     uint32_t seen = 0;
     int ordered = 1;
     for (unsigned spins = 0; seen < STREAM_BYTES && spins < 50000000u; ++spins) {
-        const size_t want = audio_ring_queued(&shared) < sizeof(block) ? audio_ring_queued(&shared) : sizeof(block);
-        const size_t got = audio_ring_take(&shared, block, want);
+        const size_t got = audio_ring_take(&shared, block, sizeof(block));
         for (size_t i = 0; i < got; ++i) ordered &= block[i] == (unsigned char)((seen + i) * 7u);
         seen += (uint32_t)got;
     }

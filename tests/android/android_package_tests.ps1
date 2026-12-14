@@ -257,7 +257,7 @@ Test-Case ($jniSource.Contains('nativeGameMenuKey') -and $jniSource.Contains('na
 $launcherCmake = Get-Content -LiteralPath (Join-Path $root 'launcher\CMakeLists.txt') -Raw
 $launcherLibs = @([regex]::Matches($launcherCmake, '(?s)add_library\((?:dcp_launcher_core|dcp_launcher) STATIC(.*?)\)\s*\n') | ForEach-Object { $_.Groups[1].Value }) -join ' '
 $launcherSources = @([regex]::Matches($launcherLibs, '(?<![}\w/.])([A-Za-z_][\w/]*\.(?:cpp|c))\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-$launcherHostOnly = @('host.cpp', 'updater/third_party/miniz/miniz.c', 'controller_assignment.cpp')
+$launcherHostOnly = @('host.cpp', 'launcher_input.cpp', 'updater/third_party/miniz/miniz.c', 'controller_assignment.cpp')
 $pageNames = @([regex]::Match($android, '(?s)set\(launcher_pages(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
 $updaterNames = @([regex]::Match($android, '(?s)set\(launcher_updater(.*?)\)').Groups[1].Value -split '\s+' | Where-Object { $_ })
 $launcherAbsent = @($launcherSources | Where-Object {

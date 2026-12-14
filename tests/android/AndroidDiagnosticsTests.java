@@ -67,6 +67,7 @@ public final class AndroidDiagnosticsTests {
         installResults();
         installCancel();
         installSource(new File(scratch, "install"));
+        launcherPadSteps();
         driverPackages(new File(scratch, "drivers"));
         TouchControlsTests.run(new File(scratch, "touch"));
         DeviceDiagnosticsTests.run(new File(scratch, "device"));
@@ -74,6 +75,19 @@ public final class AndroidDiagnosticsTests {
         DriverStoreTests.run(new File(scratch, "driver-store"));
         System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    private static void launcherPadSteps() {
+        PadAxis axis = new PadAxis();
+        check(axis.step(0, 0.3f) == 0, "launcher pad: stick drift does not navigate");
+        check(axis.step(0, 0.7f) == 1, "launcher pad: the left stick navigates");
+        check(axis.step(0, 1f) == 0 && axis.step(0, 0.5f) == 0 && axis.step(0, 0.7f) == 0,
+                "launcher pad: a held stick steps once");
+        check(axis.step(0, 0.1f) == 0 && axis.step(0, 0.7f) == 1, "launcher pad: a released stick steps again");
+        check(axis.step(0, -0.7f) == -1, "launcher pad: a reversed stick steps at once");
+        check(axis.step(0, 0) == 0 && axis.step(-1, 0) == -1 && axis.step(-1, -1f) == 0 && axis.step(0, -1f) == 0,
+                "launcher pad: the hat and the stick in one direction are one step");
+        check(axis.step(1, -1f) == 1, "launcher pad: the hat wins over the stick");
     }
 
     private static byte[] elf(int machine) {

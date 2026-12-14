@@ -108,7 +108,7 @@ android_diagnostics_tests() {
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
         "$src/DriverHealth.java" "$src/DriverSelection.java" "$src/DriverCatalog.java" "$src/DriverRecommendation.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
-        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$root/tests/android/TouchControlsTests.java" \
         "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
         "$root/tests/android/DriverStoreTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&
@@ -136,21 +136,34 @@ android_package_tests() {
 }
 
 # run_test <title> <executable> [arguments]: announces, runs and times one test. With keep_going (the --test run), a failure
-# is recorded and the independent tests after it still run; finish_tests then fails the run.
+# is recorded and the independent tests after it still run; finish_tests then fails the run. Its output is also kept in
+# $failure_logs when that is set, since the summary alone does not say why it failed.
 keep_going=0
 failed_tests=()
+failure_logs=
+run_count=0
 run_test() {
-    local title=$1 begin status=0
+    local title=$1 begin status=0 log=
     shift
     [[ -n $title ]] && step "Running the $title"
     begin=$(now_ms)
-    "$@" || status=$?
+    if ((keep_going)) && [[ -n $failure_logs ]]; then
+        run_count=$((run_count + 1))
+        log=$failure_logs/linux-$run_count-$(basename "$1").log
+        local command=("$@")
+        # Line buffered, so a crash does not take the last lines with it.
+        [[ -f $1 ]] && command=(stdbuf -oL "$@")
+        "${command[@]}" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+    else
+        "$@" || status=$?
+    fi
     if ((status)); then
         printf 'LINUX-STEP|%s|FAIL|exit=%s|ms=%s\n' "$(basename "$1")" "$status" "$(($(now_ms) - begin))"
         ((keep_going)) || return "$status"
-        failed_tests+=("$(basename "$1") (exit code $status)")
+        failed_tests+=("$(basename "$1") (exit code $status)${log:+, output in $log}")
         return 0
     fi
+    [[ -z $log ]] || rm -f -- "$log"
     printf 'LINUX-STEP|%s|ms=%s\n' "$(basename "$1")" "$(($(now_ms) - begin))"
 }
 finish_tests() {
@@ -519,6 +532,9 @@ fi
 
 if ((test)); then
     keep_going=1
+    failure_logs=$root/build/test-history/failures
+    mkdir -p "$failure_logs"
+    rm -f -- "$failure_logs"/linux-*.log
     start_editor
     run_test 'build.sh test-run function tests (a failing group does not hide the others, the summary, an unfinished editor run)' bash "$root/tests/build_sh_tests.sh" "$root"
     run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"

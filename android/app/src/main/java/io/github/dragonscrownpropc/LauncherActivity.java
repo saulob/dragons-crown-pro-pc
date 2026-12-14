@@ -96,8 +96,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private boolean running;
     private boolean keyboardShown;
     private int keyboardCovers;
-    private float hatX;
-    private float hatY;
+    private final PadAxis padX = new PadAxis();
+    private final PadAxis padY = new PadAxis();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -850,19 +850,17 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         return super.dispatchKeyEvent(event);
     }
 
-    /** Most gamepads send the D-pad as hat axes: each new direction is one navigation step. */
+    /** Most gamepads send the D-pad as hat axes, not key events. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (!ready || !running || (event.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
                 || event.getAction() != MotionEvent.ACTION_MOVE) {
             return super.onGenericMotionEvent(event);
         }
-        float x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X));
-        float y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
-        if (x != hatX && x != 0) NativeBridge.nativeLauncherKey(x < 0 ? NativeBridge.LAUNCHER_PAD_LEFT : NativeBridge.LAUNCHER_PAD_RIGHT);
-        if (y != hatY && y != 0) NativeBridge.nativeLauncherKey(y < 0 ? NativeBridge.LAUNCHER_PAD_UP : NativeBridge.LAUNCHER_PAD_DOWN);
-        hatX = x;
-        hatY = y;
+        int x = padX.step(event.getAxisValue(MotionEvent.AXIS_HAT_X), event.getAxisValue(MotionEvent.AXIS_X));
+        int y = padY.step(event.getAxisValue(MotionEvent.AXIS_HAT_Y), event.getAxisValue(MotionEvent.AXIS_Y));
+        if (x != 0) NativeBridge.nativeLauncherKey(x < 0 ? NativeBridge.LAUNCHER_PAD_LEFT : NativeBridge.LAUNCHER_PAD_RIGHT);
+        if (y != 0) NativeBridge.nativeLauncherKey(y < 0 ? NativeBridge.LAUNCHER_PAD_UP : NativeBridge.LAUNCHER_PAD_DOWN);
         return true;
     }
 

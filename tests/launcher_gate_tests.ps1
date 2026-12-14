@@ -184,7 +184,7 @@ $units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_
            'launcher/incident_page.cpp', 'launcher/incident_report.cpp', 'launcher/log_scrubber.cpp', 'launcher/my_reports.cpp',
            'launcher/report_history.cpp', 'launcher/headless.cpp', 'launcher/game_patches.cpp', 'launcher/save_page.cpp',
            'launcher/save_page_model.cpp', 'launcher/save_import.cpp', 'launcher/save_zip.cpp', 'launcher/save_sfo.cpp', 'launcher/save_ps3.cpp', 'launcher/save_ps3_layout.cpp', 'tests/save_page_tests.cpp', 'tests/save_editor_tests.cpp', 'launcher/editor_inventory.cpp', 'launcher/inventory_data.cpp', 'launcher/inventory_model.cpp', 'launcher/item_catalog.cpp', 'tests/inventory_editor_tests.cpp',
-           'launcher/host.cpp', 'launcher/updater/update_ui.cpp', 'tests/launcher_tests.cpp')
+           'launcher/host.cpp', 'launcher/launcher_input.cpp', 'launcher/updater/update_ui.cpp', 'tests/launcher_tests.cpp')
 $compile = @()
 if (-not $BuildDir -or -not (Test-Path -LiteralPath (Join-Path $BuildDir 'build.ninja'))) {
     Fail $warnings 'no configured build directory: pass -BuildDir (tools\test.ps1 does)'

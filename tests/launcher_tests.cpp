@@ -32,6 +32,7 @@
 #include <string>
 #include <thread>
 
+#include <SDL3/SDL.h>
 #include <SDL3/SDL_filesystem.h>
 #include <unistd.h>
 #include <utility>
@@ -65,7 +66,9 @@
 #include "exit_game_text.h"
 #include "file_browser.h"
 #include "frame_pacer.h"
+#include "launcher_input.h"
 #include "launcher_renderer.h"
+#include "backends/imgui_impl_sdl3.h"
 #include "dcp_renderer.h"
 #include "fms_sheet.h"
 #include "game_files.h"
@@ -6489,7 +6492,7 @@ void TestDriverCatalogLoading() {
         AndroidDriverPage driver = make();
         driver.Poll(5.0);
         driver.Poll(6.0);
-        driver.Poll(6.0 + limit - 1.0);
+        driver.Poll(5.0 + limit - 1.0);
         CHECK(driver.busy && driver.failure().empty());
         driver.Poll(6.0 + limit);
         CHECK(!driver.busy && !driver.failure().empty() && logged.size() == 1);
@@ -7398,6 +7401,8 @@ void TestSidebarScrollFrames() {
         pad.Frames(3);
         pad.Key(ImGuiKey_GamepadDpadDown);
         pad.Key(ImGuiKey_GamepadDpadUp);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
         CHECK(pad.SidebarBoxFocused());
         pad.Key(ImGuiKey_GamepadFaceDown);
         for (int page = 1; page < pages; ++page) {
@@ -7425,6 +7430,232 @@ void TestSidebarScrollFrames() {
         opened.Frames(3);
         CHECK(opened.RowVisible(about) && opened.Scroll() <= opened.ScrollMax() + kHalfPixel);
     }
+}
+
+// DCP-KDSBGG: the page body is one D-pad step from the sidebar, and B leads back.
+void TestControllerContentNavigation() {
+    for (const float scale : kDisplayScales) {
+        ImGuiID setting = 0;
+        HeadlessLauncher pad(LogicalWindow{1152, 720}, scale, 0, [&setting](trg::LauncherConfig& config) {
+            for (trg::Page& page : config.pages) {
+                page.draw = [&setting](trg::Ui&) {
+                    ImGui::Button("Setting");
+                    setting = ImGui::GetItemID();
+                };
+            }
+        });
+        pad.Frames(3);
+        pad.Key(ImGuiKey_GamepadDpadDown);
+        pad.Key(ImGuiKey_GamepadDpadUp);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
+        CHECK(pad.SidebarBoxFocused());
+        pad.Key(ImGuiKey_GamepadDpadRight);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadFaceDown);
+        CHECK(GImGui->NavWindow == pad.PageBody() && setting != 0 && GImGui->NavId == setting);
+        pad.Key(ImGuiKey_GamepadFaceRight);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
+        CHECK(pad.SidebarBoxFocused() && !pad.QuitAsked());
+    }
+}
+
+class VirtualPad {
+public:
+    explicit VirtualPad(Uint16 product) {
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.vendor_id = 0xfeed;
+        desc.product_id = product;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "DCP test gamepad";
+        id_ = SDL_AttachVirtualJoystick(&desc);
+        joystick_ = id_ ? SDL_OpenJoystick(id_) : nullptr;
+    }
+    ~VirtualPad() { Unplug(); }
+    VirtualPad(const VirtualPad&) = delete;
+    VirtualPad& operator=(const VirtualPad&) = delete;
+
+    bool ok() const { return joystick_ != nullptr; }
+    void Button(SDL_GamepadButton button, bool down) { SDL_SetJoystickVirtualButton(joystick_, button, down); }
+    void Axis(SDL_GamepadAxis axis, Sint16 value) { SDL_SetJoystickVirtualAxis(joystick_, axis, value); }
+    void Unplug() {
+        if (joystick_) SDL_CloseJoystick(joystick_);
+        if (id_) SDL_DetachVirtualJoystick(id_);
+        joystick_ = nullptr;
+        id_ = 0;
+    }
+
+private:
+    SDL_JoystickID id_ = 0;
+    SDL_Joystick* joystick_ = nullptr;
+};
+
+// The launcher's event loop around the real Dear ImGui SDL3 backend, on a window of SDL's dummy driver.
+class LauncherInputRig {
+public:
+    LauncherInputRig() : window_(SDL_CreateWindow("dcp-input-test", 1280, 720, SDL_WINDOW_HIDDEN)) {
+        context_ = ImGui::CreateContext();
+        ImGui::SetCurrentContext(context_);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.Fonts->AddFontDefault();
+        backend_ = window_ && ImGui_ImplSDL3_InitForOther(window_);
+    }
+    ~LauncherInputRig() {
+        if (backend_) ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext(context_);
+        if (window_) SDL_DestroyWindow(window_);
+    }
+    LauncherInputRig(const LauncherInputRig&) = delete;
+    LauncherInputRig& operator=(const LauncherInputRig&) = delete;
+
+    bool ok() const { return backend_; }
+
+    void Frames(int count = 3) {
+        for (int i = 0; i < count; ++i) {
+            SDL_UpdateJoysticks();
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+                if (std::string line = log_.Note(event); !line.empty()) lines_.push_back(std::move(line));
+            }
+            ImGui_ImplSDL3_NewFrame();
+            ImGui::NewFrame();
+            ImGui::Render();
+        }
+    }
+
+    void Focus(SDL_EventType type) {
+        SDL_Event event{};
+        event.type = type;
+        event.window.windowID = SDL_GetWindowID(window_);
+        SDL_PushEvent(&event);
+        Frames();
+    }
+
+    // Press and release: whether Dear ImGui saw the key held, and saw it released.
+    bool Presses(VirtualPad& pad, SDL_GamepadButton button, ImGuiKey key) {
+        pad.Button(button, true);
+        Frames();
+        const bool held = ImGui::IsKeyDown(key);
+        pad.Button(button, false);
+        Frames();
+        return held && !ImGui::IsKeyDown(key);
+    }
+
+    size_t Lines() const { return lines_.size(); }
+    size_t Lines(std::string_view text) const {
+        size_t found = 0;
+        for (const std::string& line : lines_) found += line.find(text) != std::string::npos;
+        return found;
+    }
+
+private:
+    SDL_Window* window_ = nullptr;
+    ImGuiContext* context_ = nullptr;
+    bool backend_ = false;
+    InputLog log_;
+    std::vector<std::string> lines_;
+};
+
+// DCP-KDSBGG: with several controllers listed (Steam Input pads, a Deck plus an external one), any of them drives.
+void CheckEveryGamepadDrives() {
+    VirtualPad first(1);
+    LauncherInputRig rig;
+    CHECK(rig.ok() && first.ok());
+    if (!rig.ok() || !first.ok()) return;
+    VirtualPad second(2);
+    CHECK(second.ok());
+    if (!second.ok()) return;
+    rig.Frames();
+
+    // The backend's own default, which the launcher shipped with, ignores every pad but the first.
+    CHECK(rig.Presses(first, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    CHECK(!rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    ReadEveryGamepad();
+    rig.Frames();
+    CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) != 0);
+    for (VirtualPad* pad : {&first, &second}) {
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_EAST, ImGuiKey_GamepadFaceRight));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, ImGuiKey_GamepadDpadDown));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ImGuiKey_GamepadDpadRight));
+        pad->Axis(SDL_GAMEPAD_AXIS_LEFTY, 32767);
+        rig.Frames();
+        CHECK(ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+        pad->Axis(SDL_GAMEPAD_AXIS_LEFTY, 0);
+        rig.Frames();
+        CHECK(!ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+    }
+    const size_t logged = rig.Lines();
+    for (int i = 0; i < 5; ++i) CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    CHECK(rig.Lines() == logged);
+
+    rig.Focus(SDL_EVENT_WINDOW_FOCUS_LOST);
+    rig.Focus(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    first.Unplug();
+    rig.Frames();
+    CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    second.Unplug();
+    rig.Frames();
+    CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) == 0);
+    VirtualPad again(3);
+    CHECK(again.ok());
+    if (!again.ok()) return;
+    rig.Frames();
+    CHECK(rig.Presses(again, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    CHECK(rig.Lines("Launcher: input: gamepad added id=") == 3 && rig.Lines("vidpid=feed:0002") == 1);
+    CHECK(rig.Lines("gamepad removed id=") == 2 && rig.Lines("window focus lost") == 1);
+    CHECK(rig.Lines("gamepad input from id=") >= 3);
+}
+
+void TestControllerInput() {
+    const std::pair<const char*, const char*> hints[] = {
+        {SDL_HINT_VIDEO_DRIVER, "dummy"},
+        {SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"}, // the dummy window never takes keyboard focus
+        {SDL_HINT_JOYSTICK_HIDAPI, "0"},
+        // Only the virtual pads below: a controller plugged into this computer is left alone.
+        {SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0xfeed/0x0001,0xfeed/0x0002,0xfeed/0x0003"},
+    };
+    for (const auto& [name, value] : hints) SDL_SetHintWithPriority(name, value, SDL_HINT_OVERRIDE);
+    const bool started = SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    const char* video = started ? SDL_GetCurrentVideoDriver() : nullptr;
+    CHECK(video && std::string_view(video) == "dummy");
+    if (video && std::string_view(video) == "dummy") CheckEveryGamepadDrives();
+    if (started) SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    for (const auto& [name, value] : hints) SDL_ResetHint(name);
+}
+
+void TestControllerInputLogAndWiring() {
+    InputLog log;
+    int lines = 0;
+    for (int i = 0; i < 200; ++i) {
+        SDL_Event event{};
+        event.type = i % 2 ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
+        lines += !log.Note(event).empty();
+    }
+    CHECK(lines == InputLog::kMaxLines);
+
+    const std::string host = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "host.cpp");
+    const size_t backend = host.find("ImGui_ImplSDL3_InitForSDLRenderer(");
+    const size_t every = host.find("ReadEveryGamepad();", backend);
+    CHECK(backend != std::string::npos && every != std::string::npos &&
+          every < host.find("ImGui_ImplSDLRenderer3_Init(", backend));
+    CHECK(Between(host, "bool LauncherHost::PumpEvents()", "bool LauncherHost::Minimized()").find("input_log_.Note(event)") !=
+          std::string::npos);
+    const std::string patch =
+        ReadAll(fs::path(DCP_SOURCE_DIR) / "gpu" / "patches" / "trg-launcher" / "0023-controller-content-navigation.patch");
+    CHECK(patch.find("ImGuiChildFlags_NavFlattened") != std::string::npos && patch.find('\r') == std::string::npos);
 }
 
 void TestSidebarLabels() {
@@ -14713,6 +14944,16 @@ int main(int argc, char** argv) {
         return g_failures ? 1 : 0;
     }
 
+    // dcp-launcher-tests controller-input: only the DCP-KDSBGG controller navigation group.
+    if (argc == 2 && std::string_view(argv[1]) == "controller-input") {
+        InGroup("controller-input", TestControllerContentNavigation);
+        InGroup("controller-input", TestControllerInput);
+        InGroup("controller-input", TestControllerInputLogAndWiring);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-controller-input|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+
     // dcp-launcher-tests renderer: only the DCP-RFWKVY launcher renderer and frame presentation group.
     if (argc == 2 && std::string(argv[1]) == "home") {
         InGroup("home", TestHomeDownloads);
@@ -15064,6 +15305,9 @@ int main(int argc, char** argv) {
     InGroup("leaderboards", TestLeaderboardPageFrames);
     InGroup("keyboard-player", TestKeyboardPlayerRowFrames);
     InGroup("controller-assignment", TestControllerAssignmentFrames);
+    InGroup("controller-input", TestControllerContentNavigation);
+    InGroup("controller-input", TestControllerInput);
+    InGroup("controller-input", TestControllerInputLogAndWiring);
     InGroup("integrity-badge-layout", TestIntegrityBadgeFrames);
     InGroup("mobile-ui", TestImGuiErrorCounter);
     InGroup("mobile-ui", TestMobileNavigation);
