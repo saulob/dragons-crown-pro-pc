@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/elf_info.h"
+#include "dcp_milestone.h"
 #include "dcp_present.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -540,7 +541,9 @@ GraphicsPipeline::GraphicsPipeline(
                                                  vk::to_string(clean_result))};
     };
     const auto driver_started = Clock::now();
+    DCP_GPU_MILESTONE("first graphics pipeline sent to the driver");
     pipeline = create(pipeline_info, "");
+    DCP_GPU_MILESTONE("first graphics pipeline created");
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 
     if (needs_square_pass) {

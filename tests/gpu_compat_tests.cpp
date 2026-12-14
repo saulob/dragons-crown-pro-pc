@@ -51,6 +51,11 @@ Capabilities Adreno() {
             .provoking_vertex = true};
 }
 
+// Mali-G720 MC7, Arm driver 49.1.0 (DCP-N3FKBT log): dynamic state 3 without depth bounds.
+Capabilities MaliG720() {
+    return {.vendor_id = 0x13b5, .dynamic_state3 = true, .provoking_vertex = true};
+}
+
 Capabilities GenericVulkan() {
     return {.vendor_id = 0x13b5};
 }
@@ -205,7 +210,11 @@ void TestDcpTkxb2vRegression() {
 void TestSummary() {
     const std::string adreno = Summary(Adreno());
     CHECK(adreno == "GPU compatibility: vendor=0x5143 interpolation=fallback manual_interpolation=off integer_fix=on "
-                    "dynamic_state3=no feedback_loop=no mixed_samples=no provoking_vertex=yes");
+                    "dynamic_state3=no depth_bounds=yes static_depth_stencil=yes feedback_loop=no mixed_samples=no "
+                    "provoking_vertex=yes");
+    CHECK(Summary(MaliG720()).find("dynamic_state3=yes depth_bounds=no static_depth_stencil=yes") !=
+          std::string::npos);
+    CHECK(Summary(Amd()).find("depth_bounds=yes static_depth_stencil=no") != std::string::npos);
     CHECK(Summary(ModernNvidia()).find("interpolation=native_barycentric manual_interpolation=on integer_fix=off") !=
           std::string::npos);
     CHECK(Summary(Amd()).find("interpolation=amd_explicit") != std::string::npos);
@@ -292,6 +301,39 @@ bool Contains(const std::string& text, const char* needle) {
     return text.find(needle) != std::string::npos;
 }
 
+// DCP-N3FKBT: the Mali driver crashed reading a NULL pDepthStencilState. The struct may be left out only when
+// every depth-stencil state is dynamic, which needs dynamic state 3 and depth bounds together.
+void TestDcpN3fkbtDepthStencilRegression() {
+    const auto mali = ChoosePipelineState(MaliG720());
+    CHECK(mali.static_depth_stencil_state);
+    CHECK(!mali.dynamic_depth_bounds);
+
+    for (int bits = 0; bits < 4; ++bits) {
+        Capabilities caps = GenericVulkan();
+        caps.dynamic_state3 = bits & 1;
+        caps.depth_bounds = bits & 2;
+        CHECK(ChoosePipelineState(caps).static_depth_stencil_state != (bits == 3));
+    }
+
+    CHECK(!ChoosePipelineState(Amd()).static_depth_stencil_state);
+    CHECK(!ChoosePipelineState(ModernNvidia()).static_depth_stencil_state);
+    CHECK(ChoosePipelineState(Adreno()).static_depth_stencil_state);
+    CHECK(ChoosePipelineState(IntelWithBarycentric()).static_depth_stencil_state);
+
+    // Every pipeline that may omit the struct asks the route; none uses the bare dynamic state 3 test.
+    const std::string pipeline = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
+    const std::string guarded =
+        ".pDepthStencilState =\n            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr";
+    const auto first = pipeline.find(guarded);
+    CHECK(first != std::string::npos && pipeline.find(guarded, first + 1) != std::string::npos);
+    CHECK(Contains(pipeline, "DCP_GPU_MILESTONE(\"first graphics pipeline sent to the driver\");\n    pipeline = create("));
+    const std::string highlight = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_highlight_mask.cpp");
+    CHECK(Contains(highlight, ".static_depth_stencil_state ||"));
+    for (const std::string* source : {&pipeline, &highlight}) {
+        CHECK(!Contains(*source, "IsExtendedDynamicState3Supported() ? &depth_stencil"));
+    }
+}
+
 void TestRendererUsesRoutes() {
     const std::string cache = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp");
     CHECK(Contains(cache, ".needs_manual_interpolation = interpolation.manual_interpolation"));
@@ -355,6 +397,7 @@ int main() {
     TestPreviousRuleRegression();
     TestNoVendorGate();
     TestAdrenoPipelineState();
+    TestDcpN3fkbtDepthStencilRegression();
     TestMixedSamplesFallback();
     TestMixedSamplesPNextPolicy();
     TestDcpTkxb2vRegression();

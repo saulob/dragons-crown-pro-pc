@@ -64,7 +64,9 @@ constexpr PipelineStateRoute ChoosePipelineState(const Capabilities& caps) {
         .dynamic_color_write_mask = caps.dynamic_state3 && caps.dynamic_state3_color_write_mask,
         .dynamic_depth_bounds = caps.depth_bounds,
         .dynamic_vertex_input = caps.vertex_input_dynamic_state,
-        .static_depth_stencil_state = !caps.dynamic_state3,
+        // dcp: pDepthStencilState may be NULL only when every depth-stencil state, depth bounds included,
+        // is dynamic (VUID-VkGraphicsPipelineCreateInfo-renderPass-09033); Mali dereferences it otherwise.
+        .static_depth_stencil_state = !caps.dynamic_state3 || !caps.depth_bounds,
         .feedback_loop = caps.feedback_loop,
         .provoking_vertex_state = caps.provoking_vertex,
         .mixed_samples_info = caps.mixed_depth_samples,
@@ -173,15 +175,17 @@ constexpr const char* InterpolationName(Interpolation interpolation) {
 inline std::string Summary(const Capabilities& caps) {
     const InterpolationRoute route = ChooseInterpolation(caps);
     const auto yes_no = [](bool value) { return value ? "yes" : "no"; };
-    char line[256];
+    char line[320];
     std::snprintf(line, sizeof(line),
                   "GPU compatibility: vendor=%#06x interpolation=%s manual_interpolation=%s "
-                  "integer_fix=%s dynamic_state3=%s feedback_loop=%s mixed_samples=%s "
-                  "provoking_vertex=%s",
+                  "integer_fix=%s dynamic_state3=%s depth_bounds=%s static_depth_stencil=%s "
+                  "feedback_loop=%s mixed_samples=%s provoking_vertex=%s",
                   static_cast<unsigned>(caps.vendor_id), InterpolationName(route.interpolation),
                   route.manual_interpolation ? "on" : "off", route.integer_fix ? "on" : "off",
-                  yes_no(caps.dynamic_state3), yes_no(caps.feedback_loop),
-                  yes_no(caps.mixed_depth_samples), yes_no(caps.provoking_vertex));
+                  yes_no(caps.dynamic_state3), yes_no(caps.depth_bounds),
+                  yes_no(ChoosePipelineState(caps).static_depth_stencil_state),
+                  yes_no(caps.feedback_loop), yes_no(caps.mixed_depth_samples),
+                  yes_no(caps.provoking_vertex));
     return line;
 }
 
