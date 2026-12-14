@@ -380,7 +380,7 @@ set_target_properties(dcp-appearance-online-tests PROPERTIES CXX_STANDARD 20 CXX
 target_compile_options(dcp-appearance-online-tests PRIVATE -Wall -Wextra)
 
 # Character Integrity: online_integrity.dat, the Editor classification and the character_overrides.dat backfill.
-add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp)
+add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp ../tests/cxx_exception_capture.cpp)
 target_link_libraries(dcp-character-integrity-tests PRIVATE dcp_launcher_core)
 set_target_properties(dcp-character-integrity-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-character-integrity-tests PRIVATE -Wall -Wextra)

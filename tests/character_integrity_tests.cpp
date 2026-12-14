@@ -2,19 +2,24 @@
 // key, the Editor classification through ApplyAll, the character_overrides.dat backfill and the launcher hello.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <new>
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "appearance_custom.h"
@@ -26,6 +31,21 @@
 #include "save_discovery.h"
 #include "save_edit.h"
 #include "character_integrity.h"
+
+// tests/cxx_exception_capture.cpp
+bool CaptureThrownTypeName(void (*thrower)(), char* out, size_t size);
+
+// Armed, an allocation of at least this many bytes fails as on a Windows out of commit (DCP-5C97NY).
+std::atomic<size_t> g_failing_allocation{0};
+
+void* operator new(std::size_t size) {
+    const size_t failing = g_failing_allocation.load(std::memory_order_relaxed);
+    if (failing && size >= failing) throw std::bad_alloc();
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -1142,6 +1162,54 @@ void TestAwaitingCheatSettlesAfterSave(const fs::path& root) {
     CHECK((Synced(user, {PublishedAt(user, 2, 0)}) == std::vector<int>{0}));
 }
 
+// DCP-5C97NY: out of commit, the integrity refresh thread's save read threw std::bad_alloc through
+// dcp_session_integrity_flags into the C runtime and ended the game. A bridge returns its failure value instead, leaves
+// the store as it was, and reads normally once memory is back; an uncaught exception is reported with its type.
+void TestAllocationFailureStaysInBridge(const fs::path& root) {
+    const fs::path user = root / "dcp5c97ny";
+    fs::remove_all(user);
+    WriteFile(SaveFile(user, kUsa), MakeFourCharacterSave());
+    const std::string dir = user.string();
+    const std::vector<std::string> ids = FourIds(user);
+    const char* shared[] = {"shared"};
+    CHECK(dcp_character_integrity_mark(dir.c_str(), "CUSA10454", "SAVEDATA00", shared, 1, kCheat | kIntegrityUnresolved) == 1);
+    const fs::path store = CharacterIntegrityStorePath(user);
+    const std::vector<uint8_t> stored = ReadFile(store);
+    const int session = dcp_session_integrity_flags(dir.c_str(), "CUSA10454", "SAVEDATA00");
+    const int character = dcp_character_integrity(dir.c_str(), "CUSA10454", "SAVEDATA00", ids[0].c_str());
+
+    int escaped = 0;
+    const auto starved = [&](const std::function<int()>& call) {
+        g_failing_allocation.store(kSaveFileSize / 2);
+        int result = -100;
+        try {
+            result = call();
+        } catch (const std::bad_alloc&) {
+            ++escaped;
+        }
+        g_failing_allocation.store(0);
+        return result;
+    };
+    CHECK(starved([&] { return dcp_session_integrity_flags(dir.c_str(), "CUSA10454", "SAVEDATA00"); }) == -1);
+    CHECK(starved([&] { return dcp_session_integrity_flags(dir.c_str(), "CUSA10454", nullptr); }) == -1);
+    CHECK(starved([&] { return dcp_character_integrity(dir.c_str(), "CUSA10454", "SAVEDATA00", ids[0].c_str()); }) == -1);
+    CHECK(starved([&] { return dcp_character_integrity_mark(dir.c_str(), "CUSA10454", "SAVEDATA00", shared, 1, kCheat); }) == 0);
+    CHECK(starved([&] { return dcp_character_integrity_settle(dir.c_str(), "CUSA10454", "SAVEDATA00"); }) == 0);
+    CHECK(escaped == 0);
+    CHECK(ReadFile(store) == stored);
+
+    CHECK(dcp_session_integrity_flags(dir.c_str(), "CUSA10454", "SAVEDATA00") == session);
+    CHECK(dcp_character_integrity(dir.c_str(), "CUSA10454", "SAVEDATA00", ids[0].c_str()) == character);
+    CHECK(dcp_character_integrity_settle(dir.c_str(), "CUSA10454", "SAVEDATA00") == 1);
+#ifdef _WIN32
+    char type[128] = {};
+    CHECK(CaptureThrownTypeName([] { throw std::bad_alloc(); }, type, sizeof(type)) &&
+          std::strcmp(type, typeid(std::bad_alloc).name()) == 0);
+    CHECK(CaptureThrownTypeName([] { throw std::runtime_error("integrity"); }, type, sizeof(type)) &&
+          std::strcmp(type, typeid(std::runtime_error).name()) == 0);
+#endif
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "dcp_character_integrity_tests";
     fs::remove_all(root);
@@ -1166,6 +1234,7 @@ int main() {
              TestUnplacedCheatNamesItsCharacter(r);
              TestAwaitingCheatSettlesAfterSave(r);
          }},
+        {"integrity-dcp-5c97ny", TestAllocationFailureStaysInBridge},
     };
     for (const Group& group : groups) {
         const int before = g_failures;

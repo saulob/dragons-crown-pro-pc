@@ -1,8 +1,10 @@
 #include "call_site.h"
+#include "cxx_exception_type.h"
 #include "fault_origin.h"
 #include "module_history.h"
 #include "startup_phase.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -139,6 +141,39 @@ static void fault_ownership(void) {
     CHECK(!fault_is_ours(FAULT_ADDRESS_UNLISTED, FAULT_ADDRESS_OTHER_MODULE));
 }
 
+static unsigned char fake_memory[512];
+static int read_fake_memory(uintptr_t address, void *out, size_t size) {
+    const uintptr_t base = (uintptr_t)fake_memory;
+    if (address < base || address - base > sizeof(fake_memory) || size > sizeof(fake_memory) - (address - base)) return 0;
+    memcpy(out, (const void *)address, size);
+    return 1;
+}
+
+/* DCP-5C97NY: an uncaught C++ exception is reported with its type, and anything that is not libc++abi's layout is not. */
+static void cxx_exception_type(void) {
+    const uintptr_t base = (uintptr_t)fake_memory, unwind = base + 0x100, type = base + 0x40, name = base + 0x80;
+    uint64_t exception_class = DCP_CXX_PRIMARY_CLASS;
+    const uintptr_t no_type = 0;
+    char text[16];
+    memset(fake_memory, 0, sizeof(fake_memory));
+    memcpy(fake_memory + 0x100, &exception_class, sizeof(exception_class));
+    memcpy(fake_memory + 0x100 - DCP_CXX_TYPE_BEFORE_UNWIND, &type, sizeof(type));
+    memcpy(fake_memory + 0x40 + sizeof(uintptr_t), &name, sizeof(name));
+    memcpy(fake_memory + 0x80, "St9bad_alloc", 13);
+    CHECK(dcp_cxx_exception_type(unwind, read_fake_memory, text, sizeof(text)) && strcmp(text, "St9bad_alloc") == 0);
+    CHECK(dcp_cxx_exception_type(unwind, read_fake_memory, text, 8) && strcmp(text, "St9bad_") == 0);
+    CHECK(!dcp_cxx_exception_type(base + sizeof(fake_memory), read_fake_memory, text, sizeof(text)) && !text[0]);
+    fake_memory[0x83] = 0x01;
+    CHECK(!dcp_cxx_exception_type(unwind, read_fake_memory, text, sizeof(text)) && !text[0]);
+    fake_memory[0x83] = 'b';
+    memcpy(fake_memory + 0x100 - DCP_CXX_TYPE_BEFORE_UNWIND, &no_type, sizeof(no_type));
+    CHECK(!dcp_cxx_exception_type(unwind, read_fake_memory, text, sizeof(text)));
+    memcpy(fake_memory + 0x100 - DCP_CXX_TYPE_BEFORE_UNWIND, &type, sizeof(type));
+    exception_class |= 1; /* a dependent exception (std::rethrow_exception) has another header */
+    memcpy(fake_memory + 0x100, &exception_class, sizeof(exception_class));
+    CHECK(!dcp_cxx_exception_type(unwind, read_fake_memory, text, sizeof(text)));
+}
+
 static void phases(void) {
     CHECK(strcmp(dcp_startup_phase_current(), "process start") == 0);
     dcp_startup_phase("runtime window closed");
@@ -151,6 +186,7 @@ int main(void) {
     phases();
     call_sites();
     fault_ownership();
+    cxx_exception_type();
     loaded_modules();
     unloaded_modules();
     recent_unloads_wrap();

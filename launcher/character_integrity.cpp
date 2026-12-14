@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -828,90 +829,110 @@ std::string DescribeCharacterIntegrity(std::span<const character_sync::Character
 
 } // namespace dcp
 
+namespace {
+
+// The runtime's C callers hold pthread mutexes and run on game threads: no C++ exception may unwind into them.
+template <typename Body>
+int CBoundary(const char* function, int failed, Body&& body) {
+    try {
+        return body();
+    } catch (const std::exception& error) {
+        std::printf("Character integrity: %s failed: %s\n", function, error.what());
+        return failed;
+    }
+}
+
+} // namespace
+
 extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* title_id, const char* save_dir) {
     if (!user_dir || !title_id) return -1;
-    return dcp::SessionIntegrityFlags(user_dir, title_id, save_dir ? save_dir : "");
+    return CBoundary(__func__, -1, [&] { return dcp::SessionIntegrityFlags(user_dir, title_id, save_dir ? save_dir : ""); });
 }
 
 extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
                                               const char* const* names, int count, unsigned bits) {
     if (!user_dir || !title_id || !save_dir || count <= 0 || !names) return 0;
-    const auto saves = dcp::DiscoverSaves(user_dir, "");
-    const dcp::character_sync::CharacterIds ids(user_dir, saves);
-    if (!ids.ready()) return 0;
-    std::vector<std::string> scopes, twins, unplaced;
-    bool shared_named = false;
-    for (int i = 0; i < count; ++i) {
-        if (!names[i] || !dcp::ValidScope(names[i])) return 0;
-        bool ambiguous = false;
-        if (names[i] == dcp::kSharedScope) {
-            shared_named = true;
-        } else if (auto id = ids.Resolve(title_id, save_dir, names[i], &ambiguous); !id.empty()) {
-            scopes.push_back(std::move(id));
-        } else if (ambiguous) {
-            for (std::string& twin : ids.Candidates(title_id, save_dir, names[i]))
-                if (std::ranges::find(twins, twin) == twins.end()) twins.push_back(std::move(twin));
-        } else if (std::ranges::find(unplaced, names[i]) == unplaced.end()) {
-            unplaced.emplace_back(names[i]);
+    return CBoundary(__func__, 0, [&] {
+        const auto saves = dcp::DiscoverSaves(user_dir, "");
+        const dcp::character_sync::CharacterIds ids(user_dir, saves);
+        if (!ids.ready()) return 0;
+        std::vector<std::string> scopes, twins, unplaced;
+        bool shared_named = false;
+        for (int i = 0; i < count; ++i) {
+            if (!names[i] || !dcp::ValidScope(names[i])) return 0;
+            bool ambiguous = false;
+            if (names[i] == dcp::kSharedScope) {
+                shared_named = true;
+            } else if (auto id = ids.Resolve(title_id, save_dir, names[i], &ambiguous); !id.empty()) {
+                scopes.push_back(std::move(id));
+            } else if (ambiguous) {
+                for (std::string& twin : ids.Candidates(title_id, save_dir, names[i]))
+                    if (std::ranges::find(twins, twin) == twins.end()) twins.push_back(std::move(twin));
+            } else if (std::ranges::find(unplaced, names[i]) == unplaced.end()) {
+                unplaced.emplace_back(names[i]);
+            }
         }
-    }
-    const dcp::SaveKey key{title_id, save_dir};
-    const uint32_t known = bits & dcp::kIntegrityKnownBits;
-    const std::array shared{std::string(dcp::kSharedScope)};
-    const auto mark = [&](std::span<const std::string> marked, uint32_t marked_bits) {
-        return marked.empty() || dcp::MarkIntegrityScopes(user_dir, key, marked, marked_bits) != dcp::MarkResult::kFailed;
-    };
-    // The container keeps the cheat either way; only the characters it may have reached read as unknown.
-    if (!twins.empty()) {
-        std::printf("Character integrity: a cheat reached one of %zu characters with the same game identity in %s/%s; "
-                    "they read as unknown\n", twins.size(), title_id, save_dir);
-        if (!mark(twins, dcp::kIntegrityUnresolved) || !mark(shared, known)) return 0;
-    }
-    // Not in the saved file yet (a new character, or a save being written): its game identity names it once it is.
-    if (!unplaced.empty()) {
-        std::printf("Character integrity: %zu character(s) of a cheat are not in the saved %s/%s yet; the cheat is kept under "
-                    "their game identity\n", unplaced.size(), title_id, save_dir);
-        if (!mark(unplaced, known)) return 0;
-    }
-    if (shared_named) {
-        const uint32_t shared_bits = bits & dcp::kIntegrityUnresolved ? bits | dcp::kIntegrityAwaitingSave : bits;
-        if (!mark(shared, shared_bits)) return 0;
-    }
-    return mark(scopes, known) ? 1 : 0;
+        const dcp::SaveKey key{title_id, save_dir};
+        const uint32_t known = bits & dcp::kIntegrityKnownBits;
+        const std::array shared{std::string(dcp::kSharedScope)};
+        const auto mark = [&](std::span<const std::string> marked, uint32_t marked_bits) {
+            return marked.empty() || dcp::MarkIntegrityScopes(user_dir, key, marked, marked_bits) != dcp::MarkResult::kFailed;
+        };
+        // The container keeps the cheat either way; only the characters it may have reached read as unknown.
+        if (!twins.empty()) {
+            std::printf("Character integrity: a cheat reached one of %zu characters with the same game identity in %s/%s; "
+                        "they read as unknown\n", twins.size(), title_id, save_dir);
+            if (!mark(twins, dcp::kIntegrityUnresolved) || !mark(shared, known)) return 0;
+        }
+        // Not in the saved file yet (a new character, or a save being written): its game identity names it once it is.
+        if (!unplaced.empty()) {
+            std::printf("Character integrity: %zu character(s) of a cheat are not in the saved %s/%s yet; the cheat is kept under "
+                        "their game identity\n", unplaced.size(), title_id, save_dir);
+            if (!mark(unplaced, known)) return 0;
+        }
+        if (shared_named) {
+            const uint32_t shared_bits = bits & dcp::kIntegrityUnresolved ? bits | dcp::kIntegrityAwaitingSave : bits;
+            if (!mark(shared, shared_bits)) return 0;
+        }
+        return mark(scopes, known) ? 1 : 0;
+    });
 }
 
 extern "C" int dcp_character_integrity_settle(const char* user_dir, const char* title_id, const char* save_dir) {
     if (!user_dir || !title_id || !save_dir) return 0;
-    const dcp::SaveKey key{title_id, save_dir};
-    if (!dcp::ValidSaveKey(key)) return 0;
-    dcp::CharacterIntegrityStore store(dcp::CharacterIntegrityStorePath(user_dir));
-    const auto awaiting = [&] { return (store.ScopeFlags(key, dcp::kSharedScope) & dcp::kIntegrityAwaitingSave) != 0; };
-    if (!store.Load()) return 0;
-    if (!awaiting()) return 1;
-    const auto saves = dcp::DiscoverSaves(user_dir, "");
-    const dcp::character_sync::CharacterIds ids(user_dir, saves);
-    const std::optional<std::vector<std::string>> candidates = dcp::UnresolvedCandidates(saves, ids, key);
-    if (!candidates) {
-        std::printf("Character integrity: the unattributed cheat in %s/%s waits: the save or its character ids cannot be "
-                    "read\n", title_id, save_dir);
-        return 0;
-    }
-    bool narrowed = false;
-    const bool settled = dcp::WithCharacterFileLock(store.path(), [&] {
-        if (!store.Load()) return false;
-        if (!awaiting()) return true;
-        narrowed = store.NarrowUnresolved(key, *candidates, true) && store.Save();
-        return narrowed;
+    return CBoundary(__func__, 0, [&] {
+        const dcp::SaveKey key{title_id, save_dir};
+        if (!dcp::ValidSaveKey(key)) return 0;
+        dcp::CharacterIntegrityStore store(dcp::CharacterIntegrityStorePath(user_dir));
+        const auto awaiting = [&] { return (store.ScopeFlags(key, dcp::kSharedScope) & dcp::kIntegrityAwaitingSave) != 0; };
+        if (!store.Load()) return 0;
+        if (!awaiting()) return 1;
+        const auto saves = dcp::DiscoverSaves(user_dir, "");
+        const dcp::character_sync::CharacterIds ids(user_dir, saves);
+        const std::optional<std::vector<std::string>> candidates = dcp::UnresolvedCandidates(saves, ids, key);
+        if (!candidates) {
+            std::printf("Character integrity: the unattributed cheat in %s/%s waits: the save or its character ids cannot be "
+                        "read\n", title_id, save_dir);
+            return 0;
+        }
+        bool narrowed = false;
+        const bool settled = dcp::WithCharacterFileLock(store.path(), [&] {
+            if (!store.Load()) return false;
+            if (!awaiting()) return true;
+            narrowed = store.NarrowUnresolved(key, *candidates, true) && store.Save();
+            return narrowed;
+        });
+        if (narrowed) dcp::LogNarrowed(key, candidates->size());
+        return settled ? 1 : 0;
     });
-    if (narrowed) dcp::LogNarrowed(key, candidates->size());
-    return settled ? 1 : 0;
 }
 
 extern "C" int dcp_character_integrity(const char* user_dir, const char* title_id, const char* save_dir,
                                             const char* character) {
     if (!user_dir || !title_id || !save_dir || !character || !dcp::ValidScope(character)) return -1;
-    const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
-    dcp::CharacterIntegrityReader reader(user_dir, saves);
-    const dcp::SaveKey key{title_id, save_dir};
-    return reader.Character(key, character);
+    return CBoundary(__func__, -1, [&] {
+        const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
+        dcp::CharacterIntegrityReader reader(user_dir, saves);
+        return reader.Character(dcp::SaveKey{title_id, save_dir}, character);
+    });
 }

@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <iterator>
 
 namespace dcp {
 namespace {
@@ -170,13 +169,18 @@ SaveModel SaveModel::FromBytes(std::span<const uint8_t> bytes) {
 }
 
 SaveModel SaveModel::FromFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    if (size < 0) {
         SaveModel model;
         model.errors_.push_back("could not open " + path.string());
         return model;
     }
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // One allocation of the file's size: growing byte by byte doubled the peak on every integrity refresh.
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(bytes.data()), size);
+    bytes.resize(static_cast<size_t>(in.gcount()));
     return FromBytes(bytes);
 }
 

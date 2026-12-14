@@ -58,6 +58,7 @@
 #include "headless.h"
 #include "startup_phase.h"
 #include "headless_boot.h"
+#include "cxx_exception_type.h"
 #include "fault_origin.h"
 #include "dcp_resolution.h"
 #include "feature_sites.h"
@@ -214,6 +215,18 @@ static int annotate_address(char *out, size_t size, uintptr_t address) {
 static void describe_address(char *out, size_t size, uintptr_t address) {
     if (!annotate_address(out,size,address)) snprintf(out,size,"%p",(void *)address);
 }
+static int read_own_memory(uintptr_t address, void *out, size_t size) {
+    SIZE_T got=0;
+    return ReadProcessMemory(GetCurrentProcess(),(const void *)address,out,size,&got) && got==size;
+}
+/* Only the unhandled filter gets here with a C++ exception: the vectored handler lets every throw reach its catch. */
+static void report_uncaught_cxx(const EXCEPTION_RECORD *record) {
+    char type[128];
+    if (record->NumberParameters>=1 && dcp_cxx_exception_type((uintptr_t)record->ExceptionInformation[0],read_own_memory,type,sizeof(type)))
+        fprintf(stderr,"Crash: uncaught C++ exception of type %s\n",type);
+    else
+        fprintf(stderr,"Crash: uncaught C++ exception, type unreadable\n");
+}
 static int fatal_reported;
 static DWORD fatal_thread;
 static EXCEPTION_POINTERS *fatal_info;
@@ -243,6 +256,7 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
     else
         fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
+    if (record->ExceptionCode==DCP_CXX_EXCEPTION_CODE) report_uncaught_cxx(record);
     module_diagnostics_report_crash((uintptr_t)c->Rip,
         record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2 ? (uintptr_t)record->ExceptionInformation[1] : (uintptr_t)c->Rip,
         (uintptr_t)image,0x20000000);
