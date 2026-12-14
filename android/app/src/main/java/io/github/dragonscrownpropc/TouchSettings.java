@@ -13,7 +13,6 @@ import java.util.Properties;
 
 /** Touch control settings and layout, one properties file in app-private storage. */
 final class TouchSettings {
-    static final int AUTO = 0, ON = 1, OFF = 2;
     static final float MIN_OPACITY = 0.2f, MAX_OPACITY = 1f, MIN_SCALE = 0.7f, MAX_SCALE = 1.3f;
     static final float DEFAULT_OPACITY = 0.6f;
     /** Percent of the game's full pointer speed the right stick reaches at its edge. */
@@ -33,7 +32,9 @@ final class TouchSettings {
     static final int MIN_POINTER_LIFT_DP = 0, MAX_POINTER_LIFT_DP = 64, DEFAULT_POINTER_LIFT_DP = 24;
     private static final String LAYOUT = "layout.";
 
-    int mode = AUTO;
+    boolean onScreenController = true;
+    /** The file still holds the removed Auto choice; saving rewrites it. */
+    boolean upgradedFromAuto;
     float opacity = DEFAULT_OPACITY;
     /** True once the player set the opacity; a new default never replaces it. */
     boolean opacityChosen;
@@ -57,8 +58,9 @@ final class TouchSettings {
         } catch (IOException | IllegalArgumentException e) {
             s.values.clear();
         }
-        String mode = s.values.getProperty("mode", "auto");
-        s.mode = mode.equals("on") ? ON : mode.equals("off") ? OFF : AUTO;
+        String mode = s.values.getProperty("mode");
+        s.onScreenController = !"off".equals(mode);
+        s.upgradedFromAuto = "auto".equals(mode);
         s.opacity = range(s.number("opacity", DEFAULT_OPACITY), MIN_OPACITY, MAX_OPACITY);
         s.opacityChosen = "true".equals(s.values.getProperty(OPACITY_CHOSEN));
         s.scale = range(s.number("scale", 1f), MIN_SCALE, MAX_SCALE);
@@ -99,7 +101,7 @@ final class TouchSettings {
     }
 
     void save() throws IOException {
-        values.setProperty("mode", mode == ON ? "on" : mode == OFF ? "off" : "auto");
+        values.setProperty("mode", onScreenController ? "on" : "off");
         values.setProperty("opacity", Float.toString(opacity));
         if (opacityChosen) values.setProperty(OPACITY_CHOSEN, "true");
         else values.remove(OPACITY_CHOSEN);
@@ -117,11 +119,6 @@ final class TouchSettings {
         if (!temp.renameTo(file) && !(file.delete() && temp.renameTo(file))) {
             throw new IOException("cannot write " + file.getName());
         }
-    }
-
-    /** Auto shows the controls while no physical gamepad is connected. */
-    boolean controlsVisible(boolean gamepadConnected) {
-        return mode == ON || (mode == AUTO && !gamepadConnected);
     }
 
     /** In range and on the step. */

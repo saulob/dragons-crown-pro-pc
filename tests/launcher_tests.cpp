@@ -58,6 +58,7 @@
 #include "android_driver_page.h"
 #include "controller_assignment.h"
 #include "mobile_nav.h"
+#include "on_screen_controller.h"
 #include "dcp_keyboard_player.h"
 #include "dcp_pad_assign.h"
 #include "dcp_touchscreen.h"
@@ -6618,6 +6619,55 @@ void TestPlayLabelCentred() {
     const std::string trg = ReadAll(source / "third_party" / "trg-launcher" / "src" / "launcher.cpp");
     const std::string play = Between(trg, "void Launcher::DrawPlayButton(", "void Launcher::DrawNavBar(");
     CHECK(play.find("layout::CenteredTop(p.y + size.y * 0.5f, CapCenter(config_.fonts.bold, fs))") != std::string::npos);
+}
+
+// DCP-MGBAAJ: the Android launcher's Off | On switch over the game screen's own settings file.
+void TestOnScreenControllerRow() {
+    const fs::path base = fs::temp_directory_path() / ("dcp_on_screen_controller_" + std::to_string(getpid()));
+    const fs::path file = dcp::OnScreenControllerFile(base / "game" / "user");
+    CHECK(file == base / "touch" / "controls.properties");
+    const struct { const char* saved; bool on; } cases[] = {{nullptr, true},         {"opacity=0.5\n", true},
+                                                            {"mode=auto\n", true},   {"mode=on\n", true},
+                                                            {"mode=off\n", false},   {"mode=sideways\n", true}};
+    for (const auto& entry : cases) {
+        fs::remove_all(base);
+        if (entry.saved) {
+            fs::create_directories(file.parent_path());
+            WriteAll(file, entry.saved);
+        }
+        CHECK(dcp::OnScreenControllerOn(trg::TextFileSettings(dcp::Utf8(file))) == entry.on);
+    }
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        fs::remove_all(base);
+        trg::TextFileSettings touch(dcp::Utf8(file));
+        ImRect on;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& page) {
+            dcp::OnScreenControllerRow(page, touch);
+            on = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        });
+        ui->Frames(3);
+        ui->Click(on.GetCenter());
+        CHECK(!fs::exists(file)); // already On: nothing is written
+        const ImVec2 off(on.Min.x - 6.0f - on.GetWidth() * 0.5f, on.GetCenter().y);
+        ui->Click(off);
+        CHECK(ReadAll(file).find("mode = off\n") != std::string::npos);
+        ui->Click(on.GetCenter());
+        CHECK(ReadAll(file).find("mode = on\n") != std::string::npos && ReadAll(file).find("auto") == std::string::npos);
+    }
+    WriteAll(file, "#saved by the game\nmode=auto\nopacity=0.7\nlayout.x.l1=10.0\n");
+    trg::TextFileSettings touch(dcp::Utf8(file));
+    touch.Set("mode", "off");
+    CHECK(touch.Save() && ReadAll(file) == "#saved by the game\nmode = off\nopacity=0.7\nlayout.x.l1=10.0\n");
+    fs::remove_all(base);
+
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    const std::string controls = Between(launcher, "void PageControls(trg::Ui& ui) {", "ui.Toggle(\"Controller Rumble\"");
+    CHECK(controls.find("#ifdef __ANDROID__") < controls.find("dcp::OnScreenControllerRow(ui, *on_screen_controller_);"));
+    const std::string portuguese = ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* text : {dcp::kOnScreenControllerName, dcp::kOnScreenControllerHelp, dcp::kOnScreenControllerNotSaved}) {
+        CHECK(portuguese.find(std::string("\n") + text + "\t") != std::string::npos);
+    }
 }
 
 void TestTouchSponsorCard() {
@@ -15317,6 +15367,7 @@ int main(int argc, char** argv) {
     InGroup("mobile-ui", TestHeaderSponsorButton);
     InGroup("mobile-ui", TestPlayLabelCentred);
     InGroup("mobile-ui", TestTouchSponsorCard);
+    InGroup("mobile-ui", TestOnScreenControllerRow);
     InGroup("mobile-ui", TestNoSidewaysPageScroll);
     InGroup("mobile-ui", TestLobbyAndFriendRows);
     InGroup("mobile-ui", TestLobbyHeading);

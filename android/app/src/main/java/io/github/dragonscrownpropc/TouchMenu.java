@@ -65,10 +65,11 @@ final class TouchMenu {
             host.touchpadRight();
         });
 
-        label(activity, column, t.t("Touch controls (Auto hides them while a gamepad is connected)"));
+        label(activity, column, t.t("On-screen Controller"));
+        label(activity, column, t.t("Show virtual controls during gameplay, even when a physical controller is connected"));
         RadioGroup modes = new RadioGroup(activity);
         modes.setOrientation(RadioGroup.HORIZONTAL);
-        String[] names = {t.t("Auto"), t.t("On"), t.t("Off")};
+        String[] names = {t.t("Off"), t.t("On")};
         for (int i = 0; i < names.length; i++) {
             RadioButton choice = new RadioButton(activity);
             choice.setText(names[i]);
@@ -76,10 +77,10 @@ final class TouchMenu {
             choice.setTag(i);
             choice.setMinHeight(dp(activity, TARGET_DP));
             modes.addView(choice);
-            if (settings.mode == i) modes.check(choice.getId());
+            if (settings.onScreenController == (i == 1)) modes.check(choice.getId());
         }
         modes.setOnCheckedChangeListener((group, id) -> {
-            settings.mode = (Integer) group.findViewById(id).getTag();
+            settings.onScreenController = (Integer) group.findViewById(id).getTag() == 1;
             host.changed();
         });
         column.addView(modes);

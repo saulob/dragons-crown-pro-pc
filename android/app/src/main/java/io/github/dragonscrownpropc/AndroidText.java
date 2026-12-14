@@ -30,9 +30,9 @@ final class AndroidText {
         m.put("Comms Wheel (online: right stick picks, Cross sends, Circle cancels)",
                 "Roda de comunicação (online: o analógico direito escolhe, Xis envia, Bola cancela)");
         m.put("Touchpad right click", "Clique direito do touchpad");
-        m.put("Touch controls (Auto hides them while a gamepad is connected)",
-                "Controles de toque (Automático os oculta enquanto um controle estiver conectado)");
-        m.put("Auto", "Automático");
+        m.put("On-screen Controller", "Controle na tela");
+        m.put("Show virtual controls during gameplay, even when a physical controller is connected",
+                "Mostra os controles virtuais durante o jogo, mesmo com um controle físico conectado");
         m.put("On", "Ligado");
         m.put("Off", "Desligado");
         m.put("Opacity", "Opacidade");

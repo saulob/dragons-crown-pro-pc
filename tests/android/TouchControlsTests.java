@@ -37,6 +37,7 @@ final class TouchControlsTests {
         cursorStick(new File(dir, "none"));
         cursorSettings(dir);
         migration(dir);
+        onScreenController(dir);
         safeArea();
     }
 
@@ -186,13 +187,9 @@ final class TouchControlsTests {
     private static void persistence(File dir) throws IOException {
         File file = new File(dir, "settings/controls.properties");
         TouchSettings s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.AUTO && s.opacity == 0.6f && !s.opacityChosen && s.scale == 1f && !s.floatingStick,
+        check(s.onScreenController && s.opacity == 0.6f && !s.opacityChosen && s.scale == 1f && !s.floatingStick,
                 "defaults");
-        check(s.controlsVisible(false) && !s.controlsVisible(true), "Auto shows the controls without a gamepad");
-        s.mode = TouchSettings.ON;
-        check(s.controlsVisible(true), "On always shows them");
-        s.mode = TouchSettings.OFF;
-        check(!s.controlsVisible(false), "Off never does");
+        s.onScreenController = false;
         s.chooseOpacity(0.5f);
         s.scale = 1.2f;
         s.floatingStick = true;
@@ -200,15 +197,15 @@ final class TouchControlsTests {
         s.save();
         s.save();
         s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.OFF && s.opacity == 0.5f && s.scale == 1.2f && s.floatingStick
+        check(!s.onScreenController && s.opacity == 0.5f && s.scale == 1.2f && s.floatingStick
                 && s.x("l1", 0) == 10 && s.y("l1", 0) == 20, "settings persist");
         s.resetLayout();
-        check(s.x("l1", 213) == 213 && s.mode == TouchSettings.OFF && s.opacity == 0.6f && !s.opacityChosen,
+        check(s.x("l1", 213) == 213 && !s.onScreenController && s.opacity == 0.6f && !s.opacityChosen,
                 "reset clears the layout and restores the default opacity");
         Files.write(file.toPath(), ("defaults_version=2\nmode=sideways\nopacity=9\nscale=NaN\nlayout.s.cross=50\nlayout.x.cross=abc\n")
                 .getBytes(StandardCharsets.UTF_8));
         s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.AUTO && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
+        check(s.onScreenController && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
                 && s.x("cross", 7) == 7, "bad values fall back or are clamped");
     }
 
@@ -319,6 +316,56 @@ final class TouchControlsTests {
                 && s.directTouch, "out-of-range cursor settings are clamped; only false turns Direct Touch off");
         check(TouchSettings.cursorSensitivity(47) == 45 && TouchSettings.cursorSensitivity(999) == 100,
                 "the sensitivity moves in steps of 5 within 10..100");
+    }
+
+    /** DCP-MGBAAJ: Off or On, and On unless the player turned it off; 2.0.0's Auto could hide it. */
+    private static void onScreenController(File dir) throws IOException {
+        File file = new File(dir, "mode/controls.properties");
+        check(TouchSettings.load(file).onScreenController, "a new installation has the on-screen controller On");
+        file.getParentFile().mkdirs();
+        String[] on = {"opacity=0.5\n", "mode=\n", "mode=sideways\n", "mode=OFF\n", "mode=2\n", "mode=on\n", "mode=auto\n",
+            "# Set from the launcher\nmode = on\n"};
+        for (String text : on) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(s.onScreenController && s.upgradedFromAuto == text.equals("mode=auto\n"), "On for " + text.trim());
+        }
+        for (String text : new String[] {"mode=off\n", "# Set from the launcher\nmode = off\n"}) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(!s.onScreenController && !s.upgradedFromAuto, "Off stays Off for " + text.trim());
+            s.save();
+            check(!TouchSettings.load(file).onScreenController, "Off persists");
+        }
+
+        Files.write(file.toPath(), ("defaults_version=3\nmode=auto\nopacity=0.7\nopacity_chosen=true\nscale=1.2\n"
+                + "layout.x.l1=10.0\ndirect_touch=false\ncursor_sensitivity=75\n").getBytes(StandardCharsets.UTF_8));
+        TouchSettings.load(file).save();
+        String upgraded = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        check(upgraded.contains("mode=on") && !upgraded.contains("auto"), "saving replaces Auto with On");
+        TouchSettings s = TouchSettings.load(file);
+        check(s.onScreenController && !s.upgradedFromAuto, "Auto is upgraded once");
+        check(s.opacity == 0.7f && s.opacityChosen && s.scale == 1.2f && s.x("l1", 0) == 10 && !s.directTouch
+                && s.cursorSensitivity == 75, "the upgrade keeps every other setting");
+
+        s.scale = 1f;
+        TouchLayout layout = reference(s);
+        layout.showControls(s.onScreenController);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "On takes the on-screen Cross");
+        s.onScreenController = false;
+        layout.showControls(s.onScreenController);
+        check(layout.pad().buttons == 0 && layout.owner(1) == null, "turning Off releases what was held");
+        check(TouchLayout.SURFACE.equals(layout.down(2, 1120, 545)) && layout.pad().buttons == 0,
+                "Off leaves that finger to the game's touch surface");
+        check(TouchLayout.MENU.equals(layout.down(3, layout.menuX(), TouchLayout.MENU_Y)), "the menu stays reachable");
+        s.directTouch = true;
+        check(s.pointerLiftPx(1f) == TouchSettings.DEFAULT_POINTER_LIFT_DP, "Direct Touch does not depend on it");
+        layout.release();
+        s.onScreenController = true;
+        layout.showControls(s.onScreenController);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "and On takes it again");
     }
 
     private static void screens(File file) {

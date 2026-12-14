@@ -254,10 +254,11 @@ void runtime_pad_android_virtual(uint32_t buttons, int touchpad, int lx, int ly,
 
 void runtime_pad_android_virtual_enabled(int enabled) {
     pthread_mutex_lock(&lock);
+    const int changed = on_screen_enabled != !!enabled;
     on_screen_enabled = !!enabled;
     if (!enabled) dcp_virtual_input_reset(&on_screen);
     pthread_mutex_unlock(&lock);
-    printf("Runtime: on-screen controller %s\n", enabled ? "enabled as player 1" : "disabled");
+    if (changed) printf("Runtime: on-screen controller %s\n", enabled ? "enabled as player 1" : "disabled");
 }
 
 void runtime_pad_android_direct_touch(int enabled) {

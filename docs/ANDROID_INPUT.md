@@ -47,7 +47,7 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 
 | Setting | Values | Default |
 |---|---|---|
-| Touch controls | Auto (hidden while a gamepad is connected), On, Off | Auto |
+| On-screen Controller (also on the launcher's **Controls** page) | Off, On | On. It stays on with a physical controller connected; the Auto of 2.0.0 becomes On |
 | Opacity | 20% to 100% | 60%. An opacity that was never changed (100% or 80% saved by an earlier version) becomes 60%; a value you picked is kept, and Reset Layout returns to 60% |
 | Size (all controls) | 70% to 130% | 100% |
 | Cursor sensitivity (right stick) | 10% to 100%, steps of 5 | 30% (an untouched 50% from an earlier version becomes 30%) |
@@ -57,7 +57,7 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 | Edit controller layout | drag a control; - and + resize it (60% to 200%); RESET; DONE | |
 | Reset controller layout | default places and sizes | |
 
-With the controls hidden (Off, or Auto with a gamepad) the menu button remains and the screen is still the touchpad.
+With the controls Off the menu button remains and the screen is still the touchpad.
 Controls keep to their screen edge on any aspect ratio and stay clear of display cutouts. Settings and layout are saved
 in app-private storage (`files/touch/controls.properties`).
 

@@ -97,8 +97,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TouchSettings touchSettings;
     private TouchControllerOverlay touch;
     private Dialog menu;
-    private boolean gamepad;
-    private Boolean touchApplied;
+    private String gamepads;
+    private boolean onScreenApplied;
     private AudioManager audio;
     private AudioFocusRequest audioFocus;
     /** ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, whose constant is deprecated. */
@@ -178,7 +178,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 .build();
         InputManager input = getSystemService(InputManager.class);
         if (input != null) input.registerInputDeviceListener(this, handler);
+        onScreenApplied = touchSettings.onScreenController;
+        NativeWorkerService.mark(log, "game screen: on-screen controller " + onScreenState());
+        if (touchSettings.upgradedFromAuto) {
+            NativeWorkerService.mark(log, "game screen: the removed Auto touch control setting is now On");
+            saveTouchSettings();
+        }
+        applyTouchSettings();
         updatePads();
+    }
+
+    private String onScreenState() {
+        return touchSettings.onScreenController ? "On (player 1)" : "Off";
     }
 
     static boolean isGamepad(InputDevice device) {
@@ -210,17 +221,31 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             numbers[i] = pads.get(i).getControllerNumber();
         }
         NativeBridge.nativePadDevices(ids, identities, numbers);
-        boolean any = !pads.isEmpty();
-        gamepad = any;
-        boolean visible = touchSettings.controlsVisible(any);
-        if (touchApplied == null || touchApplied != visible) applyTouchSettings();
+        logGamepads(pads);
+    }
+
+    /** Vendor, product and sources only: a device name can hold its owner's name. */
+    private void logGamepads(List<InputDevice> pads) {
+        StringBuilder found = new StringBuilder();
+        for (InputDevice pad : pads) {
+            found.append(String.format(java.util.Locale.ROOT, " [%04x:%04x sources 0x%08x]", pad.getVendorId(),
+                    pad.getProductId(), pad.getSources()));
+        }
+        String now = pads.size() + found.toString();
+        if (now.equals(gamepads)) return;
+        gamepads = now;
+        NativeWorkerService.mark(log, "game screen: gamepads " + now);
     }
 
     private void applyTouchSettings() {
-        touchApplied = touchSettings.controlsVisible(gamepad);
-        NativeBridge.nativePadVirtualEnabled(touchApplied);
+        boolean shown = touchSettings.onScreenController;
+        if (shown != onScreenApplied) {
+            onScreenApplied = shown;
+            NativeWorkerService.mark(log, "game screen: on-screen controller turned " + onScreenState());
+        }
+        NativeBridge.nativePadVirtualEnabled(shown);
         NativeBridge.nativePadDirectTouch(touchSettings.directTouch);
-        touch.apply(touchApplied);
+        touch.apply(shown);
     }
 
     private void saveTouchSettings() {
@@ -636,6 +661,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (!focus) NativeWorkerService.mark(log, "game screen: audio focus was not granted; game audio is muted");
         NativeBridge.nativeAudioFocus(focus);
         NativeBridge.nativeAudioForeground(true);
+        if (booting) {
+            NativeWorkerService.mark(log, "game screen: in the foreground again, on-screen controller " + onScreenState());
+        }
     }
 
     @Override

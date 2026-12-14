@@ -298,6 +298,14 @@ Test-Case ([regex]::IsMatch($manifestText, '(?s)android:name="\.LauncherActivity
 Test-Case ($launcherActivity.Contains('String gameLog = openGameLog();') -and $launcherActivity.Contains('getHistoricalProcessExitReasons(') -and
     $launcherActivity.Contains('SessionOutcome.format(') -and $launcherActivity.Contains('recoverOutcomes()')) 'Android logs: each game run gets its own log and an outcome from the system exit record'
 Test-Case ((Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchSettings.java') -Raw).Contains('DEFAULT_OPACITY = 0.6f')) 'Android touch: controls default to 60% opacity'
+$touchJava = Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc'
+$onScreenGame = Get-Content -LiteralPath (Join-Path $touchJava 'GameActivity.java') -Raw
+$onScreenMenu = Get-Content -LiteralPath (Join-Path $touchJava 'TouchMenu.java') -Raw
+$padScan = [regex]::Match($onScreenGame, '(?s)private void updatePads\(\) \{.*?\r?\n    \}').Value
+Test-Case ($padScan.Contains('nativePadDevices(') -and $padScan -notmatch 'applyTouchSettings|nativePadVirtualEnabled|onScreen' -and
+    $onScreenGame.Contains('boolean shown = touchSettings.onScreenController;') -and $onScreenGame.Contains('NativeBridge.nativePadVirtualEnabled(shown);') -and
+    $onScreenGame.Contains('if (touchSettings.upgradedFromAuto) {') -and $onScreenMenu.Contains('{t.t("Off"), t.t("On")}') -and
+    $onScreenMenu -notmatch '"Auto"') 'Android touch: the on-screen controller follows only the Off | On choice, never the gamepads'
 
 # Source choices are one modal on Android only: the desktop keeps its popup menus.
 $mobileHeader = Get-Content -LiteralPath (Join-Path $root 'launcher\mobile_dialog.h') -Raw

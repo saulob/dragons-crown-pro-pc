@@ -36,6 +36,7 @@
 #ifdef __ANDROID__
 #include "android_driver_page.h"
 #include "mobile_nav.h"
+#include "on_screen_controller.h"
 #endif
 #include "character_art.h"
 #include "controller_assignment.h"
@@ -2122,6 +2123,10 @@ private:
 
     void PageControls(trg::Ui& ui) {
         ui.Info("Controller", "Automatic: Xbox controllers work without setup.");
+#ifdef __ANDROID__
+        if (!on_screen_controller_) on_screen_controller_.emplace(Utf8(dcp::OnScreenControllerFile(UserDir())));
+        dcp::OnScreenControllerRow(ui, *on_screen_controller_);
+#endif
         ui.Row("Controller prompts", kControllerPromptsHelp);
         ControllerPromptsCombo(ui);
         if (build_ && !xbox_available_) {
@@ -2782,6 +2787,9 @@ private:
     std::unique_ptr<SavePage> save_page_;
     std::optional<SavePick> browser_save_pick_;
     std::unique_ptr<IncidentPage> incident_page_;
+#ifdef __ANDROID__
+    std::optional<trg::TextFileSettings> on_screen_controller_;
+#endif
     PlayAttemptDetector play_attempts_;
     PlayGate play_;
     ProblemDialog problem_;

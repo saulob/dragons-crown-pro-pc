@@ -26,6 +26,10 @@
 - **Driver crash recovery**: a driver that fails before the first frame is skipped at the next start, your choice is kept
   and **Retry** tries it again.
 
+- **On-screen Controller: Off or On**: On by default, on the launcher's **Controls** page and in the game menu, and it
+  stays on with a physical controller connected. The **Auto** choice of 2.0.0, which could hide the virtual controls,
+  is gone and becomes On; Off stays Off.
+
 ## Highlights (all platforms)
 
 - **Online page**: the **Settings**, **Friends** and **Lobby** tabs sit right under the title; Settings starts with

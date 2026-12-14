@@ -812,8 +812,8 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input'
-$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-launcher-tests')
+$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller'
+$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-launcher-tests')
 $defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
@@ -830,7 +830,8 @@ $defaultFocusGroups = [ordered]@{
                                             'PASS  Android host model tests')
     'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-controller-input|PASS')
     'Android diagnostics tests' = @('Android diagnostics tests: ')
-    'Android package validator tests' = @('PASS  driver catalog: exactly the six mandatory drivers are bundled', 'PASS  driver catalog: Mali models each PanVK upstream declares',
+    'Android package validator tests' = @('PASS  Android touch: the on-screen controller follows only the Off | On choice, never the gamepads',
+                                          'PASS  driver catalog: exactly the six mandatory drivers are bundled', 'PASS  driver catalog: Mali models each PanVK upstream declares',
                                           'PASS  driver pin: a PanVK descriptor needs its Mali models',
                                          'PASS  Android display: GPU Driver is the first section of Display, on Android only',
                                          'PASS  Android play: the GPU Driver shortcut opens the Display section and keeps one choice',

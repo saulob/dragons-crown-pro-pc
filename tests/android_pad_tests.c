@@ -168,6 +168,25 @@ int main(void) {
     check(guest_read().connected == 0, "with neither, a gamepad that was removed reads disconnected, as on a PS4");
     runtime_pad_android_virtual_enabled(1);
 
+    /* DCP-MGBAAJ: the on-screen controls stay as chosen through any gamepad, which remains player 1 beside them. */
+    press(BTN_CROSS, -1, -1);
+    runtime_pad_android_devices(first_id, first_identity, first_number, 1);
+    runtime_pad_android_key(10, DCP_AKEY_BUTTON_X, 1);
+    check(guest_read().buttons == (BTN_SQUARE | BTN_CROSS) && runtime_pad_android_device(1) == 10 &&
+              runtime_pad_android_device(2) == -1 && logged_in == 1,
+          "a connecting gamepad joins player 1 and keeps the on-screen input, with no second player");
+    runtime_pad_android_virtual_enabled(0);
+    PadData off = guest_read();
+    check(off.connected == 1 && off.buttons == BTN_SQUARE,
+          "Off releases what the on-screen controls held and leaves the gamepad working");
+    runtime_pad_android_virtual_enabled(1);
+    check(guest_read().buttons == BTN_SQUARE, "On again holds nothing stale");
+    press(BTN_CROSS, -1, -1);
+    runtime_pad_android_devices(NULL, NULL, NULL, 0);
+    check(guest_read().buttons == BTN_CROSS, "a removed gamepad frees its buttons and keeps the on-screen input");
+    runtime_pad_android_release();
+    settle();
+
     press(BTN_DOWN, -1, -1);
     check(list_input && (list_input() & BTN_DOWN), "the save list reads the on-screen controls");
     runtime_pad_android_release();
