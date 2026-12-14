@@ -449,6 +449,11 @@ Android, or set `DCP_PIXEL_DIAG=1` before starting the game on Windows and Linux
 **Display** → **GPU Driver** → **i** → **Last game start** → **Capture next start** asks for the samples at one game start only,
 without editing any file.
 
+For Issue #84 (flat red and yellow triangles on Adreno), `quad_list_route = geometry` in the same `dcp.ini` draws quad
+lists through a geometry shader instead of tessellation (`DCP_QUAD_LIST_ROUTE=geometry` on Windows and Linux). It is
+experimental and off by default; the log shows `quad lists: geometry route` at start, and `docs/GRAPHICS.md` describes
+it. Remove the line to return to the default.
+
 ## Mobile-specific work
 
 - **Surface lifecycle.** The Android surface is destroyed when the app goes to the background and recreated on return.

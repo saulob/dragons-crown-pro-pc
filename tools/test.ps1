@@ -714,8 +714,8 @@ $tests = @(
     (Test-Step 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' 'dcp-pipeline-cache-tests'),
     (Test-Step 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' 'dcp-gpu-compat-tests'),
     (Test-Step 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' 'dcp-vulkan-compat-tests'),
-    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set and rect/quad list tessellation fallbacks on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
-    (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' 'dcp-issue84-tests'),
+    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
+    (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' 'dcp-issue84-tests'),
     (Test-Step 'water diagnostics tests (AMD only, deduplication, cap)' 'dcp-water-diag-tests'),
     (Test-Step 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' 'dcp-pixel-diag-tests'),
     (Test-Step 'narrow water reader tests (16:10 skip, 16:9 and ultrawide untouched, signature)' 'dcp-narrow-water-reader-tests'),
@@ -812,8 +812,8 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller; DCP-CGJH5E Adreno 740 startup (Turnip Legacy choice, Int64-free fault shader, fault report bounds, atomic fault bits and guest address limit)'
-$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-launcher-tests')
+$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller; DCP-CGJH5E Adreno 740 startup (Turnip Legacy choice, Int64-free fault shader, fault report bounds, atomic fault bits and guest address limit); DCP-PGWAAY Adreno 830 (Odin3 Portal driver choices, Issue #84 pipeline samples, quad list interpolation, clip distance forwarding, experimental geometry quad route)'
+$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-launcher-tests', 'dcp-issue84-tests', 'dcp-gpu-compat-tests')
 $defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
@@ -829,6 +829,9 @@ $defaultFocusGroups = [ordered]@{
                                             'PASS  ui: the phone GPU, not the name a Vulkan driver reports', 'PASS  ui: the last used driver is the one the last game start loaded',
                                             'PASS  rp6: Automatic loads Mesa Turnip Legacy and says why Mesa Turnip was skipped',
                                             'PASS  rp6: after Turnip Legacy failed, Automatic uses the system driver',
+                                            'PASS  odin3: Adreno 830 is a declared GPU of Turnip Faux123 on API 35',
+                                            'PASS  odin3: Automatic keeps the system driver and says why Turnip was skipped',
+                                            'PASS  odin3: Turnip Faux123 chosen by hand is loaded',
                                             'PASS  Android host model tests')
     'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-controller-input|PASS')
     'Android diagnostics tests' = @('Android diagnostics tests: ')

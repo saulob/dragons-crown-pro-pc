@@ -35,7 +35,7 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 9u; // dcp: atomic, range-checked DMA fault marking
 static constexpr u32 ShaderMetaVersion = 8u; // dcp: InfoPersistent::interp_summary
-static constexpr u32 PipelineKeyVersion = 8u; // dcp: static dynamic-state fallback key fields
+static constexpr u32 PipelineKeyVersion = 9u; // dcp: clip distance slot, discard and quad geometry SPIR-V
 } // namespace Serialization
 
 namespace Vulkan {
@@ -739,6 +739,8 @@ void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& a
     sdata.Write(multisampling);
     sdata.Write(tcs);
     sdata.Write(tes);
+    sdata.Write(fragment);
+    sdata.Write(geometry);
 }
 
 bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
@@ -750,6 +752,8 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
     sdata.Read(multisampling);
     sdata.Read(tcs);
     sdata.Read(tes);
+    sdata.Read(fragment);
+    sdata.Read(geometry);
     return true;
 }
 

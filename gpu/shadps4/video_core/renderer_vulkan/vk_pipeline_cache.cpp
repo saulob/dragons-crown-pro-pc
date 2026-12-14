@@ -27,6 +27,7 @@
 #include "video_core/pipeline_cache_policy.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "dcp_present.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -876,6 +877,10 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     key.clip_space = regs.clipper_control.clip_space;
     key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;
     key.prim_type = regs.primitive_type;
+    key.quad_list_geometry = QuadListRoute::UsesGeometry(
+        QuadListRoute::Requested(), regs.primitive_type == AmdGpu::PrimitiveType::QuadList,
+        regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs,
+        instance.IsGeometryStageSupported());
     key.polygon_mode = regs.polygon_control.PolyMode();
     key.patch_control_points =
         regs.stage_enable.hs_en ? regs.ls_hs_config.hs_input_control_points : 0;
@@ -943,17 +948,18 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
             regs.clipper_control.dx_rasterization_kill ? 1 : 0;
         key.static_state.depth_bias_enable = regs.polygon_control.NeedsBias() ? 1 : 0;
         const auto topology = LiverpoolToVK::PrimitiveType(regs.primitive_type);
-        const bool is_list = topology == vk::PrimitiveTopology::ePointList ||
+        const bool geometry = key.quad_list_geometry;
+        const bool is_list = geometry || topology == vk::PrimitiveTopology::ePointList ||
                              topology == vk::PrimitiveTopology::eLineList ||
                              topology == vk::PrimitiveTopology::eTriangleList ||
                              topology == vk::PrimitiveTopology::eLineListWithAdjacency ||
                              topology == vk::PrimitiveTopology::eTriangleListWithAdjacency;
         const bool is_patch = regs.primitive_type == AmdGpu::PrimitiveType::PatchPrimitive ||
-                              regs.primitive_type == AmdGpu::PrimitiveType::QuadList ||
+                              (regs.primitive_type == AmdGpu::PrimitiveType::QuadList && !geometry) ||
                               regs.primitive_type == AmdGpu::PrimitiveType::RectList;
-        const bool prim_restart = (regs.enable_primitive_restart & 1) != 0 &&
-                                  (instance.IsListRestartSupported() || !is_list) &&
-                                  (instance.IsPatchListRestartSupported() || !is_patch);
+        const bool prim_restart = QuadListRoute::PrimitiveRestart(
+            (regs.enable_primitive_restart & 1) != 0, is_list, is_patch,
+            instance.IsListRestartSupported(), instance.IsPatchListRestartSupported());
         key.static_state.primitive_restart_enable = prim_restart ? 1 : 0;
     }
 

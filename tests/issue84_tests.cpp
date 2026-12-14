@@ -13,6 +13,7 @@
 #include "dcp_issue84_diag.h"
 #include "video_core/pipeline_cache_policy.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 
 namespace {
 
@@ -173,7 +174,7 @@ void TestStaticPipelineKeyAudit() {
         "depth_samples",      "color_samples",        "mrt_mask",
         "z_format",           "stencil_format",       "depth_clamp_enable",
         "prim_type",          "polygon_mode",         "clip_space",
-        "provoking_vtx_last", "depth_clip_enable",
+        "provoking_vtx_last", "depth_clip_enable",    "quad_list_geometry",
     };
     for (const char* field : key_fields) {
         CHECK(Contains(key_h, field));
@@ -240,22 +241,32 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 7u,
     };
+    // 2.0.0 aux patch shaders drop the clip distance slot of the emulated clip path.
+    const StoreIdentity v200{
+        .vendor_id = 0x5143,
+        .device_id = 0x1234,
+        .driver_id = 10,
+        .shader_binary_version = 9u,
+        .shader_meta_version = 8u,
+        .pipeline_key_version = 8u,
+    };
     const StoreIdentity current{
         .vendor_id = 0x5143,
         .device_id = 0x1234,
         .driver_id = 10,
-        .shader_binary_version = 8u,
+        .shader_binary_version = 9u,
         .shader_meta_version = 8u,
-        .pipeline_key_version = 8u,
+        .pipeline_key_version = 9u,
     };
     const auto old_blob = EncodeStoreIdentity(v141);
     const auto cur_blob = EncodeStoreIdentity(current);
     CHECK(CheckStore(old_blob, current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v161), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v170), current) == StoreVerdict::Incompatible);
+    CHECK(CheckStore(EncodeStoreIdentity(v200), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(cur_blob, current) == StoreVerdict::Reuse);
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp"),
-                   "PipelineKeyVersion = 8u;"));
+                   "PipelineKeyVersion = 9u;"));
 }
 
 void TestDiagnostics() {
@@ -458,7 +469,183 @@ void TestTessellationCornerSelection() {
     CHECK(Contains(raster, "issue84_diag.SetRoute("));
 }
 
+// DCP-PGWAAY: AYN Odin3 Portal (Adreno 830, system driver 512.800.72). Its log had 53843 TriFan draws
+// counted as unclassified and never sampled; the first use of each such pipeline is now reported.
+void TestPipelineFirstUseSamples() {
+    using namespace DcpIssue84Diag;
+    Monitor mon;
+    mon.Init(kQualcommVendorId, "");
+    mon.SetRoute({.interpolation = "fallback",
+                  .static_pipeline_state = true,
+                  .dynamic_vertex_input = true,
+                  .feedback_loop = false});
+    std::vector<std::string> lines;
+    const auto sink = [&](const char* s) { lines.emplace_back(s); };
+
+    DrawInfo sprite{};
+    sprite.prim_type = 5;
+    sprite.indexed = true;
+    sprite.vertex_count = 4;
+    sprite.vs_hash = 0x0a17e81aull;
+    sprite.ps_hash = 0xec957f1dull;
+    sprite.pipeline_hash = 0x1234ull;
+    sprite.blend_enable_mask = 1;
+    sprite.blend_cb0_src = 4;
+    sprite.blend_cb0_dst = 5;
+    sprite.interp_smooth = 2;
+    sprite.num_vertex_attribs = 3;
+    sprite.vertex_attribs[0] = {.data_format = 13, .num_format = 7, .elements = 3, .stride = 24};
+    sprite.vertex_attribs[1] = {.data_format = 10, .num_format = 0, .elements = 4, .stride = 24};
+    sprite.vertex_attribs[2] = {.data_format = 5, .num_format = 7, .elements = 2, .stride = 24};
+    sprite.ps_inputs = 2;
+    sprite.ps_textures = 1;
+    CHECK(!Classify(sprite).has_value());
+
+    sprite.first_use = mon.NotePipeline(sprite.pipeline_hash, false);
+    CHECK(sprite.first_use);
+    sprite.frame = 10;
+    mon.Observe(sprite, sink);
+    CHECK(lines.size() == 1);
+    CHECK(Contains(lines[0], "Issue84 diag [pipeline] f=10"));
+    CHECK(Contains(lines[0], "topo=TriFan idx=1 verts=4"));
+    CHECK(Contains(lines[0], "blend=0x1(4/5/0)"));
+    CHECK(Contains(lines[0], "interp=f0/s2/n0/c0"));
+    CHECK(Contains(lines[0], "vin=d13/n7/e3/s24,d10/n0/e4/s24,d5/n7/e2/s24"));
+    CHECK(Contains(lines[0], "ps_in=2/flat0 tex=1"));
+    CHECK(mon.Emitted() == 0);
+    CHECK(mon.GetStats().classified == 0);
+
+    // Later draws of the same pipeline are counted only.
+    sprite.first_use = mon.NotePipeline(sprite.pipeline_hash, false);
+    CHECK(!sprite.first_use);
+    mon.Observe(sprite, sink);
+    CHECK(lines.size() == 1);
+
+    // A classified draw keeps its category even on first use: no duplicate sample line.
+    DrawInfo fade{};
+    fade.prim_type = kQuadList;
+    fade.pipeline_hash = 0x3881f7bcull;
+    fade.first_use = mon.NotePipeline(fade.pipeline_hash, true);
+    fade.ps_inputs = 1;
+    fade.ps_flat_inputs = 1;
+    mon.Observe(fade, sink);
+    CHECK(lines.size() == 2 && Contains(lines[1], "Issue84 diag [tess-rect-quad]"));
+    CHECK(Contains(lines[1], "vin=none ps_in=1/flat1 tex=0"));
+    CHECK(mon.PipelineSamples() == 1 && mon.Emitted() == 1);
+
+    // The sample budget is bounded and independent of the event budget.
+    for (std::uint32_t i = 0; i < kMaxPipelineSamples + 8; ++i) {
+        DrawInfo d = sprite;
+        d.pipeline_hash = 0x20000ull + i;
+        d.first_use = mon.NotePipeline(d.pipeline_hash, false);
+        mon.Observe(d, sink);
+    }
+    CHECK(mon.PipelineSamples() == kMaxPipelineSamples);
+    CHECK(mon.Emitted() == 1 && mon.Active());
+    std::uint32_t samples = 0;
+    for (const auto& line : lines) {
+        samples += Contains(line, "Issue84 diag [pipeline]") ? 1u : 0u;
+    }
+    CHECK(samples == kMaxPipelineSamples);
+
+    DrawInfo many = sprite;
+    many.num_vertex_attribs = kMaxSampledAttribs + 2;
+    CHECK(Contains(Format(Event{Category::PipelineFirstUse, many}), "d0/n0/e0/s0,+ ps_in="));
+
+    sprite.first_use = false;
+    sprite.frame = kFirstSummaryFrame;
+    mon.Observe(sprite, sink);
+    CHECK(Contains(lines.back(), "Issue84 summary f=300"));
+    CHECK(Contains(lines.back(), "feedback_loop:no samples=48"));
+
+    const std::string raster =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
+    CHECK(Contains(raster, "info.first_use = issue84_diag.NotePipeline(info.pipeline_hash,"));
+    CHECK(Contains(raster, "FillIssue84PipelineSample(pipeline, info);"));
+    CHECK(Contains(raster, "regs.ps_inputs[i].flat_shade"));
+}
+
 } // namespace
+
+// DCP-PGWAAY: clip distance emulation shifts the vertex parameters one location up and passes
+// the distances in location 0; the generated patch and geometry stages forward that layout.
+void TestGeneratedStagesForwardClipDistances() {
+    const std::string aux =
+        ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp");
+    CHECK(Contains(aux, "const u32 shift = fs_info.clip_distance_emulation ? 1U : 0U;"));
+    CHECK(Contains(aux, "slots.push_back({0U, false});"));
+    CHECK(Contains(aux, "slots.push_back({input.param_index + shift, bool(input.is_flat)});"));
+    CHECK(!Contains(aux, "spv::Decoration::Location, input.param_index);"));
+
+    const std::string context =
+        ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/spirv_emit_context.cpp");
+    CHECK(Contains(context, "DefineOutput(F32[num_components], i + (needs_clip_distance_emulation ? 1 : 0))"));
+    CHECK(Contains(context, "clip_distances = Id{DefineOutput(F32[MaxEmulatedClipDistances], 0)};"));
+
+    // The discard fragment shader and the quad geometry shader are kept with the patch stages,
+    // so a pipeline preloaded from the cache never compiles an empty module.
+    const std::string serialization =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
+    CHECK(Contains(serialization, "sdata.Write(tes);\n    sdata.Write(fragment);\n    sdata.Write(geometry);"));
+    CHECK(Contains(serialization, "sdata.Read(tes);\n    sdata.Read(fragment);\n    sdata.Read(geometry);"));
+}
+
+// DCP-PGWAAY: the experimental geometry route for quad lists is chosen only by name, and restart
+// then follows the list rules of its line-adjacency topology.
+void TestQuadListRoute() {
+    using namespace Vulkan::QuadListRoute;
+    CHECK(Parse(nullptr) == Route::Tessellation);
+    CHECK(Parse("") == Route::Tessellation);
+    CHECK(Parse("tessellation") == Route::Tessellation);
+    CHECK(Parse("Geometry") == Route::Tessellation);
+    CHECK(Parse("geometry ") == Route::Tessellation);
+    CHECK(Parse("1") == Route::Tessellation);
+    CHECK(Parse("geometry") == Route::Geometry);
+    CHECK(std::strcmp(Name(Route::Tessellation), "tessellation") == 0);
+
+    CHECK(UsesGeometry(Route::Geometry, true, true, true));
+    CHECK(!UsesGeometry(Route::Tessellation, true, true, true));
+    CHECK(!UsesGeometry(Route::Geometry, false, true, true));
+    CHECK(!UsesGeometry(Route::Geometry, true, false, true));
+    CHECK(!UsesGeometry(Route::Geometry, true, true, false));
+
+    // Quad list restart without patch-list restart support: dropped on tessellation, kept on the
+    // geometry route when list restart is supported.
+    CHECK(!PrimitiveRestart(true, false, true, true, false));
+    CHECK(PrimitiveRestart(true, true, false, true, false));
+    CHECK(!PrimitiveRestart(true, true, false, false, true));
+    CHECK(!PrimitiveRestart(false, true, false, true, true));
+
+    const std::string cache_cpp =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp");
+    CHECK(Contains(cache_cpp, "key.quad_list_geometry = QuadListRoute::UsesGeometry(\n        QuadListRoute::Requested(),"));
+    CHECK(Contains(cache_cpp, "regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs,"));
+    CHECK(Contains(cache_cpp, "instance.IsGeometryStageSupported());"));
+    CHECK(Contains(cache_cpp, "(regs.primitive_type == AmdGpu::PrimitiveType::QuadList && !geometry)"));
+
+    const std::string pipe_cpp =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
+    CHECK(Contains(pipe_cpp, "return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency"));
+    CHECK(Contains(pipe_cpp, "key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;"));
+    CHECK(Contains(pipe_cpp, "} else if (key.quad_list_geometry) {"));
+    CHECK(Contains(pipe_cpp, "EmitQuadListGeometryShader(\n                fs_info, key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last,"));
+    CHECK(Contains(pipe_cpp, ": mask_geometry_module);"));
+
+    const std::string aux =
+        ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp");
+    CHECK(Contains(aux, "for (const s32 corner : {0, 1, 3, 2}) {"));
+    CHECK(Contains(aux, "const s32 provoking = provoking_last ? 3 : 0;"));
+    CHECK(Contains(aux, "AddExecutionMode(main, spv::ExecutionMode::InputLinesAdjacency);"));
+
+    const std::string raster =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
+    CHECK(Contains(raster, "UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey().quad_list_geometry);"));
+    CHECK(Contains(raster, "rect_lists=tessellation quad_lists=%s"));
+
+    const std::string boot = ReadSource("android/native/game_boot.c");
+    CHECK(Contains(boot, "if (strcmp(key, \"quad_list_route\") == 0) *(int *)user = strcmp(value, \"geometry\") == 0;"));
+    CHECK(Contains(boot, "setenv(\"DCP_QUAD_LIST_ROUTE\", \"geometry\", 1);"));
+}
 
 int main() {
     TestFeedbackLoopFallbackRouting();
@@ -469,6 +656,9 @@ int main() {
     TestDiagnostics();
     TestTessEmulatedDraws();
     TestTessellationCornerSelection();
+    TestPipelineFirstUseSamples();
+    TestGeneratedStagesForwardClipDistances();
+    TestQuadListRoute();
     if (g_failures) {
         std::printf("issue #84 tests: %d failure(s)\n", g_failures);
         return 1;

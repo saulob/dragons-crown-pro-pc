@@ -23,4 +23,9 @@ enum class AuxShaderType : u32 {
                                                       const HwFragmentRuntimeInfo& fs_info,
                                                       u32 spirv_version = 0x00010500);
 
+/// dcp: the opt-in geometry route for quad lists drawn as line-adjacency primitives.
+[[nodiscard]] std::vector<u32> EmitQuadListGeometryShader(const HwFragmentRuntimeInfo& fs_info,
+                                                          bool provoking_last,
+                                                          u32 spirv_version = 0x00010500);
+
 } // namespace Shader::Backend::SPIRV

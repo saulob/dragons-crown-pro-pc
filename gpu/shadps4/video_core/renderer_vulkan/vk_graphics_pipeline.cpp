@@ -44,6 +44,11 @@ u32 AuxSpirvVersion(const Shader::Profile& profile) {
     return std::min<u32>(profile.supported_spirv, 0x00010500);
 }
 
+vk::PrimitiveTopology PipelineTopology(const GraphicsPipelineKey& key) {
+    return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency
+                                  : LiverpoolToVK::PrimitiveType(key.prim_type);
+}
+
 std::string DescribeKey(const GraphicsPipelineKey& key, std::span<const vk::Format> color_formats,
                         const vk::PipelineRenderingCreateInfo& rendering) {
     std::string colors;
@@ -128,14 +133,15 @@ GraphicsPipeline::GraphicsPipeline(
         .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
     };
 
-    const auto topology = LiverpoolToVK::PrimitiveType(key.prim_type);
+    const auto topology = PipelineTopology(key);
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = topology,
         .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
 
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_quad_list =
+        key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
     };
@@ -250,6 +256,19 @@ GraphicsPipeline::GraphicsPipeline(
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eGeometry,
             .module = modules[stage],
+            .pName = "main",
+        });
+    } else if (key.quad_list_geometry) {
+        if (!preloading) {
+            const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
+            sdata.geometry = Shader::Backend::SPIRV::EmitQuadListGeometryShader(
+                fs_info, key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last,
+                AuxSpirvVersion(profile));
+        }
+        mask_geometry_module = CompileSPV(sdata.geometry, instance.GetDevice());
+        shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eGeometry,
+            .module = mask_geometry_module,
             .pName = "main",
         });
     }
@@ -652,7 +671,8 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     const vk::Device device = instance.GetDevice();
     const auto state_route = GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities());
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_quad_list =
+        key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;
 
     const bool eds1 = instance.IsExtendedDynamicStateSupported();
     const bool eds2 = instance.IsExtendedDynamicState2Supported();
@@ -670,7 +690,7 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         .pVertexAttributeDescriptions = mask_vertex_attributes.data(),
     };
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
-        .topology = LiverpoolToVK::PrimitiveType(key.prim_type),
+        .topology = PipelineTopology(key),
         .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
@@ -770,7 +790,9 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         }
     };
     add_stage(vk::ShaderStageFlagBits::eVertex, shader_modules[u32(Shader::SwStage::Vertex)]);
-    add_stage(vk::ShaderStageFlagBits::eGeometry, shader_modules[u32(Shader::SwStage::Geometry)]);
+    add_stage(vk::ShaderStageFlagBits::eGeometry, shader_modules[u32(Shader::SwStage::Geometry)]
+                                                      ? shader_modules[u32(Shader::SwStage::Geometry)]
+                                                      : mask_geometry_module);
     add_stage(vk::ShaderStageFlagBits::eTessellationControl,
               shader_modules[u32(Shader::SwStage::TessellationControl)]
                   ? shader_modules[u32(Shader::SwStage::TessellationControl)]

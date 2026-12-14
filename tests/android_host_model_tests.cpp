@@ -1191,6 +1191,69 @@ static void retroid_pocket6_cases() {
     check(Choose(Request::Auto, android14).source == Source::Bundled, "rp6: on API 34 Automatic keeps Mesa Turnip");
 }
 
+// DCP-PGWAAY: AYN Odin3 Portal (Snapdragon 8 Elite, Adreno 830 chip id 0x44050000, KGSL, Android 15). Mesa Turnip and
+// Turnip Legacy are not enabled for Adreno 8xx, so Automatic keeps the system driver; Turnip Faux123 declares 8xx and
+// is a choice by hand only.
+static void odin3_portal_cases() {
+    using namespace DcpVulkanDriver;
+    Facts odin;
+    odin.kgsl_device = true;
+    odin.chip_id = 0x44050000;
+    odin.api_level = 35;
+    odin.page_size = 4096;
+    odin.hooks_ready = true;
+    odin.bundled = bundled_descriptor("turnip.txt");
+    odin.legacy = bundled_descriptor("turnip-legacy.txt");
+    odin.extra = bundled_descriptor("turnip-faux123.txt");
+    check(odin.extra.id == "turnip-faux123" && odin.extra.family == Family::Turnip && odin.extra.min_api == 30 &&
+              odin.extra.generations == "678" && odin.extra.page_size == 16384,
+          "odin3: the Turnip Faux123 descriptor is read");
+    check(ChipGeneration(odin.chip_id) == 8, "odin3: chip id 0x44050000 is Adreno 8xx");
+    check(ModelFit(odin.extra, odin).fit == Fit::Declared && Incompatibility(odin.extra, odin).empty(),
+          "odin3: Adreno 830 is a declared GPU of Turnip Faux123 on API 35");
+    check(ModelFit(odin.bundled, odin).fit == Fit::Incompatible &&
+              Incompatibility(odin.bundled, odin).find("not enabled for this Adreno GPU (chip id 0x44050000)") !=
+                  std::string::npos &&
+              ModelFit(odin.legacy, odin).fit == Fit::Incompatible,
+          "odin3: Mesa Turnip and Turnip Legacy are not enabled for Adreno 8xx");
+
+    const Choice automatic = Choose(Request::Auto, odin);
+    check(!automatic.Custom() && !automatic.refused && automatic.reason.find("system driver") == 0 &&
+              automatic.reason.find("0x44050000") != std::string::npos,
+          "odin3: Automatic keeps the system driver and says why Turnip was skipped");
+    check(DriverKey(automatic.source, odin) == "system", "odin3: the recovery record names the system driver");
+
+    const Choice faux = Choose(Request::Extra, odin);
+    check(faux.source == Source::Extra && faux.family == Family::Turnip && !faux.refused && !faux.recovery &&
+              faux.reason.find("Turnip Faux123") != std::string::npos,
+          "odin3: Turnip Faux123 chosen by hand is loaded");
+    check(DriverKey(faux.source, odin) == "extra:turnip-faux123", "odin3: Faux123 has its own recovery key");
+    check(Choose(Request::Turnip, odin).refused && Choose(Request::TurnipLegacy, odin).refused,
+          "odin3: Mesa Turnip chosen by hand is refused, not loaded");
+    const Choice system = Choose(Request::System, odin);
+    check(system.source == Source::System && !system.refused, "odin3: the system driver stays an explicit choice");
+
+    check(LoadedDriverError(Family::Turnip, true, 1, kTurnipDriverId, true).empty(),
+          "odin3: a Turnip answer with the package mapped is accepted");
+    check(LoadedDriverError(Family::Turnip, true, 1, kQualcommDriverId, true).find("another driver answered") !=
+              std::string::npos,
+          "odin3: the Qualcomm driver answering for Faux123 is reported as a failed load");
+
+    Facts failed = odin;
+    failed.blocked = "extra:turnip-faux123\n";
+    const Choice after = Choose(Request::Extra, failed);
+    check(after.recovery && !after.Custom() && !after.refused,
+          "odin3: after Faux123 failed, the hand choice recovers to the system driver");
+
+    Facts no_extra = odin;
+    no_extra.extra = {};
+    check(Choose(Request::Extra, no_extra).refused, "odin3: without the Faux123 package the hand choice is refused");
+    Facts old_api = odin;
+    old_api.api_level = 29;
+    check(Incompatibility(odin.extra, old_api).find("needs Android API 30") != std::string::npos,
+          "odin3: Faux123 is refused below its minimum API");
+}
+
 int main() {
     background_cases();
     gpu_record_cases();
@@ -1204,6 +1267,7 @@ int main() {
     driver_state_cases();
     driver_cache_cases();
     retroid_pocket6_cases();
+    odin3_portal_cases();
     pad_cases();
     virtual_pad_cases();
     surface_cases();

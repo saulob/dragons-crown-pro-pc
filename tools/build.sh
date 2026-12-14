@@ -599,9 +599,9 @@ if ((test)); then
     if ((test_only)); then
         printf 'Vulkan compatibility GPU tests: SKIPPED (--test-only)\n'
     else
-        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set and rect/quad list tessellation fallbacks on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
     fi
-    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' "$build_dir/bin/dcp-issue84-tests"
+    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"

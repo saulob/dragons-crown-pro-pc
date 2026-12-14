@@ -1,6 +1,6 @@
 // Headless Vulkan execution of the compatibility fallbacks on this machine's GPU (no window, no surface): each scenario
 // caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote,
-// including rect and quad lists drawn through the renderer's generated tessellation shaders.
+// including rect and quad lists drawn through the renderer's generated tessellation and geometry shaders.
 // Validation layer errors fail a scenario when the layer is installed; no usable device reports SKIPPED.
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +28,10 @@
 #include "compat_fill_vert.h"
 #include "compat_patch_frag.h"
 #include "compat_patch_vert.h"
+#include "compat_quad_clip_frag.h"
+#include "compat_quad_clip_vert.h"
+#include "compat_quad_frag.h"
+#include "compat_quad_vert.h"
 #include "compat_store_comp.h"
 #include "fault_buffer_process_comp.h"
 #include "video_core/buffer_cache/fault_report.h"
@@ -507,6 +511,455 @@ void TestRectQuadTessellation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore time
     gpu.Destroy(readback);
 }
 
+enum class QuadRoute { Tessellation, Geometry };
+
+constexpr u32 kQuadColors = 0, kQuadAffine = 1, kQuadTexture = 2, kQuadTranslucent = 3, kQuadPerspective = 4,
+              kQuadFlat = 5;
+
+struct QuadCase {
+    const char* name;
+    u32 mode;
+    bool clip = false;
+    u32 clip_mask = 0;
+    bool provoking_last = false;
+    bool indexed = false;
+};
+
+/// Shared state of the quad list interpolation cases: target, readback, a 32x32 texture of four 16x16
+/// regions (red, green / blue, white) and the test shaders with and without clip distance emulation.
+struct QuadRig {
+    Gpu& gpu;
+    vk::CommandPool pool;
+    vk::Semaphore timeline;
+    u64& tick;
+    Image color{};
+    Image texture{};
+    Buffer readback{};
+    Buffer upload{};
+    Buffer indices{};
+    vk::Sampler sampler{};
+    vk::DescriptorSetLayout set_layout{};
+    vk::DescriptorPool descriptor_pool{};
+    vk::DescriptorSet set{};
+    vk::PipelineLayout layout{};
+    std::array<vk::ShaderModule, 2> vert{};
+    std::array<vk::ShaderModule, 2> frag{};
+};
+
+void SubmitAndWait(QuadRig& rig, vk::CommandBuffer cmd) {
+    ++rig.tick;
+    const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                        .pSignalSemaphoreValues = &rig.tick};
+    const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                .commandBufferCount = 1,
+                                .pCommandBuffers = &cmd,
+                                .signalSemaphoreCount = 1,
+                                .pSignalSemaphores = &rig.timeline};
+    CHECK(rig.gpu.queue.submit(submit) == vk::Result::eSuccess);
+    const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &rig.timeline, .pValues = &rig.tick};
+    CHECK(rig.gpu.device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+}
+
+constexpr std::array<std::array<u8, 4>, 4> kQuadCornerColors{{
+    {255, 0, 0, 255},
+    {0, 255, 0, 255},
+    {0, 0, 255, 255},
+    {255, 255, 255, 255},
+}};
+
+/// Corner colors by quadrant: top left, top right, bottom right, bottom left (the vertex order).
+u32 QuadrantCorner(u32 x, u32 y) {
+    const bool right = x >= Gpu::kSize / 2;
+    const bool bottom = y >= Gpu::kSize / 2;
+    return bottom ? (right ? 2u : 3u) : (right ? 1u : 0u);
+}
+
+void CreateQuadRig(QuadRig& rig) {
+    Gpu& gpu = rig.gpu;
+    const vk::Device device = gpu.device;
+    rig.color = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                              vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                              vk::ImageAspectFlagBits::eColor);
+    rig.texture = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                                vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                                vk::ImageAspectFlagBits::eColor);
+    rig.readback = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferDst);
+    rig.upload = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferSrc);
+    rig.indices = gpu.MakeBuffer(4 * sizeof(u16), vk::BufferUsageFlagBits::eIndexBuffer);
+    auto* texels = static_cast<u8*>(rig.upload.mapped);
+    for (u32 y = 0; y < Gpu::kSize; ++y) {
+        for (u32 x = 0; x < Gpu::kSize; ++x) {
+            std::memcpy(texels + (y * Gpu::kSize + x) * 4, kQuadCornerColors[QuadrantCorner(x, y)].data(), 4);
+        }
+    }
+    const std::array<u16, 4> quad_indices{0, 1, 2, 3};
+    std::memcpy(rig.indices.mapped, quad_indices.data(), sizeof(quad_indices));
+
+    rig.sampler = device
+                      .createSampler({.magFilter = vk::Filter::eNearest,
+                                      .minFilter = vk::Filter::eNearest,
+                                      .mipmapMode = vk::SamplerMipmapMode::eNearest,
+                                      .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+                                      .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+                                      .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+                                      .maxLod = 0.0f})
+                      .value;
+    const vk::DescriptorSetLayoutBinding binding{.binding = 0,
+                                                 .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                                 .descriptorCount = 1,
+                                                 .stageFlags = vk::ShaderStageFlagBits::eFragment};
+    rig.set_layout = device.createDescriptorSetLayout({.bindingCount = 1, .pBindings = &binding}).value;
+    const vk::DescriptorPoolSize pool_size{.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1};
+    rig.descriptor_pool =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size}).value;
+    rig.set = device.allocateDescriptorSets({.descriptorPool = rig.descriptor_pool,
+                                             .descriptorSetCount = 1,
+                                             .pSetLayouts = &rig.set_layout})
+                  .value.front();
+    const vk::DescriptorImageInfo image_info{.sampler = rig.sampler,
+                                             .imageView = rig.texture.view,
+                                             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+    const vk::WriteDescriptorSet write{.dstSet = rig.set,
+                                       .dstBinding = 0,
+                                       .descriptorCount = 1,
+                                       .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                       .pImageInfo = &image_info};
+    device.updateDescriptorSets(1, &write, 0, nullptr);
+    const vk::PushConstantRange push{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, .size = 8};
+    rig.layout = device
+                     .createPipelineLayout({.setLayoutCount = 1,
+                                            .pSetLayouts = &rig.set_layout,
+                                            .pushConstantRangeCount = 1,
+                                            .pPushConstantRanges = &push})
+                     .value;
+    rig.vert = {gpu.Module(COMPAT_QUAD_VERT), gpu.Module(COMPAT_QUAD_CLIP_VERT)};
+    rig.frag = {gpu.Module(COMPAT_QUAD_FRAG), gpu.Module(COMPAT_QUAD_CLIP_FRAG)};
+
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = rig.pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    Barrier(cmd, rig.texture.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
+    cmd.copyBufferToImage(rig.upload.buffer, rig.texture.image, vk::ImageLayout::eTransferDstOptimal,
+                          vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                              .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+    Barrier(cmd, rig.texture.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eTransferDstOptimal,
+            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eCopy,
+            vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+            vk::AccessFlagBits2::eShaderSampledRead);
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    SubmitAndWait(rig, cmd);
+    device.freeCommandBuffers(rig.pool, cmd);
+}
+
+void DestroyQuadRig(QuadRig& rig) {
+    const vk::Device device = rig.gpu.device;
+    for (u32 i = 0; i < 2; ++i) {
+        device.destroyShaderModule(rig.vert[i]);
+        device.destroyShaderModule(rig.frag[i]);
+    }
+    device.destroyPipelineLayout(rig.layout);
+    device.destroyDescriptorPool(rig.descriptor_pool);
+    device.destroyDescriptorSetLayout(rig.set_layout);
+    device.destroySampler(rig.sampler);
+    rig.gpu.Destroy(rig.color);
+    rig.gpu.Destroy(rig.texture);
+    rig.gpu.Destroy(rig.readback);
+    rig.gpu.Destroy(rig.upload);
+    rig.gpu.Destroy(rig.indices);
+}
+
+/// The fragment inputs the renderer passes to the generated stages: a smooth parameter and a flat one.
+Shader::HwFragmentRuntimeInfo QuadFragmentInputs(bool clip) {
+    Shader::HwFragmentRuntimeInfo fs{};
+    fs.num_inputs = 2;
+    fs.inputs[0] = {.param_index = 0, .is_default = false, .is_flat = false, .default_value = 0};
+    fs.inputs[1] = {.param_index = 1, .is_default = false, .is_flat = true, .default_value = 0};
+    fs.clip_distance_emulation = clip;
+    return fs;
+}
+
+const u8* DrawQuad(QuadRig& rig, QuadRoute route, const QuadCase& c) {
+    using Shader::Backend::SPIRV::AuxShaderType;
+    using Shader::Backend::SPIRV::EmitAuxilaryTessShader;
+    using Shader::Backend::SPIRV::EmitQuadListGeometryShader;
+    constexpr u32 kSpirv13 = 0x00010300;
+    Gpu& gpu = rig.gpu;
+    const vk::Device device = gpu.device;
+    const auto fs = QuadFragmentInputs(c.clip);
+    const bool tess = route == QuadRoute::Tessellation;
+    std::vector<vk::ShaderModule> generated;
+    std::vector<vk::PipelineShaderStageCreateInfo> stages{
+        {.stage = vk::ShaderStageFlagBits::eVertex, .module = rig.vert[c.clip], .pName = "main"}};
+    if (tess) {
+        generated.push_back(gpu.Module(EmitAuxilaryTessShader(AuxShaderType::QuadListTCS, fs, kSpirv13)));
+        generated.push_back(gpu.Module(EmitAuxilaryTessShader(AuxShaderType::PassthroughTES, fs, kSpirv13)));
+        stages.push_back(
+            {.stage = vk::ShaderStageFlagBits::eTessellationControl, .module = generated[0], .pName = "main"});
+        stages.push_back(
+            {.stage = vk::ShaderStageFlagBits::eTessellationEvaluation, .module = generated[1], .pName = "main"});
+    } else {
+        generated.push_back(gpu.Module(EmitQuadListGeometryShader(fs, c.provoking_last, kSpirv13)));
+        stages.push_back({.stage = vk::ShaderStageFlagBits::eGeometry, .module = generated[0], .pName = "main"});
+    }
+    stages.push_back({.stage = vk::ShaderStageFlagBits::eFragment, .module = rig.frag[c.clip], .pName = "main"});
+
+    const bool blend = c.mode == kQuadTranslucent;
+    const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    const vk::PipelineInputAssemblyStateCreateInfo assembly{
+        .topology = tess ? vk::PrimitiveTopology::ePatchList : vk::PrimitiveTopology::eLineListWithAdjacency};
+    const vk::PipelineTessellationStateCreateInfo tessellation{.patchControlPoints = 4};
+    const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
+    const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone, .lineWidth = 1.0f};
+    const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+    const vk::PipelineColorBlendAttachmentState blend_state{
+        .blendEnable = blend,
+        .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+        .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .colorBlendOp = vk::BlendOp::eAdd,
+        .srcAlphaBlendFactor = vk::BlendFactor::eSrcAlpha,
+        .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .alphaBlendOp = vk::BlendOp::eAdd,
+        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+    const vk::PipelineColorBlendStateCreateInfo blending{.attachmentCount = 1, .pAttachments = &blend_state};
+    const vk::DynamicState dynamic_states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = dynamic_states};
+    const vk::Format color_format = vk::Format::eR8G8B8A8Unorm;
+    const vk::PipelineRenderingCreateInfo rendering_ci{.colorAttachmentCount = 1,
+                                                       .pColorAttachmentFormats = &color_format};
+    const vk::GraphicsPipelineCreateInfo pipeline_ci{
+        .pNext = &rendering_ci,
+        .stageCount = u32(stages.size()),
+        .pStages = stages.data(),
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &assembly,
+        .pTessellationState = tess ? &tessellation : nullptr,
+        .pViewportState = &viewport,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pColorBlendState = &blending,
+        .pDynamicState = &dynamic,
+        .layout = rig.layout,
+    };
+    const auto [pipeline_result, pipeline] = device.createGraphicsPipeline({}, pipeline_ci);
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = rig.pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentRead);
+    // Translucent quads blend over opaque blue; the others start from transparent black (uncovered).
+    const std::array<float, 4> clear = blend ? std::array<float, 4>{0.0f, 0.0f, 1.0f, 1.0f}
+                                             : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+    const vk::RenderingAttachmentInfo color_attachment{
+        .imageView = rig.color.view,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = {.color = {.float32 = clear}},
+    };
+    cmd.beginRendering({.renderArea = {{0, 0}, {Gpu::kSize, Gpu::kSize}},
+                        .layerCount = 1,
+                        .colorAttachmentCount = 1,
+                        .pColorAttachments = &color_attachment});
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, rig.layout, 0, rig.set, nullptr);
+    cmd.setViewport(0, vk::Viewport{0, 0, float(Gpu::kSize), float(Gpu::kSize), 0.0f, 1.0f});
+    cmd.setScissor(0, vk::Rect2D{{0, 0}, {Gpu::kSize, Gpu::kSize}});
+    const std::array<s32, 2> push{s32(c.mode), s32(c.clip_mask)};
+    cmd.pushConstants(rig.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 8,
+                      push.data());
+    if (c.indexed) {
+        // A vertex offset of one quad and a second instance moved off the target, as guest draws use them.
+        cmd.bindIndexBuffer(rig.indices.buffer, 0, vk::IndexType::eUint16);
+        cmd.drawIndexed(4, 2, 0, 4, 0);
+    } else {
+        cmd.draw(4, 1, 0, 0);
+    }
+    cmd.endRendering();
+    Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+            vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+            vk::AccessFlagBits2::eTransferRead);
+    cmd.copyImageToBuffer(rig.color.image, vk::ImageLayout::eTransferSrcOptimal, rig.readback.buffer,
+                          vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                              .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+    const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                     .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                     .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    SubmitAndWait(rig, cmd);
+
+    device.freeCommandBuffers(rig.pool, cmd);
+    device.destroyPipeline(pipeline);
+    for (const vk::ShaderModule module : generated) {
+        device.destroyShaderModule(module);
+    }
+    return static_cast<const u8*>(rig.readback.mapped);
+}
+
+bool Near(u8 value, float expected, int tolerance = 3) {
+    return std::abs(int(value) - int(expected * 255.0f + 0.5f)) <= tolerance;
+}
+
+bool SameColor(const u8* p, const std::array<u8, 4>& color) {
+    for (u32 i = 0; i < 4; ++i) {
+        if (std::abs(int(p[i]) - int(color[i])) > 3) {
+            return false;
+        }
+    }
+    return true;
+}
+
+float PixelCenter(u32 coordinate) {
+    return (float(coordinate) + 0.5f) / float(Gpu::kSize);
+}
+
+/// Every pixel of both triangles, the diagonals included, against what the case must produce.
+u32 CountQuadMismatches(QuadRoute route, const QuadCase& c, const u8* pixels) {
+    const auto at = [&](u32 x, u32 y) { return pixels + (y * Gpu::kSize + x) * 4; };
+    const u32 last = Gpu::kSize - 1;
+    u32 mismatches = 0;
+    const auto expect = [&](bool ok) { mismatches += ok ? 0u : 1u; };
+    switch (c.mode) {
+    case kQuadColors: {
+        expect(at(0, 0)[0] > 200 && at(0, 0)[1] < 55 && at(0, 0)[2] < 55);
+        expect(at(last, 0)[0] < 55 && at(last, 0)[1] > 200 && at(last, 0)[2] < 55);
+        expect(at(last, last)[0] < 55 && at(last, last)[1] < 55 && at(last, last)[2] > 200);
+        expect(at(0, last)[0] > 200 && at(0, last)[1] > 200 && at(0, last)[2] > 200);
+        // Interpolated, not one solid color per triangle: no jump between neighbours, and the center
+        // is a blend of corners.
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                for (u32 ch = 0; ch < 3; ++ch) {
+                    if (x + 1 < Gpu::kSize) {
+                        expect(std::abs(int(at(x, y)[ch]) - int(at(x + 1, y)[ch])) <= 16);
+                    }
+                    if (y + 1 < Gpu::kSize) {
+                        expect(std::abs(int(at(x, y)[ch]) - int(at(x, y + 1)[ch])) <= 16);
+                    }
+                }
+            }
+        }
+        const u8* center = at(Gpu::kSize / 2, Gpu::kSize / 2);
+        bool blended = false;
+        for (u32 ch = 0; ch < 3; ++ch) {
+            blended |= center[ch] >= 55 && center[ch] <= 200;
+        }
+        expect(blended);
+        break;
+    }
+    case kQuadAffine:
+    case kQuadPerspective:
+    case kQuadTranslucent:
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                const u8* p = at(x, y);
+                const float s = PixelCenter(x);
+                const float t = PixelCenter(y);
+                const bool kept = !c.clip || (((c.clip_mask & 1) == 0 || x >= 8) &&
+                                              ((c.clip_mask & 2) == 0 || y < 24) &&
+                                              ((c.clip_mask & 4) == 0 || x < 24) &&
+                                              ((c.clip_mask & 8) == 0 || y >= 8));
+                if (!kept) {
+                    expect(p[3] == 0);
+                } else if (c.mode == kQuadAffine) {
+                    expect(Near(p[0], s) && Near(p[1], t) && p[2] <= 3 && p[3] == 255);
+                } else if (c.mode == kQuadPerspective) {
+                    // Left corners at w = 1, right corners at w = 3: perspective-correct u is affine in
+                    // u / w and 1 / w, so both triangles agree whatever the diagonal.
+                    const float u = (s / 3.0f) / ((1.0f - s) + s / 3.0f);
+                    expect(Near(p[0], u) && p[2] <= 3 && p[3] == 255);
+                } else {
+                    expect(Near(p[0], 0.5f * s) && Near(p[1], 0.5f * t) && Near(p[2], 0.5f) && Near(p[3], 0.75f));
+                }
+            }
+        }
+        break;
+    case kQuadTexture:
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                expect(SameColor(at(x, y), kQuadCornerColors[QuadrantCorner(x, y)]));
+            }
+        }
+        break;
+    case kQuadFlat: {
+        // A flat input is one vertex's value over each triangle. The geometry route gives both triangles
+        // the quad's provoking vertex (first or last), as a hardware quad does.
+        std::set<u32> seen;
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                u32 match = 4;
+                for (u32 corner = 0; corner < 4; ++corner) {
+                    if (SameColor(at(x, y), kQuadCornerColors[corner])) {
+                        match = corner;
+                    }
+                }
+                expect(match < 4);
+                seen.insert(match);
+            }
+        }
+        if (route == QuadRoute::Geometry) {
+            expect(seen.size() == 1 && *seen.begin() == (c.provoking_last ? 3u : 0u));
+        } else {
+            expect(seen.size() <= 2);
+        }
+        break;
+    }
+    default:
+        expect(false);
+        break;
+    }
+    return mismatches;
+}
+
+/// Quad lists through the renderer's generated stages (DCP-PGWAAY, Issue #84): tessellation patches, the
+/// default, and the opt-in geometry route. Real shader paths, checked over both triangles and the diagonal.
+void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick, bool tessellation,
+                               bool geometry) {
+    QuadRig rig{gpu, pool, timeline, tick};
+    CreateQuadRig(rig);
+    const QuadCase cases[] = {
+        {"four vertex colors", kQuadColors},
+        {"affine attribute", kQuadAffine},
+        {"indexed, vertex offset, two instances", kQuadAffine, false, 0, false, true},
+        {"four-region texture", kQuadTexture},
+        {"translucent over blue", kQuadTranslucent},
+        {"perspective", kQuadPerspective},
+        {"flat, provoking first", kQuadFlat},
+        {"flat, provoking last", kQuadFlat, false, 0, true},
+        {"clip emulation, no planes", kQuadAffine, true, 0},
+        {"clip emulation, x planes (components 0, 2)", kQuadAffine, true, 0b0101},
+        {"clip emulation, y planes (components 1, 3)", kQuadAffine, true, 0b1010},
+        {"clip emulation, all planes", kQuadAffine, true, 0b1111},
+    };
+    for (const QuadRoute route : {QuadRoute::Tessellation, QuadRoute::Geometry}) {
+        const bool tess = route == QuadRoute::Tessellation;
+        if (!(tess ? tessellation : geometry)) {
+            std::printf("  quad list %s route: not supported by this device\n", tess ? "tessellation" : "geometry");
+            continue;
+        }
+        for (const QuadCase& c : cases) {
+            if (tess && c.provoking_last) {
+                continue; // the patch stages have no provoking vertex input
+            }
+            const u32 mismatches = CountQuadMismatches(route, c, DrawQuad(rig, route, c));
+            std::printf("  quad list %s route, %s: %u mismatched checks\n", tess ? "tessellation" : "geometry",
+                        c.name, mismatches);
+            CHECK(mismatches == 0);
+        }
+    }
+    DestroyQuadRig(rig);
+}
+
 /// Push descriptor calls (emulated or native) on one command buffer recorded twice.
 void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
     const vk::Device device = gpu.device;
@@ -932,6 +1385,7 @@ bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 fam
     const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     vk::PhysicalDeviceFeatures2 base{};
     base.features.tessellationShader = physical.getFeatures().tessellationShader;
+    base.features.geometryShader = physical.getFeatures().geometryShader;
     base.features.shaderInt64 = physical.getFeatures().shaderInt64;
     vk::PhysicalDeviceVulkan12Features v12{.separateDepthStencilLayouts = true, .timelineSemaphore = true};
     vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{.timelineSemaphore = true};
@@ -1077,6 +1531,8 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                 } else {
                     std::printf("  rect and quad lists: no tessellation shaders on this device\n");
                 }
+                TestQuadListInterpolation(gpu, pool, timeline, tick, chosen.getFeatures().tessellationShader,
+                                          chosen.getFeatures().geometryShader);
                 TestDescriptors(gpu, pool, timeline, tick);
                 TestFaultReport(gpu, pool, timeline, tick);
                 if (chosen.getFeatures().shaderInt64) {

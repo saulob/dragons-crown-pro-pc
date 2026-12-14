@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "dcp_settings.h"
@@ -97,13 +98,16 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         });
         std::printf("Issue84 diag: active vendor=%#06x feedback_layout_only=%s "
                     "provoking_per_pipeline=%s depth_bounds=%s tessellation=%s geometry=%s "
-                    "rect_quad_lists=tessellation\n",
+                    "rect_lists=tessellation quad_lists=%s\n",
                     instance.GetVendorID(),
                     instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable() ? "yes" : "no",
                     instance.IsProvokingVertexModePerPipelineSupported() ? "yes" : "no",
                     instance.IsDepthBoundsSupported() ? "yes" : "no",
                     instance.IsTessellationSupported() ? "yes" : "no",
-                    instance.IsGeometryStageSupported() ? "yes" : "no");
+                    instance.IsGeometryStageSupported() ? "yes" : "no",
+                    QuadListRoute::Name(instance.IsGeometryStageSupported()
+                                            ? QuadListRoute::Requested()
+                                            : QuadListRoute::Route::Tessellation));
     }
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
@@ -2879,6 +2883,39 @@ void Rasterizer::ReportWaterDiag(const GraphicsPipeline* pipeline) {
     }
 }
 
+void Rasterizer::FillIssue84PipelineSample(const GraphicsPipeline* pipeline,
+                                           DcpIssue84Diag::DrawInfo& info) const {
+    const auto& regs = Regs();
+    const auto& fetch = pipeline->GetFetchShader();
+    if (fetch) {
+        const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+        info.num_vertex_attribs =
+            static_cast<u8>(std::min<std::size_t>(fetch->attributes.size(), 255));
+        for (u32 i = 0; i < info.num_vertex_attribs && i < DcpIssue84Diag::kMaxSampledAttribs;
+             ++i) {
+            const auto& attrib = fetch->attributes[i];
+            const auto buffer = attrib.GetSharp(vs_info);
+            info.vertex_attribs[i] = {
+                .data_format = static_cast<u8>(buffer.GetDataFmt()),
+                .num_format = static_cast<u8>(buffer.GetNumberFmt()),
+                .elements = attrib.num_elements,
+                .stride = static_cast<u16>(std::min<u32>(buffer.GetStride(), 0xffff)),
+            };
+        }
+    }
+    const u32 num_inputs =
+        std::min<u32>(regs.num_interp, static_cast<u32>(regs.ps_inputs.size()));
+    info.ps_inputs = static_cast<u8>(num_inputs);
+    for (u32 i = 0; i < num_inputs; ++i) {
+        if (regs.ps_inputs[i].flat_shade) {
+            ++info.ps_flat_inputs;
+        }
+    }
+    if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
+        info.ps_textures = static_cast<u8>(std::min<std::size_t>(ps->images.size(), 255));
+    }
+}
+
 void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed,
                                    u32 vertex_count, bool indirect) {
     const u32 frame = DcpWaterDiag::Frame();
@@ -2898,8 +2935,10 @@ void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_ind
     info.indexed = is_indexed;
     info.indirect = indirect;
     info.provoking_last = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
-    if (issue84_diag.NotePipeline(info.pipeline_hash,
-                                  DcpIssue84Diag::IsTessEmulated(info.prim_type))) {
+    info.first_use = issue84_diag.NotePipeline(info.pipeline_hash,
+                                               DcpIssue84Diag::IsTessEmulated(info.prim_type));
+    if (info.first_use) {
+        FillIssue84PipelineSample(pipeline, info);
         const auto depth = LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format);
         const bool depth_fallback =
             depth != vk::Format::eUndefined &&
@@ -3401,7 +3440,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     UpdateViewportScissorState();
     UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
+    UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey().quad_list_geometry);
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
 
@@ -3868,7 +3907,7 @@ void Rasterizer::UpdateDepthStencilState() const {
     }
 }
 
-void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
+void Rasterizer::UpdatePrimitiveState(const bool is_indexed, const bool quad_list_geometry) const {
     const auto& regs = Regs();
     auto& dynamic_state = scheduler.GetDynamicState();
 
@@ -3880,16 +3919,18 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
                topology == vk::PrimitiveTopology::eLineListWithAdjacency ||
                topology == vk::PrimitiveTopology::eTriangleListWithAdjacency;
     };
-    const auto is_patch_list_topology = [](const AmdGpu::PrimitiveType type) {
+    const auto is_patch_list_topology = [quad_list_geometry](const AmdGpu::PrimitiveType type) {
         // Quad and rect lists are emulated using tessellation.
         return type == AmdGpu::PrimitiveType::PatchPrimitive ||
-               type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
+               (type == AmdGpu::PrimitiveType::QuadList && !quad_list_geometry) ||
+               type == AmdGpu::PrimitiveType::RectList;
     };
 
-    const auto prim_restart =
-        (regs.enable_primitive_restart & 1) != 0 &&
-        (instance.IsListRestartSupported() || !is_list_topology(regs.primitive_type)) &&
-        (instance.IsPatchListRestartSupported() || !is_patch_list_topology(regs.primitive_type));
+    const auto prim_restart = QuadListRoute::PrimitiveRestart(
+        (regs.enable_primitive_restart & 1) != 0,
+        quad_list_geometry || is_list_topology(regs.primitive_type),
+        is_patch_list_topology(regs.primitive_type), instance.IsListRestartSupported(),
+        instance.IsPatchListRestartSupported());
     ASSERT_MSG(!is_indexed || !prim_restart || regs.primitive_restart_index == 0xFFFF ||
                    regs.primitive_restart_index == 0xFFFFFFFF,
                "Primitive restart index other than -1 is not supported yet");

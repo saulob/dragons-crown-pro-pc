@@ -530,4 +530,5 @@ extern "C" void dcpgpu_diag_counters(DcpGpuDiagCounters* out) {
     out->bc_uploads = c.bc_uploads;
     out->guest_non_black_samples = c.guest_non_black_samples;
     out->final_non_black_samples = c.final_non_black_samples;
+    out->pixel_diag_enabled = Vulkan::PixelDiag::Enabled() ? 1 : 0;
 }

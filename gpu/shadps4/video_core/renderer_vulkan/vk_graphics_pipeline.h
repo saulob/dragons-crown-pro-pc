@@ -67,6 +67,7 @@ struct GraphicsPipelineKey {
         AmdGpu::ClipSpace clip_space : 1;
         AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
         u32 depth_clip_enable : 1;
+        u32 quad_list_geometry : 1;
     };
     struct StaticStencilOps {
         u8 fail_op;
@@ -117,6 +118,7 @@ public:
         std::vector<u32> tcs{};
         std::vector<u32> tes{};
         std::vector<u32> fragment{};
+        std::vector<u32> geometry{};
 
         void Serialize(Serialization::Archive& ar) const;
         bool Deserialize(Serialization::Archive& ar);
@@ -175,6 +177,7 @@ private:
     vk::ShaderModule mask_tcs_module{};
     vk::ShaderModule mask_tes_module{};
     vk::ShaderModule mask_fragment_module{};
+    vk::ShaderModule mask_geometry_module{};
     VertexInputs<vk::VertexInputAttributeDescription> mask_vertex_attributes;
     VertexInputs<vk::VertexInputBindingDescription> mask_vertex_bindings;
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> mask_vertex_divisors;

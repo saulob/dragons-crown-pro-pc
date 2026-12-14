@@ -15,6 +15,9 @@ namespace DcpIssue84Diag {
 
 inline constexpr std::uint32_t kQualcommVendorId = 0x5143;
 inline constexpr std::uint32_t kMaxEvents = 32;
+// First use of each pipeline no category reports (TriFan sprites); own budget, so events stay free.
+inline constexpr std::uint32_t kMaxPipelineSamples = 48;
+inline constexpr std::uint32_t kMaxSampledAttribs = 4;
 inline constexpr std::uint32_t kMaxPipelines = 512;
 inline constexpr std::uint32_t kMaxSummaries = 5;
 inline constexpr std::uint32_t kFirstSummaryFrame = 300;
@@ -33,6 +36,14 @@ enum class Category : std::uint8_t {
     ProvokingLast,
     FlatBlendDraw,
     TessEmulated,
+    PipelineFirstUse,
+};
+
+struct VertexAttrib {
+    std::uint8_t data_format = 0;
+    std::uint8_t num_format = 0;
+    std::uint8_t elements = 0;
+    std::uint16_t stride = 0;
 };
 
 struct DrawInfo {
@@ -64,6 +75,12 @@ struct DrawInfo {
     bool provoking_last = false;
     bool feedback_loop_supported = false;
     bool snapshot_used = false;
+    bool first_use = false;
+    std::uint8_t num_vertex_attribs = 0;
+    std::array<VertexAttrib, kMaxSampledAttribs> vertex_attribs{};
+    std::uint8_t ps_inputs = 0;
+    std::uint8_t ps_flat_inputs = 0; // SPI_PS_INPUT_CNTL flat_shade
+    std::uint8_t ps_textures = 0;
 };
 
 struct Event {
@@ -94,6 +111,8 @@ inline const char* CategoryName(Category c) {
         return "flat-blend-draw";
     case Category::TessEmulated:
         return "tess-rect-quad";
+    case Category::PipelineFirstUse:
+        return "pipeline";
     }
     return "unknown";
 }
@@ -234,12 +253,28 @@ inline std::string Format(const Event& e) {
                       (d.interp_flags & 1u) ? "P" : "", (d.interp_flags & 2u) ? "M" : "",
                       (d.interp_flags & 4u) ? "L" : "");
     }
-    char line[512];
+    std::string vin;
+    for (std::uint32_t i = 0; i < d.num_vertex_attribs && i < kMaxSampledAttribs; ++i) {
+        const auto& a = d.vertex_attribs[i];
+        char item[48];
+        std::snprintf(item, sizeof(item), "%sd%u/n%u/e%u/s%u", vin.empty() ? "" : ",",
+                      unsigned(a.data_format), unsigned(a.num_format), unsigned(a.elements),
+                      unsigned(a.stride));
+        vin += item;
+    }
+    if (d.num_vertex_attribs > kMaxSampledAttribs) {
+        vin += ",+";
+    }
+    if (vin.empty()) {
+        vin = "none";
+    }
+    char line[768];
     std::snprintf(
         line, sizeof(line),
         "Issue84 diag [%s] f=%u d=%u vs=%016llx ps=%016llx pipe=%016llx topo=%s idx=%u verts=%u "
         "prov=%s rts=%u wmask=%#x blend=%#x(%u/%u/%u) ds=%#x fb_ext=%s hazard=%s t_lay=%s "
-        "s_lay=%s snap=%s interp=f%u/s%u/n%u/c%u flags=%s intfix=%u indirect=%u",
+        "s_lay=%s snap=%s interp=f%u/s%u/n%u/c%u flags=%s intfix=%u indirect=%u vin=%s "
+        "ps_in=%u/flat%u tex=%u",
         CategoryName(e.category), d.frame, d.draw, static_cast<unsigned long long>(d.vs_hash),
         static_cast<unsigned long long>(d.ps_hash),
         static_cast<unsigned long long>(d.pipeline_hash), TopologyName(d.prim_type),
@@ -251,7 +286,8 @@ inline std::string Format(const Event& e) {
         LayoutName(d.target_layout), LayoutName(d.sample_layout), d.snapshot_used ? "yes" : "no",
         unsigned(d.interp_flat), unsigned(d.interp_smooth), unsigned(d.interp_nopersp),
         unsigned(d.interp_centroid_or_sample), interp_flags_str, unsigned(d.interp_integer_fix),
-        d.indirect ? 1u : 0u);
+        d.indirect ? 1u : 0u, vin.c_str(), unsigned(d.ps_inputs), unsigned(d.ps_flat_inputs),
+        unsigned(d.ps_textures));
     return line;
 }
 
@@ -289,7 +325,7 @@ struct Stats {
 };
 
 inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Route& r,
-                                 std::uint32_t events) {
+                                 std::uint32_t events, std::uint32_t samples = 0) {
     std::string prims;
     for (std::uint32_t i = 0; i < kNumPrimTypes; ++i) {
         if (s.prims[i] == 0) {
@@ -323,7 +359,7 @@ inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Rout
         "unclassified=%llu events=%u prims=%s tess_draws=%llu tess_pipes=%u pipes=%u%s blend=%llu "
         "snap=%llu hazard=c%llu/d%llu prov_last=%llu interp=flat%llu/driver%llu/aux%llu gap=%llu "
         "intfix=%llu fmt_fallback_pipes=d%u/c%u/unsupported%u route=interp:%s,static_state:%s,"
-        "vertex_input:%s,feedback_loop:%s",
+        "vertex_input:%s,feedback_loop:%s samples=%u",
         frame, u(s.draws), u(s.draws - s.indirect), u(s.indirect), u(s.indexed), u(s.classified),
         u(s.draws - s.classified), unsigned(events), prims.c_str(), u(s.tess),
         unsigned(s.tess_pipelines), unsigned(s.pipelines), s.pipelines_saturated ? "+" : "",
@@ -332,7 +368,8 @@ inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Rout
         u(s.centroid_or_sample), u(s.interp_gap), u(s.integer_fix),
         unsigned(s.depth_format_fallback), unsigned(s.color_format_fallback),
         unsigned(s.color_format_unsupported), r.interpolation, r.static_pipeline_state ? "yes" : "no",
-        r.dynamic_vertex_input ? "dynamic" : "static", r.feedback_loop ? "yes" : "no");
+        r.dynamic_vertex_input ? "dynamic" : "static", r.feedback_loop ? "yes" : "no",
+        unsigned(samples));
     return line;
 }
 
@@ -342,6 +379,7 @@ public:
         const char* env = env_override ? env_override : std::getenv("DCP_ISSUE84_DIAG");
         active_ = ShouldEnable(vendor_id, env);
         emitted_ = 0;
+        samples_ = 0;
         last_frame_ = 0;
         draw_in_frame_ = 0;
         stats_ = {};
@@ -393,6 +431,8 @@ public:
         if (const auto event = Classify(draw)) {
             ++stats_.classified;
             Report(*event, emit);
+        } else if (draw.first_use) {
+            ReportPipelineSample(draw, emit);
         }
         // Draw count as well as frames, so a summary appears even if the frame counter stalls.
         if (summaries_ < kMaxSummaries &&
@@ -400,7 +440,8 @@ public:
             ++summaries_;
             next_summary_frame_ = std::max(draw.frame, kFirstSummaryFrame) * 4u;
             next_summary_draws_ = std::max<std::uint64_t>(stats_.draws, kFirstSummaryDraws) * 4u;
-            const std::string line = FormatSummary(draw.frame, stats_, route_, emitted_);
+            const std::string line =
+                FormatSummary(draw.frame, stats_, route_, emitted_, samples_);
             emit(line.c_str());
         }
     }
@@ -450,6 +491,21 @@ public:
         return emitted_;
     }
 
+    template <typename Emit>
+    bool ReportPipelineSample(const DrawInfo& draw, Emit&& emit) {
+        if (!active_ || samples_ >= kMaxPipelineSamples) {
+            return false;
+        }
+        ++samples_;
+        const std::string line = Format(Event{Category::PipelineFirstUse, draw});
+        emit(line.c_str());
+        return true;
+    }
+
+    std::uint32_t PipelineSamples() const noexcept {
+        return samples_;
+    }
+
 private:
     void Count(const DrawInfo& draw) noexcept {
         auto& s = stats_;
@@ -476,6 +532,7 @@ private:
 
     bool active_ = false;
     std::uint32_t emitted_ = 0;
+    std::uint32_t samples_ = 0;
     std::uint32_t last_frame_ = 0;
     std::uint32_t draw_in_frame_ = 0;
     std::array<std::uint64_t, kMaxEvents> seen_{};

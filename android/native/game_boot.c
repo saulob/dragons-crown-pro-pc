@@ -368,12 +368,18 @@ static void *heartbeat_main(void *arg) {
             dcpgpu_present_counts(&counts);
             DcpGpuDiagCounters gpu_c;
             dcpgpu_diag_counters(&gpu_c);
+            char non_black[64];
+            if (gpu_c.pixel_diag_enabled) {
+                snprintf(non_black, sizeof(non_black), "(guest %" PRIu64 ", final %" PRIu64 ")",
+                         gpu_c.guest_non_black_samples, gpu_c.final_non_black_samples);
+            } else {
+                snprintf(non_black, sizeof(non_black), "off (pixel diagnostics disabled)");
+            }
             dcp_log("game boot heartbeat: video: %" PRIu64 " guest flips taken, %" PRIu64 " presented, %" PRIu64
                     " repeats | draws=%" PRIu64 " shaders=%" PRIu64 " pipes=%" PRIu64 " tex=%" PRIu64 " bc=%" PRIu64
-                    " non_black=(guest %" PRIu64 ", final %" PRIu64 ")",
+                    " non_black=%s",
                     counts.flips, counts.shown, counts.repeats, gpu_c.draw_calls, gpu_c.shaders_translated,
-                    gpu_c.pipelines_created, gpu_c.texture_uploads, gpu_c.bc_uploads,
-                    gpu_c.guest_non_black_samples, gpu_c.final_non_black_samples);
+                    gpu_c.pipelines_created, gpu_c.texture_uploads, gpu_c.bc_uploads, non_black);
         }
 #endif
 
@@ -491,6 +497,17 @@ static int pixel_diagnostics_requested(const char *settings_file) {
     return requested;
 }
 
+static void note_quad_list_route(const char *key, const char *value, void *user) {
+    if (strcmp(key, "quad_list_route") == 0) *(int *)user = strcmp(value, "geometry") == 0;
+}
+
+/* The desktop's DCP_QUAD_LIST_ROUTE: an experimental Vulkan route for quad lists, off unless dcp.ini names it. */
+static int geometry_quad_lists_requested(const char *settings_file) {
+    int requested = 0;
+    dcp_ini_visit(settings_file, note_quad_list_route, &requested);
+    return requested;
+}
+
 /* The video core starts once per process, before imports are resolved: its GNM and VideoOut functions are then
  * ordinary host imports behind guest veneers. A Vulkan device it cannot use ends the process with the reason. */
 static int start_video_core(const DcpActiveGame *active, const char *user_dir, uint32_t sdk_version, uint32_t features,
@@ -536,6 +553,10 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
                 dcpgpu_set_diag_dir(diag_dir, log_file);
             }
         }
+    }
+    if (geometry_quad_lists_requested(settings)) {
+        setenv("DCP_QUAD_LIST_ROUTE", "geometry", 1);
+        say(o, "quad lists: geometry route (quad_list_route = geometry in dcp.ini, experimental)\n");
     }
     const DcpGpuConfig config = {"Dragon's Crown Pro", active->title_id, user_dir, settings, sdk_version, 0, 1920, 1080,
                                  features, 0};

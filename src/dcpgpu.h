@@ -135,6 +135,8 @@ typedef struct {
     uint64_t bc_uploads;
     uint64_t guest_non_black_samples;
     uint64_t final_non_black_samples;
+    /* The non-black counters sample only while the opt-in pixel diagnostics run. */
+    int pixel_diag_enabled;
 } DcpGpuDiagCounters;
 void dcpgpu_set_diag_dir(const char *dir, const char *session_log_path);
 void dcpgpu_diag_counters(DcpGpuDiagCounters *out);

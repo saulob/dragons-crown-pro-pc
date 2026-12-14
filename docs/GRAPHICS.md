@@ -79,6 +79,22 @@ draws a quad list and a rect list through the generated shaders on the machine's
 On a GPU whose corners are exact, the comparison gives the same result as truncation. That this was the flashing
 triangles of Issue #84 (Qualcomm Adreno X2-45) is not yet confirmed on that hardware.
 
+When a GPU needs clip distance emulation (NVIDIA's own driver, or a driver without `shaderClipDistance`), the vertex
+shader passes the distances in location 0 and its other outputs one location up. The generated shaders now forward that
+layout; before, they forwarded the outputs at their original locations and dropped the distances. The fragment shader
+that only discards (a draw with clip distances and no pixel shader) is now also kept in the pipeline cache, which used to
+reload it empty. Both changes raised the pipeline key version, so pipeline caches are rebuilt once.
+
+`DCP_QUAD_LIST_ROUTE=geometry` (on Android, `quad_list_route = geometry` in the game's `dcp.ini`) is an experimental
+route for diagnosing Issue #84: quad lists drawn by a vertex shader alone become four-vertex primitives that a generated
+geometry shader turns into the two triangles the OpenGL renderer draws (corners 0, 1, 3, 2). Indices, primitive restart,
+instancing and vertex offsets stay as the guest gave them, and a flat input takes the quad's provoking vertex (first or
+last) on both triangles. It is off by default and needs geometry shaders; without them, and for rect lists, tessellation
+stays. The `Issue84 diag: active` line names the route in `quad_lists=`. The GPU tests draw quads with four vertex
+colours, a four-region texture, a translucent colour, perspective, flat inputs, an index buffer and emulated clip
+distances through both routes, and check every pixel of both triangles. A pass on a desktop GPU or a software renderer
+does not show how a Qualcomm driver behaves.
+
 ### Qualcomm draw diagnostics
 
 On a Qualcomm GPU (vendor `0x5143`), or with `DCP_ISSUE84_DIAG=1`, the log starts with `Issue84 diag: active ...`
