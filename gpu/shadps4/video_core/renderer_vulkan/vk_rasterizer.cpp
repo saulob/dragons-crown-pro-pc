@@ -1470,7 +1470,8 @@ void Rasterizer::Finish() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
-    if (fault_process_pending) {
+    buffer_cache.ResolveFaults();
+    if (fault_process_pending || buffer_cache.HasDeferredFaults()) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();
     }

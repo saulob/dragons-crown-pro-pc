@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include "shader_recompiler/profile.h"
+#include "video_core/buffer_cache/fault_report.h"
 #include "video_core/texture_cache/bc_decoder.h"
 #include <fstream>
 #include <functional>
@@ -471,6 +473,84 @@ void TestTurnipAndroidProfile() {
     CHECK(Contains(loader, "dcp_vulkan_driver_gipa(") && !Contains(loader, "dlopen("));
     CHECK(Contains(ReadSource("android/native/game_boot.c"), "STOP: Vulkan driver: %s"));
     CHECK(Contains(ReadSource("android/native/runtime_pad_android.c"), "dcpgpu_choice_set_input(list_buttons);"));
+}
+
+// DCP-CGJH5E: Qualcomm's Adreno 740 driver 512.676.53 (Retroid Pocket 6, API 33) keeps sparse arenas and the 1.3 path
+// but has no shaderInt64, so no host shader built at renderer start may declare the Int64 capability.
+void TestAdrenoProprietaryProfile() {
+    DeviceInfo adreno = Modern13();
+    adreno.name = "Adreno (TM) 740";
+    adreno.allow_committed_arenas = true;
+    adreno.features.shader_int64 = false;
+    const Decision d = Negotiate(adreno, Profile::Auto);
+    CHECK(d.supported && d.Modern() && d.api_version == Api13 && d.missing.empty());
+    CHECK(!d.committed_arenas && d.int64 == Int64Path::Lowered32);
+    const std::vector<std::string> fb = EnabledFallbacks(d);
+    CHECK(fb.size() == 1 && Has(fb, "shader_int64_lowered32"));
+
+    const std::string fault = ReadSource("gpu/shadps4/video_core/host_shaders/fault_buffer_process.comp");
+    CHECK(!fault.empty() && !Contains(fault, "int64") && !Contains(fault, "uint64_t"));
+    CHECK(Contains(fault, "download_buffer32[store_index * 2u] = address.x;") &&
+          Contains(fault, "download_buffer32[store_index * 2u + 1u] = address.y;"));
+    CHECK(Contains(fault, "return uvec2(page << CACHING_PAGEBITS, page >> (32u - CACHING_PAGEBITS));"));
+    for (const char* shader : {"buffer_multi_copy.comp", "character_highlight_outline.frag", "color_to_ms_depth.frag",
+                               "fs_tri.vert", "ms_image_blit.frag", "post_process.frag", "tiling.comp"}) {
+        const std::string text = ReadSource((std::string("gpu/shadps4/video_core/host_shaders/") + shader).c_str());
+        CHECK(!text.empty() && !Contains(text, "int64") && !Contains(text, "uint64_t"));
+    }
+    // The host reads each fault as a u64 whose count sits in entry 0.
+    const std::string manager = ReadSource("gpu/shadps4/video_core/buffer_cache/fault_manager.cpp");
+    CHECK(Contains(manager, "ReadFaultReport(std::bit_cast<const u64*>(mapped),"));
+    CHECK(Contains(manager, "Vulkan::Check<\"create fault buffer descriptor set layout\">(") &&
+          Contains(manager, "Vulkan::Check<\"create fault buffer pipeline layout\">(") &&
+          Contains(manager, "Vulkan::Check<\"create fault buffer compute pipeline\">("));
+    CHECK(!Contains(manager, "Vulkan::Check("));
+    const std::string buffer = ReadSource("gpu/shadps4/video_core/buffer_cache/buffer.cpp");
+    CHECK(Contains(buffer, "\"Failed allocating {} buffer of {:#x} bytes: vk::Result={}\"") &&
+          Contains(buffer, "\"Failed to create sparse buffer of {:#x} bytes: vk::Result={}\""));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp"),
+                   "\"Failed to allocate {:#x} bytes of sparse arena memory (type {}, heap {}): vk::Result={}\""));
+}
+
+void TestFaultReportBounds() {
+    using VideoCore::MaxPageFaults;
+    using VideoCore::MaxReportedFaults;
+    std::vector<std::uint64_t> report(MaxPageFaults + 1);
+    for (std::size_t i = 0; i < report.size(); ++i) report[i] = i;
+    const auto read = [&](std::uint32_t counter) {
+        report[0] = counter;
+        std::vector<std::uint64_t> seen;
+        CHECK(VideoCore::ReadFaultReport(report.data(), [&](std::uint64_t a) { seen.push_back(a); }) == counter);
+        return seen;
+    };
+    CHECK(read(0).empty());
+    CHECK(read(1) == std::vector<std::uint64_t>{1});
+    for (const std::uint32_t counter : {MaxReportedFaults, MaxPageFaults, 5000u, 0xffffffffu}) {
+        const auto seen = read(counter);
+        CHECK(seen.size() == MaxReportedFaults && seen.front() == 1 && seen.back() == MaxReportedFaults);
+    }
+    CHECK(read(3).size() == 3);
+
+    const std::string shader = ReadSource("gpu/shadps4/video_core/host_shaders/fault_buffer_process.comp");
+    CHECK(Contains(shader, "fault_buffer[id] |= word;"));
+    const std::string manager = ReadSource("gpu/shadps4/video_core/buffer_cache/fault_manager.cpp");
+    CHECK(Contains(manager, "ReadFaultReport(") && !Contains(manager, "fault_count"));
+    CHECK(Contains(manager, "download_buffer.Flush(offset, PageFaultAreaSize);") &&
+          Contains(manager, "download_buffer.Invalidate(offset, PageFaultAreaSize);") &&
+          Contains(manager, ".dstAccessMask = vk::AccessFlagBits2::eHostRead,"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp"),
+                   "runtime.FillBuffer(fault_buffer, 0u, fault_buffer->SizeBytes(), 0u);"));
+    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp"),
+                   "if (fault_process_pending || buffer_cache.HasDeferredFaults()) {"));
+    // Completion callbacks only record pages: ObtainBuffer can flush and re-enter them.
+    const std::size_t callback = manager.find("scheduler.DeferOperation(");
+    CHECK(callback != std::string::npos && manager.find("ObtainBuffer", callback) == std::string::npos);
+    CHECK(Contains(manager, "ready.Swap(fault_ranges);"));
+    CHECK(Contains(ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/spirv_emit_context.cpp"),
+                   "return DefineBdaPointerFunction(*this, {"));
+    CHECK(Contains(ReadSource("gpu/shadps4/shader_recompiler/ir/passes/shader_info_collection_pass.cpp"),
+                   "disabling DMA fallback to avoid invalid Int64 SPIR-V"));
+    static_assert(Shader::GuestAddressBits == 40 && Shader::GuestPointerBits == 48);
 }
 
 void TestMaliG57Profile() {
@@ -1253,6 +1333,8 @@ int main() {
     Group("unsupported", TestUnsupported);
     Group("mali-g57", TestMaliG57Profile);
     Group("turnip-android", TestTurnipAndroidProfile);
+    Group("adreno-proprietary", TestAdrenoProprietaryProfile);
+    Group("fault-report", TestFaultReportBounds);
     Group("forced", TestForcedFallbacks);
     Group("sync", TestSynchronization);
     Group("render-pass", TestRenderPasses);

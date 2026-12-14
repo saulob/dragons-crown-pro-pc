@@ -4,6 +4,7 @@
 #include "common/div_ceil.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/fault_manager.h"
+#include "video_core/buffer_cache/fault_report.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -14,7 +15,6 @@
 
 namespace VideoCore {
 
-static constexpr size_t MaxPageFaults = 1024;
 static constexpr size_t PageFaultAreaSize = MaxPageFaults * sizeof(u64);
 
 FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler_,
@@ -46,7 +46,8 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
         .pBindings = bindings.data(),
     };
     fault_process_desc_layout =
-        Vulkan::Check(device.createDescriptorSetLayoutUnique(desc_layout_ci));
+        Vulkan::Check<"create fault buffer descriptor set layout">(
+            device.createDescriptorSetLayoutUnique(desc_layout_ci));
 
     const std::array<u32, 2> spec_data{sparse_pagebits, MaxPageFaults};
     const std::array<vk::SpecializationMapEntry, 2> spec_entries{{
@@ -73,16 +74,28 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
         .setLayoutCount = 1U,
         .pSetLayouts = &(*fault_process_desc_layout),
     };
-    fault_process_pipeline_layout = Vulkan::Check(device.createPipelineLayoutUnique(layout_info));
+    fault_process_pipeline_layout = Vulkan::Check<"create fault buffer pipeline layout">(
+        device.createPipelineLayoutUnique(layout_info));
 
     const vk::ComputePipelineCreateInfo pipeline_info = {
         .stage = shader_ci,
         .layout = *fault_process_pipeline_layout,
     };
-    fault_process_pipeline = Vulkan::Check(device.createComputePipelineUnique({}, pipeline_info));
+    fault_process_pipeline = Vulkan::Check<"create fault buffer compute pipeline">(
+        device.createComputePipelineUnique({}, pipeline_info));
     Vulkan::SetObjectName(device, *fault_process_pipeline, "Fault Buffer Parser Pipeline");
 
     device.destroyShaderModule(module);
+}
+
+void FaultManager::ResolveFaults() {
+    // ObtainBuffer can flush and run further completion callbacks, so detach the batch first.
+    RangeSet ready;
+    ready.Swap(fault_ranges);
+    ready.ForEach([&](VAddr start, VAddr end) {
+        ASSERT_MSG((end - start) <= std::numeric_limits<u32>::max(), "Buffer size is too large");
+        (void)buffer_cache.ObtainBuffer(start, end - start, false);
+    });
 }
 
 void FaultManager::ProcessFaultBuffer() {
@@ -91,15 +104,18 @@ void FaultManager::ProcessFaultBuffer() {
         scheduler.PopPendingOperations();
     }
 
+    has_deferred_faults = false;
     const u32 offset = current_area * PageFaultAreaSize;
     u8* mapped = download_buffer.mapped_data.data() + offset;
     std::memset(mapped, 0, PageFaultAreaSize);
+    download_buffer.Flush(offset, PageFaultAreaSize);
 
     const vk::BufferMemoryBarrier2 pre_barrier = {
         .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .srcAccessMask =
+            vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
         .buffer = fault_buffer.Handle(),
         .offset = 0,
         .size = fault_buffer_size,
@@ -108,10 +124,19 @@ void FaultManager::ProcessFaultBuffer() {
         .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
         .buffer = fault_buffer.Handle(),
         .offset = 0,
         .size = fault_buffer_size,
+    };
+    const vk::BufferMemoryBarrier2 report_barrier = {
+        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+        .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+        .buffer = download_buffer.Handle(),
+        .offset = offset,
+        .size = PageFaultAreaSize,
     };
     const vk::DescriptorBufferInfo fault_buffer_info = {
         .buffer = fault_buffer.Handle(),
@@ -156,25 +181,24 @@ void FaultManager::ProcessFaultBuffer() {
     const u32 num_workgroups = Common::DivCeil(num_threads, 64u);
     cmdbuf.dispatch(num_workgroups, 1, 1);
 
+    const std::array post_barriers{post_barrier, report_barrier};
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-        .dependencyFlags = vk::DependencyFlagBits::eByRegion,
-        .bufferMemoryBarrierCount = 1,
-        .pBufferMemoryBarriers = &post_barrier,
+        .bufferMemoryBarrierCount = static_cast<u32>(post_barriers.size()),
+        .pBufferMemoryBarriers = post_barriers.data(),
     });
 
-    scheduler.DeferOperation([this, mapped, area = current_area] {
-        fault_ranges.Clear();
-        const u64* fault_buf = std::bit_cast<const u64*>(mapped);
-        const u32 fault_count = fault_buf[0];
-        for (u32 i = 1; i <= fault_count; ++i) {
-            fault_ranges.Add(fault_buf[i], sparse_pagesize);
-            LOG_INFO(Render_Vulkan, "Accessed non-GPU cached memory at {:#x}", fault_buf[i]);
+    scheduler.DeferOperation([this, mapped, offset, area = current_area] {
+        download_buffer.Invalidate(offset, PageFaultAreaSize);
+        const u32 requested =
+            ReadFaultReport(std::bit_cast<const u64*>(mapped), [this](u64 address) {
+                fault_ranges.Add(address, sparse_pagesize);
+                LOG_INFO(Render_Vulkan, "Accessed non-GPU cached memory at {:#x}", address);
+            });
+        if (requested > MaxReportedFaults) {
+            has_deferred_faults = true;
+            LOG_INFO(Render_Vulkan, "Fault report full ({} requests): the rest follow next pass",
+                     requested);
         }
-        fault_ranges.ForEach([&](VAddr start, VAddr end) {
-            ASSERT_MSG((end - start) <= std::numeric_limits<u32>::max(),
-                       "Buffer size is too large");
-            (void)buffer_cache.ObtainBuffer(start, end - start, false);
-        });
         fault_areas[area] = 0;
     });
 

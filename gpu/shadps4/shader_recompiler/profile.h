@@ -7,6 +7,9 @@
 
 namespace Shader {
 
+inline constexpr u32 GuestPointerBits = 48; // what a PS4 pointer register holds
+inline constexpr u32 GuestAddressBits = 40; // what the buffer cache's page tables cover
+
 struct Profile {
     u32 max_viewport_width{};
     u32 max_viewport_height{};

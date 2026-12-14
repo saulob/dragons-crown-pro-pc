@@ -6,13 +6,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <array>
+#include <bit>
 #include <string>
 #include <vector>
 
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 
+#include "shader_recompiler/backend/spirv/emit_spirv_bda.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/profile.h"
 // The renderer's headers are built without -Wall; keep this file's own warnings on.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -24,6 +29,8 @@
 #include "compat_patch_frag.h"
 #include "compat_patch_vert.h"
 #include "compat_store_comp.h"
+#include "fault_buffer_process_comp.h"
+#include "video_core/buffer_cache/fault_report.h"
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -104,6 +111,8 @@ struct Buffer {
     vk::DeviceMemory memory;
     void* mapped = nullptr;
 };
+
+constexpr u32 kBdaQueries = 4096;
 
 class Gpu {
 public:
@@ -574,6 +583,332 @@ void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64
     gpu.Destroy(outputs[1]);
 }
 
+bool RequiresInt64(std::span<const u32> spirv) {
+    constexpr u32 OpCapability = 17, CapabilityInt64 = 11;
+    for (std::size_t at = 5; at < spirv.size() && spirv[at] >> 16; at += spirv[at] >> 16) {
+        if ((spirv[at] & 0xffff) == OpCapability && spirv[at + 1] == CapabilityInt64) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The renderer's fault shader and report reader, pass after pass as FaultManager runs them.
+void TestFaultReport(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    constexpr u32 Words = 128, Pages = Words * 32, PageBits = 30; // 30: addresses use both 32-bit halves
+    constexpr u32 ReportBytes = VideoCore::MaxPageFaults * sizeof(u64);
+    constexpr u32 Guard = 0xa5a5a5a5u;
+    CHECK(!RequiresInt64(FAULT_BUFFER_PROCESS_COMP));
+
+    const vk::Device device = gpu.device;
+    std::array<vk::DescriptorSetLayoutBinding, 2> bindings;
+    for (u32 i = 0; i < 2; ++i) {
+        bindings[i] = {.binding = i,
+                       .descriptorType = vk::DescriptorType::eStorageBuffer,
+                       .descriptorCount = 1,
+                       .stageFlags = vk::ShaderStageFlagBits::eCompute};
+    }
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 2, .pBindings = bindings.data()}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(FAULT_BUFFER_PROCESS_COMP);
+    const std::array<u32, 2> constants{PageBits, VideoCore::MaxPageFaults};
+    const std::array<vk::SpecializationMapEntry, 2> entries{{{0, 0, 4}, {1, 4, 4}}};
+    const vk::SpecializationInfo specialization{.mapEntryCount = 2,
+                                                .pMapEntries = entries.data(),
+                                                .dataSize = sizeof(constants),
+                                                .pData = constants.data()};
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
+                       .module = module,
+                       .pName = "main",
+                       .pSpecializationInfo = &specialization},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer faults = gpu.MakeBuffer(Words * 4, vk::BufferUsageFlagBits::eStorageBuffer);
+    Buffer report = gpu.MakeBuffer(ReportBytes * 2, vk::BufferUsageFlagBits::eStorageBuffer);
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 2};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const std::array<vk::DescriptorBufferInfo, 2> infos{{{faults.buffer, 0, VK_WHOLE_SIZE}, {report.buffer, 0, ReportBytes}}};
+    std::array<vk::WriteDescriptorSet, 2> writes;
+    for (u32 i = 0; i < 2; ++i) {
+        writes[i] = {.dstSet = set,
+                     .dstBinding = i,
+                     .descriptorCount = 1,
+                     .descriptorType = vk::DescriptorType::eStorageBuffer,
+                     .pBufferInfo = &infos[i]};
+    }
+    device.updateDescriptorSets(writes, {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+
+    auto* words = static_cast<u32*>(faults.mapped);
+    auto* bytes = static_cast<u8*>(report.mapped);
+    std::set<u64> reported;
+    u32 duplicates = 0;
+    const auto pass = [&] {
+        std::memset(bytes, 0, ReportBytes);
+        std::memset(bytes + ReportBytes, int(Guard & 0xff), ReportBytes);
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+        cmd.dispatch(Words / 64, 1, 1);
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+        CHECK(*reinterpret_cast<const u32*>(bytes + ReportBytes) == Guard);
+        CHECK(*reinterpret_cast<const u32*>(bytes + ReportBytes * 2 - 4) == Guard);
+        return VideoCore::ReadFaultReport(reinterpret_cast<const std::uint64_t*>(bytes),
+                                          [&](u64 address) { duplicates += !reported.insert(address).second; });
+    };
+    const auto request = [&](u32 count) {
+        reported.clear();
+        for (u32 i = 0; i < count; ++i) {
+            const u32 page = Pages - 1 - i;
+            words[page / 32] |= 1u << (page % 32);
+        }
+    };
+    const auto pending = [&] {
+        u32 bits = 0;
+        for (u32 i = 0; i < Words; ++i) bits += std::popcount(words[i]);
+        return bits;
+    };
+    const auto all_reported = [&](u32 count) {
+        bool ok = reported.size() == count;
+        for (u32 i = 0; i < count; ++i) ok &= reported.contains(u64(Pages - 1 - i) << PageBits);
+        return ok;
+    };
+
+    CHECK(pass() == 0 && reported.empty() && pending() == 0);
+
+    request(VideoCore::MaxReportedFaults);
+    CHECK(pass() == VideoCore::MaxReportedFaults && all_reported(VideoCore::MaxReportedFaults) && pending() == 0);
+
+    constexpr u32 Excess = 3000;
+    request(Excess);
+    CHECK(pass() > VideoCore::MaxReportedFaults);
+    CHECK(reported.size() == VideoCore::MaxReportedFaults && pending() == Excess - VideoCore::MaxReportedFaults);
+    CHECK(pass() > VideoCore::MaxReportedFaults && pending() == Excess - 2 * VideoCore::MaxReportedFaults);
+    CHECK(pass() == Excess - 2 * VideoCore::MaxReportedFaults);
+    CHECK(all_reported(Excess) && pending() == 0 && duplicates == 0);
+    CHECK(pass() == 0);
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(faults);
+    gpu.Destroy(report);
+}
+
+/// A compute shader around the recompiler's own get_bda_pointer: result[i] = get_bda_pointer(address[i]).
+std::vector<u32> BdaPointerShader(u32 page_shift) {
+    using Sirit::Id;
+    Sirit::Module module{0x00010300};
+    module.AddCapability(spv::Capability::Shader);
+    module.AddCapability(spv::Capability::Int64);
+    module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    const Id void_type = module.TypeVoid();
+    const Id u1 = module.TypeBool();
+    const Id u32_type = module.TypeUInt(32);
+    const Id u64_type = module.TypeUInt(64);
+    const Id uvec3 = module.TypeVector(u32_type, 3);
+    const auto block = [&](Id element, u32 stride, u32 binding) {
+        const Id array = module.TypeRuntimeArray(element);
+        module.Decorate(array, spv::Decoration::ArrayStride, stride);
+        const Id type = module.TypeStruct(array);
+        module.Decorate(type, spv::Decoration::Block);
+        module.MemberDecorate(type, 0, spv::Decoration::Offset, 0U);
+        const Id variable = module.AddGlobalVariable(
+            module.TypePointer(spv::StorageClass::StorageBuffer, type), spv::StorageClass::StorageBuffer);
+        module.Decorate(variable, spv::Decoration::DescriptorSet, 0U);
+        module.Decorate(variable, spv::Decoration::Binding, binding);
+        return variable;
+    };
+    const Id addresses = block(u64_type, 8, 0);
+    const Id u64_block_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, u64_type);
+    const Id u32_block_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, u32_type);
+    const Id fault_bits = block(u32_type, 4, 2);
+    const Id invocation = module.AddGlobalVariable(
+        module.TypePointer(spv::StorageClass::Input, uvec3), spv::StorageClass::Input);
+    module.Decorate(invocation, spv::Decoration::BuiltIn, spv::BuiltIn::GlobalInvocationId);
+
+    const Id function = Shader::Backend::SPIRV::DefineBdaPointerFunction(
+        module, {.u1 = u1,
+                 .u32_type = u32_type,
+                 .u64_type = u64_type,
+                 .page_table = addresses,
+                 .page_table_element = u64_block_pointer,
+                 .fault_bits = fault_bits,
+                 .fault_bits_element = u32_block_pointer,
+                 .page_shift = page_shift});
+
+    const Id entry = module.OpFunction(void_type, spv::FunctionControlMask::MaskNone,
+                                      module.TypeFunction(void_type));
+    module.AddLabel();
+    const Id id = module.OpCompositeExtract(u32_type, module.OpLoad(uvec3, invocation), 0U);
+    // The table and the queries share one buffer: entries [0, pages), then queries, then results.
+    const u32 pages = 1u << (Shader::GuestAddressBits - page_shift);
+    const Id zero = module.Constant(u32_type, 0U);
+    const auto element = [&](u32 first) {
+        return module.OpAccessChain(u64_block_pointer, addresses, zero,
+                                    module.OpIAdd(u32_type, id, module.Constant(u32_type, first)));
+    };
+    const Id query = module.OpLoad(u64_type, element(pages));
+    module.OpStore(element(pages + kBdaQueries),
+                   module.OpFunctionCall(u64_type, function, query));
+    module.OpReturn();
+    module.OpFunctionEnd();
+    module.AddEntryPoint(spv::ExecutionModel::GLCompute, entry, "main", invocation);
+    module.AddExecutionMode(entry, spv::ExecutionMode::LocalSize, 64U, 1U, 1U);
+    return module.Assemble();
+}
+
+void TestBdaPointer(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    constexpr u32 PageShift = 22;
+    constexpr u32 Pages = 1u << (Shader::GuestAddressBits - PageShift);
+    constexpr u32 FaultBytes = Pages / 8;
+    constexpr u64 PageSize = u64{1} << PageShift, Limit = u64{1} << Shader::GuestAddressBits;
+    constexpr u32 SharedPage = 5000, ResidentPage = 6000, TaggedPage = 7000;
+    constexpr u64 ResidentAddress = 0x1234500000ull;
+
+    const std::vector<u32> code = BdaPointerShader(PageShift);
+    u32 atomics = 0;
+    for (std::size_t at = 5; at < code.size() && code[at] >> 16; at += code[at] >> 16) {
+        atomics += (code[at] & 0xffff) == 241; // OpAtomicOr
+    }
+    CHECK(atomics == 1);
+
+    const vk::Device device = gpu.device;
+    const std::array<vk::DescriptorSetLayoutBinding, 2> bindings{{
+        {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+        {2, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute}}};
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 2, .pBindings = bindings.data()}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(code);
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer table = gpu.MakeBuffer((Pages + 2 * kBdaQueries) * sizeof(u64), vk::BufferUsageFlagBits::eStorageBuffer);
+    // Twice the size: the second half catches a bit written past the last page.
+    Buffer faults = gpu.MakeBuffer(FaultBytes * 2, vk::BufferUsageFlagBits::eStorageBuffer);
+    auto* entries = static_cast<u64*>(table.mapped);
+    u64* queries = entries + Pages;
+    u64* results = queries + kBdaQueries;
+    auto* words = static_cast<u32*>(faults.mapped);
+    entries[ResidentPage] = ResidentAddress;
+
+    // 1024 pages that share words 32 to a word, 1024 requests for one page, then the edges.
+    std::vector<u32> expected(FaultBytes / 4);
+    const auto mark = [&](u32 page) { expected[page / 32] |= 1u << (page % 32); };
+    for (u32 i = 0; i < kBdaQueries; ++i) {
+        queries[i] = Limit + i * PageSize; // rejected: outside the address space
+    }
+    for (u32 i = 0; i < 1024; ++i) {
+        queries[i] = i * PageSize + 4;
+        mark(i);
+        queries[1024 + i] = SharedPage * PageSize;
+    }
+    mark(SharedPage);
+    const std::array<u64, 7> edges{Limit - 4,
+                                   Limit,
+                                   (u64{1} << 41) + 3 * PageSize,
+                                   u64{1} << 47,
+                                   ~u64{0},
+                                   (u64{0xffff} << Shader::GuestPointerBits) | (TaggedPage * PageSize),
+                                   ResidentPage * PageSize + 0x1234};
+    for (u32 i = 0; i < edges.size(); ++i) {
+        queries[2048 + i] = edges[i];
+    }
+    mark(Pages - 1);
+    mark(TaggedPage);
+
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 2};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const std::array<vk::DescriptorBufferInfo, 2> infos{{{table.buffer, 0, VK_WHOLE_SIZE}, {faults.buffer, 0, FaultBytes}}};
+    const std::array<vk::WriteDescriptorSet, 2> writes{{
+        {.dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &infos[0]},
+        {.dstSet = set, .dstBinding = 2, .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &infos[1]}}};
+    device.updateDescriptorSets(writes, {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+
+    for (u32 round = 0; round < 4; ++round) {
+        std::memset(words, 0, FaultBytes * 2);
+        std::memset(results, 0xff, kBdaQueries * sizeof(u64));
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+        cmd.dispatch(kBdaQueries / 64, 1, 1);
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+        CHECK(std::memcmp(words, expected.data(), FaultBytes) == 0);
+        u32 past_the_end = 0;
+        for (u32 i = FaultBytes / 4; i < FaultBytes / 2; ++i) past_the_end |= words[i];
+        CHECK(past_the_end == 0);
+        u32 non_null = 0;
+        for (u32 i = 0; i < kBdaQueries; ++i) non_null += results[i] != 0;
+        CHECK(non_null == 1 && results[2048 + edges.size() - 1] == ResidentAddress + 0x1234);
+    }
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(table);
+    gpu.Destroy(faults);
+}
+
 void TestBufferRequirements(Gpu& gpu) {
     const vk::BufferCreateInfo info{.size = 1 << 20,
                                     .usage = vk::BufferUsageFlagBits::eStorageBuffer |
@@ -597,6 +932,7 @@ bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 fam
     const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     vk::PhysicalDeviceFeatures2 base{};
     base.features.tessellationShader = physical.getFeatures().tessellationShader;
+    base.features.shaderInt64 = physical.getFeatures().shaderInt64;
     vk::PhysicalDeviceVulkan12Features v12{.separateDepthStencilLayouts = true, .timelineSemaphore = true};
     vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{.timelineSemaphore = true};
     vk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures layouts{.separateDepthStencilLayouts = true};
@@ -742,6 +1078,12 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                     std::printf("  rect and quad lists: no tessellation shaders on this device\n");
                 }
                 TestDescriptors(gpu, pool, timeline, tick);
+                TestFaultReport(gpu, pool, timeline, tick);
+                if (chosen.getFeatures().shaderInt64) {
+                    TestBdaPointer(gpu, pool, timeline, tick);
+                } else {
+                    std::printf("  guest pointer lookup: no shaderInt64 on this device\n");
+                }
                 TestBufferRequirements(gpu);
                 CHECK(device.waitIdle() == vk::Result::eSuccess);
                 device.destroyCommandPool(pool);

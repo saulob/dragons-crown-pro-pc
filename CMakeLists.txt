@@ -433,6 +433,7 @@ target_compile_options(dcp-vulkan-smoke-model-tests PRIVATE -Wall -Wextra -Werro
 # Android game-surface ownership, cancellable guest waits and committed buffer arenas (header only).
 add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp)
 target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4 gpu/shim launcher)
+target_compile_definitions(dcp-android-host-model-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-android-host-model-tests PRIVATE -Wall -Wextra -Werror)
 set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 find_package(Threads REQUIRED)
@@ -790,9 +791,20 @@ foreach(SHADER compat_fill.vert compat_fill.frag compat_patch.vert compat_patch.
         DEPENDS ${CMAKE_SOURCE_DIR}/tests/shaders/${SHADER} VERBATIM)
     list(APPEND DCP_COMPAT_SHADERS ${SHADER_HEADER})
 endforeach()
+set(FAULT_SHADER_HEADER ${DCP_COMPAT_SHADER_DIR}/fault_buffer_process_comp.h)
+set(FAULT_SHADER_SOURCE ${CMAKE_SOURCE_DIR}/gpu/shadps4/video_core/host_shaders/fault_buffer_process.comp)
+add_custom_command(OUTPUT ${FAULT_SHADER_HEADER}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${DCP_COMPAT_SHADER_DIR}
+    COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.1 -o ${FAULT_SHADER_HEADER} --vn FAULT_BUFFER_PROCESS_COMP
+        ${FAULT_SHADER_SOURCE}
+    COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${FAULT_SHADER_HEADER}"
+        -P ${CMAKE_SOURCE_DIR}/gpu/shadps4/video_core/host_shaders/AddShaderHeaderInclude.cmake
+    DEPENDS ${FAULT_SHADER_SOURCE} VERBATIM)
+list(APPEND DCP_COMPAT_SHADERS ${FAULT_SHADER_HEADER})
 add_executable(dcp-vulkan-compat-gpu-tests EXCLUDE_FROM_ALL tests/vulkan_compat_gpu_tests.cpp
     gpu/shadps4/video_core/renderer_vulkan/vk_compat_device.cpp gpu/shim/common/logging/log.cpp
-    gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp ${DCP_COMPAT_SHADERS})
+    gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp
+    gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_bda.cpp ${DCP_COMPAT_SHADERS})
 set_target_properties(dcp-vulkan-compat-gpu-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 target_include_directories(dcp-vulkan-compat-gpu-tests PRIVATE gpu/shim gpu/shadps4 ${DCP_COMPAT_SHADER_DIR})
 target_compile_options(dcp-vulkan-compat-gpu-tests PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

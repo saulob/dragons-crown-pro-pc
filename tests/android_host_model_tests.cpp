@@ -20,7 +20,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1107,6 +1109,88 @@ static void gpu_record_cases() {
           "gpu record: imported and system selections against a PanVK run");
 }
 
+// A bundled driver as its descriptor in android/drivers declares it (the values DriverPackage.Pin hands the policy).
+static DcpVulkanDriver::Package bundled_descriptor(const char* file) {
+    std::ifstream in(std::string(DCP_SOURCE_DIR) + "/android/drivers/" + file, std::ios::binary);
+    DcpVulkanDriver::Package package;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream fields(line);
+        std::string key, value;
+        if (!(fields >> key) || key[0] == '#') continue;
+        std::getline(fields >> std::ws, value);
+        if (key == "id") package.id = value;
+        else if (key == "name") package.name = value;
+        else if (key == "family") package.family = DcpVulkanDriver::ParseFamily(value);
+        else if (key == "min-api") package.min_api = std::stoi(value);
+        else if (key == "page-size") package.page_size = std::stoul(value);
+        else if (key == "generations") {
+            for (const char c : value) {
+                if (c != ' ') package.generations += c;
+            }
+        }
+    }
+    package.ready = !package.id.empty();
+    return package;
+}
+
+// DCP-CGJH5E: Retroid Pocket 6 (QCS8550, Adreno 740 chip id 0x43050a01, KGSL, Android 13, 4 KiB pages). 2.0.0 had only
+// the API 34 Turnip and fell back to the system driver; Automatic now loads Mesa Turnip Legacy.
+static void retroid_pocket6_cases() {
+    using namespace DcpVulkanDriver;
+    Facts rp6;
+    rp6.kgsl_device = true;
+    rp6.chip_id = 0x43050a01;
+    rp6.api_level = 33;
+    rp6.page_size = 4096;
+    rp6.hooks_ready = true;
+    rp6.bundled = bundled_descriptor("turnip.txt");
+    rp6.legacy = bundled_descriptor("turnip-legacy.txt");
+    check(rp6.bundled.id == "turnip" && rp6.bundled.min_api == 34 && rp6.legacy.id == "turnip-legacy" &&
+              rp6.legacy.min_api == 29 && rp6.legacy.generations == "67" && rp6.legacy.page_size == 16384,
+          "rp6: the bundled descriptors are read");
+    check(ChipGeneration(rp6.chip_id) == 7 && ModelFit(rp6.legacy, rp6).fit == Fit::Declared &&
+              Incompatibility(rp6.legacy, rp6).empty(),
+          "rp6: Adreno 740 (0x43050a01) is a declared GPU of Turnip Legacy");
+    check(Incompatibility(rp6.bundled, rp6).find("needs Android API 34; this device has API 33") != std::string::npos,
+          "rp6: Mesa Turnip is unavailable below its minimum API");
+    const Choice automatic = Choose(Request::Auto, rp6);
+    check(automatic.source == Source::Legacy && automatic.family == Family::Turnip && !automatic.recovery &&
+              automatic.reason.find("Mesa Turnip Legacy") != std::string::npos &&
+              automatic.reason.find("API 34") != std::string::npos,
+          "rp6: Automatic loads Mesa Turnip Legacy and says why Mesa Turnip was skipped");
+    check(DriverKey(automatic.source, rp6) == "legacy:turnip-legacy", "rp6: the recovery record names Turnip Legacy");
+    check(Choose(Request::Turnip, rp6).refused, "rp6: Mesa Turnip chosen by hand is refused, not loaded");
+    check(Choose(Request::System, rp6).source == Source::System && !Choose(Request::System, rp6).refused,
+          "rp6: the system driver chosen by hand is kept");
+
+    Facts no_legacy = rp6;
+    no_legacy.legacy = {};
+    const Choice system = Choose(Request::Auto, no_legacy);
+    check(!system.Custom() && !system.refused && system.reason.find("API 34") != std::string::npos,
+          "rp6: without Turnip Legacy, Automatic is the system driver (2.0.0)");
+    Facts no_hooks = rp6;
+    no_hooks.hooks_ready = false;
+    check(!Choose(Request::Auto, no_hooks).Custom(), "rp6: without the libadrenotools hooks, the system driver");
+    Facts big_pages = rp6;
+    big_pages.page_size = 65536;
+    check(!Choose(Request::Auto, big_pages).Custom(), "rp6: a page size Turnip Legacy cannot load on is not loaded");
+
+    // A fatal stop before the first frame blocks the package (DriverHealth); the next start must not loop on it.
+    Facts failed = rp6;
+    failed.blocked = "legacy:turnip-legacy\n";
+    const Choice after = Choose(Request::Auto, failed);
+    check(!after.Custom() && after.reason.find("failed at an earlier start") != std::string::npos,
+          "rp6: after Turnip Legacy failed, Automatic uses the system driver");
+    const Choice kept = Choose(Request::TurnipLegacy, failed);
+    check(kept.recovery && !kept.Custom() && !kept.refused, "rp6: Turnip Legacy chosen by hand recovers to the system driver");
+
+    Facts android14 = rp6;
+    android14.api_level = 34;
+    check(Choose(Request::Auto, android14).source == Source::Bundled, "rp6: on API 34 Automatic keeps Mesa Turnip");
+}
+
 int main() {
     background_cases();
     gpu_record_cases();
@@ -1119,6 +1203,7 @@ int main() {
     driver_fit_cases();
     driver_state_cases();
     driver_cache_cases();
+    retroid_pocket6_cases();
     pad_cases();
     virtual_pad_cases();
     surface_cases();

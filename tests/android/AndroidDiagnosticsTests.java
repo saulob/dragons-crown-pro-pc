@@ -134,7 +134,7 @@ public final class AndroidDiagnosticsTests {
         }
     }
 
-    private static String hex(byte[] bytes) throws Exception {
+    static String hex(byte[] bytes) throws Exception {
         StringBuilder out = new StringBuilder();
         for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(bytes)) out.append(String.format("%02x", b & 0xff));
         return out.toString();

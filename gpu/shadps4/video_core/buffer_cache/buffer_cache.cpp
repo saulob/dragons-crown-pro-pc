@@ -124,6 +124,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    // Its memory is undefined until filled, and every set bit is read as a page request.
+    Buffer* const fault_buffer = fault_manager->GetFaultBuffer();
+    runtime.FillBuffer(fault_buffer, 0u, fault_buffer->SizeBytes(), 0u);
     DCP_GPU_MILESTONE("Buffer cache initialized");
 }
 
@@ -350,6 +353,10 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
 
 void BufferCache::ProcessFaultBuffer() {
     fault_manager->ProcessFaultBuffer();
+}
+
+void BufferCache::ResolveFaults() {
+    fault_manager->ResolveFaults();
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
@@ -622,7 +629,12 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .allocationSize = resident_blocks << block_shift,
         .memoryTypeIndex = arena_memory_type_index,
     };
-    const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+    const auto [alloc_result, device_memory] = instance.GetDevice().allocateMemory(alloc_info);
+    ASSERT_MSG(alloc_result == vk::Result::eSuccess,
+               "Failed to allocate {:#x} bytes of sparse arena memory (type {}, heap {}): vk::Result={}",
+               alloc_info.allocationSize, alloc_info.memoryTypeIndex,
+               instance.GetMemoryProperties().memoryTypes[alloc_info.memoryTypeIndex].heapIndex,
+               vk::to_string(alloc_result));
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =

@@ -33,7 +33,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 8u; // dcp: interpolated integer fix by capability
+static constexpr u32 ShaderBinaryVersion = 9u; // dcp: atomic, range-checked DMA fault marking
 static constexpr u32 ShaderMetaVersion = 8u; // dcp: InfoPersistent::interp_summary
 static constexpr u32 PipelineKeyVersion = 8u; // dcp: static dynamic-state fallback key fields
 } // namespace Serialization

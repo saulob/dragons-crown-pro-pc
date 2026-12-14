@@ -812,8 +812,8 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller'
-$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-launcher-tests')
+$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller; DCP-CGJH5E Adreno 740 startup (Turnip Legacy choice, Int64-free fault shader, fault report bounds, atomic fault bits and guest address limit)'
+$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-launcher-tests')
 $defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
@@ -827,6 +827,8 @@ $defaultFocusGroups = [ordered]@{
                                             'PASS  ui: driver names carry their version once', 'PASS  ui: an imported version coexists with the bundled one',
                                             'PASS  ui: Automatic names the driver it is expected to load', 'PASS  ui: a difference between chosen and loaded is told apart',
                                             'PASS  ui: the phone GPU, not the name a Vulkan driver reports', 'PASS  ui: the last used driver is the one the last game start loaded',
+                                            'PASS  rp6: Automatic loads Mesa Turnip Legacy and says why Mesa Turnip was skipped',
+                                            'PASS  rp6: after Turnip Legacy failed, Automatic uses the system driver',
                                             'PASS  Android host model tests')
     'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-controller-input|PASS')
     'Android diagnostics tests' = @('Android diagnostics tests: ')

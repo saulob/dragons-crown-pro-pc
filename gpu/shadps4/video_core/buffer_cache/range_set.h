@@ -45,6 +45,10 @@ struct RangeSet {
         m_ranges_set.clear();
     }
 
+    void Swap(RangeSet& other) {
+        m_ranges_set.swap(other.m_ranges_set);
+    }
+
     bool Contains(VAddr base_address, size_t size) const {
         const VAddr end_address = base_address + size;
         IntervalType interval{base_address, end_address};

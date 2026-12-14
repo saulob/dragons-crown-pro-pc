@@ -35,6 +35,7 @@ final class DriverStoreTests {
         recommendations();
         catalog(new File(dir, "catalog"));
         bundledStates(new File(dir, "bundled-states"));
+        retroidPocket6(new File(dir, "retroid-pocket-6"));
         reportFields();
     }
 
@@ -428,6 +429,39 @@ final class DriverStoreTests {
                 carried, asset, true);
         check(entry.installed == null && entry.error.isEmpty() && !never.exists(),
                 "bundled state: an older Android is left to the native policy, nothing extracted");
+    }
+
+    private static DriverPackage.Pin turnipPin(String id, String role, int minApi, byte[] archive, byte[] library)
+            throws Exception {
+        return DriverPackage.Pin.parse("id " + id + "\nrole " + role + "\nname " + id + "\nversion 26.3.1\nfamily turnip\n"
+                + "package " + id + ".zip\nsha256 " + AndroidDiagnosticsTests.hex(archive) + "\nlibrary vulkan.turnip.so\n"
+                + "library-sha256 " + AndroidDiagnosticsTests.hex(library) + "\nmin-api " + minApi
+                + "\npage-size 16384\ngenerations 6 7\n");
+    }
+
+    // DCP-CGJH5E: Retroid Pocket 6 (Adreno 740 over KGSL, Android 13, 4 KiB pages). Mesa Turnip (API 34) is left to the
+    // native policy's wording and never extracted; Turnip Legacy (API 29), which Automatic then needs, is extracted.
+    private static void retroidPocket6(File root) throws Exception {
+        byte[] library = AndroidDiagnosticsTests.driverElf(183);
+        byte[] archive = AndroidDiagnosticsTests.zip("meta.json",
+                "{\"name\": \"Turnip\", \"minApi\": 29, \"libraryName\": \"vulkan.turnip.so\"}", "vulkan.turnip.so", library);
+        DriverPackage.Device rp6 = new DriverPackage.Device(33, 4096, true, true, false, name -> false);
+        DriverPackage.Pin turnip = turnipPin("turnip", "bundled", 34, archive, library);
+        DriverPackage.Pin legacy = turnipPin("turnip-legacy", "legacy", 29, archive, library);
+        DriverPackage.Source asset = () -> new java.io.ByteArrayInputStream(archive);
+        File turnipDir = new File(root, "turnip");
+        DriverCatalog.Bundled skipped = DriverCatalog.bundled(turnip, rp6, turnipDir,
+                Arrays.asList("driver.txt", turnip.packageName), asset, true);
+        check(skipped.installed == null && skipped.error.isEmpty() && !turnipDir.exists(),
+                "rp6: Mesa Turnip below its minimum API is not extracted");
+        DriverCatalog.Bundled chosen = DriverCatalog.bundled(legacy, rp6, new File(root, "legacy"),
+                Arrays.asList("driver.txt", legacy.packageName), asset, true);
+        check(chosen.installed != null && chosen.error.isEmpty() && DriverPackage.integrityError(chosen.installed) == null,
+                "rp6: Turnip Legacy is extracted intact for Automatic");
+        DriverCatalog.Bundled missing = DriverCatalog.bundled(legacy, rp6, new File(root, "missing"),
+                Collections.singletonList("driver.txt"), asset, true);
+        check(missing.installed == null && missing.error.contains("does not carry"),
+                "rp6: a build without Turnip Legacy says so, and the native policy keeps the system driver");
     }
 
     private static void reportFields() {

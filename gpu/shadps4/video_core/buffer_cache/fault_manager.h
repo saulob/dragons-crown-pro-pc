@@ -23,6 +23,12 @@ public:
 
     void ProcessFaultBuffer();
 
+    void ResolveFaults();
+
+    [[nodiscard]] bool HasDeferredFaults() const noexcept {
+        return has_deferred_faults;
+    }
+
 private:
     Vulkan::Scheduler& scheduler;
     BufferCache& buffer_cache;
@@ -34,6 +40,7 @@ private:
     Buffer download_buffer;
     std::array<u64, MaxPendingFaults> fault_areas{};
     u32 current_area{};
+    bool has_deferred_faults{};
     vk::UniqueDescriptorSetLayout fault_process_desc_layout;
     vk::UniquePipeline fault_process_pipeline;
     vk::UniquePipelineLayout fault_process_pipeline_layout;
