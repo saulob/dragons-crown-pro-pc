@@ -454,7 +454,7 @@ Test-Case ([regex]::IsMatch($beginTarget, '(?s)android::storage::BeginInstall\(G
 $importer = Get-Content -LiteralPath (Join-Path $java 'GameImporter.java') -Raw
 $folderImport = Get-MethodBody $importer 'String installFolder('
 $installSession = Get-Content -LiteralPath (Join-Path $root 'android\native\install_session.cpp') -Raw
-Test-Case ([regex]::IsMatch($folderImport, '(?s)File root = storageRoot\(\);\s*if \(root == null\) \{\s*return .*?privateChild\(root, TOOLS_SOURCE_COPY\)') -and
+Test-Case ([regex]::IsMatch($folderImport, '(?s)File storageDir = storageRoot\(\);\s*if \(storageDir == null\) \{\s*return .*?privateChild\(storageDir, TOOLS_SOURCE_COPY\)') -and
     $importer.Contains('NativeBridge.nativeGameStorageRoot(') -and $installSession.Contains('const GameRoots roots = RootsOf(game_dir);')) 'Android storage: the recovery tools import on the active location or not at all'
 foreach ($method in @('nativeLauncherHideKeyboard', 'nativeLauncherAndroidAction', 'nativeLauncherPickPackage', 'nativeLauncherPickFolder',
                       'nativeLauncherPickProgress', 'nativeLauncherPickEnded', 'nativeLauncherPickCancelRequested')) {
@@ -483,8 +483,9 @@ $launcherHiddenAllowed = @('Display mode', 'Window size', 'Monitor', 'Graphics c
 $unexplainedRows = @($gatedRows | Where-Object { $launcherHiddenAllowed -notcontains $_ })
 Test-Case ($gatedRows.Count -ge 5 -and $unexplainedRows.Count -eq 0) "Android launcher: every launcher row hidden on Android is a platform difference $($unexplainedRows -join ', ')"
 Test-Case (-not [regex]::IsMatch($launcherGated, 'Online|Trophies|Boss Battle|Cooking|Ultrawide|CameraRows|VSync|Controller shortcuts|Comms|Leaderboard|Language')) 'Android launcher: Online Play and the shared settings are never hidden'
-$debugResidue = @(Get-ChildItem -LiteralPath (Join-Path $root 'android') -Recurse -File -Include *.java, *.c, *.cpp, *.h, *.cmake, CMakeLists.txt, *.gradle, *.xml |
-        Where-Object { $_.FullName -notmatch '\\(build|\.cxx|\.gradle)\\' -and (Select-String -LiteralPath $_.FullName -Pattern 'DEBUG_SAULO|debug_saulo|debugSaulo' -Quiet) } | ForEach-Object { $_.Name })
+$debugResidue = @(Get-ChildItem -LiteralPath (Join-Path $root 'android') -Recurse -File |
+        Where-Object { ($_.Extension -in '.java', '.c', '.cpp', '.h', '.cmake', '.gradle', '.xml' -or $_.Name -eq 'CMakeLists.txt') -and
+            $_.FullName -notmatch '\\(build|\.cxx|\.gradle)\\' -and (Select-String -LiteralPath $_.FullName -Pattern 'DEBUG_SAULO|debug_saulo|debugSaulo' -Quiet) } | ForEach-Object { $_.Name })
 Test-Case ($debugResidue.Count -eq 0) "Android sources: no temporary DEBUG_SAULO diagnostics $($debugResidue -join ', ')"
 
 # Public identity and release signing: the release keeps one application ID and one certificate for every update.
@@ -1065,6 +1066,47 @@ try {
 $helper = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'tools\_android_package.ps1') -Raw), '(?s)function Invoke-BoundedProcess\(.*?\n\}').Value
 Test-Case ($helper -and -not $helper.Contains('ArgumentList.Add') -and $helper.Contains('if (-not $process.HasExited)') -and
     $helper.Contains('/PID $processId /T /F') -and $helper -notmatch '/IM |Stop-Process' -and $helper.Contains('$process.Dispose()')) 'bounded process: Windows PowerShell 5.1 compatible, and only its own tree is stopped'
+
+# SoftFloat-3e notices: the terms are the source banners, and the FEX build file beside them is not a source.
+$banner = @('/*============================================================================', '',
+    'This C source file is part of the SoftFloat IEEE Floating-Point Arithmetic', 'Package, Release 3e, by John R. Hauser.', '',
+    'Copyright 2011, 2012, 2013, 2014 The Regents of the University of California.', 'All rights reserved.', '',
+    '=============================================================================*/') -join "`n"
+$variant = $banner -replace '2011, 2012, 2013, 2014', '2017'
+$softFloatFixture = Join-Path $Scratch 'softfloat'
+New-Item -ItemType Directory -Path (Join-Path $softFloatFixture 'include'), (Join-Path $softFloatFixture 'src') | Out-Null
+[IO.File]::WriteAllText((Join-Path $softFloatFixture 'CMakeLists.txt'), "add_library(softfloat_3e STATIC src/a.c)`n")
+[IO.File]::WriteAllText((Join-Path $softFloatFixture 'README.txt'), "no banner`n")
+[IO.File]::WriteAllText((Join-Path $softFloatFixture 'include\a.h'), ($banner -replace "`n", "`r`n") + "`r`n")
+[IO.File]::WriteAllText((Join-Path $softFloatFixture 'src\a.c'), "$banner`n#include <stdint.h>`n")
+[IO.File]::WriteAllText((Join-Path $softFloatFixture 'src\b.c'), "`n$variant`n")
+function Get-HeaderFailure([string]$Directory) {
+    try { $null = Get-SourceLicenseHeaders $Directory; return '' } catch { return $_.Exception.Message }
+}
+$collected = @()
+try { $collected = @(Get-SourceLicenseHeaders $softFloatFixture) } catch { Write-Output $_.Exception.Message }
+Test-Case ($collected.Count -eq 2 -and $collected[0] -ceq $banner -and $collected[1] -ceq $variant) 'FEX notices: SoftFloat-3e terms are the distinct source banners, CRLF or LF, and CMakeLists.txt is not a source'
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$helperScript = (Join-Path $root 'tools\_android_package.ps1') -replace "'", "''"
+$probe = "`$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; . '$helperScript'; " +
+    "@(Get-SourceLicenseHeaders '$($softFloatFixture -replace "'", "''")').Count"
+$legacy = Invoke-BoundedProcess $windowsPowerShell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $probe) 30
+Test-Case (-not $legacy.TimedOut -and $legacy.ExitCode -eq 0 -and ($legacy.Lines -join '|') -eq '2') "FEX notices: Windows PowerShell 5.1 collects the same SoftFloat-3e banners ($($legacy.Lines -join ' '))"
+$unlicensed = Join-Path $softFloatFixture 'src\c.c'
+[IO.File]::WriteAllText($unlicensed, "#include <stdint.h>`n")
+$absent = Get-HeaderFailure $softFloatFixture
+[IO.File]::WriteAllText($unlicensed, "/*====`n helpers`n====*/`n")
+$decorative = Get-HeaderFailure $softFloatFixture
+$sourceless = Join-Path $Scratch 'softfloat-sourceless'
+New-Item -ItemType Directory -Path $sourceless | Out-Null
+Copy-Item -LiteralPath (Join-Path $softFloatFixture 'CMakeLists.txt') -Destination $sourceless
+Test-Case ($absent -like 'c.c has no license header*' -and $decorative -like 'c.c has no license header*' -and
+    (Get-HeaderFailure $sourceless) -like 'no source files found*') 'FEX notices: a source without license terms, or a tree without sources, still fails'
+$buildText = Get-Content -Raw -LiteralPath (Join-Path $root 'tools\build-android.ps1')
+$ignoredFilters = @(Get-ChildItem -LiteralPath (Join-Path $root 'tools') -Filter '*.ps1' |
+        Where-Object { (Get-Content -Raw -LiteralPath $_.FullName) -match 'Get-ChildItem[^|\r\n]*\s-(Include|Exclude)\s' } | ForEach-Object { $_.Name })
+Test-Case ($buildText.Contains("Get-SourceLicenseHeaders (Join-Path `$fexSrc 'External\SoftFloat-3e')") -and
+    $buildText.Contains('catch { Stop-Tool "SoftFloat-3e: ') -and $ignoredFilters.Count -eq 0) "FEX notices: the build stops on missing SoftFloat-3e terms, with no filter Windows PowerShell ignores $($ignoredFilters -join ', ')"
 
 # StrictMode: "$x = if (...) { @(...) } else { @() }" unrolls to $null or a scalar, whose .Count throws (a fresh FEX
 # checkout has no patches.applied).

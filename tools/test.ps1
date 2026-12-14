@@ -583,6 +583,41 @@ function Invoke-AndroidDiagnosticsTests {
     }
 }
 
+# Every app source against the SDK's android.jar (javac only, no Gradle): the diagnostics tests build the pure Java classes alone.
+function Invoke-AndroidJavaCompile {
+    $javac = Find-Javac
+    if (-not $javac) { return Skipped 'no JDK (javac) is installed' }
+    $sdk = Get-AndroidSdk
+    if (-not $sdk) { return Skipped 'no Android SDK is installed' }
+    $android = Join-Path $script:RepoRoot 'android'
+    $properties = ConvertFrom-StringData ((Get-Content -LiteralPath (Join-Path $android 'gradle.properties') | Where-Object { $_ -match '^dcp\.[A-Za-z]+=' }) -join "`n")
+    $platform = "android-$($properties['dcp.compileSdk'])"
+    $androidJar = Join-Path $sdk "platforms\$platform\android.jar"
+    if (-not (Test-Path -LiteralPath $androidJar)) { return Skipped "the SDK has no $platform platform" }
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $work = Join-Path $temp ('dcp-android-javac-' + [guid]::NewGuid().ToString('N'))
+    $classes = Join-Path $work 'classes'
+    New-Item -ItemType Directory -Path $classes | Out-Null
+    try {
+        $fields = [regex]::Matches((Get-Content -Raw -LiteralPath (Join-Path $android 'app\build.gradle')), "buildConfigField '(\w+)', '(\w+)'") |
+            ForEach-Object { "    public static final $($_.Groups[1].Value) $($_.Groups[2].Value) = $(if ($_.Groups[1].Value -eq 'boolean') { 'true' } else { '`"`"' });" }
+        $buildConfig = Join-Path $work 'BuildConfig.java'
+        [IO.File]::WriteAllText($buildConfig, (@('package io.github.dragonscrownpropc;', 'public final class BuildConfig {') + $fields +
+            @('    public static final String VERSION_NAME = "";', '}')) -join "`n")
+        $sources = @(Get-ChildItem -LiteralPath (Join-Path $android 'app\src\main\java') -Recurse -File -Filter '*.java' | ForEach-Object { $_.FullName })
+        $r = Invoke-Native $javac (@('-encoding', 'UTF-8', '-proc:none', '--release', '17', '-classpath', $androidJar, '-d', $classes,
+            $buildConfig) + $sources) $true $script:RepoRoot
+        $lines = @($r.Lines) + @($r.Hidden)
+        if ($r.Code -eq 0) { $lines += "Android Java compile: $($sources.Count) app sources against $platform" }
+        @{ Code = $r.Code; Lines = $lines; Hidden = @(); Skip = '' }
+    } finally {
+        $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
+        if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-javac-?*') {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-AndroidLogsTests {
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
     $work = Join-Path $temp ('dcp-android-logs-tests-' + [guid]::NewGuid().ToString('N'))
@@ -692,6 +727,7 @@ $tests = @(
     (Test-Step 'Android game installation and Game Storage tests (stages, every build, invalid packages, cancellation, existing install kept, volumes, moves, recovery)' 'dcp-android-install-tests' -Parity),
     (Test-Step 'package unpacking tests (AES-XTS against the earlier algorithm, synthetic fake package, pipelined and sequential extraction, cancellation, failures)' 'dcp-pkg-extract-tests' -Parity),
     (Test-Step 'Android diagnostics tests (numbered session logs, export, execution environment detection, install operations and sources, Turnip driver packages, touch controls)' -Block { Invoke-AndroidDiagnosticsTests } -Capture -Key 'Android diagnostics tests'),
+    (Test-Step 'Android Java compile (every app source against the SDK android.jar)' -Block { Invoke-AndroidJavaCompile } -Capture -Key 'Android Java compile'),
     (Test-Step 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' -Block { Invoke-AndroidLogsTests } -Capture -Key 'Android log collection tests'),
     (Test-Step 'Android package validator tests (system libraries, packaged libraries, API 30 stubs)' -Block { Invoke-AndroidPackageTests } -Capture -Key 'Android package validator tests'),
     (Test-Step 'text tests (text dialog, system font set)' 'dcp-text-tests'),
@@ -814,17 +850,20 @@ $tests = @(
 # The default run checks the current branch's work only; -Full keeps every other suite.
 $defaultFocusName = 'current branch: Android Game Storage, issue #111 (SD card and removable storage install and move, removal safety, install targets and recovery)'
 $defaultFocusSuites = @('dcp-android-install-tests', 'dcp-pkg-extract-tests', 'dcp-launcher-tests')
-$defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests')
+$defaultFocusKeys = @('Android Java compile', 'Android diagnostics tests', 'Android package validator tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{
     'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS')
+    'Android Java compile' = @('Android Java compile: ')
     'Android diagnostics tests' = @('Android diagnostics tests: ')
     'Android package validator tests' = @('PASS  Android launcher: every Game files install uses the system picker',
                                          'PASS  Android storage: a picked source is only read until the player confirms',
                                          'PASS  Android storage: nothing is copied or installed before the destination is confirmed and accepted',
                                          'PASS  Android storage: the destination is validated and becomes active only with a completed install',
-                                         'PASS  Android storage: the recovery tools import on the active location or not at all')
+                                         'PASS  Android storage: the recovery tools import on the active location or not at all',
+                                         'PASS  FEX notices: Windows PowerShell 5.1 collects the same SoftFloat-3e banners',
+                                         'PASS  FEX notices: a source without license terms, or a tree without sources, still fails')
 }
 $useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')

@@ -523,15 +523,8 @@ if ($Fex) {
         foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notices "$name-$($file.Name)") -Force }
     }
     # SoftFloat-3e ships no license file in the FEX checkout; its terms are the header comment of each source file.
-    $softFloat = Join-Path $fexSrc 'External\SoftFloat-3e'
-    $headers = [System.Collections.Generic.List[string]]::new()
-    foreach ($file in Get-ChildItem -LiteralPath $softFloat -Recurse -File -Include '*.c', '*.h' | Sort-Object FullName) {
-        $match = [regex]::Match([IO.File]::ReadAllText($file.FullName), '(?s)/\*=+\r?\n.*?=+\*/')
-        if (-not $match.Success) { Stop-Tool "SoftFloat-3e: $($file.Name) has no license header; check its terms before distributing" }
-        $text = $match.Value -replace '\r', ''
-        if (-not $headers.Contains($text)) { $headers.Add($text) }
-    }
-    if (-not $headers.Count) { Stop-Tool 'SoftFloat-3e: no source files found to take the license from' }
+    try { $headers = @(Get-SourceLicenseHeaders (Join-Path $fexSrc 'External\SoftFloat-3e')) }
+    catch { Stop-Tool "SoftFloat-3e: $($_.Exception.Message)" }
     $softFloatNotice = "SoftFloat-3e (John R. Hauser, The Regents of the University of California), as in the FEX checkout.`n" +
         "The checkout has no separate license file; the distinct license headers of its source files follow verbatim.`n`n" +
         ($headers -join "`n`n") + "`n"

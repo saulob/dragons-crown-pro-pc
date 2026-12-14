@@ -120,6 +120,45 @@ android_diagnostics_tests() {
     return "$status"
 }
 
+android_sdk_platform() {
+    local sdk compile candidate
+    compile=$(sed -n 's/^dcp\.compileSdk=//p' "$root/android/gradle.properties" | tr -d '\r')
+    for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android/Sdk"; do
+        candidate=$sdk/platforms/android-$compile/android.jar
+        if [[ -n $sdk && -f $candidate ]]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Every app source against the SDK's android.jar (javac only, no Gradle).
+android_java_compile() {
+    local work classpath status=0
+    classpath=$(android_sdk_platform) || return 1
+    work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-javac-XXXXXX")
+    mkdir "$work/classes"
+    {
+        printf 'package io.github.dragonscrownpropc;\npublic final class BuildConfig {\n'
+        sed -n "s/.*buildConfigField 'boolean', '\([A-Z_]*\)'.*/    public static final boolean \1 = true;/p
+            s/.*buildConfigField 'String', '\([A-Z_]*\)'.*/    public static final String \1 = \"\";/p" "$root/android/app/build.gradle"
+        printf '    public static final String VERSION_NAME = "";\n}\n'
+    } > "$work/BuildConfig.java"
+    find "$root/android/app/src/main/java" -name '*.java' -print0 |
+        xargs -0 javac -encoding UTF-8 -proc:none --release 17 -classpath "$classpath" -d "$work/classes" "$work/BuildConfig.java" || status=$?
+    case $work in "${TMPDIR:-/tmp}"/dcp-android-javac-?*) rm -rf -- "$work" ;; esac
+    return "$status"
+}
+
+run_android_java_compile() {
+    if command -v javac >/dev/null && android_sdk_platform >/dev/null; then
+        run_test 'Android Java compile (every app source against the SDK android.jar)' android_java_compile
+    else
+        printf 'Android Java compile: SKIPPED (no JDK or Android SDK platform)\n'
+    fi
+}
+
 # tools/android-logs.ps1's device-free decisions under PowerShell 7, in an isolated temporary directory.
 android_logs_tests() {
     local work status=0
@@ -440,6 +479,7 @@ if ((android_storage)); then
     else
         printf 'Android diagnostics tests: SKIPPED (no JDK)\n'
     fi
+    run_android_java_compile
     if command -v pwsh >/dev/null; then
         run_test 'Android package validator tests' android_package_tests
     else
@@ -652,6 +692,7 @@ if ((test)); then
     else
         printf 'Android diagnostics tests: SKIPPED (no JDK)\n'
     fi
+    run_android_java_compile
     if command -v pwsh >/dev/null; then
         run_test 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' android_logs_tests
         run_test 'Android package validator tests (system libraries, packaged libraries, API 30 stubs)' android_package_tests

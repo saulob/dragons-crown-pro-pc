@@ -90,9 +90,9 @@ final class GameImporter {
     String installFolder(Uri tree, boolean prepared) {
         removeEarlierStaging();
         stage(1, "Reading game metadata - listing the selected folder");
-        InstallSource.Node root;
+        InstallSource.Node sourceRoot;
         try {
-            root = scan(tree);
+            sourceRoot = scan(tree);
         } catch (InterruptedIOException e) {
             return result(CANCELLED, "install cancelled while listing the folder; nothing was changed");
         } catch (IOException e) {
@@ -102,8 +102,8 @@ final class GameImporter {
         }
         stage(2, "Validating source");
         List<String> candidates = new ArrayList<>();
-        InstallSource.Node game = prepared ? InstallSource.findPreparedBuild(root, candidates)
-                                           : InstallSource.findGameFolder(root);
+        InstallSource.Node game = prepared ? InstallSource.findPreparedBuild(sourceRoot, candidates)
+                                           : InstallSource.findGameFolder(sourceRoot);
         if (game == null) {
             if (!candidates.isEmpty()) {
                 return result(FAILED, "the folder holds more than one prepared build (" + String.join(", ", candidates)
@@ -115,12 +115,12 @@ final class GameImporter {
                     : "no game found: select an extracted PS4 game folder (eboot.bin and sce_sys/param.sfo)");
         }
         long payload = game.totalBytes();
-        File root = storageRoot();
-        if (root == null) {
+        File storageDir = storageRoot();
+        if (storageDir == null) {
             return result(FAILED, "the game storage is not available: reconnect the storage that holds the installation,"
                     + " or install again from the launcher's Play page; nothing was written");
         }
-        long available = root.getUsableSpace();
+        long available = storageDir.getUsableSpace();
         NativeBridge.nativeLog("install source: " + (prepared ? "prepared build folder" : "game folder") + ", "
                 + game.fileCount() + " files, " + InstallProgress.bytes(payload) + "; game storage "
                 + InstallProgress.bytes(available) + " free");
@@ -132,7 +132,7 @@ final class GameImporter {
 
         File staging;
         try {
-            staging = privateChild(root, TOOLS_SOURCE_COPY);
+            staging = privateChild(storageDir, TOOLS_SOURCE_COPY);
             deleteTree(staging);
         } catch (IOException e) {
             return result(FAILED, e.getMessage());

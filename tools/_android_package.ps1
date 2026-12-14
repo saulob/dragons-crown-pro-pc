@@ -333,6 +333,25 @@ function Read-ReleaseCertificatePin([string]$Path) {
     throw "$Path must hold one SHA-256 digest (64 hexadecimal characters)"
 }
 
+# The distinct license banners of sources that ship no license file; every .c and .h must carry one.
+function Get-SourceLicenseHeaders([string]$Directory) {
+    # Not -Include: Windows PowerShell ignores it with -LiteralPath.
+    [string[]]$paths = @(Get-ChildItem -LiteralPath $Directory -Recurse -File |
+            Where-Object { $_.Extension -in '.c', '.h' } | ForEach-Object { $_.FullName })
+    if (-not $paths.Count) { throw 'no source files found to take the license from' }
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    $headers = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $paths) {
+        $match = [regex]::Match([IO.File]::ReadAllText($path), '(?s)/\*=+\r?\n.*?=+\*/')
+        if (-not $match.Success -or $match.Value -notmatch 'Copyright') {
+            throw "$(Split-Path $path -Leaf) has no license header; check its terms before distributing"
+        }
+        $text = $match.Value -replace '\r', ''
+        if (-not $headers.Contains($text)) { $headers.Add($text) }
+    }
+    return $headers.ToArray()
+}
+
 # An earlier build's output may be removed only when it is a file directly inside the output directory.
 function Test-RemovableOutput([string]$Path, [string]$Directory) {
     if (-not $Path -or -not $Directory) { return $false }
