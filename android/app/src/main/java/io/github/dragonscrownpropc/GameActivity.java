@@ -83,6 +83,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private boolean clean;
     private boolean foreground;
     private long lastFrames;
+    private boolean driverConfirmed;
     private long lastFrameAt;
     private long lastHeartbeatAt;
     private long stallLoggedAt;
@@ -468,6 +469,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             }
             lastFrames = frames;
             lastFrameAt = now;
+            if (frames > 0) confirmDriver();
         } else if (foreground && frames > 0 && stallLoggedAt == 0 && now - lastFrameAt >= STALL_MS) {
             stallLoggedAt = now;
             stats.freeze();
@@ -480,6 +482,23 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     + " frames, rss " + residentMiB() + " MiB, " + (foreground ? "foreground" : "background"));
         }
         if (now - statsWrittenAt >= STATS_MS) writeStats(now);
+    }
+
+    /** The first frame proves the driver of this start works (DriverHealth). */
+    private void confirmDriver() {
+        if (driverConfirmed) return;
+        driverConfirmed = true;
+        File runtime = new File(new File(game, "user"), DeviceReport.GPU_RECORD);
+        java.util.Map<String, String> record = DeviceReport.gpuRecord(runtime, 1);
+        try {
+            if (DriverHealth.succeeded(VulkanDriverStore.root(this), Process.myPid(), record.getOrDefault("api", ""),
+                    record.getOrDefault("device", ""))) {
+                NativeWorkerService.mark(log, "Vulkan driver: " + record.getOrDefault("driver_name", "package")
+                        + " presented the first frame");
+            }
+        } catch (IOException | RuntimeException e) {
+            NativeWorkerService.mark(log, "Vulkan driver: start record not closed (" + e.getMessage() + ")");
+        }
     }
 
     /** The run's build and driver selection, kept with its summary for the Share Device Diagnostics report. */

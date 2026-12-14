@@ -35,8 +35,8 @@
 .PARAMETER Gpu
   arm64-v8a only: builds the desktop video core (gpu\) for Android and links it into libdcp_android.so. Fetches the
   pinned sources of gpu\deps.txt and stages header-only dependencies and glslang from the MSYS2 CLANG64 toolchain.
-  Also builds libadrenotools and bundles the Turnip driver of android\turnip-driver.txt, downloaded once into cache\deps
-  and verified against its pinned SHA-256.
+  Also builds libadrenotools and bundles the Vulkan drivers of android\drivers\*.txt, downloaded once into cache\deps
+  and verified against their pinned SHA-256.
 .PARAMETER Clean
   Deletes the selected ABI's Gradle and CMake output first (the FEX checkout and build are kept).
 .PARAMETER Check
@@ -348,7 +348,8 @@ function Test-FexToolchain([string]$Ndk, [switch]$HeadersOnly) {
             $probes += @{ Name = 'FEXCore headers'; Source = $headerProbe; Args = @('-fsyntax-only') + $include }
         } elseif ($HeadersOnly) { return $true }
         foreach ($probe in $probes) {
-            $objectArgs = if ($probe.Args -contains '-c') { @('-o', (Join-Path $tmp 'probe.o')) } else { @() }
+            $objectArgs = @()
+            if ($probe.Args -contains '-c') { $objectArgs = @('-o', (Join-Path $tmp 'probe.o')) }
             $run = Invoke-BoundedProcess $clang (@($common) + @($probe.Args) + @($objectArgs) + @($probe.Source)) $FexProbeTimeoutSeconds
             $output = @($run.Lines)
             if ($run.TimedOut) {
@@ -456,7 +457,8 @@ if ($Fex) {
     $patches = @(Get-ChildItem -LiteralPath (Join-Path $root 'android\fex\patches') -Filter 'fex-*.patch' | Sort-Object Name)
     $stamps = @($patches | ForEach-Object { "$($_.Name) $(Get-FileSha256 $_.FullName)" })
     $marker = Join-Path $fexRoot 'patches.applied'
-    $applied = if (Test-Path -LiteralPath $marker) { @(Get-Content -LiteralPath $marker | Where-Object { $_.Trim() }) } else { @() }
+    $applied = @()
+    if (Test-Path -LiteralPath $marker) { $applied = @(Get-Content -LiteralPath $marker | Where-Object { $_.Trim() }) }
     if ($applied.Count -gt $stamps.Count) { Stop-Tool 'build\android\fex holds more patches than android\fex\patches; delete build\android\fex to refetch' }
     for ($i = 0; $i -lt $applied.Count; $i++) {
         if ($applied[$i].Trim() -ne $stamps[$i]) { Stop-Tool "$($patches[$i].Name) differs from the copy applied to build\android\fex; delete build\android\fex to refetch" }
@@ -553,8 +555,8 @@ if ($Gpu) {
     $gradleProps += @("-Pdcp.gpuHeaders=$(ConvertTo-ToolPath $gpuHeaders)", "-Pdcp.glslang=$(ConvertTo-ToolPath $glslang)")
 }
 
-# libadrenotools loads a Turnip driver without root, as in the Android ports that use it; static C++ runtime,
-# because its hooks load in a linker namespace that cannot see the APK's libc++_shared.so.
+# libadrenotools loads a bundled or imported Vulkan driver without root, as in the Android ports that use it; static
+# C++ runtime, because its hooks load in a linker namespace that cannot see the APK's libc++_shared.so.
 if ($withAdrenotools) {
     New-Item -ItemType Directory -Force -Path $adrenotoolsRoot | Out-Null
     Write-Step "libadrenotools $($AdrenotoolsCommit.Substring(0, 7))"
@@ -597,34 +599,41 @@ if ($withAdrenotools) {
 }
 
 if ($withAdrenotools) {
-    $turnipDescriptor = Join-Path $root 'android\turnip-driver.txt'
-    $turnip = Read-TurnipPin $turnipDescriptor
-    Write-Step "Turnip driver (Mesa $($turnip.version), release $($turnip.tag))"
-    $turnipCache = Join-Path $root "cache\deps\turnip\$($turnip.version)"
-    New-Item -ItemType Directory -Force -Path $turnipCache | Out-Null
-    try { $turnipArchive = Get-PinnedDownload $turnip.url $turnip.sha256 (Join-Path $turnipCache $turnip.package) "Turnip $($turnip.version)" }
-    catch { Stop-Tool $_.Exception.Message }
-    $turnipError = Test-TurnipPackage $turnipArchive $turnip
-    if ($turnipError) { Stop-Tool $turnipError }
-    $turnipVerify = Join-Path $androidOut 'turnip-verify'
-    Remove-AndroidOutput $turnipVerify
-    New-Item -ItemType Directory -Force -Path $turnipVerify | Out-Null
-    $turnipLibrary = Join-Path $turnipVerify $turnip.library
+    try { $driverPins = Read-DriverCatalog (Join-Path $root 'android\drivers') } catch { Stop-Tool $_.Exception.Message }
+    $readelf = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe'
+    $driverAssets = Join-Path $androidOut 'driver-assets'
+    $driverVerify = Join-Path $androidOut 'driver-verify'
+    Remove-AndroidOutput $driverAssets
+    Remove-AndroidOutput $driverVerify
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($turnipArchive)
-    try { [IO.File]::WriteAllBytes($turnipLibrary, (Read-ZipEntryBytes $zip $turnip.library)) } finally { $zip.Dispose() }
-    $turnipNeeded = @(& (Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe') -d $turnipLibrary |
-        ForEach-Object { if ($_ -match '\(NEEDED\)\s+Shared library: \[(.+)\]') { $Matches[1] } })
-    $unexpected = @($turnipNeeded | Where-Object { $turnip.Needs -notcontains $_ })
-    if (-not $turnipNeeded.Count -or $unexpected.Count) { Stop-Tool "$($turnip.library) has unexpected dependencies: $($unexpected -join ', ')" }
-    $turnipAssets = Join-Path $androidOut 'turnip-assets'
-    Remove-AndroidOutput $turnipAssets
-    $turnipStage = Join-Path $turnipAssets 'turnip'
-    New-Item -ItemType Directory -Force -Path $turnipStage | Out-Null
-    Copy-Item -LiteralPath $turnipDescriptor -Destination (Join-Path $turnipStage 'turnip-driver.txt')
-    Copy-Item -LiteralPath $turnipArchive -Destination (Join-Path $turnipStage $turnip.package)
-    Write-Ok "$($turnip.package): SHA-256 verified, AArch64, 16 KiB-aligned (Android API $($turnip['min-api']) or newer)"
-    $gradleProps += "-Pdcp.turnipAssets=$(ConvertTo-ToolPath $turnipAssets)"
+    foreach ($pin in $driverPins) {
+        Write-Step "GPU driver $($pin.id): $($pin.name) $($pin.version) (release $($pin.tag))"
+        $cache = Join-Path $root "cache\deps\drivers\$($pin.id)\$($pin.version)"
+        New-Item -ItemType Directory -Force -Path $cache | Out-Null
+        try { $archive = Get-PinnedDownload $pin.url $pin.sha256 (Join-Path $cache $pin.package) "$($pin.name) $($pin.version)" }
+        catch { Stop-Tool $_.Exception.Message }
+        $driverError = Test-DriverPackage $archive $pin
+        if ($driverError) { Stop-Tool "$($pin.name): $driverError" }
+        $verify = Join-Path $driverVerify $pin.id
+        New-Item -ItemType Directory -Force -Path $verify | Out-Null
+        $library = Join-Path $verify $pin.library
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        try { $libraryBytes = Read-ZipEntryBytes $zip $pin.library } finally { $zip.Dispose() }
+        [IO.File]::WriteAllBytes($library, $libraryBytes)
+        $needed = @(& $readelf -d $library | ForEach-Object { if ($_ -match '\(NEEDED\)\s+Shared library: \[(.+)\]') { $Matches[1] } })
+        $versions = @(& $readelf -V $library | ForEach-Object { if ($_ -match 'Name: (LIBC(_[A-Z])?)\b') { $Matches[1] } } | Sort-Object -Unique)
+        $driverError = Test-DriverLibrary $pin $needed $versions (Get-AndroidNoteApi $libraryBytes)
+        if ($driverError) { Stop-Tool "$($pin.name): $driverError" }
+        $stage = Join-Path $driverAssets "drivers\$($pin.id)"
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root "android\drivers\$($pin.id).txt") -Destination (Join-Path $stage 'driver.txt')
+        Copy-Item -LiteralPath $archive -Destination (Join-Path $stage $pin.package)
+        if (-not (Test-Path -LiteralPath (Join-Path $root "android\licenses\drivers\$($pin.license)") -PathType Leaf)) {
+            Stop-Tool "$($pin.name): android\licenses\drivers\$($pin.license) is missing"
+        }
+        Write-Ok "$($pin.package): SHA-256 verified, AArch64, $($pin['page-size'])-byte pages, Android API $($pin['min-api']) or newer ($($pin.gpus))"
+    }
+    $gradleProps += "-Pdcp.driverAssets=$(ConvertTo-ToolPath $driverAssets)"
 }
 
 Write-Step 'Pinned sources (android\deps.txt)'
@@ -819,15 +828,19 @@ if ($Gpu) { Write-Ok 'video core linked into libdcp_android.so (capability ident
 $adrenotoolsError = Test-AdrenotoolsPackage -NativeBytes $nativeBytes -Entries $entryNames -Abi $Abi -Expected $withAdrenotools
 if ($adrenotoolsError) { Stop-Tool $adrenotoolsError }
 if ($withAdrenotools) { Write-Ok "libadrenotools $($AdrenotoolsCommit.Substring(0, 7)) linked; hooks packaged" }
-$packagedTurnip = ''
+$packagedDrivers = @{}
 if ($withAdrenotools) {
     $zip = [IO.Compression.ZipFile]::OpenRead($apk)
-    try { $bytes = Read-ZipEntryBytes $zip "assets/turnip/$($turnip.package)" } finally { $zip.Dispose() }
-    if ($bytes) { $packagedTurnip = Get-BytesSha256 $bytes }
+    try {
+        foreach ($pin in $driverPins) {
+            $bytes = Read-ZipEntryBytes $zip "assets/drivers/$($pin.id)/$($pin.package)"
+            if ($bytes) { $packagedDrivers[$pin.id] = Get-BytesSha256 $bytes }
+        }
+    } finally { $zip.Dispose() }
 }
-$turnipError = Test-TurnipAssets -Entries $entryNames -PackageSha256 $packagedTurnip -Pin $(if ($withAdrenotools) { $turnip }) -Expected $withAdrenotools
-if ($turnipError) { Stop-Tool $turnipError }
-if ($withAdrenotools) { Write-Ok "Turnip $($turnip.version) bundled (pinned SHA-256)" }
+$driverError = Test-DriverAssets -Entries $entryNames -PackageSha256 $packagedDrivers -Pins $(if ($withAdrenotools) { $driverPins } else { @() }) -Expected $withAdrenotools
+if ($driverError) { Stop-Tool $driverError }
+if ($withAdrenotools) { Write-Ok "GPU drivers bundled (pinned SHA-256): $(@($driverPins | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')" }
 $requiredNotices = @('assets/licenses/PROJECT-LICENSE.txt', 'assets/licenses/THIRD_PARTY_NOTICES.md',
     'assets/licenses/freetype/FTL.TXT', 'assets/licenses/openssl/LICENSE.txt', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
 if ($Gpu) { $requiredNotices += @('assets/licenses/gpu/shadPS4-LICENSE', 'assets/licenses/gpu/imgui-LICENSE.txt', 'assets/licenses/gpu/DejaVu-LICENSE.txt', 'assets/licenses/libpng/LICENSE') }

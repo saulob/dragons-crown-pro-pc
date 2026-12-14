@@ -528,6 +528,7 @@ bool MyReports::ConfirmRemoval(trg::Ui& ui) {
                                              ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleVar();
     if (!open) return false;
+    if (trg::TouchDismissed()) ImGui::CloseCurrentPopup();
     ImGui::PushFont(ui.fonts().semibold, 0.0f);
     ImGui::TextUnformatted(Tr("Remove this report from this PC?"));
     ImGui::PopFont();

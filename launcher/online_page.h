@@ -21,7 +21,7 @@ namespace dcp {
 
 class LauncherSettings;
 
-// The launcher's Online page: online play, then with it on the Settings, Friends and Lobby tabs. Its lobby link
+// The launcher's Online page: the Settings, Friends and Lobby tabs, with online play's switch in Settings. Its lobby link
 // (OnlineClient) runs on every launcher frame, not only while the page is shown.
 class OnlinePage {
 public:
@@ -41,6 +41,11 @@ public:
         pointed_ = true;
     }
     void Draw(trg::Ui& ui);
+    // The next Draw starts at the top of the page, with the tabs in view.
+    void ShowTab(OnlineTab tab) {
+        tab_ = tab;
+        scroll_to_top_ = true;
+    }
     OnlineClient& client() { return client_; }
     // An Editor Apply changed the save: read the characters again on the next Tick (never on the UI thread).
     void InvalidateCharacters();
@@ -64,6 +69,8 @@ private:
     void ClearTest();
     void RecordFinishedTest(LauncherSettings& settings, bool online_on);
     void DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online);
+    void DrawOnlineRequired(trg::Ui& ui);
+    void DrawParticipation(trg::Ui& ui);
     void DrawTabs(trg::Ui& ui, size_t friend_requests);
     void DrawFriendRequests(trg::Ui& ui);
     void DrawFriendCode(trg::Ui& ui);
@@ -74,7 +81,6 @@ private:
     void DrawLobbyPlayers(trg::Ui& ui);
     void DrawLobbyHeader(trg::Ui& ui, const OnlineClient::State& state);
     void DrawLobbyList(trg::Ui& ui, const OnlineClient::State& state);
-    void DrawLobbyPlayer(trg::Ui& ui, const LobbyPlayer& player);
 
     std::filesystem::path user_dir_;
     OnlineClient client_;
@@ -82,6 +88,7 @@ private:
     OnlineTab tab_ = OnlineTab::kSettings;
     bool was_on_ = false;
     bool pointed_ = false;
+    bool scroll_to_top_ = false;
     bool confirm_leaderboards_ = false;
     double pointed_at_ = -1e9;
     std::mutex mutex_;

@@ -64,7 +64,9 @@ UpdateUiAction DrawUpdateBanner(const UpdateSnapshot& snapshot, const trg::Theme
   const float s = std::max(0.75f, ImGui::GetFontSize() / base_size);
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float header = trg::layout::HeaderHeight(viewport->Size.y, s);
-  const float width = std::min(std::max(viewport->Size.x * 0.42f, 260.0f * s), 400.0f * s);
+  const float touch = trg::TouchHeight();
+  const float width = touch > 0.0f ? std::min(viewport->Size.x - 2.0f * trg::layout::kMargin * s, 360.0f * s)
+                                   : std::min(std::max(viewport->Size.x * 0.42f, 260.0f * s), 400.0f * s);
   const float padding = 14.0f * s;
   const ImVec2 position(viewport->Pos.x + viewport->Size.x - width - trg::layout::kMargin * s,
                         viewport->Pos.y + std::max(8.0f * s, (header - 104.0f * s) * 0.5f));
@@ -89,8 +91,8 @@ UpdateUiAction DrawUpdateBanner(const UpdateSnapshot& snapshot, const trg::Theme
   ImFont* semibold = fonts.semibold ? fonts.semibold : base;
   ImFont* regular = fonts.regular ? fonts.regular : base;
   const float title_size = 16.0f;
-  const float body_size = 13.0f;
-  const float button_height = 28.0f * s;
+  const float body_size = touch > 0.0f ? 14.0f : 13.0f;
+  const float button_height = touch > 0.0f ? touch : 28.0f * s;
   const float wrap_width = width - padding * 2.0f;
   UpdateUiAction action = UpdateUiAction::kNone;
   std::string title;
@@ -123,7 +125,7 @@ UpdateUiAction DrawUpdateBanner(const UpdateSnapshot& snapshot, const trg::Theme
     ImGui::PushFont(semibold, title_size);
     ImGui::TextUnformatted(title.c_str());
     ImGui::PopFont();
-    ImGui::PushFont(regular, 11.5f);
+    ImGui::PushFont(regular, touch > 0.0f ? body_size : 11.5f);
     const char* notes = Tr("Release notes");
     const float link_width = ImGui::CalcTextSize(notes).x;
     ImGui::SameLine();

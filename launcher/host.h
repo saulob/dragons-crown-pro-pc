@@ -59,6 +59,34 @@ AndroidPick TakeAndroidPick();
 void CancelAndroidPick();
 // The screen's density-independent pixel size in physical pixels; 0 when unknown.
 float AndroidDisplayDensity();
+
+// The GPU Driver section's commands: "import" opens the system picker, the rest run in the app
+// (VulkanDriverStore.command). Each is answered with an English message and the refreshed catalog
+// (android_driver_catalog.h), which stays empty when the app could not list the drivers.
+void SendDriverCommand(const std::string& command);
+struct DriverAnswer {
+    bool ready = false;
+    bool ok = true;
+    std::string message;
+    std::string catalog;
+};
+// The newest answer once; ready is false when none arrived since the last call.
+DriverAnswer TakeDriverAnswer();
+// The device and the driver the next game start loads, as the native driver policy sees them in this process.
+struct AndroidDriverFacts {
+    int api_level = 0;
+    bool kgsl = false;
+    uint32_t chip_id = 0;
+    bool mali = false;
+    bool drm_render_node = false;
+    bool hooks_ready = false;
+    int page_size = 0;
+    uint32_t gpu_vendor_id = 0, gpu_device_id = 0;
+    std::string gpu_name; // the GPU the game process kept at its last start; empty before one
+    std::string gl_renderer, android_release;
+    std::string next; // key=value lines of dcp_vulkan_driver_identity
+};
+AndroidDriverFacts AndroidDriverPolicyFacts();
 #endif
 
 class LauncherHost {

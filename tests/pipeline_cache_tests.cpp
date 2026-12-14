@@ -104,6 +104,20 @@ void TestStoreIdentity() {
     other = kRx580;
     other.pipeline_key_version = 6;
     CHECK(CheckStore(stored, other) == StoreVerdict::Incompatible);
+    // Android: Qualcomm's driver (8), Turnip (18) and a later Turnip Legacy share one Adreno's vendor and device ids.
+    auto qualcomm = kRx580;
+    qualcomm.vendor_id = 0x5143;
+    qualcomm.driver_id = 8;
+    auto turnip = qualcomm;
+    turnip.driver_id = 18;
+    CHECK(CheckStore(EncodeStoreIdentity(qualcomm), turnip) == StoreVerdict::Incompatible);
+    CHECK(CheckStore(EncodeStoreIdentity(turnip), qualcomm) == StoreVerdict::Incompatible);
+    auto arm = kRx580;
+    arm.vendor_id = 0x13b5;
+    arm.driver_id = 9;
+    auto panvk = arm;
+    panvk.driver_id = 20;
+    CHECK(CheckStore(EncodeStoreIdentity(arm), panvk) == StoreVerdict::Incompatible);
     auto broken = stored;
     broken.pop_back();
     CHECK(CheckStore(broken, kRx580) == StoreVerdict::Corrupt);

@@ -7,8 +7,10 @@
 #include "common/logging/log.h"
 
 #ifdef __ANDROID__
+#include "dcpgpu.h"
 // stderr is a pipe the app drains on a thread: drain it before _Exit, or the reason is lost.
 extern "C" void dcp_log_block(const char* text);
+extern "C" void dcp_vulkan_driver_fatal_stop(const char* what, unsigned long long frames_shown);
 #endif
 
 namespace {
@@ -27,6 +29,9 @@ void assert_fail_impl() {
         stop("GPU library assertion failed", 23);
     }
 #ifdef __ANDROID__
+    DcpPresentCounts counts{};
+    dcpgpu_present_counts(&counts);
+    dcp_vulkan_driver_fatal_stop("GPU library assertion failed", counts.shown);
     dcp_log_block("");
 #endif
     std::_Exit(23);

@@ -1,0 +1,31 @@
+# Mesa Turnip Legacy, the Automatic choice on Adreno with Android 11 to 13: the same unmodified Mesa release as
+# turnip.txt, built for API 29 by a public CI workflow (no C11 thread or LIBC_R symbols, which need API 30).
+id              turnip-legacy
+role            legacy
+name            Mesa Turnip Legacy
+version         26.3.1
+family          turnip
+vendor          Mesa
+experimental    no
+gpus            Adreno 6xx and 7xx
+mesa-commit     fec8830e9c94b1d67f3d8469467d5529fb2978cd
+source          https://github.com/TomerGamerTV/adreno-vulkan-drivers
+corresponding-source https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1
+tag             drivers-2026-11-24-r2
+package         turnip-26.3.1.zip
+url             https://github.com/TomerGamerTV/adreno-vulkan-drivers/releases/download/drivers-2026-11-24-r2/turnip-26.3.1.zip
+sha256          82304941a888888f2795c61fb1162d5833b4a12a071db7fda88d18b2612c500c
+library         vulkan.turnip.so
+library-sha256  95b68b3c3b4002de7ce50a910cf2e40116434994e3dc7a63e5554a0f32788e2e
+min-api         29
+page-size       16384
+license         turnip-legacy-LICENSE.txt
+generations     6 7
+needs           libhardware.so
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libz.so
+needs           libdl.so
+needs           libc.so

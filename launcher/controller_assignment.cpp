@@ -149,7 +149,7 @@ void DrawControllerAssignments(trg::Ui& ui, const std::vector<DetectedController
         if (ImGui::BeginCombo("##assignment", Tr(dcp_pad_request_label(request)))) {
             for (const int option : kRequests) {
                 const bool selected = option == request;
-                if (ImGui::Selectable(Tr(dcp_pad_request_label(option)), selected) && !selected &&
+                if (trg::Selectable(Tr(dcp_pad_request_label(option)), selected) && !selected &&
                     !ApplyAssignment(settings, controller.key, option)) {
                     ui.SetStatus("The list of saved assignments is full. Forget the ones that are not connected first.");
                 }

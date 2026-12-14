@@ -11,7 +11,9 @@ becomes a CPU ally). Play between PCs on different Internet connections (NAT tra
 
 ## Playing online
 
-1. In the launcher's **Online** page, turn **Online play** On. The rest of the page appears only then.
+1. In the launcher's **Online** page, on the **Settings** tab, turn **Online play** On. The other settings and the
+   Friends and Lobby tabs work only then; until it is On they show a yellow card whose **Go to Online** button opens
+   Settings.
 2. Choose your **Online name**: what other players see (up to 16 letters, digits, `-` or `_`; `Player` until you change
    it). Changing it later keeps your friend code and your friends.
 3. Share **Your friend code** (`XXXX-XXXX`, **Copy** puts it on the clipboard) with the players you want to meet.
@@ -435,7 +437,8 @@ preview.
   core count, total RAM (stored as a range such as 6-8 GB), the GPU hardware name when the kernel exposes it, the display
   size and refresh rate. The Vulkan device name, the driver that ran (Turnip or the system driver) and the one selected
   (Auto, Turnip, System), the driver and Vulkan versions, the compatibility profile and the internal render size, all from
-  the run's own Vulkan start (a previous run's driver is never reused). The game's title ID and update, the app version,
+  the run's own Vulkan start (a previous run's driver is never reused). A PanVK run reports no driver, and a choice of
+  PanVK, Turnip faux123 or an imported driver is not reported; Turnip Legacy counts as Turnip. The game's title ID and update, the app version,
   the build fingerprint and the FEXCore commit. For the run: how it ended (normal, closed by the player, native crash with
   its signal, Java crash, ANR, freeze, graphics start failure, low memory, ended by the system, unknown), its length and
   time on screen, frames shown, a 14-bucket frame-time histogram (never individual frames), stalls over 15 s, memory
@@ -604,7 +607,7 @@ use `boss.report`. Combat uses the same account and persistent delivery code wit
 
 **Taking part.**
 
-- *Online Play* plus *Leaderboard Participation* (Online page, right under Online play, On by default) and the
+- *Online Play* plus *Leaderboard Participation* (Online page, Settings tab, under Online play, On by default) and the
   Leaderboards notice confirmed once (`leaderboards_notice = 3`; version 2 added stages, level, classes and the trophy
   collection, version 3 the characters' names, classes and levels and Gold Held, so a player who confirmed an earlier
   version is asked again).

@@ -1061,7 +1061,11 @@ void TestInstallSourceMenus() {
 }
 
 ImVec2 FindDialogButton(const HeadlessInstallUi& ui, const ImGuiWindow& window, const char* label) {
-    const ImGuiID id = const_cast<ImGuiWindow&>(window).GetID(label);
+    // The buttons are in the dialog's scrolling body, a child of the popup.
+    ImGuiID id = const_cast<ImGuiWindow&>(window).GetID(label);
+    for (ImGuiWindow* child : ImGui::GetCurrentContext()->Windows) {
+        if (child->Active && child->ParentWindow == &window) id = child->GetID(label);
+    }
     for (float y = window.Pos.y + 2; y < window.Pos.y + window.Size.y; y += 3) {
         const ImVec2 point(window.Pos.x + window.Size.x * 0.5f, y);
         ImGui::GetIO().AddMousePosEvent(point.x, point.y);
@@ -1114,8 +1118,10 @@ void TestMobileInstallDialog() {
 
                     const ImVec2 outside(viewport.x - 2, 2);
                     ui.Click(outside);
-                    CHECK(ui.Popup() && picks == 0);
+                    CHECK(!ui.Popup() && picks == 0);
 
+                    window = open_dialog();
+                    if (!window) return;
                     ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
                     ui.Frames(2);
                     ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);

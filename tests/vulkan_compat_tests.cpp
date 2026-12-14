@@ -964,7 +964,16 @@ void TestRendererUsesProfiles() {
     CHECK(Contains(instance, "throw DeviceInitializationError(\n            VulkanCompat::FormatInitFailure(empty_info, empty_decision, \"No physical devices found\"));"));
     CHECK(Occurrences(instance, "const std::string failure = VulkanCompat::FormatInitFailure(") == 2 &&
           Occurrences(instance, "throw DeviceInitializationError(failure);") == 2);
-    CHECK(Contains(instance, "Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat));"));
+    CHECK(Contains(instance, "Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix());"));
+    // Android: the renderer keys its caches, its runtime record and the probe its report on the driver vulkan_driver.cpp
+    // really loaded, so the three always name the same driver.
+    const std::string probe = ReadSource("android/native/vulkan_probe.cpp");
+    CHECK(Contains(instance, "dcp_vulkan_driver_cache_identity(&loaded);") &&
+          Contains(instance, "return PipelineCachePolicy::DriverCacheNamespace(identity);"));
+    CHECK(Contains(instance, "dcp_vulkan_driver_identity(identity, sizeof(identity));") &&
+          Contains(probe, "dcp_vulkan_driver_identity(identity, sizeof(identity));") &&
+          Contains(probe, "const std::string driver_label = LoadedDriverLabel();"));
+    CHECK(Contains(instance, "dcp_vulkan_driver_device_ready(properties.vendorID, properties.deviceID, properties.deviceName.data());"));
     CHECK(Contains(instance, "SetHostShaderTarget(!compat.Modern());"));
     CHECK(Contains(instance, ".vulkanApiVersion = compat.Modern() ? TargetVulkanApiVersion : compat.api_version,"));
     // The 1.3 profile keeps its aggregate feature chain and its required push descriptors.

@@ -1794,6 +1794,115 @@ Searching...	Buscando...
 Percentage of stages played with each class	Porcentagem das fases jogadas com cada classe
 Percentage of characters created for each class	Porcentagem dos personagens criados de cada classe
 MOST CREATED CLASSES	CLASSES MAIS CRIADAS
-Most Played Bosses	Chefes Mais Jogados)PTBR";
+Most Played Bosses	Chefes Mais Jogados
+GPU Driver	Driver de GPU
+Drivers are third-party native code that runs with the game. Import a driver package from a source you trust?	Drivers são código nativo de terceiros executado junto com o jogo. Importar um pacote de driver de uma fonte confiável?
+Automatic (Recommended)	Automático (Recomendado)
+System Driver	Driver do Sistema
+Mesa Turnip	Mesa Turnip
+Mesa Turnip Legacy	Mesa Turnip Legacy
+Imported driver	Driver importado
+(incompatible)	(incompatível)
+A GPU driver failed at an earlier start	Um driver de GPU falhou em um início anterior
+The next game start uses:	O próximo início do jogo usa:
+Retry driver	Tentar o driver de novo
+Reading the installed drivers...	Lendo os drivers instalados...
+The installed drivers could not be listed	Não foi possível listar os drivers instalados
+The game chooses its driver automatically until they are.	Até lá, o jogo escolhe o driver automaticamente.
+Device information	Informações do aparelho
+Project information	Informações do projeto
+Android Port	Port Android
+Support the project	Apoie o projeto
+This free, open-source project is developed in my spare time.	Este projeto gratuito e de código aberto é desenvolvido no meu tempo livre.
+Online Play is required to use Friends	É preciso ligar o Jogo Online para usar Amigos
+Online Play is required to use the Lobby	É preciso ligar o Jogo Online para usar o Lobby
+Android	Android
+Import Driver	Importar Driver
+Drivers	Drivers
+More	Mais
+Last game start	Último início do jogo
+Version:	Versão:
+Vendor:	Fornecedor:
+Author:	Autor:
+Library:	Biblioteca:
+Package name:	Nome do pacote:
+Imported	Importado
+Bundled	Incluído
+Android API	API do Android
+Failed at an earlier start:	Falhou em um início anterior:
+Incompatible:	Incompatível:
+Declared by its upstream for this GPU (not validated on this device):	Declarado pelo projeto de origem para esta GPU (não validado neste aparelho):
+Compatibility unknown:	Compatibilidade desconhecida:
+Confirm removal	Confirmar remoção
+Selected	Escolhido
+Use	Usar
+Restore Automatic	Restaurar Automático
+Restore System Driver	Restaurar Driver do Sistema
+Incompatible with this device	Incompatíveis com este aparelho
+Mesa Turnip (Adreno)	Mesa Turnip (Adreno)
+Mesa PanVK (Mali)	Mesa PanVK (Mali)
+Qualcomm (Adreno)	Qualcomm (Adreno)
+System driver	Driver do sistema
+SoC	SoC
+Requested driver	Driver solicitado
+Driver family	Família do driver
+Driver version	Versão do driver
+Driver origin	Origem do driver
+Package SHA-256	SHA-256 do pacote
+Renderer profile	Perfil do renderizador
+Fallback reason	Motivo da alternativa
+Missing features	Recursos ausentes
+Turnip Legacy	Turnip Legacy
+The driver choice applies at the next game start.	A escolha de driver vale a partir do próximo início do jogo.
+The driver will be tried again at the next game start.	O driver será tentado de novo no próximo início do jogo.
+Recommended. Uses Mesa Turnip on Adreno 6xx and 7xx with Android 14 or newer, Mesa Turnip Legacy on Android 11 to 13 or after Mesa Turnip failed, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Mesa Turnip em Adreno 6xx e 7xx com Android 14 ou mais novo, o Mesa Turnip Legacy no Android 11 a 13 ou depois que o Mesa Turnip falhou, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
+The Vulkan driver of your phone's own Android system.	O driver Vulkan do próprio sistema Android do seu celular.
+Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Driver do Mesa para GPUs Qualcomm Adreno. Não funciona em Mali.
+Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver experimental do Mesa para GPUs Arm Mali, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.
+Only drivers for your GPU family are offered. A GPU its authors declare is not a GPU tested with this game. The Drivers list shows each driver's details and why one cannot be used.	Só são oferecidos drivers da família da sua GPU. Uma GPU declarada pelos autores não é uma GPU testada com este jogo. A lista Drivers mostra os detalhes de cada driver e por que algum não pode ser usado.
+Packages (.zip or .adpkg.zip in the AdrenoTools layout) are third-party native code: import only from sources you trust. An import never replaces a bundled driver and is used only when you choose it.	Os pacotes (.zip ou .adpkg.zip no formato AdrenoTools) são código nativo de terceiros: importe somente de fontes em que você confia. Uma importação nunca substitui um driver incluído e só é usada quando você a escolhe.
+A driver that fails before the first frame is skipped at the next start, which uses a safe driver until you retry it or choose another. A first frame does not mean a correct picture: under Last game start you can mark its picture as correct or as a problem.	Um driver que falha antes do primeiro quadro é ignorado no início seguinte, que usa um driver seguro até você tentar de novo ou escolher outro. Um primeiro quadro não significa imagem correta: em Último início do jogo você pode marcar a imagem como correta ou com problema.
+For a black or broken picture, capture screen samples at one game start. That start stalls for its first seconds; the log collector downloads the samples.	Para uma imagem preta ou quebrada, capture amostras da tela em um início do jogo. Esse início trava nos primeiros segundos; o coletor de logs baixa as amostras.
+PanVK	PanVK
+Compatibility	Compatibilidade
+Android requirements	Requisitos do Android
+Imported drivers	Drivers importados
+Failure recovery	Recuperação de falhas
+Vulkan in use	Vulkan em uso
+Graphics diagnostics	Diagnóstico gráfico
+Automatic	Automático
+Reported at the last game start:	Informado no último início do jogo:
+Your Android	Seu Android
+Your GPU	Sua GPU
+Last used driver	Último driver usado
+Changes apply on the next game launch	As alterações valem no próximo início do jogo
+Close	Fechar
+Driver imported	Driver importado
+Use this driver	Usar este driver
+(failed)	(falhou)
+The selected driver cannot be used here, so the game will not start. Choose another one.	O driver escolhido não pode ser usado aqui, então o jogo não vai iniciar. Escolha outro.
+Screen	Tela
+Capture next start	Capturar no próximo início
+Graphics diagnostics will be captured at the next game start.	O diagnóstico gráfico será capturado no próximo início do jogo.
+Removed %s.	%s removido.
+Removed %s; the driver choice is Automatic again.	%s removido; a escolha de driver voltou para Automático.
+Driver imported: %s.	Driver importado: %s.
+The driver package was not imported: %s	O pacote de driver não foi importado: %s
+The GPU driver failed at the last game start: %s	O driver de GPU falhou no último início do jogo: %s
+Experimental	Experimental
+GPUs:	GPUs:
+Bundled driver	Driver incluído
+(picture OK)	(imagem correta)
+(picture problem)	(imagem com problema)
+Picture at the last start	Imagem do último início
+Marked correct	Marcada como correta
+Marked as a problem	Marcada com problema
+Not marked	Não marcada
+Correct	Correta
+Problem	Problema
+Automatic uses it on this device:	O Automático o usa neste aparelho:
+The picture rating was removed.	A avaliação da imagem foi removida.
+Marked as showing a correct picture.	Marcado como imagem correta.
+Marked as showing a picture problem.	Marcado como imagem com problema.)PTBR";
 
 } // namespace dcp::localization

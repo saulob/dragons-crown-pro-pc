@@ -91,7 +91,7 @@ HeroLayout MeasureHero(const trg::Ui& ui, float width, float density, bool play,
         widest = std::max(widest, hero.number_w[i]);
     }
     hero.icon_px = std::floor(hero.number_h[1] * 0.7f);
-    hero.action_h = 46 * s * (density > 0.85f ? 1.0f : 0.9f);
+    hero.action_h = std::max(46 * s * (density > 0.85f ? 1.0f : 0.9f), trg::TouchHeight());
     hero.small_h = ImGui::GetFrameHeight();
     hero.actions_h = hero.action_h + hero.gap + hero.small_h;
     const float small_w = 2 * (std::max(ImGui::CalcTextSize(Tr("ONLINE LOBBY")).x, ImGui::CalcTextSize(Tr("MANAGE GAME")).x) +
@@ -402,7 +402,7 @@ void HomePage::DrawHero(trg::Ui& ui, float width, float density, bool ready, con
     ImGui::SetCursorScreenPos(ImVec2(actions_x, actions_top));
     ImGui::PushFont(fonts.bold, kActionTextSize);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, hero.action_h * 0.5f);
-    const bool pressed = ui.AccentButton(action, ImVec2(button_w, hero.action_h));
+    const bool pressed = ui.ActionButton(action, ImVec2(button_w, hero.action_h));
     ImGui::PopStyleVar();
     ImGui::PopFont();
     if (pressed) {

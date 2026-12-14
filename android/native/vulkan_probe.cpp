@@ -361,6 +361,23 @@ void Copy(const std::string& text, char* out, size_t size) {
     out[n] = 0;
 }
 
+std::string IdentityValue(const std::string& identity, const std::string& key) {
+    const std::string lines = "\n" + identity;
+    const std::string prefix = "\n" + key + "=";
+    const size_t at = lines.find(prefix);
+    if (at == std::string::npos) return {};
+    const size_t start = at + prefix.size();
+    return lines.substr(start, lines.find('\n', start) - start);
+}
+
+std::string LoadedDriverLabel() {
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
+    const std::string family = IdentityValue(identity, "driver_family");
+    if (family.empty() || family == "system") return "system driver";
+    return IdentityValue(identity, "driver_name") + " (" + family + ")";
+}
+
 } // namespace
 
 extern "C" int dcp_vulkan_probe(char* out, size_t size, char* status, size_t status_size) {
@@ -374,7 +391,7 @@ extern "C" int dcp_vulkan_probe(char* out, size_t size, char* status, size_t sta
         Copy("Vulkan unavailable: " + error, status, status_size);
         return -1;
     }
-    const std::string driver_label = dcp_vulkan_driver_is_turnip() ? "Turnip" : "system driver";
+    const std::string driver_label = LoadedDriverLabel();
     const uint32_t loader = LoaderVersion();
     const uint32_t requested = std::min(loader, uint32_t(VK_API_VERSION_1_3));
     Line(report, "loader: Vulkan %s", VersionText(loader).c_str());

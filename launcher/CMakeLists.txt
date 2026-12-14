@@ -180,7 +180,7 @@ add_custom_command(OUTPUT ${DCP_SPIDER_PATCH_SOURCE}
     DEPENDS ${DCP_SPIDER_PATCH} ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
     COMMENT "Embedding prompts/arachnophobia-spider.dcpx")
 
-add_library(dcp_launcher STATIC controller_assignment.cpp home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
+add_library(dcp_launcher STATIC controller_assignment.cpp home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_lists.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
     editor_page.cpp editor_inventory.cpp game_install_ui.cpp mobile_dialog.cpp save_page.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_job.cpp updater/update_paths.cpp updater/update_platform.cpp
@@ -238,10 +238,11 @@ set_target_properties(trg_launcher_headless PROPERTIES CXX_STANDARD 17 CXX_STAND
 
 # Focused tests with synthetic data and temporary folders (tools\test.ps1); not part of the default build.
 add_executable(dcp-launcher-tests EXCLUDE_FROM_ALL ../tests/launcher_tests.cpp ${DCP_LOG_SOURCES}
-    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp)
+    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp
+    android_driver_page.cpp mobile_dialog.cpp online_lists.cpp online_page.cpp)
 target_compile_definitions(dcp-launcher-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(dcp-launcher-tests PRIVATE dcp_launcher_core trg_launcher_headless PNG::PNG)
-target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim)
+target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim ${PROJECT_SOURCE_DIR}/android/native)
 set_target_properties(dcp-launcher-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-launcher-tests PRIVATE -Wall -Wextra)
 

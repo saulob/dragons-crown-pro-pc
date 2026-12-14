@@ -33,6 +33,7 @@ final class SessionOutcome {
     static final int REASON_EXCESSIVE_RESOURCE_USAGE = 9;
     static final int REASON_USER_REQUESTED = 10;
     static final int REASON_USER_STOPPED = 11;
+    static final int REASON_OTHER = 13;
     static final int REASON_FREEZER = 14;
 
     private static final String[] REASON_NAMES = {"unknown", "exit self", "signaled", "low memory", "crash",
@@ -53,6 +54,20 @@ final class SessionOutcome {
     }
 
     private SessionOutcome() {}
+
+    /** Ended from outside (SIGKILL, a kill by the system or the player): alone it proves no crash and no lack of memory. */
+    static boolean killed(Exit exit) {
+        if (exit == null) return false;
+        switch (exit.reason) {
+            case REASON_SIGNALED: return exit.status == 9;
+            case REASON_LOW_MEMORY:
+            case REASON_USER_REQUESTED:
+            case REASON_USER_STOPPED:
+            case REASON_OTHER:
+            case REASON_FREEZER: return true;
+            default: return false;
+        }
+    }
 
     static String reasonName(int reason) {
         return reason >= 0 && reason < REASON_NAMES.length ? REASON_NAMES[reason] : "reason " + reason;

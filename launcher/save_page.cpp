@@ -292,7 +292,7 @@ void SavePage::DrawSelector(trg::Ui& ui) {
         for (const size_t index : visible_) {
             ImGui::PushID(int(index));
             const bool chosen = int(index) == selected_;
-            if (ImGui::Selectable(label(saves_[index]).c_str(), chosen) && !chosen) Select(int(index));
+            if (trg::Selectable(label(saves_[index]).c_str(), chosen) && !chosen) Select(int(index));
             if (chosen) ImGui::SetItemDefaultFocus();
             ImGui::PopID();
         }
@@ -427,11 +427,11 @@ void SavePage::DrawImportMenu(trg::Ui& ui, bool open, ImportMode mode) {
     ImGui::SetNextWindowSizeConstraints(ImVec2(button_max.x - button_min.x, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::BeginPopup(popup)) return;
     std::optional<SavePick> chosen;
-    if (ImGui::Selectable(Tr("SAVE0.DAT or ZIP archive..."))) {
+    if (trg::Selectable(Tr("SAVE0.DAT or ZIP archive..."))) {
         chosen = ps3 ? SavePick::kImportPs3File : SavePick::kImportPs4File;
     }
     ImGui::SetItemDefaultFocus();
-    if (ImGui::Selectable(Tr("Folder containing SAVE0.DAT..."))) {
+    if (trg::Selectable(Tr("Folder containing SAVE0.DAT..."))) {
         chosen = ps3 ? SavePick::kImportPs3Folder : SavePick::kImportPs4Folder;
     }
     ImGui::EndPopup();
@@ -555,7 +555,7 @@ void SavePage::DrawBackupFilter(trg::Ui& ui) {
         for (const BackupFilter choice : filter_choices_) {
             ImGui::PushID(int(choice));
             const bool chosen = choice == filter_;
-            if (ImGui::Selectable(Tr(BackupFilterText(choice)), chosen) && !chosen) {
+            if (trg::Selectable(Tr(BackupFilterText(choice)), chosen) && !chosen) {
                 filter_ = choice;
                 RebuildBackups();
             }
@@ -638,6 +638,7 @@ void SavePage::DrawBackupConfirm(trg::Ui& ui, const DiscoveredSave& save) {
         pending_backup_.reset();
         return;
     }
+    const bool dismissed = trg::TouchDismissed();
     const PendingBackup& pending = *pending_backup_;
     const std::string origin = BackupOrigin(pending.info, pending.region, false);
     const std::string question = pending.remove
@@ -652,7 +653,8 @@ void SavePage::DrawBackupConfirm(trg::Ui& ui, const DiscoveredSave& save) {
     ImGui::Dummy(ImVec2(320.0f * ui.scale(), 6.0f * ui.scale()));
     const bool confirmed = ui.AccentButton(Tr(pending.remove ? "Delete backup" : "Restore"), ImVec2(150.0f * ui.scale(), 0.0f));
     ImGui::SameLine();
-    const bool cancelled = ImGui::Button(Tr("Cancel"), ImVec2(150.0f * ui.scale(), 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool cancelled = ImGui::Button(Tr("Cancel"), ImVec2(150.0f * ui.scale(), 0.0f)) || dismissed ||
+                           ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (confirmed || cancelled) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
     if (!confirmed) {

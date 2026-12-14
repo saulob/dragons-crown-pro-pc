@@ -546,7 +546,7 @@ void EditorPage::DrawSaveData(trg::Ui& ui) {
     if (ImGui::BeginCombo("##select_slot", DataSlotChoiceLabel(model, selected_slot_, one, many).c_str())) {
         for (int slot = 0; slot < static_cast<int>(kDataSlotCount); ++slot) {
             const bool selected = slot == selected_slot_;
-            if (ImGui::Selectable(DataSlotChoiceLabel(model, slot, one, many).c_str(), selected) && !selected) {
+            if (trg::Selectable(DataSlotChoiceLabel(model, slot, one, many).c_str(), selected) && !selected) {
                 SelectSlot(slot, ui);
             }
         }
@@ -971,7 +971,7 @@ void EditorPage::DrawDifficulty(trg::Ui& ui, const CharacterView& character, boo
         for (const uint8_t value : kEditableDifficulties) {
             const bool selected = value == character.difficulty;
             const std::string label = std::string(Tr(std::string(DifficultyName(value)).c_str())) + "##difficulty" + std::to_string(value);
-            if (ImGui::Selectable(label.c_str(), selected) && !selected) {
+            if (trg::Selectable(label.c_str(), selected) && !selected) {
                 edit_->working().SetDifficulty(selected_slot_, selected_character_, value);
             }
         }
@@ -1390,7 +1390,7 @@ void EditorPage::DrawBaseColor(trg::Ui& ui, const CharacterView& character, Cust
         for (int preset = 0; preset < kNativeColorCount; ++preset) {
             const std::string name = ColorName(character.klass, preset);
             const bool selected = character.color_valid() && preset == character.color;
-            if (ImGui::Selectable((name + "##base" + std::to_string(preset)).c_str(), selected) && !selected) {
+            if (trg::Selectable((name + "##base" + std::to_string(preset)).c_str(), selected) && !selected) {
                 edit_->working().SetColor(selected_slot_, selected_character_, preset);
                 look.base = uint8_t(preset);
                 SetLook(look);
@@ -1434,7 +1434,7 @@ void EditorPage::DrawCustom(trg::Ui& ui, const CharacterView& character, CustomL
     const CustomPart* part = FindCustomPart(character.klass, selected_part_);
     if (ImGui::BeginCombo("##selected_part", part ? Tr(std::string(part->label).c_str()) : "")) {
         for (const CustomPart& candidate : CustomPartsOf(character.klass)) {
-            if (ImGui::Selectable(Tr(std::string(candidate.label).c_str()), part == &candidate)) {
+            if (trg::Selectable(Tr(std::string(candidate.label).c_str()), part == &candidate)) {
                 selected_part_ = std::string(candidate.key);
             }
         }
@@ -1555,6 +1555,7 @@ void EditorPage::DrawColorPicker(trg::Ui& ui, CustomLook& look, const CustomPart
     }
     bool ok = false, cancel = false, enter = false;
     if (open) {
+        const bool dismissed = trg::TouchDismissed();
         ImGui::SetNextItemWidth(220.0f * scale);
         const ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueBar |
                                           ImGuiColorEditFlags_DisplayRGB | ImGuiColorEditFlags_DisplayHSV |
@@ -1571,7 +1572,7 @@ void EditorPage::DrawColorPicker(trg::Ui& ui, CustomLook& look, const CustomPart
         ImGui::BeginGroup();
         ImGui::Dummy(ImVec2(0.0f, PickerSwatchesHeight(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight(), ImGui::GetStyle().ItemSpacing.y)));
         ok = ui.AccentButton(Tr("OK"), ImVec2(column, 0.0f));
-        cancel = ImGui::Button(Tr("Cancel"), ImVec2(column, 0.0f));
+        cancel = ImGui::Button(Tr("Cancel"), ImVec2(column, 0.0f)) || dismissed;
         ImGui::EndGroup();
         enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     }

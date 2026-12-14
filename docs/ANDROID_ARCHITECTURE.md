@@ -203,7 +203,8 @@ flowchart TB
 - **Lifecycle**: probes, the self-test, import and export run on a single background executor (the self-test on its
   own 8 MiB thread, since guest state is per host thread); results return to the UI thread. The smoke test's render
   thread starts in `surfaceCreated` and is joined in `surfaceDestroyed`, so backgrounding the app stops it.
-- **Orientation**: the launcher follows the device; the smoke test, as gameplay will be, is `sensorLandscape`.
+- **Orientation**: the launcher is `fullUser` and keeps its Activity across rotations (`configChanges`), so the surface
+  is only resized; the game and the smoke test are `sensorLandscape`.
 - **Faults**: `jni_bridge.cpp` installs `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT` and `SIGTRAP` handlers that
   give the guest CPU backend the first look (FEX's unaligned-atomic fix-up), log the signal, address and `pc` with
   async-signal-safe writes, then chain to the previous handler (ART's, through libsigchain).

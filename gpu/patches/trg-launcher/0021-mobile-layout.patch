@@ -1,0 +1,867 @@
+diff --git a/include/trg/launcher.h b/include/trg/launcher.h
+index 41a4848..cb998ea 100644
+--- a/include/trg/launcher.h
++++ b/include/trg/launcher.h
+@@ -181,7 +181,35 @@ struct SponsorLink {
+   ImTextureID icon{};  // optional; drawn before the label
+ };
+ 
++// A button of the touch layout's bottom bar: one page, or a sheet listing several.
++struct MobileTab {
++  std::string label;
++  std::vector<int> pages;
++  bool quit = false;  // its sheet ends with Quit
++};
++struct MobileLayout {
++  bool enabled = false;
++  std::vector<MobileTab> tabs;  // the bottom bar of a window taller than wide; wider windows keep the sidebar
++};
++
++// The smallest interactive height of the running launcher's touch layout, in ImGui units; 0 in the desktop layout.
++float TouchHeight();
++// ImGui::Selectable, as tall as a finger needs in the touch layout.
++bool Selectable(const char* label, bool selected = false, ImGuiSelectableFlags flags = 0);
++// Both are called between a popup's Begin and End. True on Escape, gamepad B, Android Back or a tap outside the popup,
++// while nothing is open above it.
++bool PopupDismissed();
++// The close button held at the popup's top right corner whatever it scrolls; true when pressed.
++bool PopupCloseButton(float size);
++// Both of the above for a popup, called right after its Begin, with a line kept free for the button. Always false in
++// the desktop layout, which keeps each popup's own way out.
++bool TouchDismissed();
++// The outer size for a table of many columns: in a narrow touch window it keeps `least` dp of width and the page
++// scrolls sideways. Zero, ImGui's default, otherwise.
++ImVec2 TouchTableSize(float least);
++
+ struct LauncherConfig {
++  MobileLayout mobile;
+   Branding branding;
+   SponsorLink sponsor;
+   Theme theme = Theme::Midnight();
+@@ -218,6 +246,7 @@ class Ui {
+   const Fonts& fonts() const;
+   SettingsStore& settings();
+   Launcher& launcher() { return *launcher_; }
++  bool touch() const { return touch_; }
+ 
+   // -- rows bound to settings. Each returns true when the value changed.
+   // Up to `max_buttons` options are segmented buttons, more become a combo.
+@@ -302,6 +331,8 @@ class Ui {
+ 
+   Launcher* launcher_ = nullptr;
+   float scale_ = 1.0f;
++  bool touch_ = false;
++  bool stacked_ = false;
+   bool in_rows_ = false;
+   int rows_id_ = 0;
+   float row_top_ = 0.0f;
+@@ -354,6 +385,10 @@ class Launcher {
+   void HandleHotkeys();
+   void DrawPrompt();
+   Result TryPlay();
++  bool Portrait() const;
++  void DrawActionBar(ImVec2 origin, float w, float h);
++  void DrawNavBar(ImVec2 origin, float w, float h);
++  void DrawSheet(float bottom);
+ 
+   LauncherConfig config_;
+   Ui ui_;
+@@ -372,6 +407,9 @@ class Launcher {
+   bool prompt_confirmed_ = false;  // a prompt button chose to play: skip before_play once
+   std::vector<std::string> restart_baseline_;
+   int autoplay_frames_ = -1;       // TRG_LAUNCHER_AUTOPLAY: frames left before PLAY
++  int sheet_ = -1;                 // the bottom bar tab whose sheet is open
++  bool open_sheet_ = false;
++  bool popup_open_ = false;  // a popup was up when the last touch frame ended
+ };
+ 
+ // Whether to show the launcher at startup: always when the game cannot start
+diff --git a/include/trg/layout.h b/include/trg/layout.h
+index d87a72b..675c909 100644
+--- a/include/trg/layout.h
++++ b/include/trg/layout.h
+@@ -65,6 +65,26 @@ inline constexpr float kFooterSeparator = 28.0f;
+ inline constexpr float kFooterSeparatorGap = 10.0f;
+ inline constexpr float kFooterHelpLine = 18.0f;  // between the helper lines' centres
+ 
++// The touch layout (LauncherConfig::mobile): one ImGui unit is one dp there, so sizes are dp and text sizes sp.
++namespace mobile {
++inline constexpr float kTouch = 48.0f;  // smallest interactive height
++inline constexpr float kTextPage = 24.0f;
++inline constexpr float kTextNav = 14.0f;
++inline constexpr float kHeaderPortrait = 84.0f;
++inline constexpr float kHeaderLandscape = 60.0f;
++inline constexpr float kNavHeight = 60.0f;
++inline constexpr float kActionHeight = 64.0f;
++inline constexpr float kMargin = 8.0f;
++inline constexpr float kContentPadding = 12.0f;
++inline constexpr float kRowPadding = 10.0f;
++inline constexpr float kItemGap = 10.0f;
++inline constexpr float kScrollbar = 12.0f;
++inline constexpr float kGrab = 28.0f;
++inline constexpr float kSaveWidth = 104.0f;
++inline constexpr float kSheetWidth = 420.0f;
++inline constexpr float kStackWidth = 560.0f;  // narrower rows put the control under its label
++}  // namespace mobile
++
+ inline float HeaderHeight(float viewport_height, float scale) {
+   return std::clamp(viewport_height * 0.145f, 88.0f * scale, 140.0f * scale);
+ }
+diff --git a/src/launcher.cpp b/src/launcher.cpp
+index 20edf67..a29fa0f 100644
+--- a/src/launcher.cpp
++++ b/src/launcher.cpp
+@@ -8,6 +8,8 @@
+ #include <cstring>
+ #include <string>
+ 
++#include <imgui_internal.h>
++
+ #include "trg/platform.h"
+ 
+ namespace trg {
+@@ -15,6 +17,8 @@ namespace {
+ 
+ const char* T(const char* text) { return Translate(text); }
+ 
++float g_touch = 0.0f;  // TouchHeight(), set by the launcher frame being drawn
++
+ ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t) {
+   return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
+ }
+@@ -74,6 +78,15 @@ void ApplyTheme(const Theme& t, float s, float font_size) {
+   c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.6f);
+ }
+ 
++void ApplyTouch(float s, float font_size) {
++  ImGuiStyle& st = ImGui::GetStyle();
++  st.FramePadding.y = (layout::mobile::kTouch - font_size) * 0.5f * s;
++  st.ItemSpacing.y = layout::mobile::kItemGap * s;
++  st.CellPadding.y = layout::mobile::kRowPadding * s;
++  st.ScrollbarSize = layout::mobile::kScrollbar * s;
++  st.GrabMinSize = layout::mobile::kGrab * s;
++}
++
+ ImFont* LoadFirstFont(std::initializer_list<std::string> paths, float size) {
+   for (const std::string& p : paths) {
+     FILE* f = OpenFile(p, "rb");
+@@ -101,8 +114,9 @@ float LinkText(ImDrawList* dl, const char* id, ImVec2 pos, ImFont* font, float s
+   bool hovered = false;
+   if (!url.empty()) {
+     ImGui::PushID(id);
+-    ImGui::SetCursorScreenPos(pos);
+-    if (ImGui::InvisibleButton("##link", extent)) OpenUrl(url);
++    const float hit = std::max(extent.y, g_touch);
++    ImGui::SetCursorScreenPos(ImVec2(pos.x, pos.y - (hit - extent.y) * 0.5f));
++    if (ImGui::InvisibleButton("##link", ImVec2(extent.x, hit))) OpenUrl(url);
+     hovered = ImGui::IsItemHovered();
+     if (hovered) {
+       ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+@@ -276,6 +290,78 @@ Theme Theme::WithAccent(ImVec4 colour) const {
+   return t;
+ }
+ 
++// ------------------------------------------------------------------- touch --
++float TouchHeight() { return g_touch; }
++
++bool Selectable(const char* label, bool selected, ImGuiSelectableFlags flags) {
++  return ImGui::Selectable(label, selected, flags, ImVec2(0.0f, g_touch));
++}
++
++bool PopupDismissed() {
++  static ImGuiID pressed_outside = 0, stacked = 0;
++  static int stacked_frame = 0;
++  ImGuiContext& g = *ImGui::GetCurrentContext();
++  if (g.BeginPopupStack.Size == 0) return false;
++  const ImGuiWindow* popup = g.OpenPopupStack[g.BeginPopupStack.Size - 1].Window;
++  if (!popup) return false;
++  // A popup above (a combo's list) takes the key or tap that closes it, also on the frame it closes.
++  if (g.OpenPopupStack.Size > g.BeginPopupStack.Size) {
++    stacked = popup->ID;
++    stacked_frame = g.FrameCount;
++    return false;
++  }
++  if (stacked == popup->ID && g.FrameCount - stacked_frame <= 1) return false;
++  const ImGuiIO& io = g.IO;
++  if (!io.WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
++                            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
++    return true;
++  const bool outside = !popup->Rect().Contains(io.MousePos);
++  if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pressed_outside = outside ? popup->ID : 0;
++  if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && pressed_outside == popup->ID) {
++    pressed_outside = 0;
++    return outside;
++  }
++  return false;
++}
++
++bool PopupCloseButton(float size) {
++  ImGuiWindow* window = ImGui::GetCurrentWindow();
++  const float inset = std::floor(size * 0.08f);
++  const ImVec2 min(window->Pos.x + window->Size.x - size - inset, window->Pos.y + inset);
++  const ImRect box(min, ImVec2(min.x + size, min.y + size));
++  const ImGuiID id = window->GetID("##popup_close");
++  // Added without a layout step: the button belongs to the window's corner, not to its scrolled content.
++  ImGui::PushClipRect(window->Pos, ImVec2(window->Pos.x + window->Size.x, window->Pos.y + window->Size.y), false);
++  bool pressed = false, hovered = false, held = false;
++  if (ImGui::ItemAdd(box, id)) {
++    pressed = ImGui::ButtonBehavior(box, id, &hovered, &held);
++    ImDrawList* dl = ImGui::GetWindowDrawList();
++    const ImVec2 c = box.GetCenter();
++    dl->AddCircleFilled(c, size * 0.34f, ImGui::GetColorU32(held || hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button));
++    const float arm = size * 0.13f, line = std::max(1.5f, size * 0.05f);
++    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
++    dl->AddLine(ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), ink, line);
++    dl->AddLine(ImVec2(c.x + arm, c.y - arm), ImVec2(c.x - arm, c.y + arm), ink, line);
++    ImGui::RenderNavCursor(box, id);
++  }
++  ImGui::PopClipRect();
++  return pressed;
++}
++
++bool TouchDismissed() {
++  if (g_touch <= 0.0f) return false;
++  const bool close = PopupCloseButton(g_touch);
++  const bool dismissed = PopupDismissed();
++  ImGui::Dummy(ImVec2(0.0f, std::max(0.0f, g_touch - ImGui::GetStyle().WindowPadding.y)));
++  return close || dismissed;
++}
++
++ImVec2 TouchTableSize(float least) {
++  if (g_touch <= 0.0f) return ImVec2(0.0f, 0.0f);
++  const float width = least * g_touch / layout::mobile::kTouch;
++  return ImVec2(ImGui::GetContentRegionAvail().x < width ? width : 0.0f, 0.0f);
++}
++
+ // ------------------------------------------------------------------- fonts --
+ Fonts LoadSystemFonts(float size) {
+   Fonts f;
+@@ -322,13 +408,17 @@ void Ui::BeginRow() {
+   if (!in_rows_) {
+     char id[32];
+     std::snprintf(id, sizeof id, "##rows%d", rows_id_++);
+-    const float control_w = layout::ControlColumnWidth(ImGui::GetContentRegionAvail().x, scale_);
++    const float avail = ImGui::GetContentRegionAvail().x;
++    const float control_w = layout::ControlColumnWidth(avail, scale_);
++    stacked_ = touch_ && avail < layout::mobile::kStackWidth * scale_;
+     BeginRowLines();
+-    in_rows_ = ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp);
++    in_rows_ = stacked_ ? ImGui::BeginTable(id, 1, ImGuiTableFlags_SizingStretchProp)
++                        : ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp);
+     if (in_rows_) {
+       // Without an explicit weight this column collapses on the table's first frame.
+       ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+-      ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize, control_w);
++      if (!stacked_)
++        ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize, control_w);
+     }
+   }
+   if (in_rows_) {
+@@ -344,7 +434,9 @@ void Ui::RowLabel(const char* label, const char* help, float label_size, const I
+     ImGui::PushFont(fonts().semibold, label_size);
+     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, layout::kLabelGap * scale_));
+     ImGui::PushStyleColor(ImGuiCol_Text, label_color ? *label_color : theme().text);
++    ImGui::PushTextWrapPos(touch_ ? 0.0f : -1.0f);
+     ImGui::TextUnformatted(T(label));
++    ImGui::PopTextWrapPos();
+     ImGui::PopStyleColor();
+     ImGui::PopStyleVar();
+     ImGui::PopFont();
+@@ -362,7 +454,7 @@ void Ui::RowLabel(const char* label, const char* help, float label_size, const I
+ 
+ void Ui::Row(const char* label, const char* help) {
+   BeginRow();
+-  if (!help || !*help) {
++  if ((!help || !*help) && !stacked_) {
+     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ImGui::GetFrameHeight() - layout::kTextLabel * scale_) * 0.5f);
+   }
+   RowLabel(label, help);
+@@ -381,7 +473,7 @@ void Ui::RowLeft(const char* label, const char* help) {
+ }
+ 
+ void Ui::RowControl() {
+-  if (in_rows_) {
++  if (in_rows_ && !stacked_) {
+     const float label_h = ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y - row_top_;
+     ImGui::TableSetColumnIndex(1);
+     const float spare = label_h - ImGui::GetFrameHeight();
+@@ -432,13 +524,20 @@ int Ui::Segmented(const char* id, const std::vector<std::string>& labels, int se
+   }
+   const bool equal = longest + ImGui::GetStyle().FramePadding.x * 2 <= equal_w;
+   const float spare = std::max(0.0f, equal_w - total_text / count);
++  const float padding = ImGui::GetStyle().FramePadding.x * 2;
++  size_t per_line = labels.size();
++  if (touch_ && !equal && total_text + padding * count + gap * (count - 1) > avail)
++    per_line = size_t(std::max(1.0f, std::floor((avail + gap) / (longest + padding + gap))));
++  const bool grid = per_line < labels.size();
++  const float grid_w = std::floor((avail - gap * float(per_line - 1)) / float(per_line));
+   int clicked = -1;
+   for (size_t i = 0; i < labels.size(); ++i) {
+-    if (i) ImGui::SameLine(0, gap);
++    if (i % per_line) ImGui::SameLine(0, gap);
+     const bool sel = int(i) == selected;
+     if (sel) PushAccent(theme());
+     ImGui::PushID(int(i));
+-    if (ImGui::Button(T(labels[i].c_str()), ImVec2(equal ? equal_w : text_w[i] + spare, 0)) && !sel) clicked = int(i);
++    const float width = grid ? grid_w : equal ? equal_w : text_w[i] + spare;
++    if (ImGui::Button(T(labels[i].c_str()), ImVec2(width, 0)) && !sel) clicked = int(i);
+     ImGui::PopID();
+     if (sel) ImGui::PopStyleColor(4);
+   }
+@@ -484,7 +583,7 @@ bool Ui::Combo(const char* label, const char* help, const char* key, const char*
+   if (ImGui::BeginCombo("##combo", T(preview.c_str()), ImGuiComboFlags_HeightLarge)) {
+     for (const Option& o : options) {
+       const bool on = o.value == cur;
+-      if (ImGui::Selectable(T(o.label.c_str()), on) && !on) {
++      if (trg::Selectable(T(o.label.c_str()), on) && !on) {
+         settings().Set(key, o.value);
+         changed = true;
+       }
+@@ -565,25 +664,30 @@ void Ui::InfoGrid(const std::vector<std::pair<std::string, std::string>>& items)
+   std::snprintf(id, sizeof id, "##rows%d", rows_id_++);
+   BeginRowLines();
+   ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, layout::kInfoGridPadding * scale_));
+-  if (!ImGui::BeginTable(id, 4, ImGuiTableFlags_SizingStretchProp)) {
++  const size_t pairs = touch_ && ImGui::GetContentRegionAvail().x < layout::mobile::kStackWidth * scale_ ? 1 : 2;
++  const bool table = pairs == 1 ? ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp)
++                                : ImGui::BeginTable(id, 4, ImGuiTableFlags_SizingStretchProp);
++  if (!table) {
+     ImGui::PopStyleVar();
+     return;
+   }
+   // Weighted by text so the columns are right on the first frame; automatic weights need a frame of content.
+   float text_w[4] = {};
+   for (size_t i = 0; i < items.size(); ++i) {
+-    const size_t column = (i % 2) * 2;
++    const size_t column = (i % pairs) * 2;
+     ImGui::PushFont(fonts().semibold, layout::kTextLabel);
+     text_w[column] = std::max(text_w[column], ImGui::CalcTextSize(T(items[i].first.c_str())).x);
+     ImGui::PopFont();
+     text_w[column + 1] = std::max(text_w[column + 1], ImGui::CalcTextSize(T(items[i].second.c_str())).x);
+   }
+-  for (const float width : text_w)
++  for (size_t column = 0; column < pairs * 2; ++column) {
++    const float width = text_w[column];
+     ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, std::max(width, 1.0f));
++  }
+   for (size_t i = 0; i < items.size(); ++i) {
+     const auto& [label, value] = items[i];
+     ImGui::TableNextColumn();
+-    if (i >= 2 && i % 2 == 0) AddRowLine();
++    if (i >= pairs && i % pairs == 0) AddRowLine();
+     ImGui::PushFont(fonts().semibold, layout::kTextLabel);
+     ImGui::TextUnformatted(T(label.c_str()));
+     ImGui::PopFont();
+@@ -619,8 +723,14 @@ bool Ui::ConfirmRow(const char* label, const char* help, const char* button, con
+                                                ImGuiWindowFlags_NoSavedSettings);
+   ImGui::PopStyleVar();
+   if (open) {
++    if (touch_) {
++      if (PopupCloseButton(TouchHeight()) || PopupDismissed()) ImGui::CloseCurrentPopup();
++      ImGui::Dummy(ImVec2(0, TouchHeight() * 0.6f));
++    }
+     ImGui::PushFont(fonts().semibold, 0.0f);
++    ImGui::PushTextWrapPos(touch_ ? ImGui::GetCursorPosX() + 320 * scale_ : -1.0f);
+     ImGui::TextUnformatted(T(question));
++    ImGui::PopTextWrapPos();
+     ImGui::PopFont();
+     ImGui::Dummy(ImVec2(320 * scale_, 6 * scale_));
+     if (AccentButton(confirm, ImVec2(150 * scale_, 0))) {
+@@ -697,7 +807,13 @@ void Ui::StatusCard(Status status, const char* title, const char* detail, float
+                              ? ImGui::CalcTextSize(T(detail), nullptr, false, w - 64 * scale_).y
+                              : layout::kTextHelp * scale_;
+   ImGui::PopFont();
+-  const float h = text_top + detail_h + pad_y;
++  float title_extra = 0.0f;
++  if (touch_) {
++    ImGui::PushFont(fonts().semibold, layout::kTextLabel);
++    title_extra = ImGui::CalcTextSize(T(title), nullptr, false, w - 64 * scale_).y - ImGui::GetFontSize();
++    ImGui::PopFont();
++  }
++  const float h = text_top + title_extra + detail_h + pad_y;
+   ImDrawList* dl = ImGui::GetWindowDrawList();
+   const ImVec4 fill = status == Status::kReady ? t.good : status == Status::kBusy ? t.frame : t.warn;
+   dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), Col(fill), 12 * scale_);
+@@ -712,7 +828,9 @@ void Ui::StatusCard(Status status, const char* title, const char* detail, float
+   ImGui::SetCursorScreenPos(ImVec2(p.x + 48 * scale_, p.y + pad_y));
+   ImGui::BeginGroup();
+   ImGui::PushFont(fonts().semibold, layout::kTextLabel);
++  ImGui::PushTextWrapPos(touch_ ? p.x + w - 16 * scale_ - ImGui::GetWindowPos().x : -1.0f);
+   ImGui::TextUnformatted(T(title));
++  ImGui::PopTextWrapPos();
+   ImGui::PopFont();
+   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.88f, 0.92f, 0.96f, 1));
+   if (progress >= 0.0f) {
+@@ -798,15 +916,17 @@ void Ui::SponsorCard(const char* message, const char* note) {
+   const float pad = 12 * s, gap = 16 * s, paragraph_gap = layout::kItemGap * s, link_gap = 4 * s;
+   const float font_size = ImGui::GetFontSize();
+   ImFont* font = fonts().semibold;
+-  const ImVec2 button(SponsorButtonWidth(sponsor, font, font_size, s), layout::kControlHeight * s);
++  const ImVec2 button(SponsorButtonWidth(sponsor, font, font_size, s), std::max(layout::kControlHeight * s, g_touch));
+   const bool has_heart = sponsor.icon != ImTextureID{};
+   const float block = layout::kSupportIconBlock * s;
+   const float text_inset = has_heart ? block + layout::kSupportIconGap * s : 0.0f;
+-  const float text_w = std::max(w - button.x - gap - pad * 2 - text_inset, 160 * s);
++  const bool below = touch_ && w < layout::mobile::kStackWidth * s;
++  const float text_w = std::max(w - (below ? 0.0f : button.x + gap) - pad * 2 - text_inset, 160 * s);
+   const float message_h = ImGui::CalcTextSize(message, nullptr, false, text_w).y;
+   const float note_h = ImGui::CalcTextSize(note, nullptr, false, text_w).y;
+   const float link_size = layout::kTextHelp * s;
+-  const float h = std::max(message_h + paragraph_gap + note_h, button.y + link_gap + link_size) + pad * 2;
++  const float text_h = message_h + paragraph_gap + note_h, action_h = button.y + link_gap + link_size;
++  const float h = (below ? text_h + paragraph_gap + action_h : std::max(text_h, action_h)) + pad * 2;
+   ImDrawList* dl = ImGui::GetWindowDrawList();
+   const float line = layout::PanelBorderWidth(s);
+   const ImVec2 outer(std::floor(p.x), std::floor(p.y)), outer_end(std::floor(p.x + w), std::floor(p.y + h));
+@@ -832,8 +952,9 @@ void Ui::SponsorCard(const char* message, const char* note) {
+   ImGui::PopStyleColor();
+   ImGui::PopTextWrapPos();
+ 
+-  const float button_x = p.x + w - pad - button.x;
+-  if (SponsorButton("##sponsor_card", sponsor, ImVec2(button_x, p.y + pad), button, font, font_size, s)) {
++  const float button_x = below ? p.x + pad + text_inset : p.x + w - pad - button.x;
++  const float button_y = below ? p.y + pad + text_h + paragraph_gap : p.y + pad;
++  if (SponsorButton("##sponsor_card", sponsor, ImVec2(button_x, button_y), button, font, font_size, s)) {
+     OpenUrl(sponsor.url);
+   }
+   std::string shown = sponsor.url;
+@@ -842,7 +963,7 @@ void Ui::SponsorCard(const char* message, const char* note) {
+   ImFont* link_font = fonts().regular;
+   const float link_w = link_font->CalcTextSizeA(link_size, FLT_MAX, 0.0f, shown.c_str()).x;
+   ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+-  LinkText(dl, "##sponsor_url", ImVec2(button_x + (button.x - link_w) * 0.5f, p.y + pad + button.y + link_gap),
++  LinkText(dl, "##sponsor_url", ImVec2(button_x + (button.x - link_w) * 0.5f, button_y + button.y + link_gap),
+            link_font, link_size, Col(kSponsorLinkColor), shown.c_str(), sponsor.url);
+   ImGui::PopItemFlag();
+ 
+@@ -881,8 +1002,17 @@ void Ui::AchievementCardView(const AchievementCard& a, float width) {
+   const Fonts& f = fonts();
+   const float s = scale_, base = ImGui::GetFontSize();
+   const float card_w = width > 0 ? width : ImGui::GetContentRegionAvail().x;
+-  const float card_h = 86 * s, icon = 60 * s;
++  const float icon = 60 * s;
++  const float desc_size = base * (touch_ ? 0.9f : 0.84f), tag_size = base * (touch_ ? 0.875f : 0.72f);
+   const ImVec2 p = ImGui::GetCursorScreenPos();
++  float card_h = 86 * s;
++  if (touch_) {
++    const std::string& shown = a.unlocked || a.locked_description.empty() ? a.description : a.locked_description;
++    const float inset = a.icon != ImTextureID{} ? 14 * s + icon + 14 * s : 18 * s;
++    const float wrap = std::max(1.0f, card_w - inset - 14 * s);
++    const float desc_h = f.regular->CalcTextSizeA(desc_size, FLT_MAX, wrap, T(shown.c_str())).y;
++    card_h = std::max(card_h, 38 * s + desc_h + (a.unlocked ? tag_size + 12 * s : 10 * s));
++  }
+   ImGui::Dummy(ImVec2(card_w, card_h));
+   ImDrawList* dl = ImGui::GetWindowDrawList();
+   dl->AddRectFilled(p, ImVec2(p.x + card_w, p.y + card_h), Col(a.unlocked ? t.frame_hot : t.frame), 10 * s);
+@@ -904,9 +1034,9 @@ void Ui::AchievementCardView(const AchievementCard& a, float width) {
+                 g.c_str());
+   }
+   const std::string& desc = a.unlocked || a.locked_description.empty() ? a.description : a.locked_description;
+-  dl->AddText(f.regular, base * 0.84f, ImVec2(tx, p.y + 38 * s), Col(t.dim), T(desc.c_str()), nullptr, right - tx);
++  dl->AddText(f.regular, desc_size, ImVec2(tx, p.y + 38 * s), Col(t.dim), T(desc.c_str()), nullptr, right - tx);
+   if (a.unlocked)
+-    dl->AddText(f.semibold, base * 0.72f, ImVec2(tx, p.y + card_h - 22 * s), Col(t.accent), T("UNLOCKED"));
++    dl->AddText(f.semibold, tag_size, ImVec2(tx, p.y + card_h - (touch_ ? tag_size + 8 * s : 22 * s)), Col(t.accent), T("UNLOCKED"));
+ }
+ 
+ void Ui::AchievementGrid(const std::vector<AchievementCard>& cards, int max_columns) {
+@@ -979,6 +1109,15 @@ void Launcher::DrawPrompt() {
+     return;
+   }
+   const PlayPrompt& p = *prompt_;
++  if (config_.mobile.enabled) {
++    if (PopupCloseButton(TouchHeight()) || PopupDismissed()) {
++      ImGui::CloseCurrentPopup();
++      ImGui::EndPopup();
++      prompt_.reset();
++      return;
++    }
++    ImGui::Dummy(ImVec2(0, TouchHeight() * 0.6f));
++  }
+   ImGui::PushFont(config_.fonts.bold, ImGui::GetFontSize() * 1.2f);
+   ImGui::TextUnformatted(T(p.title.c_str()));
+   ImGui::PopFont();
+@@ -1018,7 +1157,8 @@ void Launcher::DrawPrompt() {
+       chosen = other[i];
+     ImGui::PopID();
+   }
+-  if (!chosen && !other.empty() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) chosen = other.front();
++  if (!chosen && !config_.mobile.enabled && !other.empty() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
++    chosen = other.front();
+   if (chosen) {
+     const PromptButton b = *chosen;  // copied: the prompt is reset below
+     ImGui::CloseCurrentPopup();
+@@ -1035,6 +1175,7 @@ void Launcher::DrawPrompt() {
+ }
+ 
+ Launcher::~Launcher() {
++  g_touch = 0.0f;
+   if (nav_suspended_) ImGui::GetIO().ConfigFlags |= saved_nav_flags_;
+ }
+ 
+@@ -1078,6 +1219,10 @@ Result Launcher::Frame() {
+   s_ = ImGui::GetFontSize() / fonts.size;
+   ui_.scale_ = s_;
+   ApplyTheme(config_.theme, s_, fonts.size);
++  const bool touch = config_.mobile.enabled;
++  ui_.touch_ = touch;
++  g_touch = touch ? layout::mobile::kTouch * s_ : 0.0f;
++  if (touch) ApplyTouch(s_, fonts.size);
+ 
+   const ImGuiViewport* vp = ImGui::GetMainViewport();
+   ImGui::SetNextWindowPos(vp->Pos);
+@@ -1088,26 +1233,43 @@ Result Launcher::Frame() {
+                    ImGuiWindowFlags_NoBringToFrontOnFocus);
+   ImGui::PopStyleVar();
+   const float w = vp->Size.x, h = vp->Size.y;
+-  const float header = layout::HeaderHeight(h, s_);
+-  const float footer = layout::kFooterHeight * s_;
+-  const float margin = layout::kMargin * s_;
++  const bool portrait = Portrait();
++  const float header = !touch ? layout::HeaderHeight(h, s_)
++                              : (portrait ? layout::mobile::kHeaderPortrait : layout::mobile::kHeaderLandscape) * s_;
++  const float nav = portrait ? layout::mobile::kNavHeight * s_ : 0.0f;
++  const float footer = (touch ? layout::mobile::kActionHeight : layout::kFooterHeight) * s_;
++  const float margin = (touch ? layout::mobile::kMargin : layout::kMargin) * s_;
+ 
+   DrawHeader(vp->Pos, w, header);
+ 
+   const float body_top = header + layout::kBodyGap * s_;
+-  const float body_h = std::max(100 * s_, h - body_top - footer);
+-  const float sidebar_w = layout::SidebarWidth(w, s_);
+-  ImGui::SetCursorPos(ImVec2(margin, body_top));
+-  DrawSidebar(ImVec2(sidebar_w, body_h));
+-  ImGui::SetCursorPos(ImVec2(margin * 2 + sidebar_w, body_top));
+-  DrawContent(ImVec2(w - sidebar_w - margin * 3, body_h));
+-
+-  DrawFooter(ImVec2(vp->Pos.x + margin, vp->Pos.y + h - footer), w - margin * 2, footer);
++  const float body_h = std::max(100 * s_, h - body_top - footer - nav);
++  if (portrait) {  // one column: the pages are behind the bottom bar
++    ImGui::SetCursorPos(ImVec2(margin, body_top));
++    DrawContent(ImVec2(w - margin * 2, body_h));
++  } else {
++    sheet_ = -1;
++    const float sidebar_w = layout::SidebarWidth(w, s_);
++    ImGui::SetCursorPos(ImVec2(margin, body_top));
++    DrawSidebar(ImVec2(sidebar_w, body_h));
++    ImGui::SetCursorPos(ImVec2(margin * 2 + sidebar_w, body_top));
++    DrawContent(ImVec2(w - sidebar_w - margin * 3, body_h));
++  }
++
++  if (portrait) {
++    DrawActionBar(ImVec2(vp->Pos.x + margin, vp->Pos.y + h - nav - footer), w - margin * 2, footer);
++    DrawNavBar(ImVec2(vp->Pos.x, vp->Pos.y + h - nav), w, nav);
++  } else {
++    DrawFooter(ImVec2(vp->Pos.x + margin, vp->Pos.y + h - footer), w - margin * 2, footer);
++  }
+   HandleHotkeys();
++  DrawSheet(vp->Pos.y + h - nav);
+   DrawPrompt();
++  popup_open_ = touch && ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+   ImGui::End();
+   ImGui::PopFont();
+-  ImGui::GetStyle() = saved_style;
++  // The host's own popups, drawn after this call, keep the finger-sized style in the touch layout.
++  if (!touch) ImGui::GetStyle() = saved_style;
+ 
+   // Arrow keys must not move the keyboard focus while a key is being bound.
+   ImGuiIO& io = ImGui::GetIO();
+@@ -1176,7 +1338,8 @@ void Launcher::DrawHeader(ImVec2 origin, float w, float h) {
+     dl->AddRectFilledMultiColor(ImVec2(origin.x, p1.y - h * 0.35f), p1, Col(t.bg, 0.0f), Col(t.bg, 0.0f),
+                                 Col(t.bg, 1.0f), Col(t.bg, 1.0f));
+ 
+-  float x = origin.x + 24 * s_;
++  const bool touch = config_.mobile.enabled;
++  float x = origin.x + (touch ? 12 : 24) * s_;
+   if (b.icon != ImTextureID{}) {
+     const float icon = h * 0.46f;
+     const ImVec2 i0(x, origin.y + (h - icon) * 0.45f);
+@@ -1184,9 +1347,14 @@ void Launcher::DrawHeader(ImVec2 origin, float w, float h) {
+                         IM_COL32_WHITE, 10 * s_);
+     x += icon + 20 * s_;
+   }
+-  const float title_size = std::clamp(h * 0.34f, 30 * s_, 44 * s_);
+-  const float title_y = origin.y + h * 0.5f - title_size * 0.85f;
++  float title_size = std::clamp(h * 0.34f, 30 * s_, 44 * s_);
+   const char* title = b.title.c_str();
++  if (touch) {
++    const float natural = config_.fonts.bold->CalcTextSizeA(title_size, FLT_MAX, 0.0f, title).x;
++    const float room = p1.x - x - 8 * s_;
++    if (natural > room && natural > 0.0f) title_size *= room / natural;
++  }
++  const float title_y = origin.y + h * 0.5f - title_size * 0.85f;
+   dl->AddText(config_.fonts.bold, title_size, ImVec2(x + 2 * s_, title_y + 3 * s_), b.title_shadow, title);
+   dl->AddText(config_.fonts.bold, title_size, ImVec2(x, title_y), IM_COL32_WHITE, title);
+   const float subtitle_size = 15 * s_;
+@@ -1216,7 +1384,7 @@ void Launcher::DrawSidebar(ImVec2 size) {
+   OutlinePanel(size);
+   const int pages = int(config_.pages.size());
+   const float body_h = size.y / s_;
+-  const float row = layout::SidebarRowFor(pages, body_h);
++  const float row = config_.mobile.enabled ? layout::mobile::kTouch : layout::SidebarRowFor(pages, body_h);
+   // Brings the current page into view when it changes or the sidebar is resized, and leaves the scroll alone otherwise.
+   if (navigation_.current() != sidebar_shown_ || body_h != sidebar_shown_height_) {
+     sidebar_shown_ = navigation_.current();
+@@ -1290,32 +1458,43 @@ void Launcher::DrawContent(ImVec2 size) {
+   }
+   const int current_page = navigation_.current();
+   const Page& page = config_.pages[size_t(current_page)];
+-  if (page.backdrop) {
++  const bool touch = config_.mobile.enabled;
++  // Art behind the text costs a small screen its contrast.
++  if (page.backdrop && !touch) {
+     const ImVec2 min = ImGui::GetWindowPos();
+     page.backdrop(ImGui::GetWindowDrawList(), ImVec2(std::floor(min.x), std::floor(min.y)),
+                   ImVec2(std::floor(min.x) + std::floor(size.x), std::floor(min.y) + std::floor(size.y)), s_);
+   }
+-  const float pad = layout::kContentPadding * s_;
++  const float pad = (touch ? layout::mobile::kContentPadding : layout::kContentPadding) * s_;
+   const float title_y = layout::kContentTop * s_;
++  const float title_size = touch ? layout::mobile::kTextPage : layout::kTextPage;
+   ImGui::SetCursorPos(ImVec2(pad, title_y));
+-  ImGui::PushFont(config_.fonts.semibold, layout::kTextPage);
++  ImGui::PushFont(config_.fonts.semibold, title_size);
+   ImGui::TextUnformatted(T(page.name.c_str()));
+   const float title_w = ImGui::GetItemRectSize().x;
+   ImGui::PopFont();
+-  float body_y = title_y + (layout::kTextPage + layout::kItemGap) * s_;
++  float body_y = title_y + (title_size + layout::kItemGap) * s_;
+   if (!page.blurb.empty()) {
+     ImGui::PushStyleColor(ImGuiCol_Text, config_.theme.dim);
+     ImGui::PushFont(nullptr, layout::kTextHelp);
+     const char* blurb = T(page.blurb.c_str());
+     const float blurb_x = pad + title_w + 12 * s_;
++    float wrap = -1.0f;
+     if (blurb_x + ImGui::CalcTextSize(blurb).x <= size.x - pad) {
+       // On the title's baseline.
+-      ImGui::SetCursorPos(ImVec2(blurb_x, title_y + (layout::kTextPage - layout::kTextHelp) * 0.8f * s_));
++      ImGui::SetCursorPos(ImVec2(blurb_x, title_y + (title_size - layout::kTextHelp) * 0.8f * s_));
+     } else {
+       ImGui::SetCursorPos(ImVec2(pad, body_y));
+-      body_y += (layout::kTextHelp + layout::kItemGap) * s_;
++      if (touch) {
++        wrap = size.x - pad;
++        body_y += ImGui::CalcTextSize(blurb, nullptr, false, size.x - pad * 2).y + layout::kItemGap * s_;
++      } else {
++        body_y += (layout::kTextHelp + layout::kItemGap) * s_;
++      }
+     }
++    ImGui::PushTextWrapPos(wrap);
+     ImGui::TextUnformatted(blurb);
++    ImGui::PopTextWrapPos();
+     ImGui::PopFont();
+     ImGui::PopStyleColor();
+   }
+@@ -1325,8 +1504,11 @@ void Launcher::DrawContent(ImVec2 size) {
+   // One child per page: scroll position and scrollbar state are window state.
+   ImGui::PushID(current_page);
+   const float body_w = size.x - pad * 2;
+-  ImGui::SetNextWindowContentSize(ImVec2(layout::StableContentWidth(body_w, ImGui::GetStyle().ScrollbarSize), 0.0f));
+-  ImGui::BeginChild("##page_body", ImVec2(body_w, size.y - body_y - layout::kContentBottom * s_), ImGuiChildFlags_None);
++  // Touch: a page wider than the window stays reachable by dragging sideways.
++  if (!touch)
++    ImGui::SetNextWindowContentSize(ImVec2(layout::StableContentWidth(body_w, ImGui::GetStyle().ScrollbarSize), 0.0f));
++  ImGui::BeginChild("##page_body", ImVec2(body_w, size.y - body_y - layout::kContentBottom * s_), ImGuiChildFlags_None,
++                    touch ? ImGuiWindowFlags_HorizontalScrollbar : ImGuiWindowFlags_None);
+   ui_.BeginPage();
+   if (page.draw) page.draw(ui_);
+   ui_.EndPage();
+@@ -1349,8 +1531,8 @@ void Launcher::OutlinePanel(ImVec2 size) {
+ 
+ void Launcher::DrawFooter(ImVec2 origin, float w, float h) {
+   const Theme& t = config_.theme;
+-  const float bw = layout::kFooterButtonWidth * s_, bh = layout::kFooterButtonHeight * s_;
+-  const float play_w = layout::kPlayWidth * s_, play_h = layout::kPlayHeight * s_;
++  const float bw = layout::kFooterButtonWidth * s_, bh = std::max(layout::kFooterButtonHeight * s_, g_touch);
++  const float play_w = layout::kPlayWidth * s_, play_h = std::max(layout::kPlayHeight * s_, g_touch);
+   const float gap = layout::kFooterGap * s_;
+   const float cy = origin.y + h * 0.5f;
+   ImDrawList* dl = ImGui::GetWindowDrawList();
+@@ -1450,9 +1632,186 @@ void Launcher::DrawPlayButton(ImVec2 size, bool can_play) {
+   if (clicked) want_play_ = true;
+ }
+ 
++bool Launcher::Portrait() const {
++  const ImGuiViewport* vp = ImGui::GetMainViewport();
++  return config_.mobile.enabled && !config_.mobile.tabs.empty() && vp->Size.y > vp->Size.x;
++}
++
++void Launcher::DrawActionBar(ImVec2 origin, float w, float h) {
++  const Theme& t = config_.theme;
++  const float height = g_touch, gap = layout::kFooterGap * s_;
++  const float top = std::floor(origin.y + (h - height) * 0.5f);
++  if (!status_.empty() && ImGui::GetTime() < status_until_) {
++    const float pad = 10 * s_, wrap = w - pad * 2;
++    const ImVec2 text = ImGui::CalcTextSize(status_.c_str(), nullptr, false, wrap);
++    const ImVec2 min(origin.x, origin.y - text.y - pad * 2);
++    ImDrawList* over = ImGui::GetForegroundDrawList();
++    over->AddRectFilled(min, ImVec2(min.x + w, origin.y), Col(t.popup), 10 * s_);
++    over->AddText(config_.fonts.semibold, ImGui::GetFontSize(), ImVec2(min.x + pad, min.y + pad), Col(t.accent),
++                  status_.c_str(), nullptr, wrap);
++  }
++  const float save_w = layout::mobile::kSaveWidth * s_;
++  ImGui::SetCursorScreenPos(ImVec2(origin.x, top));
++  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12 * s_);
++  if (ImGui::Button(T("Save"), ImVec2(save_w, height))) Save();
++  ImGui::PopStyleVar();
++  const PlayCheck check = config_.can_play ? config_.can_play() : PlayCheck{};
++  ImGui::SetCursorScreenPos(ImVec2(origin.x + save_w + gap, top));
++  DrawPlayButton(ImVec2(w - save_w - gap, height), check.ok);
++}
++
++void Launcher::DrawNavBar(ImVec2 origin, float w, float h) {
++  const Theme& t = config_.theme;
++  ImDrawList* parent = ImGui::GetWindowDrawList();
++  parent->AddRectFilled(origin, ImVec2(origin.x + w, origin.y + h), Col(t.panel));
++  parent->AddRectFilled(origin, ImVec2(origin.x + w, origin.y + layout::LineThickness(s_)), Col(t.border_panel));
++  ImGui::SetCursorScreenPos(origin);
++  ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
++  ImGui::BeginChild("##nav_bar", ImVec2(w, h), ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
++  ImGui::PopStyleColor();
++  ImDrawList* dl = ImGui::GetWindowDrawList();
++  const std::vector<MobileTab>& tabs = config_.mobile.tabs;
++  const float item_w = std::floor(w / float(tabs.size()));
++  const float text_size = layout::mobile::kTextNav * s_, icon_size = std::floor(layout::kSidebarIcon * s_);
++  const float framebuffer = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1.0f);
++  for (size_t i = 0; i < tabs.size(); ++i) {
++    const MobileTab& tab = tabs[i];
++    const bool selected = std::find(tab.pages.begin(), tab.pages.end(), navigation_.current()) != tab.pages.end();
++    const ImVec2 pos(origin.x + item_w * float(i), origin.y);
++    ImGui::SetCursorScreenPos(pos);
++    ImGui::PushID(int(i));
++    if (ImGui::InvisibleButton("##tab", ImVec2(item_w, h), ImGuiButtonFlags_EnableNav)) {
++      if (tab.pages.size() == 1 && !tab.quit) {
++        GoToPage(tab.pages.front());
++      } else {
++        sheet_ = int(i);
++        open_sheet_ = true;
++      }
++    }
++    if (selected || ImGui::IsItemHovered())
++      dl->AddRectFilled(ImVec2(pos.x + 6 * s_, pos.y + 4 * s_), ImVec2(pos.x + item_w - 6 * s_, pos.y + h - 4 * s_),
++                        Col(selected ? t.accent : t.frame), 12 * s_);
++    ImGui::RenderNavCursor(ImRect(pos, ImVec2(pos.x + item_w, pos.y + h)), ImGui::GetItemID());
++    ImGui::PopID();
++    const ImU32 ink = Col(selected ? t.on_accent : t.text);
++    const float centre = pos.x + item_w * 0.5f;
++    const Page* first = tab.pages.empty() || tab.pages.front() < 0 || tab.pages.front() >= int(config_.pages.size())
++                            ? nullptr
++                            : &config_.pages[size_t(tab.pages.front())];
++    const ImTextureID icon =
++        first && first->icon ? first->icon(int(layout::kSidebarIcon * s_ * framebuffer + 0.5f)) : ImTextureID{};
++    const float top = pos.y + (h - icon_size - text_size - 2 * s_) * 0.5f;
++    const float middle = top + icon_size * 0.5f, line = std::max(1.0f, 2 * s_);
++    if (tab.quit) {  // the rest of the pages: three dots
++      for (int dot = -1; dot <= 1; ++dot)
++        dl->AddCircleFilled(ImVec2(centre + float(dot) * icon_size * 0.36f, middle), icon_size * 0.11f, ink);
++    } else if (tab.pages.size() > 1) {  // a group of settings: two sliders
++      for (const float side : {-1.0f, 1.0f}) {
++        const float y = middle + side * icon_size * 0.2f;
++        dl->AddLine(ImVec2(centre - icon_size * 0.45f, y), ImVec2(centre + icon_size * 0.45f, y), ink, line);
++        dl->AddCircleFilled(ImVec2(centre + side * icon_size * 0.18f, y), icon_size * 0.14f, ink);
++      }
++    } else if (icon != ImTextureID{}) {
++      dl->AddImage(ImTextureRef(icon), ImVec2(centre - icon_size * 0.5f, top),
++                   ImVec2(centre + icon_size * 0.5f, top + icon_size), ImVec2(0, 0), ImVec2(1, 1), ink);
++    }
++    const float text_y = top + icon_size + 2 * s_;
++    const char* label = T(tab.label.c_str());
++    const float text_w = config_.fonts.semibold->CalcTextSizeA(text_size, FLT_MAX, 0.0f, label).x;
++    dl->AddText(config_.fonts.semibold, text_size, ImVec2(centre - text_w * 0.5f, text_y), ink, label);
++    bool attention = false;
++    for (const int index : tab.pages) {
++      if (index < 0 || index >= int(config_.pages.size())) continue;
++      const Page& page = config_.pages[size_t(index)];
++      attention |= (page.badge && page.badge() > 0) || (page.needs_attention && page.needs_attention());
++    }
++    if (attention && !selected)
++      dl->AddCircleFilled(ImVec2(centre + item_w * 0.24f, pos.y + 12 * s_), 4.5f * s_, Col(t.warn_dot));
++  }
++  ImGui::EndChild();
++}
++
++void Launcher::DrawSheet(float bottom) {
++  if (sheet_ < 0 || sheet_ >= int(config_.mobile.tabs.size())) return;
++  const Theme& t = config_.theme;
++  const MobileTab& tab = config_.mobile.tabs[size_t(sheet_)];
++  const char* id = "##nav_sheet";
++  if (open_sheet_) {
++    ImGui::OpenPopup(id);
++    open_sheet_ = false;
++  }
++  const ImGuiViewport* vp = ImGui::GetMainViewport();
++  const float margin = layout::mobile::kMargin * s_;
++  const float width = std::min(layout::mobile::kSheetWidth * s_, vp->Size.x - margin * 2);
++  ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, bottom - margin), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
++  ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f),
++                                      ImVec2(width, std::max(1.0f, bottom - vp->Pos.y - margin * 2)));
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(margin, margin));
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * s_);
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
++  ImGui::PushStyleColor(ImGuiCol_PopupBg, t.panel);
++  ImGui::PushStyleColor(ImGuiCol_Border, t.border_panel);
++  const bool open = ImGui::BeginPopupModal(id, nullptr,
++                                           ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
++                                               ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
++  ImGui::PopStyleColor(2);
++  ImGui::PopStyleVar(3);
++  if (!open) {
++    sheet_ = -1;
++    return;
++  }
++  const float row = g_touch + 4 * s_;
++  const float framebuffer = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1.0f);
++  const float icon_size = std::floor(layout::kSidebarIcon * s_);
++  const float item_w = ImGui::GetContentRegionAvail().x;
++  bool close = PopupDismissed();
++  ImGui::PushFont(config_.fonts.semibold, layout::kTextSidebar);
++  const auto item = [&](const char* label, ImTextureID icon, bool selected) {
++    const ImVec2 pos = ImGui::GetCursorScreenPos();
++    const bool pressed = ImGui::InvisibleButton("##item", ImVec2(item_w, row), ImGuiButtonFlags_EnableNav);
++    ImDrawList* dl = ImGui::GetWindowDrawList();
++    if (selected || ImGui::IsItemHovered() || ImGui::IsItemFocused())
++      dl->AddRectFilled(pos, ImVec2(pos.x + item_w, pos.y + row), Col(selected ? t.accent : t.frame), 10 * s_);
++    const ImU32 ink = Col(selected ? t.on_accent : t.text);
++    if (icon != ImTextureID{}) {
++      const ImVec2 min(pos.x + 14 * s_, pos.y + (row - icon_size) * 0.5f);
++      dl->AddImage(ImTextureRef(icon), min, ImVec2(min.x + icon_size, min.y + icon_size), ImVec2(0, 0), ImVec2(1, 1), ink);
++    }
++    dl->AddText(ImVec2(pos.x + 46 * s_, pos.y + (row - ImGui::GetFontSize()) * 0.5f), ink, label);
++    return pressed;
++  };
++  for (const int index : tab.pages) {
++    if (index < 0 || index >= int(config_.pages.size())) continue;
++    const Page& page = config_.pages[size_t(index)];
++    const ImTextureID icon =
++        page.icon ? page.icon(int(layout::kSidebarIcon * s_ * framebuffer + 0.5f)) : ImTextureID{};
++    ImGui::PushID(index);
++    if (item(T(page.name.c_str()), icon, navigation_.current() == index)) {
++      GoToPage(index);
++      close = true;
++    }
++    if (ImGui::IsWindowAppearing() && navigation_.current() == index) ImGui::SetItemDefaultFocus();
++    ImGui::PopID();
++  }
++  if (tab.quit) {
++    ImGui::Separator();
++    if (item(T("Quit"), ImTextureID{}, false)) {
++      want_quit_ = true;
++      close = true;
++    }
++  }
++  ImGui::PopFont();
++  if (close) {
++    ImGui::CloseCurrentPopup();
++    sheet_ = -1;
++  }
++  ImGui::EndPopup();
++}
++
+ void Launcher::HandleHotkeys() {
+   const ImGuiIO& io = ImGui::GetIO();
+-  if (capturing_key() || io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
++  // popup_open_: a popup that this same Escape or Back closed must not also ask to quit.
++  if (capturing_key() || io.WantTextInput || popup_open_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+   if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) {
+     want_play_ = true;
+   } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {

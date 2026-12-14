@@ -8,27 +8,88 @@
 extern "C" {
 #endif
 
-/* A Turnip package directory with its library and display name, or `error` saying why there is none to load.
- * All strings may be empty. */
+/* A driver package directory with its library, or `error` saying why there is none to load. `id` is the store's
+ * directory name, `family` "turnip", "panvk", "qualcomm" or "other"; `generations` limits a bundled package to those
+ * Adreno generations ("67"); `models` names the Mali models its upstream declares; `page_size` is the largest memory
+ * page its library loads on (0: not declared). All strings may be empty. */
 typedef struct {
     const char *dir;
     const char *library;
     const char *name;
     const char *error;
+    const char *id;
+    const char *family;
+    const char *generations;
+    int min_api;
+    const char *version;
+    const char *library_sha256;
+    long page_size;
+    const char *models;
 } dcp_driver_package;
 
-/* The launcher's selection for this process: request "auto", "turnip" or "system"; the directory holding the
- * libadrenotools hooks; the package bundled with the app and the Adreno generations it is enabled for ("67"); the
- * imported package. Before the first Vulkan use; -1 when the process already loaded a driver from another selection. */
-int dcp_vulkan_driver_configure(const char *request, const char *hook_dir, const dcp_driver_package *bundled,
-                                const char *bundled_generations, const dcp_driver_package *imported, char *message,
-                                size_t cap);
+/* The launcher's selection for this process. `request` is "auto", "system", "turnip", "turnip-legacy", "custom" or
+ * "extra" (a bundled driver the player chose by hand, in `extra`); `hook_dir` holds the libadrenotools hooks;
+ * `health_dir` receives the start record of a package load (empty: none); `blocked` lists, one per line, the driver
+ * keys that failed at an earlier start; under "auto", a non-empty `recommendation` says why `extra` is the driver
+ * recommended for this exact device. */
+typedef struct {
+    const char *request;
+    const char *hook_dir;
+    const char *health_dir;
+    const char *blocked;
+    dcp_driver_package bundled;
+    dcp_driver_package legacy;
+    dcp_driver_package custom;
+    dcp_driver_package extra;
+    const char *recommendation;
+} dcp_driver_selection;
+
+/* Before the first Vulkan use; -1 when the process already loaded a driver from another selection. */
+int dcp_vulkan_driver_configure(const dcp_driver_selection *selection, char *message, size_t cap);
 /* Loads the selected driver once and keeps it until the process ends; its vkGetInstanceProcAddr, or NULL with the
- * exact reason. An explicit Turnip selection never falls back to the system driver; Auto does, and says so. */
+ * exact reason. An explicit selection never falls back to the system driver; Auto does, and says so. */
 void *dcp_vulkan_driver_gipa(char *error, size_t cap);
 /* Request, GPU facts, choice and load result, one item per line. */
 void dcp_vulkan_driver_describe(char *text, size_t cap);
+/* The loaded driver is Mesa Turnip (bundled, legacy, chosen by hand or imported). */
 int dcp_vulkan_driver_is_turnip(void);
+/* key=value lines: driver_key, driver_source, driver_family, driver_name, driver_request, driver_reason and, after a
+ * recovery, driver_recovery=1. Describes the choice before the load and the loaded driver after it. */
+void dcp_vulkan_driver_identity(char *text, size_t cap);
+/* The renderer created its logical device on the loaded driver: advances the start record and keeps the GPU's Vulkan
+ * vendor id, device id and name for the model checks of later starts. */
+void dcp_vulkan_driver_device_ready(unsigned vendor_id, unsigned device_id, const char *device_name);
+/* The GPU library is ending the process (status 23). Before any presented frame, the start record of a loaded package
+ * becomes stage=fatal, so the launcher blocks that package until the player retries it. Never waits for the driver
+ * lock: it runs on the stopping thread. */
+void dcp_vulkan_driver_fatal_stop(const char *what, unsigned long long frames_shown);
+
+/* What the shader and pipeline caches of this process are keyed on: the loaded driver's key ("system" after a fallback),
+ * its package version and library SHA-256 (empty for the system driver). */
+typedef struct {
+    char key[128];
+    char version[64];
+    char library_sha256[72];
+} dcp_driver_cache_identity;
+void dcp_vulkan_driver_cache_identity(dcp_driver_cache_identity *out);
+/* 1 once after the player asked for graphics diagnostics at the next game start; the request is consumed. */
+int dcp_vulkan_driver_take_diagnostics_request(void);
+
+typedef struct {
+    int api_level;
+    int kgsl;
+    unsigned chip_id;
+    int adreno_generation;
+    int mali;
+    int drm_render_node;
+    int hooks_ready;
+    long page_size;
+    unsigned gpu_vendor_id;
+    unsigned gpu_device_id;
+    char gpu_name[128];
+} dcp_driver_device;
+/* What the policy knows about this device's GPU. */
+void dcp_vulkan_driver_device(dcp_driver_device *out);
 
 #ifdef __cplusplus
 }

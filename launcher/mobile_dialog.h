@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
+#include <string>
 
 #include <trg/launcher.h>
 
@@ -34,10 +36,27 @@ float TouchHeight(float dp, float density, float framebuffer_scale);
 
 MobileDialogStyle MobileDialogStyleFor(const trg::Theme& theme, const trg::Fonts& fonts, float scale);
 
-// A centered modal over a darkened launcher: a title, a short text, one full-width button per choice and a Cancel
-// button. Returns the chosen index or kDialogCancelled (Cancel, Escape, Android Back) once, and nullopt otherwise.
-// The popup is closed before it returns.
+struct MobileTopic {
+    const char* title;
+    std::string body;
+    std::function<void()> content = nullptr; // drawn under the body while the topic is open
+};
+
+// Every modal below keeps its title and close button in place while its content scrolls, and closes on that button, a
+// tap outside, Escape, gamepad B or Android Back.
+
+// A centered modal over a darkened launcher: a title, a short text, one full-width button per choice and a dismiss
+// button. Returns the chosen index or kDialogCancelled once, and nullopt otherwise. The popup is closed before it
+// returns.
 std::optional<int> MobileChoiceDialog(const char* id, bool open, const char* title, const char* text,
-                                      std::span<const MobileChoice> choices, const MobileDialogStyle& style);
+                                      std::span<const MobileChoice> choices, const MobileDialogStyle& style,
+                                      const char* dismiss = "Cancel");
+
+// The same modal listing collapsed topics, which touch, D-pad and keyboard walk and open one by one.
+void MobileTopicDialog(const char* id, bool open, const char* title, std::span<const MobileTopic> topics,
+                       const MobileDialogStyle& style, bool disabled = false);
+
+// A round "i" drawn `glyph` units wide inside a button of `size` units; true when pressed.
+bool InfoButton(const char* id, float size, float glyph, const trg::Theme& theme);
 
 } // namespace dcp

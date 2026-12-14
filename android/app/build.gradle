@@ -56,8 +56,8 @@ if (prop('dcp.gpuHeaders', '')) {
 
 // tools/build-android.ps1 -Gpu on arm64: libadrenotools linked into libdcp_android.so, its hooks packaged beside it.
 def adrenotoolsHooks = prop('dcp.adrenotoolsHooks', '')
-// The pinned Turnip package and its descriptor (android/turnip-driver.txt), staged by the same script.
-def turnipAssets = prop('dcp.turnipAssets', '')
+// The pinned Vulkan driver packages and their descriptors (android/drivers/*.txt), staged by the same script.
+def driverAssets = prop('dcp.driverAssets', '')
 if (prop('dcp.adrenotoolsBuildDir', '')) {
     if (x86Development) throw new GradleException('libadrenotools is ARM64-only')
     cmakeArguments += ["-DDCP_ADRENOTOOLS_SOURCE_DIR=${prop('dcp.adrenotoolsSourceDir', '')}",
@@ -82,8 +82,8 @@ def licensesTask = tasks.register('dcpLicenses', Sync) {
     if (adrenotoolsHooks) {
         from(new File(repoRoot, 'build/android/notices/adrenotools')) { into 'adrenotools' }
     }
-    if (turnipAssets) {
-        from(new File(rootDir, 'licenses/Mesa-Turnip-LICENSE.txt')) { into 'turnip' }
+    if (driverAssets) {
+        from(new File(rootDir, 'licenses/drivers')) { include '*-LICENSE.txt'; into 'drivers' }
     }
     if (prop('dcp.fexBuildDir', '')) {
         from(fexNotices) { into 'fex' }
@@ -136,7 +136,7 @@ android {
         main {
             assets.srcDirs += [generatedAssets.get().asFile]
             if (adrenotoolsHooks) jniLibs.srcDirs += [adrenotoolsHooks]
-            if (turnipAssets) assets.srcDirs += [turnipAssets]
+            if (driverAssets) assets.srcDirs += [driverAssets]
         }
     }
 

@@ -569,8 +569,8 @@ function Invoke-AndroidDiagnosticsTests {
     try {
         $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
         $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
-            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'),
-            (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
+            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'),
+            (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\DriverStoreTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
         if ($r.Code -eq 0) {
             $r = Invoke-Native $java @('-cp', $classes, 'io.github.dragonscrownpropc.AndroidDiagnosticsTests', $scratch) $true $script:RepoRoot
         }
@@ -812,11 +812,40 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: DCP-VMBY6N Vulkan frame fence device lost (GPU waits end on a lost device, frame recreation waits for its own work, frame device-lost line; DCP-B6DQLU sampler lifetime and fatal stop)'
-$defaultFocusSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests', 'dcp-sampler-lifetime-tests', 'dcp-fatal-stop-tests', 'dcp-crash-dump-tests')
+$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity)'
+$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-launcher-tests')
+$defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
-$defaultFocusGroups = [ordered]@{}
+$defaultFocusGroups = [ordered]@{
+    'Android driver manager host model' = @('PASS  fit: PanVK faux123 declares G57, G77, G610, G615 and G710', 'PASS  fit: before the first start the Mali model is unknown and said so, never declared',
+                                            'PASS  fit: Automatic uses Mesa Turnip Legacy on Android 14+ after Mesa Turnip failed', 'PASS  fit: PanVK faux123 is incompatible with 16 KiB pages, the 16 KiB-aligned ones are not',
+                                            'PASS  cache: the three Turnips and the system driver never share a cache, on the same GPU and driver id', 'PASS  cache: the three PanVKs never share a cache',
+                                            'PASS  cache: two imported drivers never share a cache', 'PASS  cache: after the fallback the key is the system driver''s',
+                                            'PASS  catalog: a bundled driver not yet extracted is offered next to an import', 'PASS  states: an integrated driver not yet extracted is offered',
+                                            'PASS  states: a corrupted package and a driver missing from the APK are not offered',
+                                            'PASS  ui: driver names carry their version once', 'PASS  ui: an imported version coexists with the bundled one',
+                                            'PASS  ui: Automatic names the driver it is expected to load', 'PASS  ui: a difference between chosen and loaded is told apart',
+                                            'PASS  ui: the phone GPU, not the name a Vulkan driver reports', 'PASS  ui: the last used driver is the one the last game start loaded',
+                                            'PASS  Android host model tests')
+    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS')
+    'Android diagnostics tests' = @('Android diagnostics tests: ')
+    'Android package validator tests' = @('PASS  driver catalog: exactly the six mandatory drivers are bundled', 'PASS  driver catalog: Mali models each PanVK upstream declares',
+                                          'PASS  driver pin: a PanVK descriptor needs its Mali models',
+                                         'PASS  Android display: GPU Driver is the first section of Display, on Android only',
+                                         'PASS  Android play: the GPU Driver shortcut opens the Display section and keeps one choice',
+                                         'PASS  Android display: the explanations and the driver management open from the info button',
+                                         'PASS  Android launcher: portrait and landscape without recreation; the game stays landscape',
+                                         'PASS  Android display: last used, phone GPU and Android are shown; Vulkan stays with the driver that reported it',
+                                         'PASS  Android drivers: the list shows names and versions only',
+                                         'PASS  Android drivers: an import is named and offered for selection',
+                                         'PASS  bounded process: a timeout stops what the program started',
+                                         'PASS  bounded process: an unrelated process is left running',
+                                         'PASS  bounded process: Windows PowerShell 5.1 compatible, and only its own tree is stopped',
+                                         'PASS  FEX patch marker: absent is counted under StrictMode')
+    'Android log collection tests' = @('PASS  collection with 0 diagnostic images completes', 'PASS  collection with 1 diagnostic images completes',
+                                       'PASS  collection with 3 diagnostic images completes', 'PASS  driver state: the choice, recovery record and GPU identity, no package files')
+}
 $useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
@@ -1087,7 +1116,10 @@ if ($VoiceLanguage) {
     Sync-GpuDependencies
 } else {
     $tests = @(
-        ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key })
+        ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key -and $_.Exe -ne 'dcp-android-host-model-tests' })
+        (Test-Step 'Android driver manager host model (driver choice, GPU model fit, page size, Turnip Legacy fallback, per-driver caches)' 'dcp-android-host-model-tests' -Capture `
+            -Key 'Android driver manager host model')
+        ($tests | Where-Object { $defaultFocusKeys -contains $_.Key })
         ($tests | Where-Object { $_.Key -eq 'link closure' })
     )
     $requiredSuites = $defaultFocusSuites
@@ -1842,6 +1874,7 @@ $launcherSummary = [ordered]@{
     'Sidebar EN/PT-BR' = Get-LauncherRow @('launcher-sidebar')
     'Navigation coherence' = Get-LauncherRow @('launcher-navigation')
     'Online page' = Get-LauncherRow @('launcher-online-page')
+    'Mobile UI' = Get-LauncherRow @('launcher-mobile-ui')
     'Leaderboards page' = Get-LauncherRow @('launcher-leaderboards')
     'DCP-RFWKVY renderer' = Get-LauncherRow @('launcher-renderer')
     'G8K2W startup' = Get-LauncherRow @('launcher-startup')

@@ -1,0 +1,29 @@
+# Mesa PanVK for Android (mali_kbase), universal build 122i: the Android/Bionic arm64 library of the generic
+# adrenotools package (never the glibc one). Mali-G2 (v15) is not fully supported upstream.
+id              panvk-kbase
+role            extra
+name            PanVK Kbase
+version         26.3.1
+family          panvk
+vendor          Mesa
+experimental    yes
+gpus            Mali v6 to v14: G72, G52, G57, G78, G710, G615, G715, Immortalis-G720, G925, G1-Ultra
+models          G72 G52 G57 G78 G710 G615 G715 G720 G925 G1-Ultra
+source          https://github.com/zenithblue-oss/panvk-kbase-android
+corresponding-source https://github.com/zenithblue-oss/panvk-kbase-android/tree/panvk-kbase-v26.3.1
+tag             panvk-kbase-v26.3.1
+package         Mesa-PanVK-Android-v26.3.1-795ca7ff-adrenotools.zip
+url             https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/panvk-kbase-v26.3.1/Mesa-PanVK-Android-v26.3.1-795ca7ff-adrenotools.zip
+sha256          7e2e9987bbebefb06f52b2570e61e6208503d4d3a10a395b97aea9b6e1fad9e4
+library         libvulkan_panfrost.so
+library-sha256  62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348
+min-api         29
+page-size       16384
+license         panvk-kbase-LICENSE.txt
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libz.so
+needs           libdl.so
+needs           libc.so

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Optional, for driver development: the APK already bundles the Turnip of android/turnip-driver.txt. Builds Turnip
-# (Mesa's Vulkan driver for Adreno, KGSL backend) for Android arm64 from the same release, packaged for the launcher's
-# "Import Turnip driver package": a zip with meta.json, libvulkan_freedreno.so and Mesa's license.
+# Optional, for driver development: the APK already bundles the Turnip of android/drivers/turnip.txt. Builds Turnip
+# (Mesa's Vulkan driver for Adreno, KGSL backend) for Android arm64 from the same release, packaged for the
+# launcher's Import Driver: a zip with meta.json, libvulkan_freedreno.so and Mesa's license.
 # Linux or WSL; needs git, python3 (venv), bison, flex, glslangValidator, pkg-config, ninja and zip, and the NDK of
 # android/gradle.properties.
 #   NDK=<android-ndk> bash tools/build-turnip-android.sh [output directory, default build/android/turnip]

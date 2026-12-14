@@ -10,8 +10,10 @@
 namespace dcp {
 
 enum class OnlineSection {
-    kOnlinePlay,
     kTabs,
+    kCharacterIntegrity,
+    kOnlinePlay,
+    kParticipation,
     kFriendRequests,
     kOnlineName,
     kFriendCode,
@@ -20,14 +22,15 @@ enum class OnlineSection {
     kEarlyStoryOnline,
     kFriends,
     kLobbyVisibility,
-    kLobbyPlayers
+    kLobbyPlayers,
+    kOnlineOff
 };
 
 enum class OnlineTab { kSettings, kFriends, kLobby };
 inline constexpr OnlineTab kOnlineTabs[] = {OnlineTab::kSettings, OnlineTab::kFriends, OnlineTab::kLobby};
 const char* OnlineTabLabel(OnlineTab tab);
 
-// With online play off only its switch is shown; on, the tabs and the sections of the selected one follow it.
+// The tabs come first. With online play off Settings holds only its switch and the other tabs say it is off.
 std::vector<OnlineSection> OnlinePageSections(bool on, OnlineTab tab, size_t friend_requests, bool lobby_visible);
 
 // `on` is the effective state: DCP_ONLINE, when set, wins over the saved switch and locks it.

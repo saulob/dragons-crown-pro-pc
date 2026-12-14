@@ -21,11 +21,6 @@ version 2, see `LICENSE`). It adds the following third-party code or adapted des
 | range-v3 | headers compiled into FEXCore | Boost Software License 1.0 | ranges |
 | unordered_dense | headers compiled into FEXCore | MIT | hash containers |
 | jemalloc, VIXL, Zydis | in the FEX checkout, not linked into this build (`-DENABLE_JEMALLOC_GLIBC_ALLOC=OFF`; no VIXL or Zydis symbol in `libFEXCore.a`) | BSD-2-Clause (jemalloc), BSD-3-Clause (VIXL), MIT (Zydis) | their license files are still collected |
-
-`tools/build-android.ps1 -Fex` copies the license files of the FEX checkout into `build/android/notices/fex/` and writes
-`External_SoftFloat-3e-LICENSE.txt` from the distinct license headers of the SoftFloat-3e sources (verbatim). Gradle
-packages that folder, this file and the project `LICENSE` in the APK under `assets/licenses/`, and the script's package
-validation fails when one is missing.
 | FreeType 2.13.3 (commit in `android/deps.txt`) | static library linked into `libdcp_android.so` | FreeType License (or GPL-2.0) | `libSceFont` glyph metrics and rendering; portions of this software are copyright The FreeType Project (www.freetype.org) |
 | OpenSSL 3.5.7, at the commit in `tools/build-android.ps1` | static `libcrypto` linked into `libdcp_android.so`; license in `assets/licenses/openssl/` | Apache-2.0 | `launcher/crypto.h` (`crypto_openssl.cpp`, as on Linux): package decryption and hashes |
 | Noto Sans, Noto Sans TC, Noto Sans KR (`third_party/fonts`) | embedded in `libdcp_android.so` | SIL Open Font License 1.1 | stand-ins for the console system fonts |
@@ -35,8 +30,26 @@ validation fails when one is missing.
 | Boost, fmt, robin-map, xxHash, Vulkan Memory Allocator, Vulkan-Headers, SDL3 (headers only) | compiled in with `-Gpu`; headers taken from the MSYS2 CLANG64 packages | BSL-1.0, MIT, MIT, BSD-2-Clause, MIT, Apache-2.0 or MIT, Zlib | video core dependencies |
 | DejaVu Sans (`gpu/third_party/fonts`) | embedded with `-Gpu` | DejaVu fonts license | in-game menu font |
 | libpng 1.6.58 (commit in `android/deps.txt`) | static library linked into `libdcp_android.so` with `-Gpu`; license in `assets/licenses/libpng/` | libpng License (PNG Reference Library License version 2) | character appearance art and the launcher's character pictures |
-| libadrenotools (bylaws/libadrenotools) and linkernsbypass, at the commits in `tools/build-android.ps1` | linked into `libdcp_android.so`; `libhook_impl.so` and `libmain_hook.so` packaged, with `-Gpu` on arm64 | BSD-2-Clause | loads a Turnip driver without root |
-| Mesa 26.3.1 Turnip, binary from v3kt0r-87/Mesa-Turnip-Builder, pinned in `turnip-driver.txt` | `assets/turnip/`, with `-Gpu` on arm64; license in `assets/licenses/turnip/` | MIT | Vulkan driver for Adreno |
+| libadrenotools (bylaws/libadrenotools) and linkernsbypass, at the commits in `tools/build-android.ps1` | linked into `libdcp_android.so`; `libhook_impl.so` and `libmain_hook.so` packaged, with `-Gpu` on arm64 | BSD-2-Clause | loads a bundled or imported Vulkan driver without root |
+
+`tools/build-android.ps1 -Fex` copies the license files of the FEX checkout into `build/android/notices/fex/` and writes
+`External_SoftFloat-3e-LICENSE.txt` from the distinct license headers of the SoftFloat-3e sources (verbatim). Gradle
+packages that folder, this file and the project `LICENSE` in the APK under `assets/licenses/`, and the script's package
+validation fails when one is missing.
+
+## Bundled Vulkan drivers
+
+Packaged with `-Gpu` on arm64-v8a under `assets/drivers/<id>/`; each license is `assets/licenses/drivers/<id>-LICENSE.txt`
+(`android/licenses/drivers/`). Release, package, hashes and corresponding source are pinned in `android/drivers/<id>.txt`.
+
+| Id | Project and release | Mesa source | License |
+| --- | --- | --- | --- |
+| `turnip` | Mesa Turnip 26.3.1, binary from [v3kt0r-87/Mesa-Turnip-Builder `29_nov_2026`](https://github.com/v3kt0r-87/Mesa-Turnip-Builder/releases/tag/29_nov_2026) | [mesa-26.3.1](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1), unmodified | MIT |
+| `turnip-legacy` | Mesa Turnip 26.3.1 for API 29, binary from [TomerGamerTV/adreno-vulkan-drivers `drivers-2026-11-24-r2`](https://github.com/TomerGamerTV/adreno-vulkan-drivers/releases/tag/drivers-2026-11-24-r2) | [mesa-26.3.1](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1), unmodified | MIT |
+| `turnip-faux123` | [faux123/turnip-faux123-driver `v1.3.1`](https://github.com/faux123/turnip-faux123-driver/releases/tag/v1.3.1) | Mesa 26.3.0-devel with the patches named in that release | MIT |
+| `panvk-faux123` | [faux123/panvk-faux123-driver-ace `v2.0.0`](https://github.com/faux123/panvk-faux123-driver-ace/releases/tag/v2.0.0) | Mesa `5a07217f034b` with the zenithblue-oss mali_kbase series and faux123's patches | MIT; kbase UAPI headers GPL-2.0 WITH Linux-syscall-note |
+| `panvk-jimvulkan` | [JimVulkan/mali-panvk `v1.6.0`](https://github.com/JimVulkan/mali-panvk/releases/tag/v1.6.0), package r10 | the repository's source tree | MIT; its NOTICE lists Apache-2.0, BSD, Zlib and BSL-1.0 parts |
+| `panvk-kbase` | [zenithblue-oss/panvk-kbase-android `panvk-kbase-v26.3.1`](https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1) | Mesa `5a07217f034b` with the repository's patch series | MIT; kbase UAPI headers GPL-2.0 WITH Linux-syscall-note |
 
 With `-Gpu`, `tools/build-android.ps1` collects those license files into `build/android/notices/gpu/`, packaged under
 `assets/licenses/gpu/`, and on arm64 the libadrenotools and linkernsbypass licenses into
@@ -46,4 +59,3 @@ No game data, game executables or game-derived assets are part of the package. T
 (`packaging/icons`).
 
 A release APK that includes FEXCore must carry the license texts of every statically linked component listed above.
-Distribution is out of scope for the current development builds.

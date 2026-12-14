@@ -42,11 +42,14 @@ final class NativeBridge {
     static native String nativeMemorySelfTest();
     /**
      * This process's Vulkan driver (VulkanDriverStore); before any Vulkan use. The reason of the choice, prefixed with
-     * "NOT APPLIED: " when the process already loaded a driver from another selection.
+     * "NOT APPLIED: " when the process already loaded a driver from another selection. Under Automatic a non-empty
+     * {@code recommendation} says why {@code extra} is recommended for this device (DriverRecommendation).
      */
-    static native String nativeVulkanDriver(String request, String hookDir, String[] bundled, String generations,
-            String[] imported);
+    static native String nativeVulkanDriver(String request, String hookDir, String healthDir, String blocked,
+            String[] bundled, String[] legacy, String[] custom, String[] extra, String recommendation);
     static native String nativeVulkanDriverReport();
+    /** key=value lines naming the driver this process loads or loaded (vulkan_driver.h). */
+    static native String nativeVulkanDriverIdentity();
     /** A gamepad key of an input device; true when it maps to a PS4 button. */
     static native boolean nativePadKey(int device, int keyCode, boolean down);
     static native void nativePadAxes(int device, float lx, float ly, float rx, float ry, float l2, float r2, float hatX,
@@ -202,10 +205,14 @@ final class NativeBridge {
     static native void nativeLauncherPickEnded(boolean cancelled, String detail);
     /** True once after the launcher's Cancel while a chosen folder is copied. */
     static native boolean nativeLauncherPickCancelRequested();
+    /** A command of the launcher's GPU Driver section (VulkanDriverStore.command, or "import"), once; null when none. */
+    static native String nativeLauncherTakeDriverCommand();
+    /** A driver command's answer: {@code message} in English (the launcher translates it) and the refreshed catalog. */
+    static native void nativeLauncherDriverResult(boolean ok, String message, String catalog);
     static final int LAUNCHER_ACTION_IMPORT_PKG = 1;
     static final int LAUNCHER_ACTION_IMPORT_FOLDER = 2;
     static final int LAUNCHER_ACTION_RECOVERY = 3;
 
-    /** The surface pixels the system keyboard covers (0 when hidden) and the display density, for the launcher. */
-    static native void nativeLauncherLayout(int keyboardCovers, float density);
+    /** The surface pixels the system keyboard covers (0 when hidden), the display density and the system font scale. */
+    static native void nativeLauncherLayout(int keyboardCovers, float density, float fontScale);
 }

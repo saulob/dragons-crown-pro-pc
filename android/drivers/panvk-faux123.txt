@@ -1,0 +1,29 @@
+# PanVK faux123 universal: Mesa PanVK on mali_kbase. One library for the GPUs below; it replaces the per-device
+# packages of earlier releases. Its LOAD segments are 4 KiB-aligned, so 16 KiB-page devices cannot load it.
+id              panvk-faux123
+role            extra
+name            PanVK Faux123
+version         2.0.0
+family          panvk
+vendor          Mesa
+experimental    yes
+gpus            Mali-G57, G77, G610, G615 and G710
+models          G57 G77 G610 G615 G710
+source          https://github.com/faux123/panvk-faux123-driver-ace
+corresponding-source https://github.com/faux123/panvk-faux123-driver-ace/releases/tag/v2.0.0
+tag             v2.0.0
+package         panvk_faux123_universal_v2.0.0.adpkg.zip
+url             https://github.com/faux123/panvk-faux123-driver-ace/releases/download/v2.0.0/panvk_faux123_universal_v2.0.0.adpkg.zip
+sha256          8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b
+library         libvulkan_panfrost.so
+library-sha256  31fdc15e5a8becd21e813bcd363eec4fcb50efc7f9df957149b696e72a6b15ba
+min-api         29
+page-size       4096
+license         panvk-faux123-LICENSE.txt
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libz.so
+needs           libdl.so
+needs           libc.so

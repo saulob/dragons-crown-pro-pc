@@ -13,6 +13,7 @@
 #include "character_integrity.h"
 #include "localization/ui_text.h"
 #include "net/online_version.h"
+#include "online_lists.h"
 #include "online_settings.h"
 #include "page_margin.h"
 #include "settings.h"
@@ -56,7 +57,6 @@ const char* kLobbyHiddenHelp =
     "Enable this option to let other Dragon's Crown Pro players see your Online name and send you a friend request.";
 const char* kLobbyShownHelp = "Other Dragon's Crown Pro players can see your Online name and send you a friend request.";
 const char* kLobbyEmpty = "No players are currently visible in the Lobby.";
-constexpr float kLobbyListMinHeight = 180.0f;
 
 bool OnWindows() { return net::host_platform() == "Windows"; }
 
@@ -64,18 +64,16 @@ ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t) {
     return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
 }
 
-// A height of 0 fits the card to its content; any other scrolls inside it.
-void BeginCard(const ImVec4& background, const ImVec4& border, float border_width, ImGuiChildFlags flags = 0,
-               float height = 0.0f) {
+// The card is as tall as its content, so only the page scrolls.
+void BeginCard(const ImVec4& background, const ImVec4& border, float border_width, ImGuiChildFlags flags = 0) {
     const float s = ImGui::GetFontSize() / trg::layout::kTextBody;
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f * s);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, border_width * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * s, 10.0f * s));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, background);
     ImGui::PushStyleColor(ImGuiCol_Border, border);
-    ImGui::BeginChild("##card", ImVec2(-FLT_MIN, height),
-                      ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding |
-                          (height > 0.0f ? ImGuiChildFlags_None : ImGuiChildFlags_AutoResizeY) | flags);
+    ImGui::BeginChild("##card", ImVec2(-FLT_MIN, 0.0f),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY | flags);
 }
 
 void EndCard() {
@@ -104,27 +102,6 @@ bool AcceptButton(trg::Ui& ui, const char* id) {
                            ImGui::GetColorU32(t.on_accent), mark);
     ImGui::PopStyleColor(4);
     return clicked;
-}
-
-// The name, then the status line in the row's help style with "Incompatible" in the attention colour.
-void FriendRow(trg::Ui& ui, const OnlinePlayer& player) {
-    const FriendStatus status = FriendStatusOf(player);
-    ui.RowLeft(player.name.c_str());
-    ImGui::PushFont(nullptr, trg::layout::kTextHelp);
-    std::string status_text = status.text;
-    const std::string presence = FriendPresence(player);
-    if (status_text.rfind(presence, 0) == 0) {
-        status_text.replace(0, presence.size(), Tr(presence));
-    }
-    ImGui::TextColored(ui.theme().dim, "%s", status_text.c_str());
-    if (status.incompatible) {
-        ImGui::SameLine(0.0f, 0.0f);
-        ImGui::TextColored(ui.theme().dim, " \xC2\xB7 ");
-        ImGui::SameLine(0.0f, 0.0f);
-        ImGui::TextColored(ui.theme().warn_dot, "%s", Tr("Incompatible"));
-    }
-    ImGui::PopFont();
-    ui.RowControl();
 }
 
 } // namespace
@@ -374,10 +351,13 @@ void OnlinePage::Draw(trg::Ui& ui) {
     const OnlineClient::State& state = client_.state();
     const bool lobby_visible = ui.settings().GetBool(kLobbyVisibleKey, false);
     KeepClearOfScrollbar(std::floor(trg::layout::kContentPadding * ui.scale()));
+    if (std::exchange(scroll_to_top_, false)) ImGui::SetScrollY(0.0f);
     for (const OnlineSection section : OnlinePageSections(online.on, tab_, state.incoming.size(), lobby_visible)) {
         switch (section) {
-        case OnlineSection::kOnlinePlay: DrawOnlinePlay(ui, online); break;
         case OnlineSection::kTabs: DrawTabs(ui, state.incoming.size()); break;
+        case OnlineSection::kCharacterIntegrity: DrawCharacterIntegrity(ui); break;
+        case OnlineSection::kOnlinePlay: DrawOnlinePlay(ui, online); break;
+        case OnlineSection::kParticipation: DrawParticipation(ui); break;
         case OnlineSection::kFriendRequests: DrawFriendRequests(ui); break;
         case OnlineSection::kOnlineName: ui.InputText("Online name", kNameHelp, kOnlineNameKey, net::kDefaultOnlineName); break;
         case OnlineSection::kFriendCode: DrawFriendCode(ui); break;
@@ -389,19 +369,27 @@ void OnlinePage::Draw(trg::Ui& ui) {
         case OnlineSection::kFriends: DrawFriends(ui); break;
         case OnlineSection::kLobbyVisibility: DrawLobbyVisibility(ui); break;
         case OnlineSection::kLobbyPlayers: DrawLobbyPlayers(ui); break;
+        case OnlineSection::kOnlineOff: DrawOnlineRequired(ui); break;
         }
     }
     ui.EndRows();
 }
 
 void OnlinePage::DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online) {
-    if (!online.locked) ui.Toggle("Online play", kOnlineHelp, kOnlineEnabledKey, false);
+    if (!online.locked) ui.Toggle("Online play", kOnlineHelp, kOnlineEnabledKey, false, "Off", "On");
     else ui.Info("Online play", online.on ? "On" : "Off");
-    if (online.on) {
-        ui.Toggle("Leaderboard Participation", kParticipationHelp, kLeaderboardParticipationKey, true, "Off", "On");
-        DrawCharacterIntegrity(ui);
-    }
-    if (online.on && ui.settings().GetBool(kLeaderboardParticipationKey, true) && !LeaderboardsConfirmed(ui.settings())) {
+}
+
+void OnlinePage::DrawOnlineRequired(trg::Ui& ui) {
+    ui.EndRows();
+    const char* title = tab_ == OnlineTab::kFriends ? "Online Play is required to use Friends"
+                                                    : "Online Play is required to use the Lobby";
+    if (AttentionCard(ui, "online-required", title, nullptr, "Go to Online")) ShowTab(OnlineTab::kSettings);
+}
+
+void OnlinePage::DrawParticipation(trg::Ui& ui) {
+    ui.Toggle("Leaderboard Participation", kParticipationHelp, kLeaderboardParticipationKey, true, "Off", "On");
+    if (ui.settings().GetBool(kLeaderboardParticipationKey, true) && !LeaderboardsConfirmed(ui.settings())) {
         ui.EndRows();
         ui.Spacer(4);
         confirm_leaderboards_ = DrawLeaderboardsNotice(ui) || confirm_leaderboards_;
@@ -442,7 +430,7 @@ void OnlinePage::DrawTabs(trg::Ui& ui, size_t friend_requests) {
         if (tab != kOnlineTabs[0]) ImGui::SameLine(0.0f, 0.0f);
         ImGui::PushID(static_cast<int>(tab));
         ImGui::PushStyleColor(ImGuiCol_Text, selected ? t.accent : t.dim);
-        if (ImGui::Button(label.c_str())) tab_ = tab;
+        if (ImGui::Button(label.c_str())) ShowTab(tab);
         ImGui::PopStyleColor();
         ImGui::PopID();
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
@@ -593,18 +581,9 @@ void OnlinePage::DrawFriends(trg::Ui& ui) {
         client_.AddFriend(add_code_);
         add_code_[0] = 0;
     }
-    for (const OnlinePlayer& r : state.outgoing) {
-        ui.Row(r.name.c_str(), "Your request is waiting for an answer.");
-        ImGui::PushID(("out" + r.account).c_str());
-        if (ImGui::Button(Tr("Cancel request"), ImVec2(-FLT_MIN, 0))) client_.Decline(r.account);
-        ImGui::PopID();
-    }
-    for (const OnlinePlayer& f : state.friends) {
-        FriendRow(ui, f);
-        ImGui::PushID(("f" + f.account).c_str());
-        if (ImGui::Button(Tr("Remove"), ImVec2(-FLT_MIN, 0))) client_.Remove(f.account);
-        ImGui::PopID();
-    }
+    DrawFriendRows(ui, state.outgoing, state.friends,
+                   {[this](const std::string& account) { client_.Decline(account); },
+                    [this](const std::string& account) { client_.Remove(account); }});
     if (state.fetched && state.friends.empty() && state.incoming.empty() && state.outgoing.empty()) {
         ui.EndRows();
         ui.Help("No friends yet. A friend in a room appears in the game's Join Friends Room list.");
@@ -618,44 +597,7 @@ void OnlinePage::DrawLobbyVisibility(trg::Ui& ui) {
     ui.EndRows();
 }
 
-void OnlinePage::DrawLobbyPlayer(trg::Ui& ui, const LobbyPlayer& player) {
-    const LobbyAction action = LobbyActionOf(player.relation);
-    ui.RowLeft(player.name.c_str());
-    ImGui::PushFont(nullptr, trg::layout::kTextHelp);
-    std::string client = Tr(LobbyVersionLabel(player));
-    if (const std::string platform = LobbyPlatformLabel(player); !platform.empty()) client += " \xC2\xB7 " + Tr(platform);
-    ImGui::TextColored(ui.theme().dim, "%s", client.c_str());
-    ImGui::PopFont();
-    ui.RowControl();
-    ImGui::PushID(player.player.c_str());
-    if (!action.enabled) {
-        ImGui::BeginDisabled();
-        ImGui::Button(Tr(action.text), ImVec2(-FLT_MIN, 0));
-        ImGui::EndDisabled();
-    } else if (action.decline) {
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const float half = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
-        if (ui.AccentButton(action.text, ImVec2(half, 0))) client_.RequestFromLobby(player.player);
-        ImGui::SameLine(0.0f, gap);
-        if (ImGui::Button(Tr("Decline"), ImVec2(half, 0))) client_.DeclineFromLobby(player.player);
-    } else if (ImGui::Button(Tr(action.text), ImVec2(-FLT_MIN, 0))) {
-        client_.RequestFromLobby(player.player);
-    }
-    ImGui::PopID();
-}
-
 void OnlinePage::DrawLobbyHeader(trg::Ui& ui, const OnlineClient::State& state) {
-    const std::string title = std::string(Tr("Players in Lobby")) + " (" + std::to_string(state.lobby.size()) + ")";
-    ui.Heading(title.c_str());
-    const float title_height = ImGui::GetItemRectSize().y;
-    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const char* idle = Tr("Refresh lobby");
-    const char* busy = Tr("Refreshing...");
-    const float button_width = std::max(ImGui::CalcTextSize(idle).x, ImGui::CalcTextSize(busy).x) + style.FramePadding.x * 2.0f;
-    float left = right - button_width;
-    ImGui::SameLine();
-    const float line = ImGui::GetCursorPosY();
     if (state.lobby_fetched) {
         const double now = ImGui::GetTime();
         const int minutes = static_cast<int>((now - state.lobby_updated_at) / 60.0);
@@ -663,37 +605,28 @@ void OnlinePage::DrawLobbyHeader(trg::Ui& ui, const OnlineClient::State& state) 
             updated_minutes_ = minutes;
             updated_text_ = TrValue(LobbyUpdatedText(minutes));
         }
-        ImGui::PushFont(nullptr, trg::layout::kTextHelp);
-        const ImVec2 text = ImGui::CalcTextSize(updated_text_.c_str());
-        left -= text.x + style.ItemSpacing.x;
-        ImGui::SameLine(left);
-        ImGui::SetCursorPosY(line + (title_height - text.y) * 0.5f);
-        ImGui::TextColored(ui.theme().dim, "%s", updated_text_.c_str());
-        ImGui::PopFont();
     }
-    const bool refreshing = client_.LobbyRefreshing();
-    ImGui::SameLine(right - button_width);
-    ImGui::SetCursorPosY(line + (title_height - ImGui::GetFrameHeight()) * 0.5f);
-    ImGui::BeginDisabled(refreshing || state.link != OnlineClient::Link::kUp);
-    if (ImGui::Button((std::string(refreshing ? busy : idle) + "###refresh_lobby").c_str(), ImVec2(button_width, 0))) {
-        client_.RefreshLobby(ImGui::GetTime());
-    }
-    ImGui::EndDisabled();
+    LobbyHeading heading;
+    heading.title = std::string(Tr("Players in Lobby")) + " (" + std::to_string(state.lobby.size()) + ")";
+    if (state.lobby_fetched) heading.updated = updated_text_;
+    heading.refreshing = client_.LobbyRefreshing();
+    heading.enabled = state.link == OnlineClient::Link::kUp;
+    if (DrawLobbyHeading(ui, heading)) client_.RefreshLobby(ImGui::GetTime());
 }
 
 void OnlinePage::DrawLobbyList(trg::Ui& ui, const OnlineClient::State& state) {
     const trg::Theme& t = ui.theme();
-    const float s = ui.scale();
     ui.Spacer(4);
-    const float height = std::max(ImGui::GetContentRegionAvail().y - 2.0f * s, kLobbyListMinHeight * s);
     ImGui::PushID("lobby-list");
-    BeginCard(ImVec4(t.panel.x, t.panel.y, t.panel.z, 0.96f), t.border_panel, 1.0f, ImGuiChildFlags_NavFlattened, height);
+    BeginCard(ImVec4(t.panel.x, t.panel.y, t.panel.z, 0.96f), t.border_panel, 1.0f, ImGuiChildFlags_NavFlattened);
     if (!state.lobby_fetched) {
         if (state.link != OnlineClient::Link::kUnreachable && state.lobby_problem.empty()) ui.Help("Connecting...");
     } else if (state.lobby.empty()) {
         ui.Help(kLobbyEmpty);
     } else {
-        for (const LobbyPlayer& player : state.lobby) DrawLobbyPlayer(ui, player);
+        DrawLobbyRows(ui, state.lobby,
+                      {[this](const std::string& player) { client_.RequestFromLobby(player); },
+                       [this](const std::string& player) { client_.DeclineFromLobby(player); }});
         ui.EndRows();
         if (state.lobby_total > state.lobby.size()) {
             ui.Help(TrValue(std::to_string(state.lobby_total - state.lobby.size()) + " more players are not shown.").c_str());

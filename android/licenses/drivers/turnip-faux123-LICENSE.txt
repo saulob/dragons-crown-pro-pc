@@ -1,0 +1,31 @@
+Turnip faux123 v1.3.1, Mesa Turnip with patches by faux123, as bundled in assets/drivers/turnip-faux123
+
+Source: https://github.com/faux123/turnip-faux123-driver (release v1.3.1, built from Mesa 26.3.0-devel with the
+patches named in that release), upstream Mesa at https://gitlab.freedesktop.org/mesa/mesa.
+
+MIT License
+
+Copyright (c) 2026 faux123
+
+Mesa and Turnip are copyright their respective authors and are distributed under
+the MIT License. See https://gitlab.freedesktop.org/mesa/mesa for the upstream
+source and its full copyright notices. The patches in this repository are
+offered under the same terms.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

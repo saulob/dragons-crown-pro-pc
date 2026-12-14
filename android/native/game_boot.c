@@ -483,7 +483,8 @@ static void note_pixel_diagnostics(const char *key, const char *value, void *use
     if (strcmp(key, "pixel_diagnostics") == 0) *(int *)user = value[0] == '1';
 }
 
-/* Android apps get no user environment, so the desktop's variable is requested by an explicit dcp.ini line. */
+/* Android apps get no user environment, so the desktop's variable is requested by a dcp.ini line or, for one start,
+ * by the launcher's GPU Driver section. */
 static int pixel_diagnostics_requested(const char *settings_file) {
     int requested = 0;
     dcp_ini_visit(settings_file, note_pixel_diagnostics, &requested);
@@ -519,9 +520,11 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
     static char settings[4300];
     snprintf(settings, sizeof(settings), "%s/dcp.ini", user_dir);
     const char *log_file = dcp_log_path();
-    if (pixel_diagnostics_requested(settings) && log_file && log_file[0]) {
+    const int once = dcp_vulkan_driver_take_diagnostics_request();
+    if ((once || pixel_diagnostics_requested(settings)) && log_file && log_file[0]) {
         setenv("DCP_PIXEL_DIAG", "1", 1);
-        say(o, "pixel diagnostics: on (pixel_diagnostics = 1 in dcp.ini); samples stall the GPU and write PNGs\n");
+        say(o, "pixel diagnostics: on (%s); samples stall the GPU and write PNGs\n",
+            once ? "requested for this start" : "pixel_diagnostics = 1 in dcp.ini");
         const char *slash = strrchr(log_file, '/');
         if (slash && slash > log_file) {
             char diag_dir[4300];
@@ -555,9 +558,28 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
 }
 #endif
 
+#ifdef DCP_ANDROID_GPU
+/* "Vulkan, <driver name> (<family>)" from dcp_vulkan_driver_identity, or the system driver. */
+static const char *graphics_label(char *out, size_t cap) {
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
+    char family[32] = "", name[160] = "";
+    const char *at = strstr(identity, "driver_family=");
+    if (at) sscanf(at + 14, "%31[^\n]", family);
+    at = strstr(identity, "driver_name=");
+    if (at) sscanf(at + 12, "%159[^\n]", name);
+    if (!family[0] || !strcmp(family, "system")) snprintf(out, cap, "Vulkan, system driver");
+    else snprintf(out, cap, "Vulkan, %s (%s)", name, family);
+    return out;
+}
+#endif
+
 /* One block a tester can compare between builds: what this boot runs and what Android still lacks against desktop. */
 static void say_startup_summary(Out *o, const DcpActiveGame *active, const DcpAndroidPatchPlan *plan,
                                 const DcpAndroidPatchResult *patches) {
+#ifdef DCP_ANDROID_GPU
+    char graphics[224];
+#endif
     char text[2600];
     snprintf(text, sizeof(text),
              "startup summary:\n"
@@ -583,7 +605,7 @@ static void say_startup_summary(Out *o, const DcpActiveGame *active, const DcpAn
 #endif
              touch_absolute_ready() ? "on" : "off (PS4 Touchpad)", active->savedata_dir,
 #ifdef DCP_ANDROID_GPU
-             dcp_vulkan_driver_is_turnip() ? "Vulkan, bundled Turnip" : "Vulkan, system driver",
+             graphics_label(graphics, sizeof(graphics)),
 #else
              "none (package without the video core)",
 #endif

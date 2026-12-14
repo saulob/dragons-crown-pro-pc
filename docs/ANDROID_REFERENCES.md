@@ -30,9 +30,13 @@ individually.
 | ducvd89/Bloodborne-android-rebuild-tool | `6ebb33b0` (2026-10-29) | GPL-3.0-or-later plus additional terms | Offline AOT translator | n/a | Conceptual only |
 | shadps4-emu/shadPS4 | `9c7b7382` (main, 2026-12-05), release v.0.21.0 | GPL-2.0-or-later | Native x86-64 only | Vulkan | Direct (already the video-core base) |
 | libsdl-org/SDL | release-3.4.22 (2026-12-01) | Zlib | n/a | n/a | Direct (already a dependency) |
-| Mesa (Turnip) | tag `mesa-26.3.1` (`fec8830e`) | MIT | n/a | Adreno | Prebuilt package bundled in the APK; optional own build with `tools/build-turnip-android.sh` |
+| Mesa (Turnip) | tag `mesa-26.3.1` (`fec8830e`) | MIT | n/a | Adreno | Prebuilt packages bundled in the APK; optional own build with `tools/build-turnip-android.sh` |
+| TomerGamerTV/adreno-vulkan-drivers | release `drivers-2026-11-24-r2` | MIT output | n/a | Adreno | Binary package (Turnip Legacy), no code reused |
+| faux123/turnip-faux123-driver, panvk-faux123-driver-ace | releases `v1.3.1`, `v2.0.0` | MIT | n/a | Adreno, Mali | Binary packages, no code reused |
+| JimVulkan/mali-panvk | release `v1.6.0` | MIT | n/a | Mali | Binary package, no code reused |
+| zenithblue-oss/panvk-kbase-android | release `panvk-kbase-v26.3.1` | MIT | n/a | Mali | Binary package, no code reused |
 | v3kt0r-87/Mesa-Turnip-Builder | release `29_nov_2026` (script at `589d55c5`) | GPL-3.0 (scripts); output is Mesa | n/a | Adreno | Binary package only, no code reused |
-| bylaws/libadrenotools | `8fae8ce2` (2024-09-10, HEAD), linkernsbypass `aa397589` | BSD-2-Clause | n/a | Adreno | Direct: linked, hooks packaged (AND-13) |
+| bylaws/libadrenotools | `8fae8ce2` (2024-09-10, HEAD), linkernsbypass `aa397589` | BSD-2-Clause | n/a | Adreno, Mali | Direct: linked, hooks packaged (AND-13) |
 | RedVorteX-TV/Uncharted-arm | `3465e9ff` (2026-11-16) | GPL-2.0 | Linux ARM64 desktop (Snapdragon X), not Android | Adreno via Mesa on Linux | Inspected for Adreno A830 Mesa patches; no Android driver loading to reuse |
 | unicorn-engine/unicorn | 2.1.4 | GPL-2.0 | Emulator (QEMU-based) | n/a | Test tooling only, never shipped |
 | Android NDK, Android developer documentation | NDK r30 LTS (30.0.16248370) | n/a | n/a | n/a | Specification |
@@ -180,7 +184,8 @@ individually.
   and a native entry point; minimum Android API 21 (from SDL's Android documentation). Latest release at the time of
   writing: 3.4.22 (2026-12-01).
 - **Mesa Turnip** (MIT) and **libadrenotools** v1.0 (BSD-2-Clause): an open Vulkan driver for Adreno and a loader that
-  lets an app use a bundled driver without root. Adreno only. See [ANDROID_VULKAN.md](ANDROID_VULKAN.md).
+  lets an app use a bundled driver without root. Turnip is for Adreno; libadrenotools also loads the bundled PanVK
+  builds on Mali. See [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers).
 - **Unicorn** 2.1.4 (GPL-2.0): proposed for differential tests of the ARM64 translation path on a desktop host. It is
   not installed and was not run during AND-01; it is never shipped.
 - **Android NDK and developer documentation**: page-size, target-API, storage and execution rules used in
@@ -200,6 +205,10 @@ compileSdk and targetSdk 36, minSdk 24, NDK 29.0.14206865, CMake 3.22.1, ABIs `a
 (`ContentHandler.openFd` returning a detached descriptor). Both patterns are **conceptual** references for
 [ANDROID_BUILD.md](ANDROID_BUILD.md) and [ANDROID_STORAGE.md](ANDROID_STORAGE.md).
 
+The later Android port of God of War Sons of Sparta, by the same author, supplied the Windows PowerShell 5.1
+`Invoke-BoundedProcess`, the StrictMode-safe FEX marker read and their regression tests in
+`tests\android\android_package_tests.ps1`.
+
 ## License compatibility
 
 This project is GPL-2.0-or-later (`LICENSE`, README "License" section, SPDX headers in sources).
@@ -212,7 +221,7 @@ This project is GPL-2.0-or-later (`LICENSE`, README "License" section, SPDX head
 | Bloodborne-Android, GPL-2.0-or-later files | GPL-2.0-or-later | Yes, file by file | Keep notices; exclude GPL-3.0-or-later parts |
 | Bloodborne-Android, GPL-3.0-or-later online module | GPL-3.0-or-later | Only by relicensing the combined work as GPL-3.0-or-later | Not proposed |
 | Bloodborne-android-rebuild-tool | GPL-3.0-or-later plus section 7 terms | Same as above, plus additional terms | Not proposed; conceptual only |
-| Mesa Turnip | MIT | Yes (bundled runtime component) | Ship notices |
+| Mesa Turnip and PanVK packages | MIT (with BSD, Zlib, Apache-2.0, BSL-1.0 and GPL-2.0 syscall-note parts) | Yes (bundled runtime components) | Ship notices ([list](../android/THIRD_PARTY_NOTICES.md#bundled-vulkan-drivers)) |
 | libadrenotools | BSD-2-Clause | Yes | Ship notice |
 | SDL3 | Zlib | Yes | Already followed |
 | Unicorn | GPL-2.0 | Yes for test tooling | Not shipped |
@@ -248,4 +257,4 @@ future loader. The FEX sources read for the contract are `FEXCore/include/FEXCor
 `FEXCore/Core/CodeCache.h`, `Core.cpp`, `Frontend.cpp` and `Source/Tools/LinuxEmulation/LinuxSyscalls/SyscallsSMCTracking.cpp`
 at the pinned commit. License attribution is unchanged (GPL-2.0-or-later with the MIT credit; FEX is MIT).
 
-Not reused: the separate-process JIT model, AOT translators, Turnip loading (not implemented yet), any GPL-3.0 code.
+Not reused: the separate-process JIT model, AOT translators, Turnip loading (implemented later, AND-13), any GPL-3.0 code.

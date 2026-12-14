@@ -426,8 +426,8 @@ Home is the first sidebar page and the page the launcher opens on: the project i
   archives on a worker thread (`launcher/home_portraits.cpp`, the Editor's `CharacterArt`). Without a readable game the
   classes are listed as text only.
 - **PLAY** is the footer's PLAY. Without a ready game the button is **INSTALL GAME** and opens Play. **ONLINE LOBBY**
-  opens the Online page, where the Lobby is; **MANAGE GAME** opens Play. Play stays the page for installing, reinstalling
-  and Show this launcher.
+  opens the Online page on its **Lobby** tab; **MANAGE GAME** opens Play. Play stays the page for installing,
+  reinstalling and Show this launcher.
 - The artwork behind the page (`assets/launcher/home_background.png`) is drawn only inside Home's content panel, by the
   page backdrop hook that `gpu/patches/trg-launcher/0018-page-backdrop.patch` adds to TRG Launcher. It is cropped to
   the panel anchored to the right so the kingdom stays in view, scaled to the exact pixels shown, and darkened more on
@@ -445,7 +445,8 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
   (with Allow overlay programs on, Windows: starts the game process, see Architecture). A failed save, or a game
   process that cannot be created, keeps the launcher open. No settings are written per frame.
 - The window placement is saved about half a second after a move or resize, and when the launcher closes.
-- **Sponsor on GitHub** (with the heart `assets/launcher/sponsor-heart.png`, left of Quit, and a card at the top of About) opens `https://github.com/sponsors/saulob` in the
+- **Sponsor on GitHub** (with the heart `assets/launcher/sponsor-heart.png`, left of Quit, and a card at the top of About; on
+  Android a heart button in the header's top right corner and no footer button) opens `https://github.com/sponsors/saulob` in the
   default browser when activated, and nothing else: no request is made to show it, it never takes the Enter default
   from PLAY, and the footer button is left out when the window is too narrow to fit it beside the hint text. It is
   patched into TRG Launcher by `gpu/patches/trg-launcher/0003-sponsor-link.patch`.
@@ -635,6 +636,13 @@ Scaling and sharpening, below those on the Display page, are what the presenter 
 FSR 1, off by default) enlarges the game's picture (the render resolution) in a bigger window; **Sharpening** (AMD
 RCAS, on) with a
 **strength** (75). They run on the finished frame at present time.
+
+**GPU Driver (Android only)**: the first section of the Display page on Android. It chooses the Vulkan driver (Automatic
+(Recommended), System Driver, the bundled drivers for the phone's GPU and imported ones), imports and manages driver
+packages, and shows the last used driver, the phone's GPU and its Android version, with **Retry** after a failure. An
+**i** button explains the choices. The Play page shows the chosen driver with **Change**, which opens the section. A change
+applies at the next game start. See
+[ANDROID_VULKAN.md](ANDROID_VULKAN.md#choosing-a-driver).
 
 ## Graphics
 
@@ -1296,6 +1304,16 @@ filters, the Character Editor quick groups, the Inventory Editor, stat overrides
 launcher language and parity. Each PS3 and backup group must report PASS. `dcp-save-page-tests backup-scan <folder>` lists
 a real backup folder the way the page does and validates each `.DAT`; it only reads.
 
+## Online page
+
+The **Settings**, **Friends** and **Lobby** tabs sit right under the title, on every platform. Settings holds, in order:
+Character Integrity, Online play, Leaderboard Participation, Online name, Your friend code, Connection test, Ping
+display and Early Story Online. With Online play Off it holds only the switch, and Friends and Lobby show the yellow
+card of the Leaderboards' notices, whose **Go to Online** button opens Settings. Switches show **Off** first and **On**
+second, as on every launcher page. The friend and lobby lists scroll with the page; a lobby row's button is sized to its
+content (on a phone, an add-friend icon), and the lobby heading keeps its Refresh button on the right with the time of
+the last read.
+
 ## Leaderboards
 
 Sidebar page right after Online, with the Iconoir *Leaderboard Star* icon (`assets/launcher/icons/leaderboards.svg`, MIT,
@@ -1445,6 +1463,23 @@ The request and the privacy rules are in [ONLINE.md](ONLINE.md#bug-reports). Onl
 
 Mouse, keyboard (arrows, Enter = Play, Alt+F4 = Quit, Ctrl+S = Save) and controller (D-pad or left stick, A, B, Start =
 Play). The launcher closes before the game starts, so its input cannot reach the game.
+
+## Android layout
+
+Android uses the same pages and settings with a touch layout (`LauncherConfig::mobile`). One ImGui unit is one dp, and the system font size scales it once. Body text is 16, page titles 24 and
+every control at least 48 high; panels are solid and pages draw no art behind their text.
+
+- **Upright**: a compact header, one column, **Save** and **PLAY** above a bottom bar: **Home**, **Play**, **Settings**
+  (Display, Graphics, Gameplay, Controls) and **More** (Saves, Editor, Online, Leaderboards, Cheats, Trophies, Bug
+  Report, About and Quit).
+- **Sideways**: the sidebar and footer of the desktop, at the same sizes.
+- **Header**: the sponsor heart sits in the top right corner on every page; art and title keep clear of it.
+- **Width**: pages never scroll sideways; only a wide Leaderboards table scrolls inside itself.
+- **About**: the name and port version, a centred support button, then **Device information**, **Game files** and
+  **Project information** as collapsible sections.
+- **Popups**: the title and close button stay while the content scrolls; a tap outside, Android Back, gamepad B and
+  Escape close them without reaching the page behind. Confirmations of destructive or critical actions keep their
+  buttons.
 
 ## Window and display scaling
 

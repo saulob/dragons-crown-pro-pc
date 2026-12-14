@@ -66,6 +66,10 @@ struct LeaderboardHooks {
 inline constexpr FileIconAsset kLeaderboardIcon{"leaderboards.svg", 0.86f};
 inline constexpr FileIconAsset kTrophyCupIcon{"trophies.svg", 0.86f};
 
+// The yellow card of the Leaderboards' and Online notices: a title, an optional line and one accent button; true when
+// pressed.
+bool AttentionCard(trg::Ui& ui, const char* id, const char* title, const char* text, const char* button);
+
 // The Leaderboards notice card (Online and Leaderboards pages); true when Confirm was pressed.
 bool DrawLeaderboardsNotice(trg::Ui& ui);
 

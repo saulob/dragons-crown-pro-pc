@@ -1,7 +1,7 @@
 # tools\build-android.ps1's package rules without a build: system libraries, packaged libraries, the strict rejection of
 # everything else, the API-level stub check, the build fingerprint, which earlier outputs may be removed, the MSYS2
 # packages and shell environment of the OpenSSL build, its cache and pinned version (in the empty scratch directory given
-# as the only argument). The shell preflight runs only with MSYS2 and the pinned NDK; nothing is compiled.
+# as the only argument). The shell preflight and the small video core fixture run only with the pinned NDK.
 param([Parameter(Mandatory = $true)][string]$Scratch)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -271,7 +271,7 @@ Test-Case ($launcherSources.Count -ge 60 -and $launcherAbsent.Count -eq 0) "Andr
 $pagesMissing = @($pageNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\$_.cpp")) })
 $updaterMissing = @($updaterNames | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root "launcher\updater\$_.cpp")) })
 Test-Case ($pageNames.Count -ge 50 -and $pagesMissing.Count -eq 0 -and $updaterMissing.Count -eq 0) "Android launcher: every listed source exists $($pagesMissing + $updaterMissing -join ', ')"
-foreach ($page in @('home_page', 'online_page', 'leaderboard_page', 'trophy_page', 'editor_page', 'editor_inventory', 'save_page', 'incident_page', 'my_reports', 'game_install_ui', 'mobile_dialog', 'package_browser', 'update_config', 'launcher')) {
+foreach ($page in @('home_page', 'online_page', 'leaderboard_page', 'trophy_page', 'editor_page', 'editor_inventory', 'save_page', 'incident_page', 'my_reports', 'game_install_ui', 'mobile_dialog', 'android_driver_page', 'package_browser', 'update_config', 'launcher')) {
     Test-Case ($pageNames -contains $page) "Android launcher: the $page page is the desktop one"
 }
 $launcherHost = Get-Content -LiteralPath (Join-Path $root 'android\native\launcher_host_android.cpp') -Raw
@@ -291,7 +291,10 @@ Test-Case ($launcherActivity.Contains('margins(surface, cutout.left, cutout.top,
     $launcherActivity -notmatch 'ime\.bottom\s*\+' -and $launcherActivity.Contains('NativeBridge.nativeLauncherLayout(keyboardCovers,') -and
     $launcherHost.Contains('Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherLayout') -and $launcherHost.Contains('Platform_SetImeDataFn = KeepImeData') -and
     $launcherHost.Contains('draw->DisplayPos.y += gl.pan')) 'Android launcher: the keyboard never resizes the launcher surface; the edited line is panned above it'
-Test-Case ($launcherHost.Contains('kMobileBoost = 1.38f') -and $launcherHost.Contains('gl.density * kMostDensityScale')) 'Android launcher: the phone scale grows, bounded by the screen density'
+Test-Case ($launcherHost.Contains('if (gl.density > 0.0f) return gl.density;') -and $launcherHost.Contains('FontScaleMain = std::clamp(font_scale, kLeastFontScale, kMostFontScale)') -and
+    $launcherActivity.Contains('getResources().getConfiguration().fontScale') -and $launcherActivity.Contains('onConfigurationChanged(')) 'Android launcher: one unit is one dp and the system font size applies once'
+Test-Case ([regex]::IsMatch($manifestText, '(?s)android:name="\.LauncherActivity"[^>]*android:screenOrientation="fullUser"[^>]*android:configChanges="orientation\|screenSize\|smallestScreenSize\|screenLayout\|density\|fontScale\|') -and
+    [regex]::IsMatch($manifestText, '(?s)android:name="\.GameActivity"[^>]*android:screenOrientation="sensorLandscape"')) 'Android launcher: portrait and landscape without recreation; the game stays landscape'
 Test-Case ($launcherActivity.Contains('String gameLog = openGameLog();') -and $launcherActivity.Contains('getHistoricalProcessExitReasons(') -and
     $launcherActivity.Contains('SessionOutcome.format(') -and $launcherActivity.Contains('recoverOutcomes()')) 'Android logs: each game run gets its own log and an outcome from the system exit record'
 Test-Case ((Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchSettings.java') -Raw).Contains('DEFAULT_OPACITY = 0.6f')) 'Android touch: controls default to 60% opacity'
@@ -337,13 +340,77 @@ Test-Case ($activitySource.Contains('stats.freeze();') -and $activitySource.Cont
 $matching2 = Get-Content -LiteralPath (Join-Path $root 'src\runtime_matching2.cpp') -Raw
 Test-Case (-not [regex]::IsMatch($matching2, '\{\s*cb\(') -and ([regex]::Matches($matching2, 'guest_hook_invoke\(cb,')).Count -ge 6) 'Android online: every Matching2 game callback is entered through guest_hook_invoke'
 
-# AND-28: the driver is automatic, Android setup is gone from the header, the keyboard hides without losing text.
+# AND-28: Android setup is gone from the header, the keyboard hides without losing text.
+# ANDROID-GPU-DRIVERS-7C4E91: the Display page's GPU Driver section; the app process is the only writer of the choice,
+# a failed driver is skipped at the next start without rewriting the choice, and the first frame confirms a driver.
 $java = Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc'
 $launcherCpp = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw
 $driverStore = Get-Content -LiteralPath (Join-Path $java 'VulkanDriverStore.java') -Raw
-Test-Case (-not $launcherCpp.Contains('AndroidGraphicsRows') -and -not $launcherCpp.Contains('android_driver_selection_') -and
-    $driverStore.Contains('String reset = resetManualSelection(context);') -and $driverStore.Contains('String request = effectiveRequest(context);') -and
-    $driverStore.Contains('BuildConfig.DCP_ANDROID_GPU ? AUTO : selection(context)[0]')) 'Android display: no Vulkan driver row; a saved manual driver is reset to Auto'
+$gameActivity = Get-Content -LiteralPath (Join-Path $java 'GameActivity.java') -Raw
+$nativeDriver = Get-Content -LiteralPath (Join-Path $root 'android\native\vulkan_driver.cpp') -Raw
+$driverPage = Get-Content -LiteralPath (Join-Path $root 'launcher\android_driver_page.cpp') -Raw
+Test-Case (-not $launcherCpp.Contains('AndroidGraphicsRows') -and $launcherCpp.Contains('GpuDriverRows(ui);') -and
+    $driverPage.Contains('Command("import")') -and $driverPage.Contains('Command("select auto")') -and
+    $driverPage.Contains('Command("select system")') -and $driverPage.Contains('Command("remove " + entry.id)') -and
+    $driverPage.Contains('Command("retry " + failure.key)') -and $driverPage.Contains('kImportDriverQuestion') -and
+    -not $driverStore.Contains('resetManualSelection')) 'Android display: the GPU Driver section imports, chooses, removes and restores drivers'
+# ANDROID-DRIVER-UX: the driver comes first on Display, Play links to it, and only one choice exists.
+function Get-LauncherBody([string]$Signature) {
+    $from = $launcherCpp.IndexOf($Signature)
+    if ($from -lt 0) { return '' }
+    $rest = $launcherCpp.Substring($from)
+    $end = [regex]::Match($rest, '\r?\n    \}\r?\n')
+    if ($end.Success) { $rest.Substring(0, $end.Index) } else { '' }
+}
+function Get-DriverBody([string]$Signature) {
+    $from = $driverPage.IndexOf($Signature)
+    if ($from -lt 0) { return '' }
+    $rest = $driverPage.Substring($from)
+    $end = [regex]::Match($rest, '\r?\n\}\r?\n')
+    if ($end.Success) { $rest.Substring(0, $end.Index) } else { '' }
+}
+$androidOnly = [regex]::Match($launcherCpp, '(?s)#ifdef __ANDROID__\s+static std::string ReadText\(.*?#else\s+void DetectGraphics\(\)').Value
+$driverRows = Get-DriverBody 'void AndroidDriverPage::Rows(trg::Ui& ui) {'
+$shortcut = Get-DriverBody 'void AndroidDriverPage::Shortcut('
+Test-Case ([regex]::IsMatch($launcherCpp, 'void PageDisplay\(trg::Ui& ui\) \{\s*const DcpAspectRatio[^\r\n]*\s*#ifdef __ANDROID__[^\r\n]*\s*GpuDriverRows\(ui\);') -and
+    ([regex]::Matches($launcherCpp, 'GpuDriverRows\(ui\);')).Count -eq 1 -and $androidOnly.Contains('void GpuDriverRows(') -and
+    $androidOnly.Contains('void GpuDriverShortcut(')) 'Android display: GPU Driver is the first section of Display, on Android only'
+$shortcutWrapper = Get-LauncherBody 'void GpuDriverShortcut(trg::Ui& ui) {'
+Test-Case ([regex]::IsMatch($launcherCpp, '#ifdef __ANDROID__\s+GpuDriverShortcut\(ui\);\s+#endif\s+ui\.Row\("Game files"\);') -and
+    $shortcutWrapper.Contains('GoTo(PageId::kDisplay)') -and $shortcutWrapper.Contains('driver_.FocusSelector();') -and
+    $shortcut.Contains('ChoiceLabel()') -and $shortcut.Contains('PredictedDriver(catalog, next)') -and
+    -not $shortcut.Contains('Command(') -and $driverRows.Contains('std::exchange(focus_, false)') -and
+    [regex]::IsMatch($launcherCpp, '#ifdef __ANDROID__\s+PollAndroidPick\(\);\s+PollDriverAnswer\(\);')) 'Android play: the GPU Driver shortcut opens the Display section and keeps one choice'
+$driverInfo = Get-DriverBody 'void AndroidDriverPage::Info(trg::Ui& ui) {'
+Test-Case ($driverInfo.Contains('InfoButton("##gpu_driver_info"') -and $driverInfo.Contains('MobileTopicDialog(') -and
+    @(@('kAutomaticTopic', 'kSystemTopic', 'kTurnipTopic', 'kPanVkTopic', 'kCompatibilityTopic', 'kImportTopic',
+            'kRecoveryTopic', 'kDiagnosticsTopic', 'Requirements()', 'LastVulkanVersion()', 'DriverList(', 'Recovery(', 'LastStart(') |
+            Where-Object { -not $driverInfo.Contains($_) }).Count -eq 0 -and
+    -not $driverRows.Contains('ui.Paragraph(') -and -not $driverRows.Contains('Manage Drivers')) 'Android display: the explanations and the driver management open from the info button'
+Test-Case ($driverRows.Contains('"Last used driver"') -and $driverRows.Contains('"Your GPU"') -and $driverRows.Contains('"Your Android"') -and
+    $driverRows.Contains('"Changes apply on the next game launch"') -and -not $driverRows.Contains('Vulkan version') -and
+    -not [regex]::IsMatch($driverPage, '"(Selected driver|Next game start|Driver in use)"') -and
+    (Get-DriverBody 'std::string AndroidDriverPage::LastUsedLabel() const {').Contains('android_gpu::LastUsed(record)') -and
+    (Get-DriverBody 'std::string AndroidDriverPage::LastVulkanVersion() const {').Contains('LastUsedLabel()')) 'Android display: last used, phone GPU and Android are shown; Vulkan stays with the driver that reported it'
+$driverCombo = Get-DriverBody 'void AndroidDriverPage::Selector(trg::Ui& ui) {'
+$driverNames = @(Get-ChildItem -LiteralPath (Join-Path $root 'android\drivers') -Filter '*.txt' |
+        ForEach-Object { [regex]::Match((Get-Content -LiteralPath $_.FullName -Raw), '(?m)^name +([^\r\n]+?) *\r?$').Groups[1].Value } | Sort-Object)
+Test-Case ($driverCombo.Contains('DriverChoiceLabel(catalog, entry)') -and -not $driverCombo.Contains('Android API') -and -not $driverCombo.Contains('Experimental') -and
+    ($driverNames -join '|') -eq 'Mesa Turnip|Mesa Turnip Legacy|PanVK Faux123|PanVK JimVulkan|PanVK Kbase|Turnip Faux123') 'Android drivers: the list shows names and versions only'
+Test-Case ((Get-DriverBody 'void AndroidDriverPage::ImportedDialog(trg::Ui& ui) {').Contains('Select(*imported)') -and
+    $launcherActivity.Contains('DriverCatalog.withImport(') -and $launcherActivity.Contains('pkg.id());')) 'Android drivers: an import is named and offered for selection'
+$gameBoot = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
+Test-Case ($driverPage.Contains('Command("diagnose")') -and $driverStore.Contains('case "diagnose":') -and
+    $gameBoot.Contains('dcp_vulkan_driver_take_diagnostics_request()') -and $nativeDriver.Contains('int dcp_vulkan_driver_take_diagnostics_request(')) 'Android drivers: graphics diagnostics can be asked for one game start'
+$importBody = $driverStore.Substring($driverStore.IndexOf('static DriverPackage.Installed importPackage('))
+$importBody = $importBody.Substring(0, $importBody.IndexOf('static String remove('))
+Test-Case ($driverStore.Contains('DriverHealth.blocked(root)') -and $importBody.Contains('DriverPackage.install(in, packagesDir(context), device())') -and
+    -not $importBody.Contains('DriverSelection(')) 'Android drivers: an import never becomes the choice by itself'
+Test-Case (-not $importBody.Contains('DriverHealth.')) 'Android drivers: importing a package again keeps its failures, rating and history'
+Test-Case ($launcherActivity.Contains('settleDriver(new DriverHealth.Ending(pid, !clean') -and $launcherActivity.Contains('settleDriver(null);') -and
+    $gameActivity.Contains('if (frames > 0) confirmDriver();') -and $gameActivity.Contains('DriverHealth.succeeded(VulkanDriverStore.root(this), Process.myPid()') -and
+    $nativeDriver.Contains('WriteAttempt(s, "loading", "")') -and $nativeDriver.Contains('WriteAttempt(s, "failed", s.error)') -and
+    $nativeDriver.Contains('if (s.request != Request::Auto && !s.choice.recovery) return;')) 'Android drivers: a failed start is recorded, settled by the launcher and confirmed by the first frame; an explicit choice never falls back silently'
 Test-Case (-not $launcherActivity.Contains('Android setup') -and -not $launcherActivity.Contains('openSetup') -and
     $launcherCpp.Contains('RequestAndroidAction(AndroidAction::kRecovery)') -and
     $devLauncher.Contains('if (BuildConfig.DCP_ANDROID_GPU) {') -and $devLauncher.Contains('recoveryControls(column)')) 'Android launcher: the recovery tools are reached from the launcher pages'
@@ -446,9 +513,9 @@ $pixelEnabled = [regex]::Match($pixelDiagSource, '(?s)\nbool Enabled\(\) \{.*?\n
 Test-Case ($pixelEnabled -and -not $pixelEnabled.Contains('__ANDROID__') -and -not $pixelEnabled.Contains('return true') -and
     $pixelEnabled.Contains('EnabledByValue(std::getenv(DcpPixelDiag::kEnableVariable))')) 'pixel diagnostics: one environment gate on every platform, never on by default on Android'
 $bootSource = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
-$diagBlock = [regex]::Match($bootSource, '(?s)if \(pixel_diagnostics_requested\(settings\) && log_file && log_file\[0\]\) \{.*?\n    \}').Value
+$diagBlock = [regex]::Match($bootSource, '(?s)if \(\(once \|\| pixel_diagnostics_requested\(settings\)\) && log_file && log_file\[0\]\) \{.*?\n    \}').Value
 Test-Case ($diagBlock -and $diagBlock.Contains('setenv("DCP_PIXEL_DIAG", "1", 1)') -and $diagBlock.Contains('dcpgpu_set_diag_dir(') -and
-    ([regex]::Matches($bootSource, 'DCP_PIXEL_DIAG').Count -eq 1) -and ([regex]::Matches($bootSource, 'dcpgpu_set_diag_dir\(').Count -eq 1)) 'pixel diagnostics: Android sets the variable and the PNG folder only when dcp.ini asks for them'
+    ([regex]::Matches($bootSource, 'DCP_PIXEL_DIAG').Count -eq 1) -and ([regex]::Matches($bootSource, 'dcpgpu_set_diag_dir\(').Count -eq 1)) 'pixel diagnostics: Android sets the variable and the PNG folder only when dcp.ini or a one-start request asks'
 Test-Case ($bootSource -match 'strcmp\(key, "pixel_diagnostics"\) == 0\) \*\(int \*\)user = value\[0\] == ''1''') 'pixel diagnostics: only pixel_diagnostics = 1 turns them on'
 
 # Install cancellation: only InstallCancel.begin clears the native request, under the lock a cancel takes.
@@ -609,12 +676,66 @@ $runtimeStub = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime
 Test-Case ($dcpgpuSource.Contains($script:AndroidVideoCoreCapability)) 'video core capability: defined in gpu/shim/dcpgpu.cpp'
 Test-Case (-not $jniSource.Contains($script:AndroidVideoCoreCapability) -and -not $runtimeStub.Contains($script:AndroidVideoCoreCapability)) 'video core capability: absent from CPU-only Android sources'
 
-# The bundled Turnip package: the real descriptor, then a synthetic package served from the scratch directory.
-$realPin = Read-TurnipPin (Join-Path $root 'android\turnip-driver.txt')
-Test-Case ($realPin['url'].StartsWith('https://') -and $realPin['url'].EndsWith("/$($realPin['tag'])/$($realPin['package'])")) 'turnip pin: HTTPS asset of the pinned release tag'
-Test-Case ($realPin['sha256'] -match '^[0-9a-f]{64}$' -and $realPin['library-sha256'] -match '^[0-9a-f]{64}$') 'turnip pin: SHA-256 of the archive and the library'
-Test-Case (($realPin['generations'] -split ' ') -contains '6') 'turnip pin: enabled for Adreno 6xx'
-Test-Case (Test-Path -LiteralPath (Join-Path $root 'android\licenses\Mesa-Turnip-LICENSE.txt')) 'turnip pin: license notice present'
+# The bundled drivers: the real descriptors, then synthetic packages served from the scratch directory.
+$driverPins = Read-DriverCatalog (Join-Path $root 'android\drivers')
+$byId = @{}
+foreach ($p in $driverPins) { $byId[$p.id] = $p }
+$mandatory = @{
+    'turnip'          = @('bundled', 'turnip', '34', '16384', 'a5f5b7b3e053eae38a5609d7ea2f8d98a89eec62fa2c0997e9084f4ebf696601', '1598dca8e9c1078927a366c48e58abd6994ac552bbf2e3726c3144740cfb0cd8')
+    'turnip-legacy'   = @('legacy', 'turnip', '29', '16384', '82304941a888888f2795c61fb1162d5833b4a12a071db7fda88d18b2612c500c', '95b68b3c3b4002de7ce50a910cf2e40116434994e3dc7a63e5554a0f32788e2e')
+    'turnip-faux123'  = @('extra', 'turnip', '30', '16384', 'b1c473f9ed922e3ceaa58f05ec242310bdf3dc759dbe0d210ffbcc2218157180', 'c82ca60b1f4e112bde8a0f933fbcc606fe9e028b3cd45df152b480d5781600e2')
+    'panvk-faux123'   = @('extra', 'panvk', '29', '4096', '8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b', '31fdc15e5a8becd21e813bcd363eec4fcb50efc7f9df957149b696e72a6b15ba')
+    'panvk-jimvulkan' = @('extra', 'panvk', '31', '16384', '7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c', '80acd461bdf07f5fb99af5c7f516e272103340b6775c22dcd347a6d418c7ac0d')
+    'panvk-kbase'     = @('extra', 'panvk', '29', '16384', '7e2e9987bbebefb06f52b2570e61e6208503d4d3a10a395b97aea9b6e1fad9e4', '62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348')
+}
+Test-Case ((@($byId.Keys | Sort-Object) -join ',') -eq (@($mandatory.Keys | Sort-Object) -join ',')) 'driver catalog: exactly the six mandatory drivers are bundled'
+foreach ($id in $mandatory.Keys) {
+    $p = $byId[$id]
+    if (-not $p) { Test-Case $false "driver catalog: $id is bundled"; continue }
+    $want = $mandatory[$id]
+    Test-Case ($p.role -eq $want[0] -and $p.family -eq $want[1] -and $p['min-api'] -eq $want[2] -and $p['page-size'] -eq $want[3]) "driver catalog: $id role, family, minimum API and page size"
+    Test-Case ($p.sha256 -eq $want[4] -and $p['library-sha256'] -eq $want[5]) "driver catalog: $id package and library SHA-256 are the audited ones"
+    Test-Case ($p.url.StartsWith('https://github.com/') -and $p.url.EndsWith("/$($p.tag)/$($p.package)") -and $p['corresponding-source'].StartsWith('https://')) "driver catalog: $id is a pinned HTTPS release asset with its corresponding source"
+    Test-Case (Test-Path -LiteralPath (Join-Path $root "android\licenses\drivers\$($p.license)") -PathType Leaf) "driver catalog: $id license notice present"
+    Test-Case (($p.family -eq 'panvk') -eq ($p.experimental -eq 'yes')) "driver catalog: $id is experimental exactly when it is PanVK"
+    Test-Case (-not @($p.Needs | Where-Object { $_ -match '^(libc\.so\.\d|ld-linux|libpthread|libkgsl|libadreno|libgsl)' }).Count) "driver catalog: $id needs only Bionic and platform libraries, no glibc or KGSL"
+}
+Test-Case ($byId['panvk-kbase'].package -match 'Android' -and $byId['panvk-kbase'].package -notmatch 'glibc|linux') 'driver catalog: PanVK Kbase is the Android/Bionic build'
+Test-Case ($byId['turnip'].generations -eq '6 7' -and $byId['turnip-legacy'].generations -eq '6 7' -and $byId['turnip-faux123'].generations -eq '6 7 8') 'driver catalog: Adreno generations of each Turnip'
+Test-Case ($byId['panvk-faux123'].models -eq 'G57 G77 G610 G615 G710' -and $byId['panvk-kbase'].models -eq 'G72 G52 G57 G78 G710 G615 G715 G720 G925 G1-Ultra' -and $byId['panvk-jimvulkan'].models -eq 'G31 G51 G52 G71 G72 G76 G57 G68 G77 G78 G610 G615 G710 G715 G720 G925 G1-Ultra') 'driver catalog: Mali models each PanVK upstream declares'
+Test-Case (-not $byId['panvk-faux123'].models.Contains('G715') -and $byId['panvk-faux123']['page-size'] -eq '4096') 'driver catalog: PanVK faux123 declares no G715 and needs 4 KiB pages'
+$turnipPin = $byId['turnip']
+
+$descriptors = Join-Path $Scratch 'descriptors'
+New-Item -ItemType Directory -Path $descriptors | Out-Null
+$validDescriptor = (Get-Content -LiteralPath (Join-Path $root 'android\drivers\panvk-kbase.txt') -Raw) -replace "`r", ''
+function Test-DescriptorRejected([string]$Name, [string]$Text) {
+    $file = Join-Path $descriptors "$Name.txt"
+    [IO.File]::WriteAllText($file, $Text)
+    try { $null = Read-DriverPin $file; return $false } catch { return $true }
+}
+Test-Case (-not (Test-DescriptorRejected 'panvk-kbase' $validDescriptor)) 'driver pin: a copy of a real descriptor is accepted'
+Test-Case (Test-DescriptorRejected 'other-name' $validDescriptor) 'driver pin: the id must be the file name'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^role\s+extra', 'role bundled')) 'driver pin: Automatic never loads PanVK'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^sha256\s+\w+', 'sha256 ABC')) 'driver pin: a malformed SHA-256 is rejected'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^needs.*\n', '')) 'driver pin: the library dependencies are required'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^library\s+\S+', 'library ../libvulkan.so')) 'driver pin: the library is a plain file name'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^page-size\s+\d+', 'page-size 8192')) 'driver pin: only 4 KiB and 16 KiB pages'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^family\s+panvk', "family turnip")) 'driver pin: a Turnip descriptor needs generations'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^models.*\n', '')) 'driver pin: a PanVK descriptor needs its Mali models'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^models\s+.*', 'models Mali-G57, G610')) 'driver pin: Mali models are plain G tokens'
+$catalogDir = Join-Path $Scratch 'catalog'
+New-Item -ItemType Directory -Path $catalogDir | Out-Null
+foreach ($id in 'turnip', 'turnip-legacy') { Copy-Item -LiteralPath (Join-Path $root "android\drivers\$id.txt") -Destination $catalogDir }
+Test-Case ((Read-DriverCatalog $catalogDir).Count -eq 2) 'driver catalog: Turnip and Turnip Legacy alone form a catalog'
+Remove-Item -LiteralPath (Join-Path $catalogDir 'turnip-legacy.txt') -Force
+$threw = $false
+try { $null = Read-DriverCatalog $catalogDir } catch { $threw = $true }
+Test-Case $threw 'driver catalog: a catalog without Turnip Legacy is rejected'
+[IO.File]::WriteAllText((Join-Path $catalogDir 'turnip-legacy.txt'), ((Get-Content -LiteralPath (Join-Path $root 'android\drivers\turnip-legacy.txt') -Raw) -replace '(?m)^package\s+\S+', "package $($turnipPin.package)"))
+$threw = $false
+try { $null = Read-DriverCatalog $catalogDir } catch { $threw = $true }
+Test-Case $threw 'driver catalog: the same package bundled twice is rejected'
 
 function New-DriverElf([int]$Machine, [int]$Alignment) {
     $bytes = New-Object byte[] 256
@@ -623,9 +744,29 @@ function New-DriverElf([int]$Machine, [int]$Alignment) {
     [BitConverter]::GetBytes([uint64]$Alignment).CopyTo($bytes, 64 + 48)
     return ,$bytes
 }
-Test-Case ($null -eq (Test-AndroidDriverElf (New-DriverElf 183 0x4000))) 'turnip elf: 16 KiB-aligned AArch64 accepted'
-Test-Case ($null -ne (Test-AndroidDriverElf (New-DriverElf 183 0x1000))) 'turnip elf: 4 KiB alignment rejected'
-Test-Case ($null -ne (Test-AndroidDriverElf (New-DriverElf 62 0x4000))) 'turnip elf: x86-64 rejected'
+Test-Case ($null -eq (Test-AndroidDriverElf (New-DriverElf 183 0x4000))) 'driver elf: 16 KiB-aligned AArch64 accepted'
+Test-Case ($null -ne (Test-AndroidDriverElf (New-DriverElf 183 0x1000))) 'driver elf: 4 KiB alignment rejected for 16 KiB pages'
+Test-Case ($null -eq (Test-AndroidDriverElf (New-DriverElf 183 0x1000) 0x1000)) 'driver elf: 4 KiB alignment accepted for a 4 KiB-page driver'
+Test-Case ($null -ne (Test-AndroidDriverElf (New-DriverElf 62 0x4000))) 'driver elf: x86-64 rejected'
+
+function New-AndroidNote([int]$Api) {
+    $bytes = New-Object byte[] 96
+    [BitConverter]::GetBytes([uint32]8).CopyTo($bytes, 40)
+    [BitConverter]::GetBytes([uint32]84).CopyTo($bytes, 44)
+    [BitConverter]::GetBytes([uint32]1).CopyTo($bytes, 48)
+    [Text.Encoding]::ASCII.GetBytes("Android`0").CopyTo($bytes, 52)
+    [BitConverter]::GetBytes([uint32]$Api).CopyTo($bytes, 60)
+    return ,$bytes
+}
+Test-Case ((Get-AndroidNoteApi (New-AndroidNote 29)) -eq 29 -and (Get-AndroidNoteApi (New-AndroidNote 34)) -eq 34) 'driver note: the API level the library was compiled for'
+Test-Case ((Get-AndroidNoteApi (New-Object byte[] 96)) -eq 0) 'driver note: a library without the note reports none'
+$libPin = @{ library = 'libvulkan_panfrost.so'; 'min-api' = '29'; Needs = @('libc.so', 'libm.so', 'libdl.so') }
+Test-Case ($null -eq (Test-DriverLibrary $libPin @('libc.so', 'libm.so') @('LIBC', 'LIBC_N', 'LIBC_P', 'LIBC_Q') 29)) 'driver library: Bionic symbols up to the declared API accepted'
+Test-Case ($null -ne (Test-DriverLibrary $libPin @('libc.so') @('LIBC_R') 29)) 'driver library: LIBC_R (C11 threads, API 30) under a minimum of 29 rejected'
+Test-Case ($null -ne (Test-DriverLibrary $libPin @('libc.so') @('LIBC') 33)) 'driver library: compiled for a newer API than declared rejected'
+Test-Case ($null -ne (Test-DriverLibrary $libPin @('libc.so', 'libc.so.6') @('LIBC') 29)) 'driver library: an undeclared dependency (glibc) rejected'
+Test-Case ($null -ne (Test-DriverLibrary $libPin @() @() 29)) 'driver library: no dependencies at all is not a driver'
+Test-Case ($null -ne (Test-DriverLibrary $libPin @('libc.so') @('GLIBC_2.17') 29)) 'driver library: an unknown symbol version rejected'
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -639,34 +780,62 @@ function New-DriverZip([string]$Path, [hashtable]$Files) {
     } finally { $zip.Dispose() }
 }
 $driver = New-DriverElf 183 0x4000
-$meta = [Text.Encoding]::UTF8.GetBytes('{"libraryName":"vulkan.turnip.so","minApi":34}')
+$meta = [Text.Encoding]::UTF8.GetBytes('{"name":"Turnip","libraryName":"vulkan.turnip.so","minApi":34}')
 $published = Join-Path $Scratch 'published.zip'
 New-DriverZip $published @{ 'meta.json' = $meta; 'vulkan.turnip.so' = $driver }
-$pin = @{ package = 'turnip.zip'; library = 'vulkan.turnip.so'; 'min-api' = '34'; 'library-sha256' = (Get-BytesSha256 $driver); sha256 = (Get-FileSha256 $published) }
-Test-Case ($null -eq (Test-TurnipPackage $published $pin)) 'turnip package: matching archive accepted'
+$pin = @{ id = 'turnip'; name = 'Mesa Turnip'; version = '26.3.1'; family = 'turnip'; package = 'turnip.zip'; library = 'vulkan.turnip.so'; 'min-api' = '34'; 'page-size' = '16384'
+    license = 'turnip-LICENSE.txt'; 'library-sha256' = (Get-BytesSha256 $driver); sha256 = (Get-FileSha256 $published) }
+Test-Case ($null -eq (Test-DriverPackage $published $pin)) 'driver package: matching archive accepted'
 $other = $pin.Clone(); $other['library-sha256'] = '0' * 64
-Test-Case ($null -ne (Test-TurnipPackage $published $other)) 'turnip package: wrong library hash rejected'
+Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: wrong library hash rejected'
+$other = $pin.Clone(); $other['min-api'] = '29'
+Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: a descriptor minimum other than the package''s rejected'
+$other = $pin.Clone(); $other['family'] = 'panvk'
+Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: a package of another family than its descriptor rejected'
 $nested = Join-Path $Scratch 'nested.zip'
 New-DriverZip $nested @{ 'meta.json' = $meta; '../vulkan.turnip.so' = $driver }
-Test-Case ($null -ne (Test-TurnipPackage $nested $pin)) 'turnip package: an entry outside the root rejected'
+Test-Case ($null -ne (Test-DriverPackage $nested $pin)) 'driver package: an entry outside the root rejected'
+$extraLib = Join-Path $Scratch 'extra-library.zip'
+New-DriverZip $extraLib @{ 'meta.json' = $meta; 'vulkan.turnip.so' = $driver; 'libunpinned.so' = $driver }
+Test-Case ($null -ne (Test-DriverPackage $extraLib $pin)) 'driver package: a library the descriptor does not pin rejected'
+$smallPage = Join-Path $Scratch 'small-page.zip'
+$panvkElf = New-DriverElf 183 0x1000
+$panvkMeta = [Text.Encoding]::UTF8.GetBytes('{"name":"PanVK","libraryName":"libvulkan_panfrost.so","minApi":29}')
+New-DriverZip $smallPage @{ 'meta.json' = $panvkMeta; 'libvulkan_panfrost.so' = $panvkElf }
+$panvkPin = @{ id = 'panvk-faux123'; name = 'PanVK faux123'; version = '2.0.0'; family = 'panvk'; package = 'p.zip'; library = 'libvulkan_panfrost.so'; 'min-api' = '29'; 'page-size' = '4096'
+    license = 'panvk-faux123-LICENSE.txt'; 'library-sha256' = (Get-BytesSha256 $panvkElf); sha256 = (Get-FileSha256 $smallPage) }
+Test-Case ($null -eq (Test-DriverPackage $smallPage $panvkPin)) 'driver package: a 4 KiB-page PanVK declared as such accepted'
+$other = $panvkPin.Clone(); $other['page-size'] = '16384'
+Test-Case ($null -ne (Test-DriverPackage $smallPage $other)) 'driver package: a 4 KiB-page library declared for 16 KiB pages rejected'
 
 $url = ([Uri]$published).AbsoluteUri
 $cached = Join-Path $Scratch 'cached.zip'
 $null = Get-PinnedDownload $url $pin.sha256 $cached 'test driver'
-Test-Case (Test-Sha256 $cached $pin.sha256) 'turnip download: fetched automatically and verified'
+Test-Case (Test-Sha256 $cached $pin.sha256) 'driver download: fetched automatically and verified'
 $null = Get-PinnedDownload 'file:///nonexistent/turnip.zip' $pin.sha256 $cached 'test driver'
-Test-Case (Test-Sha256 $cached $pin.sha256) 'turnip download: a verified cache needs no network'
+Test-Case (Test-Sha256 $cached $pin.sha256) 'driver download: a verified cache needs no network'
 $rejected = Join-Path $Scratch 'rejected.zip'
 $failure = ''
 try { $null = Get-PinnedDownload $url ('0' * 64) $rejected 'test driver' } catch { $failure = $_.Exception.Message }
-Test-Case ($failure -match 'does not match its pinned SHA-256' -and -not (Test-Path -LiteralPath $rejected) -and -not (Test-Path -LiteralPath "$rejected.part")) 'turnip download: a wrong hash stops the build and keeps nothing'
+Test-Case ($failure -match 'does not match its pinned SHA-256' -and -not (Test-Path -LiteralPath $rejected) -and -not (Test-Path -LiteralPath "$rejected.part")) 'driver download: a wrong hash stops the build and keeps nothing'
 
-$turnipEntries = @('assets/turnip/turnip-driver.txt', 'assets/turnip/turnip.zip', 'assets/licenses/turnip/Mesa-Turnip-LICENSE.txt')
-Test-Case ($null -eq (Test-TurnipAssets -Entries $turnipEntries -PackageSha256 $pin.sha256 -Pin $pin -Expected $true)) 'turnip assets: bundled package accepted'
-Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries[0..1] -PackageSha256 $pin.sha256 -Pin $pin -Expected $true)) 'turnip assets: a missing license notice rejected'
-Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries -PackageSha256 ('0' * 64) -Pin $pin -Expected $true)) 'turnip assets: a wrong packaged hash rejected'
-Test-Case ($null -eq (Test-TurnipAssets -Entries $packaged -PackageSha256 '' -Pin $null -Expected $false)) 'turnip assets: a CPU-only APK holds no driver'
-Test-Case ($null -ne (Test-TurnipAssets -Entries $turnipEntries -PackageSha256 '' -Pin $null -Expected $false)) 'turnip assets: a stale driver in a CPU-only APK rejected'
+$assetPins = @($pin, $panvkPin)
+$assetSha = @{ 'turnip' = $pin.sha256; 'panvk-faux123' = $panvkPin.sha256 }
+$driverEntries = @('assets/drivers/turnip/driver.txt', 'assets/drivers/turnip/turnip.zip', 'assets/licenses/drivers/turnip-LICENSE.txt',
+    'assets/drivers/panvk-faux123/driver.txt', 'assets/drivers/panvk-faux123/p.zip', 'assets/licenses/drivers/panvk-faux123-LICENSE.txt')
+Test-Case ($null -eq (Test-DriverAssets -Entries $driverEntries -PackageSha256 $assetSha -Pins $assetPins -Expected $true)) 'driver assets: every bundled package accepted'
+Test-Case ($null -ne (Test-DriverAssets -Entries ($driverEntries | Where-Object { $_ -notlike '*panvk-faux123-LICENSE*' }) -PackageSha256 $assetSha -Pins $assetPins -Expected $true)) 'driver assets: a missing license notice rejected'
+Test-Case ($null -ne (Test-DriverAssets -Entries ($driverEntries | Where-Object { $_ -ne 'assets/drivers/panvk-faux123/p.zip' }) -PackageSha256 $assetSha -Pins $assetPins -Expected $true)) 'driver assets: a mandatory driver missing from the APK rejected'
+$wrongSha = $assetSha.Clone(); $wrongSha['panvk-faux123'] = '0' * 64
+Test-Case ($null -ne (Test-DriverAssets -Entries $driverEntries -PackageSha256 $wrongSha -Pins $assetPins -Expected $true)) 'driver assets: a wrong packaged hash rejected'
+Test-Case ($null -ne (Test-DriverAssets -Entries ($driverEntries + 'assets/turnip/turnip.zip') -PackageSha256 $assetSha -Pins $assetPins -Expected $true)) 'driver assets: the 2.0.0 Turnip asset layout is stale'
+Test-Case ($null -ne (Test-DriverAssets -Entries ($driverEntries + 'assets/drivers/panvk-faux123/copy.zip') -PackageSha256 $assetSha -Pins $assetPins -Expected $true)) 'driver assets: a duplicate driver binary rejected'
+Test-Case ($null -eq (Test-DriverAssets -Entries $packaged -PackageSha256 @{} -Pins @() -Expected $false)) 'driver assets: a CPU-only APK holds no driver'
+Test-Case ($null -ne (Test-DriverAssets -Entries $driverEntries -PackageSha256 @{} -Pins @() -Expected $false)) 'driver assets: a stale driver in a CPU-only APK rejected'
+
+Test-Case ($packageSource.Contains("Read-DriverCatalog (Join-Path `$root 'android\drivers')") -and $packageSource.Contains('Test-DriverPackage') -and
+    $packageSource.Contains('Test-DriverLibrary') -and $packageSource.Contains('Test-DriverAssets')) 'driver build: every descriptor is downloaded, validated and checked in the APK'
+Test-Case ($gradleSource.Contains("prop('dcp.driverAssets'") -and $gradleSource.Contains('licenses/drivers')) 'driver build: Gradle packages the staged drivers and their licenses'
 
 $msys = Join-Path $Scratch 'msys64'
 $msysBin = Join-Path $msys 'usr\bin'
@@ -793,6 +962,25 @@ if (-not $fixtureClang) {
     Test-Case ($null -ne $dropped -and $null -ne (Test-VideoCorePackage -NativeBytes $dropped -GpuRequested $true)) 'video core capability fixture: a write-only anchor is dropped and the package check rejects the library'
 }
 
+# ANDROID-MALI-COMPATIBILITY-A9E4C7: a GPU assertion before the first frame (Realme 10, Kbase swapchain, EXIT_SELF 23)
+# blocks the loaded package; a kill from outside alone does not; a first frame is not a confirmed picture.
+$assertSource = Get-Content -Raw -LiteralPath (Join-Path $root 'gpu\shim\common\assert.cpp')
+$fatalAt = $assertSource.IndexOf('dcp_vulkan_driver_fatal_stop("GPU library assertion failed", counts.shown);')
+$drainAt = $assertSource.IndexOf('dcp_log_block("");')
+$exitAt = $assertSource.IndexOf('std::_Exit(23);')
+Test-Case ($fatalAt -gt 0 -and $assertSource.IndexOf('dcpgpu_present_counts(&counts);') -lt $fatalAt -and $fatalAt -lt $drainAt -and $drainAt -lt $exitAt) 'fatal GPU stop: the start record is written with the presented frame count before the log drains and the process ends'
+$nativeDriverText = Get-Content -Raw -LiteralPath (Join-Path $root 'android\native\vulkan_driver.cpp')
+$fatalHook = [regex]::Match($nativeDriverText, '(?s)extern "C" void dcp_vulkan_driver_fatal_stop\(.*?\n\}').Value
+Test-Case ($fatalHook.Contains('std::try_to_lock') -and $fatalHook.Contains('frames_shown > 0') -and $fatalHook.Contains('s.choice.Custom()') -and $fatalHook.Contains('WriteAttempt(s, "fatal", Text(what));')) 'fatal GPU stop: only a loaded package before any presented frame becomes stage=fatal, without waiting for the driver lock'
+$healthSource = Get-Content -Raw -LiteralPath (Join-Path $java 'DriverHealth.java')
+Test-Case ($healthSource -match 'case "fatal":\s*return what \+ " stopped the game with a fatal GPU error before the first frame' -and $healthSource.Contains('killedOnly(attempt, ending)')) 'fatal GPU stop: DriverHealth blocks stage=fatal and ignores a kill without a driver sign'
+$launcherJava = Get-Content -Raw -LiteralPath (Join-Path $java 'LauncherActivity.java')
+Test-Case ([regex]::Matches($launcherJava, 'SessionOutcome\.killed\(exit\)').Count -eq 2) 'driver recovery: both outcome paths tell a kill from outside apart'
+Test-Case ($healthSource.Contains('"last_presented\t"') -and -not $healthSource.Contains('append("last_good')) 'driver health: the record names a presented frame, not a good picture'
+Test-Case ($driverStore.Contains('AUTO.equals(selected.request) ? DriverRecommendation.find(') -and $driverStore.Contains('custom, extra, recommendation)')) 'device recommendation: only Automatic passes one to the native policy'
+$jniDriver = [regex]::Match($jniSource, '(?s)NativeBridge_nativeVulkanDriver\(.*?\n\}').Value
+Test-Case ($jniDriver.Contains('jstring recommendation') -and $jniDriver.Contains('recommended.c_str()}')) 'device recommendation: the JNI selection carries it'
+
 $bootSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\android\native\game_boot.c')
 Test-Case ($bootSource -match 'const DcpGpuConfig config = \{[^;]*features, 0\};') 'the Android video core config sets every field (headless is 0: a window and a real renderer), no -Wmissing-field-initializers'
 $shellPath = (Get-Process -Id $PID).Path
@@ -803,6 +991,76 @@ Test-Case ($slow.TimedOut -and $null -eq $slow.ExitCode -and $slow.Seconds -lt 3
 Test-Case ($null -eq (Get-Process -Id $slow.ProcessId -ErrorAction SilentlyContinue)) 'and the process that timed out is stopped'
 $probeText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\tools\build-android.ps1')
 Test-Case ($probeText.Contains('Invoke-BoundedProcess $clang') -and $probeText.Contains('$FexProbeTimeoutSeconds = 180')) 'the FEX toolchain probes run under the finite limit'
+
+# Each argument reaches the program as written: empty, spaces, quotes, backslashes and shell characters.
+$echoScript = Join-Path $Scratch 'echo arguments (1).ps1'
+Set-Content -LiteralPath $echoScript -Value '$args | ForEach-Object { "<$_>" }'
+$sent = @('plain', '', 'with space', 'say "hi"', 'ends\', 'ends with space\', 'back\"quote', 'C:\dir (x)\[1] & ^ % ; $env ''q''.txt', "tab`there")
+$echo = Invoke-BoundedProcess $shellPath (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $echoScript) + $sent) 60
+$expected = @($sent | ForEach-Object { "<$_>" })
+Test-Case ($echo.ExitCode -eq 0 -and ($echo.Lines -join "`n") -ceq ($expected -join "`n")) "bounded process: every argument arrives as written ($($echo.Lines -join ' '))"
+
+# The tree of the timed out program is stopped, and nothing else.
+function Start-Sleeper([int]$Seconds) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $shellPath
+    $info.Arguments = "-NoProfile -NonInteractive -Command Start-Sleep -Seconds $Seconds"
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    [Diagnostics.Process]::Start($info)
+}
+$childIdFile = Join-Path $Scratch 'child.id'
+$startChild = "`$c = Start-Process -FilePath '$shellPath' -ArgumentList '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 40' -NoNewWindow -PassThru; Set-Content -LiteralPath '$childIdFile' -Value `$c.Id"
+function Get-ChildOfTest {
+    if (Test-Path -LiteralPath $childIdFile) { Get-Process -Id ([int](Get-Content -LiteralPath $childIdFile)) -ErrorAction SilentlyContinue }
+}
+$bystander = Start-Sleeper 60
+try {
+    $tree = Invoke-BoundedProcess $shellPath @('-NoProfile', '-NonInteractive', '-Command', "$startChild; Start-Sleep -Seconds 40") 12
+    Start-Sleep -Milliseconds 500
+    Test-Case ($tree.TimedOut -and (Test-Path -LiteralPath $childIdFile) -and $null -eq (Get-ChildOfTest)) 'bounded process: a timeout stops what the program started'
+    Test-Case (-not $bystander.HasExited) 'bounded process: an unrelated process is left running'
+
+    Remove-Item -LiteralPath $childIdFile -Force -ErrorAction SilentlyContinue
+    $held = Invoke-BoundedProcess $shellPath @('-NoProfile', '-NonInteractive', '-Command', $startChild) 30
+    Test-Case (-not $held.TimedOut -and $held.ExitCode -eq 0 -and $held.Seconds -lt 30) 'bounded process: a pipe left open by a child does not outlast the limit'
+} finally {
+    $left = Get-ChildOfTest
+    if ($left) { $left.Kill() }
+    if (-not $bystander.HasExited) { $bystander.Kill() }
+    $bystander.Dispose()
+}
+
+$helper = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'tools\_android_package.ps1') -Raw), '(?s)function Invoke-BoundedProcess\(.*?\n\}').Value
+Test-Case ($helper -and -not $helper.Contains('ArgumentList.Add') -and $helper.Contains('if (-not $process.HasExited)') -and
+    $helper.Contains('/PID $processId /T /F') -and $helper -notmatch '/IM |Stop-Process' -and $helper.Contains('$process.Dispose()')) 'bounded process: Windows PowerShell 5.1 compatible, and only its own tree is stopped'
+
+# StrictMode: "$x = if (...) { @(...) } else { @() }" unrolls to $null or a scalar, whose .Count throws (a fresh FEX
+# checkout has no patches.applied).
+function Get-UnrolledCountVariables([string]$Text) {
+    @([regex]::Matches($Text, '(?m)^\s*\$(\w+)\s*=\s*if\s*\(.*\{\s*@\(') | ForEach-Object { $_.Groups[1].Value } |
+        Sort-Object -Unique | Where-Object { $Text -match ('\$' + $_ + '\.Count\b') })
+}
+$unrolled = @('build-android.ps1', '_android_package.ps1', '_android_logs.ps1', 'android-logs.ps1' | ForEach-Object {
+        $name = $_
+        Get-UnrolledCountVariables (Get-Content -Raw -LiteralPath (Join-Path $root "tools\$name")) | ForEach-Object { "${name}: `$$_" }
+    })
+Test-Case ($unrolled.Count -eq 0) "StrictMode: no Android script counts an if-assigned array $($unrolled -join ', ')"
+$fresh = '    $applied = if (Test-Path -LiteralPath $marker) { @(Get-Content -LiteralPath $marker) } else { @() }' + "`n" + '    if ($applied.Count -gt $stamps.Count) { }'
+Test-Case (@(Get-UnrolledCountVariables $fresh).Count -eq 1) 'StrictMode: the absent FEX marker form is detected'
+
+$markerScratch = Join-Path $Scratch 'fex-marker'
+New-Item -ItemType Directory -Path $markerScratch | Out-Null
+$markerBlock = [regex]::Match($probeText, '(?m)^\s*\$applied = @\(\)\r?\n\s*if \(Test-Path -LiteralPath \$marker\).*$').Value
+foreach ($case in @(@{ Name = 'absent'; Text = $null; Count = 0 }, @{ Name = 'empty'; Text = ''; Count = 0 },
+        @{ Name = 'one line'; Text = 'a'; Count = 1 }, @{ Name = 'two lines'; Text = "a`nb"; Count = 2 })) {
+    $marker = Join-Path $markerScratch "$($case.Name).applied"
+    if ($null -ne $case.Text) { [IO.File]::WriteAllText($marker, $case.Text) }
+    $applied = $null
+    $counted = $null
+    try { Invoke-Expression $markerBlock; $counted = $applied.Count } catch { $counted = $null }
+    Test-Case ($markerBlock -and $counted -eq $case.Count) "FEX patch marker: $($case.Name) is counted under StrictMode"
+}
 
 if ($script:Failures) {
     Write-Output "FAIL  $($script:Failures) Android package validator check(s) failed"

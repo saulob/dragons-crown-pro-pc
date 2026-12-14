@@ -180,7 +180,7 @@ if (-not $trgLine) {
 
 $warnings = 'launcher-warnings'
 $windows = 'launcher-parity-windows'
-$units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_stats.cpp', 'launcher/home_art.cpp', 'launcher/home_community.cpp', 'launcher/home_portraits.cpp', 'launcher/home_page.cpp', 'launcher/launcher.cpp', 'launcher/online_page.cpp', 'launcher/trophy_page.cpp',
+$units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_stats.cpp', 'launcher/home_art.cpp', 'launcher/home_community.cpp', 'launcher/home_portraits.cpp', 'launcher/home_page.cpp', 'launcher/launcher.cpp', 'launcher/online_page.cpp', 'launcher/online_lists.cpp', 'launcher/trophy_page.cpp',
            'launcher/incident_page.cpp', 'launcher/incident_report.cpp', 'launcher/log_scrubber.cpp', 'launcher/my_reports.cpp',
            'launcher/report_history.cpp', 'launcher/headless.cpp', 'launcher/game_patches.cpp', 'launcher/save_page.cpp',
            'launcher/save_page_model.cpp', 'launcher/save_import.cpp', 'launcher/save_zip.cpp', 'launcher/save_sfo.cpp', 'launcher/save_ps3.cpp', 'launcher/save_ps3_layout.cpp', 'tests/save_page_tests.cpp', 'tests/save_editor_tests.cpp', 'launcher/editor_inventory.cpp', 'launcher/inventory_data.cpp', 'launcher/inventory_model.cpp', 'launcher/item_catalog.cpp', 'tests/inventory_editor_tests.cpp',

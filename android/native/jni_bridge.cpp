@@ -11,10 +11,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -386,28 +388,46 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nat
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriver(
-    JNIEnv* env, jclass, jstring request, jstring hook_dir, jobjectArray bundled, jstring generations,
-    jobjectArray imported) {
-    // {directory, library, name, error}
+    JNIEnv* env, jclass, jstring request, jstring hook_dir, jstring health_dir, jstring blocked, jobjectArray bundled,
+    jobjectArray legacy, jobjectArray custom, jobjectArray extra, jstring recommendation) {
+    // {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size,
+    // models} (VulkanDriverStore.fields)
+    static constexpr jsize kFields = 12;
     const auto fields = [env](jobjectArray array) {
-        std::array<std::string, 4> out;
-        for (jsize i = 0; i < 4; ++i) {
+        std::array<std::string, kFields> out;
+        const jsize count = array ? std::min(env->GetArrayLength(array), kFields) : 0;
+        for (jsize i = 0; i < count; ++i) {
             const auto item = static_cast<jstring>(env->GetObjectArrayElement(array, i));
             out[i] = String(env, item);
             env->DeleteLocalRef(item);
         }
         return out;
     };
+    const auto package = [](const std::array<std::string, kFields>& f) {
+        return dcp_driver_package{f[0].c_str(), f[1].c_str(), f[2].c_str(), f[3].c_str(),
+                                  f[4].c_str(), f[5].c_str(), f[6].c_str(), std::atoi(f[7].c_str()),
+                                  f[8].c_str(), f[9].c_str(), std::atol(f[10].c_str()), f[11].c_str()};
+    };
     const auto ours = fields(bundled);
-    const auto theirs = fields(imported);
-    const dcp_driver_package bundled_package{ours[0].c_str(), ours[1].c_str(), ours[2].c_str(), ours[3].c_str()};
-    const dcp_driver_package imported_package{theirs[0].c_str(), theirs[1].c_str(), theirs[2].c_str(),
-                                              theirs[3].c_str()};
-    char message[512] = "";
-    const int result = dcp_vulkan_driver_configure(String(env, request).c_str(), String(env, hook_dir).c_str(),
-                                                   &bundled_package, String(env, generations).c_str(),
-                                                   &imported_package, message, sizeof(message));
+    const auto old = fields(legacy);
+    const auto theirs = fields(custom);
+    const auto chosen = fields(extra);
+    const std::string request_text = String(env, request), hooks = String(env, hook_dir),
+                      health = String(env, health_dir), failed = String(env, blocked),
+                      recommended = String(env, recommendation);
+    const dcp_driver_selection selection{request_text.c_str(), hooks.c_str(), health.c_str(), failed.c_str(),
+                                         package(ours), package(old), package(theirs), package(chosen),
+                                         recommended.c_str()};
+    char message[1024] = "";
+    const int result = dcp_vulkan_driver_configure(&selection, message, sizeof(message));
     return Java(env, (std::string(result == 0 ? "" : "NOT APPLIED: ") + message).c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriverIdentity(JNIEnv* env,
+                                                                                                   jclass) {
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
+    return Java(env, identity);
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriverReport(JNIEnv* env, jclass) {

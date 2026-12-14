@@ -7,6 +7,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/native_window_jni.h>
+#include <sys/system_properties.h>
 #include <jni.h>
 #include <pthread.h>
 #include <time.h>
@@ -35,6 +36,7 @@
 #include "game_process.h"
 #include "imgui_impl_opengl3.h"
 #include "trg/platform.h"
+#include "vulkan_driver.h"
 
 // launcher.cpp maps SDL key events for the Controls page's keyboard rows, which Android does not show.
 ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode) {
@@ -43,13 +45,10 @@ ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode) {
 
 namespace {
 
-constexpr float kDesignWidth = 1280.0f; // the desktop launcher's default window, scaled up to fill the screen
-constexpr float kDesignHeight = 720.0f;
-constexpr float kMobileBoost = 1.38f;
-constexpr float kMinLogicalWidth = 900.0f;
-constexpr float kMinLogicalHeight = 520.0f;
-// On a tablet the fitted scale outgrows Android's own text size; this keeps it near it.
-constexpr float kMostDensityScale = 1.15f;
+constexpr float kPhoneWidthDp = 411.0f; // until the activity reports the density
+// The system's font size, bounded to what the launcher's rows hold.
+constexpr float kLeastFontScale = 0.85f;
+constexpr float kMostFontScale = 1.3f;
 constexpr float kKeyboardMargin = 12.0f;
 
 struct Input {
@@ -77,9 +76,12 @@ struct Shared {
     int android_action = 0; // dcp::AndroidAction, taken by the activity's poll
     dcp::AndroidPick pick;
     std::deque<std::string> links; // trg::OpenUrl, taken by the activity's poll
+    std::deque<std::string> driver_commands; // dcp::SendDriverCommand, taken by the activity's poll
+    dcp::DriverAnswer driver_answer;
     bool cancel_pick = false;
     int keyboard_covers = 0;
     float density = 0.0f;
+    float font_scale = 1.0f;
     std::deque<Input> input;
 };
 Shared g;
@@ -118,15 +120,12 @@ double Seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// A phone is held close: the fitted scale grows by kMobileBoost, but never past the smallest layout the pages are built
-// for. Only the whole surface counts: the system keyboard overlaps it and never changes the scale.
+// One ImGui unit is one dp, so the launcher's sizes are Android's own in either orientation. The system keyboard
+// overlaps the surface and never changes the scale.
 float Scale() {
+    if (gl.density > 0.0f) return gl.density;
     if (gl.width <= 0 || gl.height <= 0) return 1.0f;
-    const float fitted = std::min(gl.width / kDesignWidth, gl.height / kDesignHeight);
-    const float largest = std::min(gl.width / kMinLogicalWidth, gl.height / kMinLogicalHeight);
-    float scale = std::max(fitted, std::min(fitted * kMobileBoost, largest));
-    if (gl.density > 0.0f) scale = std::max(fitted, std::min(scale, gl.density * kMostDensityScale));
-    return scale < 1.0f ? 1.0f : scale;
+    return std::max(1.0f, std::min(gl.width, gl.height) / kPhoneWidthDp);
 }
 
 void KeepImeData(ImGuiContext*, ImGuiViewport*, ImGuiPlatformImeData* data) {
@@ -291,6 +290,43 @@ void CancelAndroidPick() {
     g.cancel_pick = true;
 }
 
+void SendDriverCommand(const std::string& command) {
+    std::scoped_lock lock(g.lock);
+    if (g.driver_commands.size() < 16) g.driver_commands.push_back(command);
+}
+
+DriverAnswer TakeDriverAnswer() {
+    std::scoped_lock lock(g.lock);
+    DriverAnswer answer = std::move(g.driver_answer);
+    g.driver_answer = DriverAnswer{};
+    return answer;
+}
+
+AndroidDriverFacts AndroidDriverPolicyFacts() {
+    dcp_driver_device device{};
+    dcp_vulkan_driver_device(&device);
+    char next[1024] = "";
+    dcp_vulkan_driver_identity(next, sizeof(next));
+    AndroidDriverFacts facts;
+    facts.api_level = device.api_level;
+    facts.kgsl = device.kgsl != 0;
+    facts.chip_id = device.chip_id;
+    facts.mali = device.mali != 0;
+    facts.drm_render_node = device.drm_render_node != 0;
+    facts.hooks_ready = device.hooks_ready != 0;
+    facts.page_size = static_cast<int>(device.page_size);
+    facts.gpu_vendor_id = device.gpu_vendor_id;
+    facts.gpu_device_id = device.gpu_device_id;
+    facts.gpu_name = device.gpu_name;
+    facts.next = next;
+    // The launcher's own context is current on this thread and comes from the system's OpenGL ES driver.
+    if (const GLubyte* renderer = glGetString(GL_RENDERER)) facts.gl_renderer = reinterpret_cast<const char*>(renderer);
+    char release[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.version.release", release);
+    facts.android_release = release;
+    return facts;
+}
+
 float AndroidDisplayDensity() {
     std::scoped_lock lock(g.lock);
     return g.density;
@@ -359,11 +395,14 @@ bool LauncherHost::WaitForFrame() {
 void LauncherHost::BeginFrame() {
     ImGuiIO& io = ImGui::GetIO();
     int covers = 0;
+    float font_scale = 1.0f;
     {
         std::scoped_lock lock(g.lock);
         covers = g.keyboard_covers;
         gl.density = g.density;
+        font_scale = g.font_scale;
     }
+    ImGui::GetStyle().FontScaleMain = std::clamp(font_scale, kLeastFontScale, kMostFontScale);
     const float scale = Scale();
     gl.pan = KeyboardPan(covers, scale);
     io.DisplaySize = ImVec2(gl.width / scale, gl.height / scale);
@@ -603,6 +642,31 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLa
     return env->NewStringUTF(link.c_str());
 }
 
+// A command of the GPU Driver section (dcp::SendDriverCommand), once; null when none.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeDriverCommand(JNIEnv* env,
+                                                                                                    jclass) {
+    std::string command;
+    {
+        std::scoped_lock lock(g.lock);
+        if (g.driver_commands.empty()) return nullptr;
+        command = std::move(g.driver_commands.front());
+        g.driver_commands.pop_front();
+    }
+    return env->NewStringUTF(command.c_str());
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherDriverResult(JNIEnv* env, jclass,
+                                                                                               jboolean ok,
+                                                                                               jstring message,
+                                                                                               jstring catalog) {
+    std::scoped_lock lock(g.lock);
+    g.driver_answer.ready = true;
+    g.driver_answer.ok = ok == JNI_TRUE;
+    g.driver_answer.message = String(env, message);
+    const std::string text = String(env, catalog);
+    if (!text.empty()) g.driver_answer.catalog = text;
+}
+
 // The picker's answer (dcp::AndroidPick): a package's descriptor, which the launcher then owns, or a folder's copy.
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickPackage(JNIEnv*, jclass, jint fd) {
     std::scoped_lock lock(g.lock);
@@ -647,11 +711,13 @@ JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeL
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherLayout(JNIEnv*, jclass, jint keyboard_covers,
-                                                                                          jfloat density) {
+                                                                                          jfloat density,
+                                                                                          jfloat font_scale) {
     {
         std::scoped_lock lock(g.lock);
         g.keyboard_covers = std::max(0, static_cast<int>(keyboard_covers));
         g.density = density > 0.0f && density < 16.0f ? density : 0.0f;
+        g.font_scale = font_scale > 0.0f && font_scale < 8.0f ? font_scale : 1.0f;
     }
     g.changed.notify_all();
 }

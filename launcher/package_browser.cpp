@@ -99,13 +99,15 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
     }
     const int pushed = static_cast<int>(std::size(colors));
     std::optional<fs::path> picked;
-    if (!ImGui::BeginPopupModal(title, &keep, kFlags)) {
+    // Touch: the title bar's small cross gives way to the finger-sized one.
+    if (!ImGui::BeginPopupModal(title, trg::TouchHeight() > 0.0f ? nullptr : &keep, kFlags)) {
         active_ = false;
         ImGui::PopStyleColor(pushed);
         ImGui::PopFont();
         return std::nullopt;
     }
 
+    if (trg::TouchDismissed()) keep = false;
     const fs::path parent = folder_.parent_path();
     ImGui::BeginDisabled(parent.empty() || parent == folder_);
     if (ImGui::Button(Tr("Up"))) {
@@ -127,7 +129,7 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
     if (ImGui::BeginChild("places", ImVec2(places_width, -footer), ImGuiChildFlags_Borders)) {
         for (size_t i = 0; i < places_.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(Tr(places_[i].label.c_str()), places_[i].path == folder_)) {
+            if (trg::Selectable(Tr(places_[i].label.c_str()), places_[i].path == folder_)) {
                 enter = places_[i].path;
             }
             ImGui::PopID();
@@ -145,7 +147,7 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
                                                               : "No matching files or folders here."));
         }
         const float right_edge = ImGui::GetContentRegionAvail().x;
-        if (!parent.empty() && parent != folder_ && ImGui::Selectable(Tr("../  (parent folder)"))) {
+        if (!parent.empty() && parent != folder_ && trg::Selectable(Tr("../  (parent folder)"))) {
             enter = parent;
         }
         for (size_t i = 0; i < listing_.entries.size(); ++i) {
@@ -158,7 +160,7 @@ std::optional<fs::path> PackageBrowser::Draw(ImFont* font, float font_size, cons
             const std::string label = entry.directory ? entry.name + "/" : entry.name;
             if (folders && !entry.directory) {
                 ImGui::TextDisabled("%s", label.c_str());
-            } else if (ImGui::Selectable(label.c_str())) {
+            } else if (trg::Selectable(label.c_str())) {
                 if (entry.directory) {
                     enter = folder_ / PathFromUtf8(entry.name);
                 } else {

@@ -1,0 +1,87 @@
+Mesa Turnip Legacy 26.3.1, Mesa's Vulkan driver for Qualcomm Adreno GPUs built for Android 10 and newer, as
+bundled in assets/drivers/turnip-legacy
+
+Source: https://gitlab.freedesktop.org/mesa/mesa, tag mesa-26.3.1 (commit fec8830e9c94b1d67f3d8469467d5529fb2978cd),
+without modifications. Binary built from that source by the public GitHub Actions workflow of
+https://github.com/TomerGamerTV/adreno-vulkan-drivers (scripts/build.sh, Android API 29 target, NDK r30), run
+45470975594, release drivers-2026-11-24-r2. The build scripts are MIT (Copyright (c) 2026 TomerGamerTV).
+
+Mesa is licensed mostly under the MIT license; individual source files carry their own SPDX identifiers and
+copyright notices (see the licenses/ directory and the file headers of the source tree above).
+
+MIT License
+
+Copyright (c) the Mesa authors and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+----------------------------------------------------------------------------------------------------
+Mesa docs/license.rst, as shipped inside the package (LICENSE-mesa.rst)
+
+----------------------------------------------------------------------------------------------------
+License and Copyright
+=====================
+
+Disclaimer
+----------
+
+Mesa implements various APIs, including `OpenGL`_, `OpenGL ES`_,
+`Vulkan`_ and `OpenCL`_. Even though Mesa implements these APIs, the
+implementation isn't formally conformant on all combinations of drivers
+and hardware. `Khronos`_ maintains lists of conformant implementations
+for each of their APIs, as well as `trademark details`_.
+
+This project is called *Mesa*, *Mesa3D*, or *The Mesa 3-D graphics library*.
+
+.. _OpenGL: https://www.opengl.org/
+.. _OpenGL ES: https://www.khronos.org/opengles/
+.. _Vulkan: https://www.vulkan.org/
+.. _OpenCL: https://www.khronos.org/opencl/
+.. _Khronos: https://www.khronos.org/
+.. _trademark details: https://www.khronos.org/legal/trademarks/
+
+License / Copyright Information
+-------------------------------
+
+The Mesa distribution consists of several components. Different
+copyrights and licenses apply to different components. For example, the
+GLX client code uses the SGI Free Software License B, and some of the
+Mesa device drivers are copyrighted by their authors. See below for a
+list of Mesa's main components and the license for each.
+
+The core Mesa library is licensed according to the terms of the MIT
+license.
+
+Most of the Mesa code is licensed under MIT license,
+but individual files may have their own licenses.
+
+You may find all the licenses used within this project in the licenses/ directory.
+
+Attention, Contributors
+-----------------------
+
+When contributing to the Mesa project you must agree to the licensing
+terms of the component to which you're contributing. The following
+section lists the primary components of the Mesa distribution and their
+respective licenses.
+
+Mesa Component Licenses
+-----------------------
+
+In general, consult each source file SPDX identifier for license terms.

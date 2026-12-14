@@ -1,10 +1,481 @@
 # Android Vulkan
 
-Status: **capability probe and smoke test run on one physical device (Realme 10, Mali-G57 MC2, AND-03 package).
-Snapdragon/Adreno with a bundled Turnip through libadrenotools is the primary target (implemented, not built or run on
-a device); Mali and other GPUs are experimental.**
+Status: **the Android app runs the desktop Vulkan video core. Six driver packages (Turnip for Adreno, experimental
+PanVK for Mali) are bundled from 2.1.0, in preparation; none of them is validated with this game on a device.**
 Renderer behaviour on the desktop is described in [GRAPHICS.md](GRAPHICS.md); this document covers what changes on
-Android phones.
+Android phones. Drivers, their selection, import, compatibility and recovery are in [Drivers](#drivers); the sections
+under [Bring-up records](#bring-up-records) are dated and superseded where they disagree with the rest.
+
+## Drivers
+
+From 2.1.0 (in preparation) every `-Gpu` arm64 APK carries six Vulkan driver packages next to the phone's own driver.
+The player downloads nothing extra, needs no root, and the driver installed in Android is never changed: a bundled or
+imported driver is loaded only into the game's own process through libadrenotools. Only PanVK Faux123 2.0.0 has run the
+game correctly on a phone so far, on one Mali-G57 model ([results](#driver-results-on-the-realme-10)); the rest of what
+is listed below comes from the packages' descriptors and static checks.
+
+### Driver catalog
+
+The source of truth for the six packages is `android/drivers/<id>.txt`.
+
+| Driver | Version | Family | GPUs listed by the package | Minimum API | Android | Origin | Experimental | Automatic | Known limits |
+|---|---|---|---|---|---|---|---|---|---|
+| System Driver | the phone's | the phone's vendor driver | any | the app's (30) | 11+ | Android | no | Mali and other GPUs; fallback on Adreno | what it offers depends on the phone |
+| Mesa Turnip | 26.3.1 | Turnip | Adreno 6xx, 7xx | 34 | 14+ | [v3kt0r-87/Mesa-Turnip-Builder](https://github.com/v3kt0r-87/Mesa-Turnip-Builder) | no | Adreno 6xx, 7xx on API 34+ | none on a device recorded |
+| Mesa Turnip Legacy | 26.3.1 | Turnip | Adreno 6xx, 7xx | 29 | 10+ (the app needs 11) | [TomerGamerTV/adreno-vulkan-drivers](https://github.com/TomerGamerTV/adreno-vulkan-drivers) | no | Adreno 6xx, 7xx when the current Turnip cannot be used | same Mesa commit as Turnip |
+| Turnip faux123 | 1.3.1 turbo | Turnip | Adreno 6xx, 7xx, 8xx | 30 | 11+ | [faux123/turnip-faux123-driver](https://github.com/faux123/turnip-faux123-driver) | no | never | patched Mesa 26.3.0-devel |
+| PanVK Faux123 | 2.0.0 | PanVK | Mali-G57, G77, G610, G615, G710 | 29 | 10+ (the app needs 11) | [faux123/panvk-faux123-driver-ace](https://github.com/faux123/panvk-faux123-driver-ace) | yes | never | 4 KiB memory pages only |
+| PanVK JimVulkan | r10 (Mesa 27.0.0-devel) | PanVK | Mali Bifrost (G31 to G76), Valhall (G57, G68, G77, G78), G610 to G720, Immortalis-G925, G1-Ultra | 31 | 12+ | [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | yes | never | needs the platform `libhardware.so` and `libc++.so`; broken picture on a Realme 10 |
+| PanVK Kbase | 26.3.1, build 122i | PanVK | Mali v6 to v14 (G72, G52, G57, G78, G710, G615, G715, Immortalis-G720, G925, G1-Ultra) | 29 | 10+ (the app needs 11) | [zenithblue-oss/panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) | yes | never | Android/Bionic ARM64 library only; v15 not fully supported upstream; crashes on a Realme 10 |
+
+A package's **minimum API** is the lowest Android level its driver declares and links against. The **app** requires
+API 30 (Android 11) in every case.
+
+**GPU model.** Each descriptor carries what its upstream declares: `generations` for the Turnips (Adreno generation,
+read from the KGSL chip id, never from the GPU name) and `models` for the PanVK builds (the Mali models in the upstream
+README or release, checked against them for 2.1.0). The Mali model comes from the Vulkan vendor id (`0x13b5`, Arm) and
+device name that the game kept at its last start (`files/vulkan-driver/gpu-identity`); `Mali-G715-Immortalis`,
+`Immortalis-G715` and `Mali-G715` are the same model. Each driver then shows one of three states in the **Drivers** list behind the **i** button:
+
+- **Declared**: its upstream lists this GPU. This is not a test on the phone.
+- **Compatibility unknown**: the GPU is not in its list, the model is not known yet (before the first game start), or
+  the package declares none (imported drivers). It can still be chosen by hand, as an experimental choice.
+- **Incompatible**, with the reason: another GPU family, an Adreno generation the package is not built for, a Midgard
+  Mali (`Mali-T…`, which no PanVK supports), an Android API below its minimum, or a memory page size it cannot load on.
+
+The launcher, the game's driver policy and the probe use the same functions (`vulkan_driver_policy.h`). No GPU outside
+an upstream's list is presented as compatible.
+
+### Pinned packages
+
+| Id | Release | Package (SHA-256) | Library (SHA-256) |
+|---|---|---|---|
+| `turnip` | `29_nov_2026` | `Turnip-26.3.1-EMULATOR.zip` (`a5f5b7b3…6601`) | `vulkan.turnip.so` (`1598dca8…0cd8`) |
+| `turnip-legacy` | `drivers-2026-11-24-r2` | `turnip-26.3.1.zip` (`82304941…500c`) | `vulkan.turnip.so` (`95b68b3c…8e2e`) |
+| `turnip-faux123` | `v1.3.1` | `turnip_faux123_v1.3.1-turbo.adpkg.zip` (`b1c473f9…7180`) | `libvulkan_freedreno.so` (`c82ca60b…00e2`) |
+| `panvk-faux123` | `v2.0.0` | `panvk_faux123_universal_v2.0.0.adpkg.zip` (`8f22191c…5f1b`) | `libvulkan_panfrost.so` (`31fdc15e…15ba`) |
+| `panvk-jimvulkan` | `v1.6.0` | `mali-panvk-27.0.0-devel-r10.zip` (`7e97db4d…749f1c`) | `libvulkan_panfrost.so` (`80acd461…c7ac0d`) |
+| `panvk-kbase` | `panvk-kbase-v26.3.1` | `Mesa-PanVK-Android-v26.3.1-795ca7ff-adrenotools.zip` (`7e2e9987…d9e4`) | `libvulkan_panfrost.so` (`62c2b3f9…3348`) |
+
+Full hashes, URLs, corresponding source and `DT_NEEDED` lists are in the descriptors; licenses are in
+`android/licenses/drivers/` and in the APK under `assets/licenses/drivers/`
+([THIRD_PARTY_NOTICES.md](../android/THIRD_PARTY_NOTICES.md)).
+
+**Turnip.** The 642L reports KGSL chip id `0x06030500`, which Mesa lists in its A635 family
+(`freedreno_devices.py`). On KGSL, Turnip needs 8-channel macrotiles on that family
+([Mesa MR 45816](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45816)); Mesa 26.2.7, 26.2.8, 26.3.0 and
+26.3.1 carry the fix.
+
+**Turnip Legacy** is the same Mesa commit (`fec8830e`) as the current Turnip, compiled by its publisher's public CI with
+an API 29 target: its library imports Bionic symbols up to `LIBC_P` only.
+
+**PanVK.** The three builds open `/dev/mali0` (`mali_kbase`) themselves and load through the same libadrenotools path as
+Turnip, without KGSL. PanVK on `mali_kbase` is experimental upstream: the Vulkan version and features it exposes depend
+on the GPU generation, tessellation is emulated with compute shaders and sparse resources are not supported. PanVK Kbase
+uses the Android/Bionic library of the generic package, never a glibc build.
+
+### Choosing a driver
+
+The launcher's **Display** page starts with the **GPU Driver** section on Android.
+
+- **The list** shows names only: **Automatic (Recommended)**, **System Driver**, then the bundled and imported drivers
+  that are for this phone's GPU family and can run on it, for example *PanVK Faux123 2.0.0*. An imported driver is marked
+  **Imported**, and one that failed at an earlier start is marked **(failed)**.
+- **Last used driver** is what the last game start loaded, not the current choice. **Your GPU** is the phone's GPU and
+  **Your Android** its Android version. A change applies on the next game launch.
+- **The "i" button** beside the title opens a popup of topics that open one by one:
+  - **Drivers**: every driver for this phone's GPU family with its origin (bundled or imported), version, vendor,
+    author, minimum Android, GPUs, library, full package SHA-256, state and whether this GPU is declared by its upstream
+    or of unknown compatibility. An imported driver also shows its full package name and **Remove** (then **Confirm
+    removal**). Drivers that cannot run here follow, each with the reason.
+  - **Failure recovery**: the recorded failures with **Retry**, **Restore Automatic** and **Restore System Driver**.
+  - **Last game start**: the Vulkan version it reported and which driver reported it, **Correct** and **Problem** (your
+    own word on the picture, shown as *(picture OK)* or *(picture problem)* next to the driver; pressing the same
+    button again removes the mark, and the System Driver can be marked too) and **Capture next start**.
+  - Automatic, System Driver, Turnip, PanVK, compatibility, Android requirements, imported drivers and graphics
+    diagnostics, as short explanations.
+
+  The close button stays in the corner while the content scrolls; a tap outside, Back, B and Escape also close it.
+- **Import Driver** adds a package ([below](#importing-a-driver)). The **Driver imported** popup shows its short name
+  and version with **Use this driver** and **Close**.
+- **Short names.** The list shows an imported driver under a name taken from its own metadata: bracketed notes,
+  descriptions, commit ids, branch names and Vulkan versions are left out, and two imports that would read alike get
+  the first characters of their package hash. The full name is in the **Drivers** details.
+- **Retry** appears when a driver failed at an earlier start ([recovery](#crash-recovery)).
+
+The **Play** page shows the chosen driver on one line (under Automatic, also the driver it is expected to load) with
+**Change**, which opens this section. The **About** page shows the requested driver, family, version, origin, package
+SHA-256, renderer profile, fallback reason and missing Vulkan features of the last start.
+
+**Automatic** (`android/native/vulkan_driver_policy.h`, the same functions in the game, the probe and the launcher):
+
+1. On a phone listed in the device recommendations below: the bundled driver recommended for it, unless it failed at an
+   earlier start, cannot run there, or you marked its picture as a problem.
+2. On Adreno 6xx and 7xx with Android 14 or newer: Mesa Turnip.
+3. Otherwise, on Adreno 6xx and 7xx: Mesa Turnip Legacy (Android 11 to 13, or when the current Turnip failed at an
+   earlier start).
+4. Otherwise the System Driver: Mali, Adreno 8xx and other generations, other GPUs, or every bundled Turnip failed.
+
+Turnip faux123, the PanVK builds and imported drivers are not chosen automatically, except a recommended driver on its
+own phone.
+
+**Device recommendations** (`DriverRecommendation.java`, one table): a recommendation needs a hardware test of this game
+on that phone in which the System Driver failed and the bundled driver drew the game correctly. The manufacturer, model,
+SoC and Android API level must all match, and the GPU's Vulkan vendor and device ids once a start has reported them.
+The only entry:
+
+| Phone | SoC, GPU | Android | Automatic uses | Evidence |
+|---|---|---|---|---|
+| realme RMX3630 (Realme 10) | MT6789 (Helio G99), Mali-G57 MC2 `0x13b5`/`0x90930010` | 14 (API 34) | PanVK Faux123 2.0.0 | [results below](#driver-results-on-the-realme-10) |
+
+Other Mali-G57 phones, other MT6789 phones and other Android versions keep the default order. **System Driver** stays
+available by hand. If PanVK Faux123 fails there, the next start recovers on the System Driver as for any other driver.
+
+**A manual choice** loads that driver only. When the phone cannot run it, the game stops at boot with the reason; when it
+fails while loading, that start stops and the next one recovers. There is no silent fallback to another driver.
+**System Driver** always loads the phone's driver and can be chosen on any GPU.
+
+Settings from 2.0.0 are kept: its Turnip choice with an imported package becomes that imported driver, without one the
+bundled Turnip; `vendor` becomes the System Driver; anything else is Automatic. A removed driver that was selected, or a
+bundled driver a later build no longer carries, returns the choice to Automatic.
+
+### Importing a driver
+
+The bundled drivers need no import. Import only when you want another build.
+
+1. Download the package on the phone from a source you trust. A driver is native code that runs inside the game's
+   process.
+2. **Display** → **GPU Driver** → **Import Driver**, confirm, and pick the file in Android's file picker.
+3. The app checks the package and reports why it refuses one. Nothing in a package runs during the import.
+4. A successful import shows the driver's name and version and offers **Use this driver**. Closing it keeps your current
+   choice; the driver can be chosen later. An import sits beside a bundled driver of the same project and never replaces
+   it.
+
+**Format.** A `.zip` or `.adpkg.zip` in the AdrenoTools layout: a `meta.json` and the library, at the archive root or in
+one folder. `meta.json` is read for `libraryName` (it may be omitted when the package holds exactly one `*vulkan*.so`),
+`name`, `driverVersion` or `packageVersion`, `minApi`, `vendor`, `description` and `author`.
+
+**Checks** (`DriverPackage.java`):
+
+- before extraction: at most 64 files, 128 MiB per file, 256 MiB for the archive and 256 MiB extracted; no ZIP64,
+  encrypted entries, symbolic links, duplicate names, path traversal or compression ratio above 200;
+- every `*.so` is an ELF64 AArch64 shared object aligned for the phone's page size;
+- the main library exports the Android `HMI` hardware module;
+- every `DT_NEEDED` library is in the package, is an Android platform library or exists on the phone;
+- the GPU family fits the phone, and `minApi` is not above the phone's API.
+
+Several versions can be installed side by side. The id ends with the package hash: importing the same package again
+keeps the existing installation with its recorded failures and picture mark, and repairs it only if it is damaged. Imported drivers stay in `files/vulkan-driver/packages/` across app updates; uninstalling the app deletes
+them with the rest of its data. **Remove** in the **Drivers** list deletes one.
+
+### Compatibility
+
+Four different claims, which this documentation keeps apart:
+
+| Claim | Meaning | State for the bundled drivers |
+|---|---|---|
+| Declared by the driver | the upstream's GPU list (`generations`, `models`), `min-api` and `page-size` | in the [catalog](#driver-catalog); checked against the phone's GPU, API and page size |
+| Checked statically | hashes, ELF, page alignment, dependencies, Bionic symbol versions against `minApi` | checked on the pinned packages and enforced by every APK build |
+| Proven on hardware | the game ran on that phone with that driver | PanVK Faux123 2.0.0 on one [Realme 10](#driver-results-on-the-realme-10); no other |
+| Meets the renderer | the driver offers a Vulkan profile the renderer accepts ([below](#renderer-profiles)) | known only at run time |
+
+A driver that loads is not necessarily one the game can run on.
+
+| Android (API) | Adreno 6xx, 7xx | Adreno 8xx | Mali and Immortalis |
+|---|---|---|---|
+| 11 (30) | Auto: Turnip Legacy; can choose faux123 | Auto: system; can choose faux123 | Auto: system; can choose PanVK faux123 or Kbase |
+| 12, 12L (31, 32) and 13 (33) | as above | as above | as above, plus PanVK JimVulkan |
+| 14 and newer (34+) | Auto: Turnip; can choose Legacy or faux123 | Auto: system; can choose faux123 | as for 12 |
+
+| Device group | GPU | Rows above that apply |
+|---|---|---|
+| Qualcomm Snapdragon | Adreno | by Adreno generation; 5xx and older use the system driver |
+| MediaTek Dimensity | Mali or Immortalis | Mali column |
+| MediaTek Helio with Mali (for example Helio G99, Mali-G57) | Mali | Mali column |
+| Retroid Pocket | depends on the model's SoC (for example the 4 Pro: Dimensity 1100, Mali-G77) | by its GPU |
+| Other GPUs | PowerVR, Xclipse and others | system driver; imported packages only |
+
+None of these groups is a list of tested devices.
+
+**Memory page size.** Two separate limits:
+
+- **The app** runs only on kernels with 4 KiB pages. Its CPU translator (FEXCore) needs them: on a 16 KiB-page kernel the
+  game stops at startup with `FEXCore needs 4 KiB pages` ([ANDROID.md](ANDROID.md)), whatever driver is chosen. The APK
+  itself is aligned for 16 KiB pages.
+- **The drivers**: Mesa Turnip, Mesa Turnip Legacy, Turnip faux123, PanVK JimVulkan and PanVK Kbase are aligned for
+  16 KiB pages (`page-size 16384`); PanVK faux123 only for 4 KiB pages (`page-size 4096`) and is listed as incompatible,
+  with that reason, on a 16 KiB-page device. No upstream states a page-size limit; the values come from the libraries'
+  ELF alignment, checked at build time.
+
+The maintainer's earlier Mali-G57 MC2 result (Realme 10) is in
+[Realme 10 results](#realme-10-results-and-03-package-physical-device): it was measured with the system driver only.
+
+### Crash recovery
+
+The launcher process never loads Vulkan, so a bad driver cannot stop the app from opening. Only the game's `:native`
+process loads a driver (`vulkan_driver.cpp`, `DriverHealth.java`):
+
+1. Before loading a package it writes `files/vulkan-driver/attempt` with the driver, the stage and its process id.
+2. The stage moves from `loading` to `instance` (the driver answered) to `device` (the renderer created its device).
+   A fatal GPU assertion before any presented frame (the game ends with status 23) moves it to `fatal`.
+3. The game's first frame closes the record and remembers the driver as the last one that presented a frame
+   (`last_presented`). That proves the driver starts, not that its picture is right: only your mark under
+   **Last game start** says that, and a first frame never changes it.
+4. A start that ends earlier is judged when the launcher next runs, with the system's exit reason and tombstone.
+
+A driver is marked as failed when a load error is recorded, the process dies while loading it, the start fails before the
+device exists, a fatal GPU assertion stops the game before the first frame (whatever exit reason Android records, for
+example `EXIT_SELF` with status 23), or, after the device exists, the crash is in the driver library, the device is lost,
+or no frame appears within 180 seconds. A crash after the first frame, or one that does not point to the driver, does not
+mark it. A kill from outside (SIGKILL, closing the game from the recent apps, a kill by the system) does not mark it on
+its own either: it is not taken as a crash or as a lack of memory.
+
+At the next start a failed driver is skipped: Automatic takes the next safe one (Turnip, then Turnip Legacy, then the
+system driver), and a manual choice starts once on the Automatic driver while **your choice stays as it was**. The GPU
+Driver section names the driver the next start uses, with **Retry** (try it again) and the option to choose another;
+**Failure recovery** behind the **i** button shows why it failed. The system driver is never
+marked as failed, and nothing restarts the game by itself, so recovery cannot loop.
+
+### Troubleshooting
+
+- **The game closes or stays black right after you changed the driver.** Open the app again. If it stayed black, leave it
+  up to 180 seconds: the game stops itself and marks the driver. In **Display** → **GPU Driver** choose
+  **Automatic (Recommended)** or **System Driver** (or the **i** button → **Failure recovery** → **Restore System Driver**) and press PLAY.
+- **The boot stops with `STOP: Vulkan driver:`.** The message says why the chosen driver cannot run. Choose
+  Automatic or another driver.
+- **Picture problems or a crash later in the game.** These do not mark the driver as failed: change it yourself, and
+  mark the picture as a problem under **Last game start** so the result stays visible.
+- **An imported driver misbehaves.** the **i** button → **Drivers** → the driver → **Remove**.
+- **You want a failed driver again** (for example after an update): press **Retry**.
+- **Reporting it.** Send a Bug Report: the run's log names the requested and loaded driver and why. Do not clear the
+  app's data to fix a driver: that also deletes the installed game and your saves.
+
+### How it is implemented
+
+| Part | File | Role |
+|---|---|---|
+| Descriptors | `android/drivers/<id>.txt` | pins, hashes, role (`bundled`, `legacy`, `extra`) |
+| Store | `VulkanDriverStore.java` | reads the pins, extracts on demand, holds the choice, lists the catalog |
+| Packages | `DriverPackage.java` (`Pin`, import checks) | verification and installation |
+| Choice | `DriverSelection.java` | `files/vulkan-driver/selection`, 2.0.0 migration |
+| Recovery | `DriverHealth.java` | `attempt` and `health` files |
+| Launcher list | `DriverCatalog.java`, `launcher/android_driver_catalog.h` | catalog text and the GPU Driver section |
+| Policy | `vulkan_driver_policy.h` (`Choose`, `Incompatibility`, `ModelFit`, `LoadedDriverError`) | the one selection and compatibility rule |
+| Caches | `pipeline_cache_policy.h` (`DriverCacheNamespace`), `vk_instance.cpp` | one shader and pipeline store per loaded driver |
+| Loading | `vulkan_driver.cpp` | libadrenotools, verification, `dcp_vulkan_driver_gipa()` |
+
+**Extraction.** A driver is extracted only when a start needs it: Turnip into `files/vulkan-driver/default/`, Turnip
+Legacy into `files/vulkan-driver/legacy/`, a driver chosen by hand into `files/vulkan-driver/bundled/<id>/`, so no two
+drivers share a library path. The archive hash is checked before extraction, the library hash after it and before each
+load; a new version replaces the old one only after it validates. A driver the phone cannot run is never extracted.
+One not extracted yet can be chosen; one missing from the APK, or whose package fails these checks, is listed with the
+reason and is not loaded.
+
+**Loading** follows NecroArchive/uncharted-android (`CustomDriverProcAddr`):
+`adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, ...)`, then `dlsym(vkGetInstanceProcAddr)`. The library
+loads into its own linker namespace and only the loader's `vulkan.*` lookup is redirected. `-Gpu` arm64 packages use
+legacy native-library packaging so the hooks can be found in `nativeLibraryDir`. libadrenotools loads the vendor driver
+without an error when a custom library cannot be opened, so after a load the provider requires the expected `driverID`
+(Turnip 18, PanVK 20, Qualcomm 8) and the library in `/proc/self/maps`. The renderer, Vulkan-Hpp, VMA, the probe and the
+smoke test all take their entry point from `dcp_vulkan_driver_gipa()`: one driver per process, kept until it ends.
+
+#### Renderer profiles
+
+The renderer picks a Vulkan 1.3, 1.2 or 1.1 profile from what the loaded driver reports
+([GRAPHICS.md](GRAPHICS.md), "Vulkan compatibility") and uses the
+[fallbacks](#vulkan-11-mobile-compatibility-paths-and-10) for what is missing. By its source, Mesa 26.3.1 offers the
+1.3 path on Adreno 6xx (no Float64, and no 8-bit storage on the A635 family). Nothing is faked and no validation is
+turned off; what a driver lacks is listed as `missing=` in `user/gpu_runtime.txt` and on the About page.
+
+#### Caches
+
+Each driver the game really loads keeps its own shader and pipeline store, in its own folder under `user/cache/`
+(`<serial>[-vk12|-vk11]-drv-<driver key>-<digest>`). The digest covers the driver key (System Driver, `bundled:turnip`,
+`legacy:turnip-legacy`, `extra:<id>` or `custom:<id>`), the package version and library SHA-256, and the Vulkan vendor
+id, device id and name, `driverID`, `driverVersion` and `pipelineCacheUUID`
+(`DriverCacheNamespace`, `pipeline_cache_policy.h`). So the three Turnips, the three PanVK builds, two versions or
+libraries of one driver and two imported drivers never share a store, and **Automatic** uses the store of the driver it
+loaded: after a fallback to the system driver, the system driver's.
+
+- A start with the same driver reuses its store; the identity stamp inside it is still checked.
+- Another driver or version opens another folder. Existing folders are never deleted, so returning to a driver finds its
+  store again; folders of drivers no longer used stay until the app's data is cleared.
+- Everything in the store depends on the driver: the SPIR-V is built for the shader profile (features of the loaded
+  driver) and the warm-up choice records driver failures, so nothing is shared between drivers.
+- The `VkPipelineCache` lives in memory only, and the app sets no Mesa disk cache (`MESA_SHADER_CACHE_DIR`).
+- The first start of 2.1.0 builds new stores: the 2.0.0 store, which had no driver in its name, is left unused.
+
+#### Diagnostics and Bug Report
+
+The log and `user/gpu_runtime.txt` name the requested driver, the loaded one (key, source, family, name), the reason and
+any recovery, the profile, what is missing and the fallbacks in use. Share Device Diagnostics (Off by default) reports the
+loaded driver only as `turnip` or `system`: a PanVK run reports no driver, and a choice of PanVK, faux123 or an imported
+driver is not reported.
+
+### Building a driver yourself (optional)
+
+Not part of the normal build. `tools/build-turnip-android.sh` (Linux or WSL, NDK r30) builds Mesa 26.3.1 Turnip into an
+importable zip with Mesa's license and prints its SHA-256:
+
+```bash
+NDK=$HOME/android/android-ndk-r30 bash tools/build-turnip-android.sh
+```
+
+It needs git, python3-venv, bison, flex, glslangValidator, pkg-config, ninja and zip.
+
+## Renderer scope
+
+| Renderer | Android | Reason |
+|---|---|---|
+| Vulkan (1.3, 1.2, 1.1 profiles) | **Yes**, the only renderer | The video core is Vulkan-native, and Android provides Vulkan through the platform loader. |
+| OpenGL (experimental) | No | The OpenGL renderer targets desktop OpenGL 3.3; Android provides OpenGL ES. A GLES port is not planned. |
+| Direct3D 11 (experimental) | No | Windows only. |
+
+This is a platform limitation and must be shown as one (the renderer setting lists only Vulkan on Android), not as a
+silently hidden option.
+
+## What the video core requires
+
+From [GRAPHICS.md](GRAPHICS.md) ("Vulkan compatibility") and `gpu/shim/dcp_vulkan_compat.h`:
+
+- One of three profiles: Vulkan 1.3 with `VK_KHR_push_descriptor`; Vulkan 1.2 with extended dynamic state 1 and 2,
+  demote-to-helper and a list of features; or Vulkan 1.1 with the same list as extensions. The 1.2 and 1.1 profiles
+  are experimental and have been verified only with fallbacks forced on a desktop GPU.
+- On every profile: `VK_KHR_swapchain`, `VK_EXT_robustness2` (`robustBufferAccess2`, `robustImageAccess2`,
+  `nullDescriptor`) and `VK_EXT_vertex_attribute_divisor`.
+- Tessellation shaders, used to draw the game's rect and quad lists.
+- Recommended: `shaderInt8`, `shaderInt16`, `shaderInt64`, 8- and 16-bit storage, `scalarBlockLayout`.
+- Sparse buffers on the graphics queue for the 1.2 and 1.1 profiles.
+
+Several of these are not universal on mobile drivers (robustness2, sparse binding, 64-bit integers in shaders,
+tessellation performance). What a given phone's driver exposes is shown by the
+device-capability dump in [ANDROID_TESTING.md](ANDROID_TESTING.md).
+
+## Video core state on Android
+
+- **Package.** `.\tools\build-android.ps1 -Fex -Gpu` builds the shared renderer sources as `dcpgpu_android`
+  (`android/native/gpu.cmake`) into `libdcp_android.so`. Vulkan is the only renderer. Without `-Gpu` the package has no
+  video core.
+- **Platform layer.** Window, input subset and PNG decoding are Android implementations (`gpu_window_android.cpp`,
+  `gpu_sdl_android.cpp`, `gpu_png_android.cpp`); SDL3 is not used. Audio goes through AAudio (`aaudio_sink.c`).
+- **Surface.** `GameActivity` owns the `SurfaceView` in the `:native` process and hands the `ANativeWindow` to the
+  renderer, which replaces its `VkSurfaceKHR` and swapchain when Android replaces the surface.
+- **Time limits.** 180 s for the first presented frame and 10 s for a requested stop.
+- **Shader resource tables.** On ARM64 an interpreter (`ir/passes/srt_program.h`) replaces the x86 JIT walker.
+- **Buffers without sparse binding.** The buffer cache allocates committed arenas, with a budget of a quarter of the
+  largest device-local heap (256 MiB to 1 GiB). Desktop builds keep sparse arenas.
+- **Missing features** use the [compatibility paths](#vulkan-11-mobile-compatibility-paths-and-10).
+
+Log lines starting with `GPU milestone:` mark the physical device, logical device, first shader, draw, submission and
+flip. A presented flip does not show that the picture is correct.
+
+## Vulkan 1.1 mobile compatibility paths (AND-10)
+
+**Confirmed device results (`android_009.zip`, `dcp_android_011.log`, build `20261207-185319-4c4915a1+local`):**
+
+- Realme RMX3630 (Android 14, API 34, MediaTek MT6789, Mali-G57 MC2, driver 32.1.0, physical device Vulkan 1.1.177,
+  loader 1.3.0, vendor `0x13b5`, device `0x90930010`).
+- CPU self-test passed (33 passed, 0 failed), Loader Check passed, Android surface acquired (`2161x1080`), and Boot
+  Game reached the actual desktop-derived renderer.
+- The renderer selected the Vulkan 1.1 profile and aborted at `vk_instance.cpp:340` (worker exit status 23) because six
+  extensions were treated as mandatory: `VK_EXT_vertex_attribute_divisor`, `VK_EXT_robustness2`,
+  `VK_KHR_draw_indirect_count`, `VK_EXT_extended_dynamic_state`, `VK_EXT_extended_dynamic_state2`, and
+  `VK_EXT_shader_demote_to_helper_invocation`.
+
+**Implemented (syntax-checked with Android NDK r30; full APK build and physical-device execution pending manual test):**
+
+- **Capability-driven Vulkan 1.1/1.2 fallbacks (`gpu/shim/dcp_vulkan_compat.h`, `vk_compat_device.cpp`, `vk_instance.cpp`):**
+  Desktop Vulkan 1.3 requirements remain unchanged. On Vulkan 1.2/1.1, the six extensions become capability-driven
+  fallbacks; unsupported extensions and feature structs are never requested or chained, unavailable command pointers
+  remain null, and `android/native/vulkan_probe.cpp` enables `allow_committed_arenas = true` so the launcher probe and
+  renderer report identical verdicts and fallbacks. Optional extension feature structs (including
+  `VK_EXT_custom_border_color` and `VK_EXT_image_robustness`) are queried before enabling.
+- **Extended dynamic state 1 & 2 fallback (`vk_graphics_pipeline.*`, `vk_pipeline_cache.cpp`, `vk_scheduler.*`,
+  `vk_rasterizer.cpp`, `vk_highlight_mask.cpp`, `vk_scene_resolution.cpp`):** When EDS1/EDS2 are absent, affected
+  states move into `GraphicsPipelineKey::StaticDynamicState` (zeroed when EDS1/EDS2 are present so desktop keys are
+  unaffected), viewports/scissors use core Vulkan 1.0 `eViewport`/`eScissor` clamped to `maxViewports`, vertex bindings
+  use core `vkCmdBindVertexBuffers` with static strides, and core 1.0 dynamic states remain dynamic.
+- **Vertex attribute divisor fallback (`translate.cpp`, `vk_graphics_pipeline.cpp`):** Per-vertex and divisor-1
+  per-instance attributes use ordinary Vulkan 1.0 `eVertex`/`eInstance` without chaining
+  `VkPipelineVertexInputDivisorStateCreateInfo`. Divisors `0` or `> 1` fall back to inline fetch-shader translation
+  preserving `firstInstance` (`BaseInstance`), vertex offsets, strides, and buffer bounds.
+- **Indirect draw count fallback (`vk_rasterizer.cpp`):** Without `VK_KHR_draw_indirect_count`, count-based indirect
+  draws run synchronously on the GPU thread, synchronize GPU-modified count buffers via `BufferCache::ReadMemory`,
+  clamp to `max_count`, skip zero-count draws, and issue `vkCmdDraw[Indexed]Indirect` (looping when
+  `multiDrawIndirect` is absent).
+- **Robustness without `VK_EXT_robustness2` (`vk_runtime.*`, `vk_rasterizer.cpp`):** Enables core `robustBufferAccess`
+  and `VK_EXT_image_robustness` when present. When `nullDescriptor` is absent, binds dedicated zeroed read-only dummy
+  buffers/images (swizzled to zero) and separate write-sink dummy buffers/images for unbound slots, and clamps storage
+  buffer ranges to `min(requested, buffer_remaining, maxStorageBufferRange)`.
+- **Shader demote, capability gating, and `shaderInt64` lowering (`lower_int64_to_int32.cpp`, `emit_spirv*.cpp`,
+  `shader_info_collection_pass.cpp`, `vk_pipeline_cache.cpp`):**
+  - Without `shaderDemoteToHelperInvocation`, guest fragment shaders track a function-scope `dcp_demoted` flag,
+    reflect it in `IsHelperInvocation`, guard buffer/image writes and atomics, and emit deferred `OpKill` at return so
+    derivatives and quad convergence are preserved; the clip-distance discard shader uses `OpKill` directly and clip
+    distance emulation also activates when `shaderClipDistance` is unsupported.
+  - `Int8`, `Int16`, `Int64`, `StorageBuffer8BitAccess`, and `StorageBuffer16BitAccess` types and capabilities are
+    emitted only when actually required by the shader.
+  - When `shaderInt64` is unsupported, `LowerInt64ToInt32` lowers 64-bit integer arithmetic, carry/borrow, shifts,
+    comparisons, bitwise ops, selects, phis, and buffer/shared 64-bit loads/stores into 32-bit pairs (`U32x2`), and
+    warp ballot ops emit `U32[2]` directly. Unlowerable 64-bit atomics and DMA physical addressing log explicit
+    shader/opcode diagnostics instead of emitting invalid SPIR-V.
+- **Non-sparse committed arenas (`committed_arenas.h`, `buffer_cache.*`, `vk_rasterizer.cpp`):** Supports multi-page
+  merges (>2 arenas) bounded by `maxBufferSize`, splits `CarryArenaContents` cleanly per source arena boundary with
+  barriers preserving GPU writes, retires replaced arenas on the scheduler's timeline semaphore and frees VMA memory
+  once completed, fixes `ReadMemory` so readback does not allocate/merge arenas, and relocates vertex/index/indirect
+  bindings before recording command buffer binds.
+- **Android presentation pre-rotation (`dcp_present.h`, `vk_swapchain.*`, `vk_presenter.*`):** Matches
+  `currentTransform` on Android with swapped swapchain image extents for 90°/270°, keeps upright `display_extent` for
+  game frame sizing, renders pre-rotated frames through a lightweight SPIR-V 1.3 pass using core `eViewport`/`eScissor`,
+  and avoids per-frame swapchain recreation on unchanged `VK_SUBOPTIMAL_KHR`.
+- **Structured boot errors (`vk_instance.*`, `vk_platform.cpp`, `dcpgpu.h`, `dcpgpu.cpp`, `game_boot.c`):** Replaces
+  expected unsupported-device assertions with structured `DeviceInitializationError` reported to the launcher via
+  `dcpgpu_last_error()` and removes the false `"Failed to query layer properties: Success"` log when 0 layers exist.
+
+## Diagnostics
+
+The existing renderer log lines (`Renderer: ...`, `GPU: Vulkan compatibility: ...`, the probe line per card) are kept
+and also mirrored to logcat. The Qualcomm draw diagnostics added for issue #84 already activate on vendor `0x5143`
+and apply to Adreno phones unchanged. A comparable Mali diagnostic is added only if Mali shows rendering faults.
+
+The pixel diagnostics (`PixelDiag` lines and the `diag` PNGs next to the logs) sample the guest, post-process and
+final images at 1, 5, 15 and 30 s. Each sample waits for the GPU and encodes PNGs on the render thread, which showed
+as 0.7-0.9 s frame gaps; once the final image of a sample has visible content the remaining samples are skipped. A
+black screen still gets all four.
+
+They are off by default on every platform: without the request there are no samples, no GPU waits, no PNGs and no
+`diag` folder. To investigate a black or wrong image, add `pixel_diagnostics = 1` to the game's `user\dcp.ini` on
+Android, or set `DCP_PIXEL_DIAG=1` before starting the game on Windows and Linux, and remove it afterwards. On Android,
+**Display** → **GPU Driver** → **i** → **Last game start** → **Capture next start** asks for the samples at one game start only,
+without editing any file.
+
+## Mobile-specific work
+
+- **Surface lifecycle.** The Android surface is destroyed when the app goes to the background and recreated on return.
+  The swapchain must be torn down and rebuilt without losing the device, and the game must pause while there is no
+  surface. On the desktop the swapchain is rebuilt only on resize, mode changes and device loss.
+- **Pre-rotation.** Phones report a transform for landscape; the swapchain should use the surface's
+  `currentTransform` to avoid a compositor rotation pass.
+- **Aspect ratio and cutouts.** Phones are typically 19.5:9 to 21:9. The existing True Ultrawide and aspect handling
+  ([GRAPHICS.md](GRAPHICS.md), "True Ultrawide") applies to these ratios; display cutouts and rounded corners need
+  safe-area insets for the HUD and the launcher. Whether True Ultrawide is enabled by default on phones is decided in
+  phase 06.
+- **Render resolution.** The existing render-resolution setting is the main performance control on phones; a default
+  below native resolution is expected.
+- **Refresh rate and pacing.** The game's native tick is 59.94 Hz. Phones often run at 90 or 120 Hz; the app should
+  request 60 Hz for the surface (`ANativeWindow_setFrameRate`, API 30) unless the user enables high-frame-rate
+  rendering. The native high-frame-rate mode multiplies GPU work and battery use; it stays available but off by
+  default on Android.
+- **Shader and pipeline cache.** Shader compilation runs on the CPU; the existing per-serial pipeline cache moves to app
+  storage and must survive app updates. Cold-cache stutter is measured in phase 07.
+- **Thermals.** Sustained performance on phones is lower than peak. Performance targets are measured after 15 minutes
+  of play, not at start-up.
+- **Memory.** GPU memory is shared with system RAM on phones; the 5 GiB guest direct-memory reservation and the GPU
+  allocations compete for the same memory (see [ANDROID_ARM64.md](ANDROID_ARM64.md)).
+
+## Bring-up records
+
+Dated notes of the port's first phases, kept for their measurements.
 
 ## Implemented in phase 02
 
@@ -23,6 +494,45 @@ Android phones.
   [Drivers](#drivers).
 - **Smoke test** (`android/native/vulkan_smoke.cpp`, `VulkanSmokeActivity`): only when the user presses its button.
   Rewritten in AND-05, see [Smoke test lifecycle](#smoke-test-lifecycle-and-05).
+
+## Driver results on the Realme 10
+
+One phone: Realme 10 (RMX3630), MediaTek Helio G99, Mali-G57 MC2, Android 14 (API 34). The observations are the
+maintainer's hardware tests of a development build of 2.1.0; the causes come from that phone's logs. They say nothing
+about other Mali phones.
+
+| Driver | Observed | Cause |
+|---|---|---|
+| Automatic (System Driver) and System Driver | black screen with audio | not established (below) |
+| PanVK Faux123 2.0.0 (bundled) | runs with a correct picture; 20.6 FPS average over the 16 samples of one session | |
+| PanVK JimVulkan r10 | starts, then heavy corruption of the game picture; the on-screen controls are correct; 11.3 FPS average over 3 samples | not established (below) |
+| PanVK Kbase 26.3.1 | stops at startup, game status 23 | the driver could not load this phone's graphics buffer mapper and refused to guess the image layout, so swapchain creation failed (`VK_ERROR_INVALID_EXTERNAL_HANDLE`) |
+
+Build 686 (2.1.0 development), collection `android_027`. The FPS figures and the memory the system recorded at exit
+(about 4.6 GB PSS with Faux123, 4.0 GB with JimVulkan) are single sessions, not a controlled benchmark and no evidence of
+a leak.
+
+- **System Driver.** The swapchain is created and every acquire and present returns `VK_SUCCESS`. After a stall of about
+  15 s at startup the game presents 21 to 33 frames per second with a draw count close to PanVK's, so the game runs
+  and the picture is lost on the way to the screen. BC textures are only about 2% of the uploads and no BC decode error
+  is logged, so they do not explain a fully black screen. A static review of the `vulkan11` path (render-pass
+  emulation, legacy barriers, push-descriptor emulation, presenter and pre-rotation) found no defect. The next step is a
+  start with **Capture next start**, which samples the guest render target, the flip source, the post-processed image
+  and the final swapchain image, and a start of PanVK Faux123 with `renderer = vulkan11` (below): if Faux123 turns
+  black under that profile the defect is in the renderer's 1.1 path, if not the vendor driver is the likely cause.
+- **JimVulkan.** It negotiates the same Vulkan 1.3 profile, the same extensions, the same swapchain (R8G8B8A8, 9 images,
+  1080x2400, FIFO) and the same unsupported formats as Faux123, so the profile is not the difference. A start of each
+  with **Capture next start** shows whether the guest render target already differs (driver rendering) or only the final
+  image (presentation).
+- **Kbase.** The status 23 stop was not recorded as a driver failure by build 686, so the next start loaded Kbase again.
+  Later builds record it ([crash recovery](#crash-recovery)).
+
+Automatic on this phone with Android 14 uses PanVK Faux123 ([device recommendations](#choosing-a-driver)); no other Mali
+phone is affected.
+
+**Comparing profiles.** The Android launcher has no Renderer row, but the game reads the same `renderer` key as the
+desktop: a line `renderer = vulkan11` (or `vulkan12`, `vulkan13`) in the game's `user/dcp.ini` forces that profile.
+Remove the line afterwards.
 
 ## Realme 10 results (AND-03 package, physical device)
 
@@ -171,267 +681,3 @@ no measurable gain on the phone.
 4. *Non-sparse buffer cache.* Fixed device-local arenas with explicit copies instead of sparse buffers bound with
    `bindSparse`. The largest item; it decides whether this phone can render the game.
 5. *Profile.* With the items above and the fallbacks in the audit table, `Negotiate` gains a fourth, mobile profile.
-
-## Video core state on Android
-
-No game frame has been rendered on Android. The arm64-v8a `libdcp_android.so` with the video core compiles and links;
-the `-Gpu` APK has not been packaged or run.
-
-- **Package.** `.\tools\build-android.ps1 -Fex -Gpu` builds the shared renderer sources as `dcpgpu_android`
-  (`android/native/gpu.cmake`) and links it into `libdcp_android.so`. Vulkan is the only renderer and the vendor driver
-  is used. Without `-Gpu` the package has no video core, and **Boot game** reports the first graphics function it
-  reaches.
-- **Platform layer.** Window, input subset and PNG decoding are Android implementations
-  (`gpu_window_android.cpp`, `gpu_sdl_android.cpp`, `gpu_png_android.cpp`); SDL3 is not used, and libpng only by the
-  character appearance runtime. Text input is
-  cancelled. Trophy notifications are shown without their sound: there is no audio output yet. Cheats, Boss Battle, AI Companion Cooking and online play are not available in this package.
-- **Imports.** All 97 `libSceGnmDriver` and 12 `libSceVideoOut` names the game imports are registered by the shared
-  libraries (static comparison). They are bound through FEXCore host-call veneers, and the shared VideoOut port is the
-  only one.
-- **Surface.** `GameActivity` owns the `SurfaceView` in the `:native` process and hands the `ANativeWindow` to the
-  renderer, which replaces its `VkSurfaceKHR` and swapchain when Android replaces the surface and presents nothing
-  while hidden. The renderer does not pre-rotate: the compositor rotates, and `VK_SUBOPTIMAL_KHR` is possible.
-- **Time limits.** 180 s for the first presented frame and 10 s for a requested stop, after which the native process
-  is ended.
-- **Shader resource tables.** On ARM64 an interpreter (`ir/passes/srt_program.h`) replaces the x86 JIT walker.
-- **Buffers without sparse binding.** The buffer cache allocates whole 64 MiB arenas for the same guest address
-  windows. The budget is a quarter of the largest device-local heap, between 256 MiB and 1 GiB. When two arenas merge
-  their contents are copied, and bindings the current draw or dispatch already made are moved to the replacement before
-  descriptors are pushed. Desktop builds keep sparse arenas.
-- **Limits of those arenas.** Replaced arenas stay allocated and count against the budget; exceeding it stops the
-  renderer with a message. One request can span at most two arenas (128 MiB). The tests cover the bookkeeping only, not
-  GPU writes read back by the CPU.
-- **Still required and without a fallback:** `VK_EXT_robustness2`, `VK_EXT_vertex_attribute_divisor`,
-  `VK_KHR_draw_indirect_count`, extended dynamic state 1 and 2, demote-to-helper where the driver lacks it, and
-  `shaderInt64`. On the Realme 10 the renderer is therefore expected to stop at the compatibility check, listing what
-  is missing, before any logical device is created. `shaderFloat64` already has a lowering pass (`LowerFp64ToFp32`).
-
-Log lines starting with `GPU milestone:` are printed once, when the step has happened: physical device selected, logical
-device created, first shader translated, first draw, first submission, first flip and present. A presented flip does not
-show that the picture is correct.
-
-## Renderer scope
-
-| Renderer | Android | Reason |
-|---|---|---|
-| Vulkan (1.3, 1.2, 1.1 profiles) | **Yes**, the only renderer | The video core is Vulkan-native, and Android provides Vulkan through the platform loader. |
-| OpenGL (experimental) | No | The OpenGL renderer targets desktop OpenGL 3.3; Android provides OpenGL ES. A GLES port is not planned. |
-| Direct3D 11 (experimental) | No | Windows only. |
-
-This is a platform limitation and must be shown as one (the renderer setting lists only Vulkan on Android), not as a
-silently hidden option.
-
-## What the video core requires
-
-From [GRAPHICS.md](GRAPHICS.md) ("Vulkan compatibility") and `gpu/shim/dcp_vulkan_compat.h`:
-
-- One of three profiles: Vulkan 1.3 with `VK_KHR_push_descriptor`; Vulkan 1.2 with extended dynamic state 1 and 2,
-  demote-to-helper and a list of features; or Vulkan 1.1 with the same list as extensions. The 1.2 and 1.1 profiles
-  are experimental and have been verified only with fallbacks forced on a desktop GPU.
-- On every profile: `VK_KHR_swapchain`, `VK_EXT_robustness2` (`robustBufferAccess2`, `robustImageAccess2`,
-  `nullDescriptor`) and `VK_EXT_vertex_attribute_divisor`.
-- Tessellation shaders, used to draw the game's rect and quad lists.
-- Recommended: `shaderInt8`, `shaderInt16`, `shaderInt64`, 8- and 16-bit storage, `scalarBlockLayout`.
-- Sparse buffers on the graphics queue for the 1.2 and 1.1 profiles.
-
-Several of these are not universal on mobile drivers (robustness2, sparse binding, 64-bit integers in shaders,
-tessellation performance). Whether the test device's driver exposes them is the first GPU question, answered with the
-device-capability dump in [ANDROID_TESTING.md](ANDROID_TESTING.md). Until then every mobile GPU is untested.
-
-## Drivers
-
-The first Android release targets **Qualcomm Snapdragon with Adreno** running **Mesa Turnip** through
-**libadrenotools**, with the native ARM64 renderer and FEXCore. The immediate physical test device is the **Motorola
-Edge 30** (Snapdragon 778G+, Adreno 642L, 8 GB of RAM). Arm Mali and every other GPU stay supported as
-**experimental**, on the system (vendor) driver with the Vulkan 1.1 compatibility paths below. 8 GB of RAM is the
-minimum candidate; it is not a validated requirement. **Nothing in this section has run on a device yet**: the package
-below is compatible by its sources and metadata, not tested with this game.
-
-| GPU | Auto | Status |
-|---|---|---|
-| Adreno 6xx (including 642L), 7xx, on Android 14 or newer | bundled Turnip | intended, not validated |
-| Adreno 8xx, or Android 11 to 13 | system driver; an imported package with Turnip selected | experimental |
-| Mali and others | system driver; Turnip is never loaded | experimental |
-
-**The bundled driver** is described by `android/turnip-driver.txt`:
-
-| Field | Value |
-|---|---|
-| Driver | unmodified upstream Mesa 26.3.1 Turnip, KGSL backend (commit `fec8830e`) |
-| Binary | [v3kt0r-87/Mesa-Turnip-Builder](https://github.com/v3kt0r-87/Mesa-Turnip-Builder), release `29_nov_2026`, `Turnip-26.3.1-EMULATOR.zip`, built by its CI with NDK r30 |
-| SHA-256 | archive `a5f5b7b3e053eae38a5609d7ea2f8d98a89eec62fa2c0997e9084f4ebf696601`, `vulkan.turnip.so` `1598dca8e9c1078927a366c48e58abd6994ac552bbf2e3726c3144740cfb0cd8` |
-| Minimum Android | API 34, as the package declares |
-| License | Mesa, MIT (`android/licenses/Mesa-Turnip-LICENSE.txt`, packaged in the APK); the builder's scripts are GPL-3.0 |
-
-**Why this release for the 642L.** The 642L reports KGSL chip id `0x06030500`, which Mesa lists in its A635 family
-(`freedreno_devices.py`). On KGSL, Turnip needs to use 8-channel macrotiles on that family
-([Mesa MR 45816](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45816), found as scrambled text on a 642L).
-Releases 26.2.7, 26.2.8, 26.3.0 and 26.3.1 carry that fix; 26.2.6 and older do not. Among the prebuilt packages
-reviewed, this was a stable-release, unpatched build with the fix; the others were older than the fix or snapshots of
-Mesa's development branch. Its publisher keeps few releases: if the asset disappears, a build with an empty cache
-stops and the descriptor must be updated.
-
-**Preparation.** `tools/build-android.ps1 -Gpu` (arm64) downloads the archive once into `cache/deps/turnip/`, checks
-the pinned SHA-256, the library's hash, `meta.json`, the ELF machine, 16 KiB segment alignment and the library's
-dependencies, and packages it with its descriptor under `assets/turnip/`. Nothing in it is run on the build machine.
-Builds without `-Gpu`, and x86-64 builds, carry no driver. On the device, the first native operation on an Adreno
-installs it into `files/vulkan-driver/default/`: the archive hash is checked before extraction, the library hash after
-it and again before each load, a new version replaces the old one only after it validates, and an intact installation
-is reused.
-
-**Selection** (`android/native/vulkan_driver.cpp`, `vulkan_driver_policy.h`):
-- **Auto** (the only policy in packages built with `-Gpu`; an older manual Turnip or System choice is reset to Auto, keeping an imported package): the bundled Turnip when the KGSL chip id belongs to an enabled generation and the Android version
-  suffices; otherwise the system driver, with the reason in the log. Imported packages are not used.
-- **Turnip**: the imported package when there is one, else the bundled one. When it cannot be used the boot stops with
-  the reason; there is no fallback.
-- **System**: the vendor driver, on any GPU.
-
-**Proof that Turnip is active.** When libadrenotools cannot open the custom library it loads the vendor driver without
-reporting an error. After every Turnip load the provider creates an instance and requires
-`VkPhysicalDeviceDriverProperties::driverID` to be Mesa Turnip. If it is not, or the driver finds no device, Turnip
-mode fails and Auto switches to the system driver and says why. The report's `loaded:` line names the device and Mesa
-version that answered.
-
-**One driver per process.** The renderer (`vk_platform.cpp`), the Vulkan-Hpp dispatcher, VMA, the probe and the smoke
-test all take `vkGetInstanceProcAddr` from `dcp_vulkan_driver_gipa()`, so vendor and Turnip pointers never mix. The
-library stays loaded until the process ends. A new selection retires the idle worker process, so the next operation
-starts with it.
-
-**Loading** follows NecroArchive/uncharted-android (`CustomDriverProcAddr` in its `vk_platform.cpp`):
-`adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, ...)`, then `dlsym(vkGetInstanceProcAddr)`. No root is
-needed. As libadrenotools requires, `-Gpu` arm64 packages use legacy native-library packaging and pass the app's
-`nativeLibraryDir` as the hook directory.
-
-**Imported packages** use the libadrenotools layout: a flat zip with `meta.json` (`libraryName`, `name`,
-`driverVersion`, `vendor`, `minApi`) and the library. **Import Turnip driver package** reads the zip through the
-Storage Access Framework into `files/vulkan-driver/packages/<name>-<sha256>`; the rules of `DriverPackage.java` follow
-`DriverInstaller.kt` of eladharels/uncharted_android:
-- only plain files at the archive root (no paths, traversal or directories), with entry and size limits;
-- a strict `meta.json`;
-- a `*.so` ELF64 AArch64 shared object aligned for the device's page size;
-- Mesa/freedreno only (vendor drivers are refused);
-- the declared minimum API.
-
-A rejected package leaves nothing behind.
-
-**Capabilities.** Profile negotiation is unchanged and capability-driven. By its source, Mesa 26.3.1 exposes Vulkan 1.3
-on Adreno 6xx with every requirement of the modern path: dynamic rendering, synchronization2, extended dynamic state
-1/2, vertex divisor, robustness2, indirect count, demote, timeline semaphores, buffer device address, push
-descriptors, native BC and Int64. It has no Float64, and no 8-bit storage on the A635 family (optional for the
-renderer). Sparse buffers depend on the phone kernel's KGSL virtual buffer objects; without them committed arenas
-replace sparse buffers, with a budget of a quarter of the device-local heap, at most 1 GiB. The Mali fallbacks (1.1
-profile, static pipeline state, render passes, legacy barriers, software BC, Int64 lowering, deferred demote,
-descriptor fallbacks, pixel diagnostics) stay and are selected only by what a device lacks.
-
-### Building a driver yourself (optional)
-
-Not part of the normal build. `tools/build-turnip-android.sh` (Linux or WSL, NDK r30) builds the same Mesa release
-into an importable zip with Mesa's license and prints its SHA-256:
-
-```bash
-NDK=$HOME/android/android-ndk-r30 bash tools/build-turnip-android.sh
-```
-
-It needs git, python3-venv, bison, flex, glslangValidator, pkg-config, ninja and zip.
-
-## Mobile-specific work
-
-- **Surface lifecycle.** The Android surface is destroyed when the app goes to the background and recreated on return.
-  The swapchain must be torn down and rebuilt without losing the device, and the game must pause while there is no
-  surface. On the desktop the swapchain is rebuilt only on resize, mode changes and device loss.
-- **Pre-rotation.** Phones report a transform for landscape; the swapchain should use the surface's
-  `currentTransform` to avoid a compositor rotation pass.
-- **Aspect ratio and cutouts.** Phones are typically 19.5:9 to 21:9. The existing True Ultrawide and aspect handling
-  ([GRAPHICS.md](GRAPHICS.md), "True Ultrawide") applies to these ratios; display cutouts and rounded corners need
-  safe-area insets for the HUD and the launcher. Whether True Ultrawide is enabled by default on phones is decided in
-  phase 06.
-- **Render resolution.** The existing render-resolution setting is the main performance control on phones; a default
-  below native resolution is expected.
-- **Refresh rate and pacing.** The game's native tick is 59.94 Hz. Phones often run at 90 or 120 Hz; the app should
-  request 60 Hz for the surface (`ANativeWindow_setFrameRate`, API 30) unless the user enables high-frame-rate
-  rendering. The native high-frame-rate mode multiplies GPU work and battery use; it stays available but off by
-  default on Android.
-- **Shader and pipeline cache.** Shader compilation runs on the CPU; the existing per-serial pipeline cache moves to app
-  storage and must survive app updates. Cold-cache stutter is measured in phase 07.
-- **Thermals.** Sustained performance on phones is lower than peak. Performance targets are measured after 15 minutes
-  of play, not at start-up.
-- **Memory.** GPU memory is shared with system RAM on phones; the 5 GiB guest direct-memory reservation and the GPU
-  allocations compete for the same memory (see [ANDROID_ARM64.md](ANDROID_ARM64.md)).
-
-## Vulkan 1.1 mobile compatibility paths (AND-10)
-
-**Confirmed device results (`android_009.zip`, `dcp_android_011.log`, build `20261207-185319-4c4915a1+local`):**
-
-- Realme RMX3630 (Android 14, API 34, MediaTek MT6789, Mali-G57 MC2, driver 32.1.0, physical device Vulkan 1.1.177,
-  loader 1.3.0, vendor `0x13b5`, device `0x90930010`).
-- CPU self-test passed (33 passed, 0 failed), Loader Check passed, Android surface acquired (`2161x1080`), and Boot
-  Game reached the actual desktop-derived renderer.
-- The renderer selected the Vulkan 1.1 profile and aborted at `vk_instance.cpp:340` (worker exit status 23) because six
-  extensions were treated as mandatory: `VK_EXT_vertex_attribute_divisor`, `VK_EXT_robustness2`,
-  `VK_KHR_draw_indirect_count`, `VK_EXT_extended_dynamic_state`, `VK_EXT_extended_dynamic_state2`, and
-  `VK_EXT_shader_demote_to_helper_invocation`.
-
-**Implemented (syntax-checked with Android NDK r30; full APK build and physical-device execution pending manual test):**
-
-- **Capability-driven Vulkan 1.1/1.2 fallbacks (`gpu/shim/dcp_vulkan_compat.h`, `vk_compat_device.cpp`, `vk_instance.cpp`):**
-  Desktop Vulkan 1.3 requirements remain unchanged. On Vulkan 1.2/1.1, the six extensions become capability-driven
-  fallbacks; unsupported extensions and feature structs are never requested or chained, unavailable command pointers
-  remain null, and `android/native/vulkan_probe.cpp` enables `allow_committed_arenas = true` so the launcher probe and
-  renderer report identical verdicts and fallbacks. Optional extension feature structs (including
-  `VK_EXT_custom_border_color` and `VK_EXT_image_robustness`) are queried before enabling.
-- **Extended dynamic state 1 & 2 fallback (`vk_graphics_pipeline.*`, `vk_pipeline_cache.cpp`, `vk_scheduler.*`,
-  `vk_rasterizer.cpp`, `vk_highlight_mask.cpp`, `vk_scene_resolution.cpp`):** When EDS1/EDS2 are absent, affected
-  states move into `GraphicsPipelineKey::StaticDynamicState` (zeroed when EDS1/EDS2 are present so desktop keys are
-  unaffected), viewports/scissors use core Vulkan 1.0 `eViewport`/`eScissor` clamped to `maxViewports`, vertex bindings
-  use core `vkCmdBindVertexBuffers` with static strides, and core 1.0 dynamic states remain dynamic.
-- **Vertex attribute divisor fallback (`translate.cpp`, `vk_graphics_pipeline.cpp`):** Per-vertex and divisor-1
-  per-instance attributes use ordinary Vulkan 1.0 `eVertex`/`eInstance` without chaining
-  `VkPipelineVertexInputDivisorStateCreateInfo`. Divisors `0` or `> 1` fall back to inline fetch-shader translation
-  preserving `firstInstance` (`BaseInstance`), vertex offsets, strides, and buffer bounds.
-- **Indirect draw count fallback (`vk_rasterizer.cpp`):** Without `VK_KHR_draw_indirect_count`, count-based indirect
-  draws run synchronously on the GPU thread, synchronize GPU-modified count buffers via `BufferCache::ReadMemory`,
-  clamp to `max_count`, skip zero-count draws, and issue `vkCmdDraw[Indexed]Indirect` (looping when
-  `multiDrawIndirect` is absent).
-- **Robustness without `VK_EXT_robustness2` (`vk_runtime.*`, `vk_rasterizer.cpp`):** Enables core `robustBufferAccess`
-  and `VK_EXT_image_robustness` when present. When `nullDescriptor` is absent, binds dedicated zeroed read-only dummy
-  buffers/images (swizzled to zero) and separate write-sink dummy buffers/images for unbound slots, and clamps storage
-  buffer ranges to `min(requested, buffer_remaining, maxStorageBufferRange)`.
-- **Shader demote, capability gating, and `shaderInt64` lowering (`lower_int64_to_int32.cpp`, `emit_spirv*.cpp`,
-  `shader_info_collection_pass.cpp`, `vk_pipeline_cache.cpp`):**
-  - Without `shaderDemoteToHelperInvocation`, guest fragment shaders track a function-scope `dcp_demoted` flag,
-    reflect it in `IsHelperInvocation`, guard buffer/image writes and atomics, and emit deferred `OpKill` at return so
-    derivatives and quad convergence are preserved; the clip-distance discard shader uses `OpKill` directly and clip
-    distance emulation also activates when `shaderClipDistance` is unsupported.
-  - `Int8`, `Int16`, `Int64`, `StorageBuffer8BitAccess`, and `StorageBuffer16BitAccess` types and capabilities are
-    emitted only when actually required by the shader.
-  - When `shaderInt64` is unsupported, `LowerInt64ToInt32` lowers 64-bit integer arithmetic, carry/borrow, shifts,
-    comparisons, bitwise ops, selects, phis, and buffer/shared 64-bit loads/stores into 32-bit pairs (`U32x2`), and
-    warp ballot ops emit `U32[2]` directly. Unlowerable 64-bit atomics and DMA physical addressing log explicit
-    shader/opcode diagnostics instead of emitting invalid SPIR-V.
-- **Non-sparse committed arenas (`committed_arenas.h`, `buffer_cache.*`, `vk_rasterizer.cpp`):** Supports multi-page
-  merges (>2 arenas) bounded by `maxBufferSize`, splits `CarryArenaContents` cleanly per source arena boundary with
-  barriers preserving GPU writes, retires replaced arenas on the scheduler's timeline semaphore and frees VMA memory
-  once completed, fixes `ReadMemory` so readback does not allocate/merge arenas, and relocates vertex/index/indirect
-  bindings before recording command buffer binds.
-- **Android presentation pre-rotation (`dcp_present.h`, `vk_swapchain.*`, `vk_presenter.*`):** Matches
-  `currentTransform` on Android with swapped swapchain image extents for 90°/270°, keeps upright `display_extent` for
-  game frame sizing, renders pre-rotated frames through a lightweight SPIR-V 1.3 pass using core `eViewport`/`eScissor`,
-  and avoids per-frame swapchain recreation on unchanged `VK_SUBOPTIMAL_KHR`.
-- **Structured boot errors (`vk_instance.*`, `vk_platform.cpp`, `dcpgpu.h`, `dcpgpu.cpp`, `game_boot.c`):** Replaces
-  expected unsupported-device assertions with structured `DeviceInitializationError` reported to the launcher via
-  `dcpgpu_last_error()` and removes the false `"Failed to query layer properties: Success"` log when 0 layers exist.
-
-## Diagnostics
-
-The existing renderer log lines (`Renderer: ...`, `GPU: Vulkan compatibility: ...`, the probe line per card) are kept
-and also mirrored to logcat. The Qualcomm draw diagnostics added for issue #84 already activate on vendor `0x5143`
-and apply to Adreno phones unchanged. A comparable Mali diagnostic is added only if Mali shows rendering faults.
-
-The pixel diagnostics (`PixelDiag` lines and the `diag` PNGs next to the logs) sample the guest, post-process and
-final images at 1, 5, 15 and 30 s. Each sample waits for the GPU and encodes PNGs on the render thread, which showed
-as 0.7-0.9 s frame gaps; once the final image of a sample has visible content the remaining samples are skipped. A
-black screen still gets all four.
-
-They are off by default on every platform: without the request there are no samples, no GPU waits, no PNGs and no
-`diag` folder. To investigate a black or wrong image, add `pixel_diagnostics = 1` to the game's `user\dcp.ini` on
-Android, or set `DCP_PIXEL_DIAG=1` before starting the game on Windows and Linux, and remove it afterwards.

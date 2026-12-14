@@ -1,0 +1,33 @@
+PanVK faux123 universal v2.0.0, Mesa PanVK for Arm Mali on mali_kbase, as bundled in assets/drivers/panvk-faux123
+
+Source: https://github.com/faux123/panvk-faux123-driver-ace (release v2.0.0). Built from Mesa 5a07217f034b with
+the mali_kbase patch series of https://github.com/zenithblue-oss/panvk-kbase-android (5b87b74d3e25) and faux123's
+patches (90a951f84e5e), as the package's meta.json records. The kbase UAPI headers compiled in are
+GPL-2.0 WITH Linux-syscall-note (see panvk-kbase-LICENSE.txt for both texts).
+
+MIT License
+
+Copyright (c) 2026 faux123
+
+Mesa and PanVK are copyright their respective authors and are distributed under
+the MIT License. See https://gitlab.freedesktop.org/mesa/mesa for the upstream
+source and its full copyright notices. The patches in this build are offered
+under the same terms.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

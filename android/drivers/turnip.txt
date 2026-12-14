@@ -1,8 +1,15 @@
-# The Turnip package that tools/build-android.ps1 -Gpu downloads, verifies and bundles in the arm64 APK.
-# Unmodified upstream Mesa (MIT, android/licenses/Mesa-Turnip-LICENSE.txt); "key value" lines.
+# Mesa Turnip, the Automatic choice on Adreno with Android 14 or newer. Unmodified upstream Mesa.
+id              turnip
+role            bundled
+name            Mesa Turnip
 version         26.3.1
+family          turnip
+vendor          Mesa
+experimental    no
+gpus            Adreno 6xx and 7xx
 mesa-commit     fec8830e9c94b1d67f3d8469467d5529fb2978cd
 source          https://github.com/v3kt0r-87/Mesa-Turnip-Builder
+corresponding-source https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1
 tag             29_nov_2026
 package         Turnip-26.3.1-EMULATOR.zip
 url             https://github.com/v3kt0r-87/Mesa-Turnip-Builder/releases/download/29_nov_2026/Turnip-26.3.1-EMULATOR.zip
@@ -10,6 +17,8 @@ sha256          a5f5b7b3e053eae38a5609d7ea2f8d98a89eec62fa2c0997e9084f4ebf696601
 library         vulkan.turnip.so
 library-sha256  1598dca8e9c1078927a366c48e58abd6994ac552bbf2e3726c3144740cfb0cd8
 min-api         34
+page-size       16384
+license         turnip-LICENSE.txt
 # Adreno generations Auto uses it for.
 generations     6 7
 needs           libhardware.so

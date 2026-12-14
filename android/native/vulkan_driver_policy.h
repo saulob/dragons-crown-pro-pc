@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Which Vulkan driver a process loads: the system one, or Turnip (bundled or imported) through libadrenotools.
-// Pure functions over facts the caller gathers, so desktop tests can cover every outcome.
+// Which Vulkan driver a process loads: the system one, or a package (bundled Turnip, bundled Turnip Legacy, a bundled
+// driver the player chose by hand, or one the player imported) through libadrenotools. Pure functions over facts the
+// caller gathers, so desktop tests can cover every outcome.
 #pragma once
 
 #include <cstddef>
@@ -11,11 +12,15 @@
 
 namespace DcpVulkanDriver {
 
-enum class Request { Auto, Turnip, System };
-enum class Source { System, Bundled, Imported };
+enum class Request { Auto, System, Turnip, TurnipLegacy, Custom, Extra };
+enum class Source { System, Bundled, Legacy, Custom, Extra };
+enum class Family { Turnip, PanVK, Qualcomm, Other };
 
 inline Request ParseRequest(std::string_view key) {
     if (key == "turnip") return Request::Turnip;
+    if (key == "turnip-legacy") return Request::TurnipLegacy;
+    if (key == "custom") return Request::Custom;
+    if (key == "extra") return Request::Extra;
     if (key == "system" || key == "vendor") return Request::System;
     return Request::Auto;
 }
@@ -23,13 +28,45 @@ inline Request ParseRequest(std::string_view key) {
 inline const char* RequestKey(Request request) {
     switch (request) {
     case Request::Turnip: return "turnip";
+    case Request::TurnipLegacy: return "turnip-legacy";
+    case Request::Custom: return "custom";
+    case Request::Extra: return "extra";
     case Request::System: return "system";
     default: return "auto";
     }
 }
 
+inline Family ParseFamily(std::string_view key) {
+    if (key == "panvk") return Family::PanVK;
+    if (key == "qualcomm") return Family::Qualcomm;
+    if (key == "other") return Family::Other;
+    return Family::Turnip;
+}
+
+inline const char* FamilyKey(Family family) {
+    switch (family) {
+    case Family::PanVK: return "panvk";
+    case Family::Qualcomm: return "qualcomm";
+    case Family::Other: return "other";
+    default: return "turnip";
+    }
+}
+
+inline const char* SourceKey(Source source) {
+    switch (source) {
+    case Source::Bundled: return "bundled";
+    case Source::Legacy: return "legacy";
+    case Source::Custom: return "custom";
+    case Source::Extra: return "extra";
+    default: return "system";
+    }
+}
+
 inline constexpr std::uint32_t kQualcommVendorId = 0x5143;
-inline constexpr std::uint32_t kTurnipDriverId = 18; // VK_DRIVER_ID_MESA_TURNIP
+inline constexpr std::uint32_t kArmVendorId = 0x13b5;
+inline constexpr std::uint32_t kQualcommDriverId = 8;  // VK_DRIVER_ID_QUALCOMM_PROPRIETARY
+inline constexpr std::uint32_t kTurnipDriverId = 18;   // VK_DRIVER_ID_MESA_TURNIP
+inline constexpr std::uint32_t kPanVKDriverId = 20;    // VK_DRIVER_ID_MESA_PANVK
 
 /// Adreno generation of a KGSL chip id (core:8 major:8 minor:8 patch:8); 0 when unknown.
 inline int ChipGeneration(std::uint32_t chip_id) {
@@ -48,87 +85,374 @@ inline std::string ChipText(std::uint32_t chip_id) {
     return text;
 }
 
+/// A driver package: ready to load, or `error` saying why not. `generations` (one digit per Adreno generation, "67")
+/// limits a bundled package to the GPUs it was chosen for; empty means any GPU of its family.
 struct Package {
     bool ready = false;
+    std::string id;
     std::string name;
     std::string error;
+    Family family = Family::Turnip;
+    int min_api = 0;
+    std::string generations;
+    std::string version;
+    std::string library_sha256;
+    std::size_t page_size = 0; // the largest memory page its library loads on; 0 when not declared
+    std::string models;        // GPU models its upstream declares ("G57 G610 G1-Ultra"); empty when none
 };
 
-/// Turnip on Android needs the Qualcomm KGSL kernel device; it never runs on Mali or other GPUs.
+/// The GPU as the Vulkan driver of an earlier start reported it (empty before the first start).
+struct GpuModel {
+    std::uint32_t vendor_id = 0;
+    std::uint32_t device_id = 0;
+    std::string name;
+};
+
+/// The GPU kernel devices tell the families apart: Turnip and Qualcomm drivers need Qualcomm's KGSL, PanVK needs
+/// Arm's Mali kernel driver (mali_kbase) or a Panfrost/Panthor render node.
 struct Facts {
     bool kgsl_device = false;
     std::uint32_t chip_id = 0;
+    bool mali_device = false;
+    bool drm_render_node = false;
+    int api_level = 0;
+    std::size_t page_size = 0;
+    GpuModel gpu;
     Package bundled;
-    std::string bundled_generations; // one digit per Adreno generation the bundled package is enabled for
-    Package imported;
-    bool imported_present = false;
+    Package legacy;
+    Package custom;
+    Package extra;
+    bool custom_present = false;
     bool hooks_ready = false;
     std::string hooks_error;
+    std::string blocked; // driver keys, one per line, that failed at an earlier start
+    // Why Auto should load `extra` on this device (DriverRecommendation.java); empty: no recommendation.
+    std::string recommendation;
 };
 
 struct Choice {
     Source source = Source::System;
+    Family family = Family::Turnip;
     bool refused = false;
+    bool recovery = false;
     std::string reason;
-    bool Turnip() const { return !refused && source != Source::System; }
+    bool Custom() const { return !refused && source != Source::System; }
 };
 
-inline bool BundledCovers(const Facts& facts) {
-    const int generation = ChipGeneration(facts.chip_id);
-    return generation && facts.bundled_generations.find(static_cast<char>('0' + generation)) != std::string::npos;
+inline const Package* PackageOf(Source source, const Facts& facts) {
+    switch (source) {
+    case Source::Bundled: return &facts.bundled;
+    case Source::Legacy: return &facts.legacy;
+    case Source::Custom: return &facts.custom;
+    case Source::Extra: return &facts.extra;
+    default: return nullptr;
+    }
 }
 
-/// Auto uses only the bundled package; an imported one is used when Turnip is selected explicitly.
-inline Choice Choose(Request request, const Facts& facts) {
-    Choice choice;
-    if (request == Request::System) {
-        choice.reason = "system driver selected";
-        return choice;
-    }
-    const bool imported = request == Request::Turnip && facts.imported_present;
-    std::string blocker;
-    if (!facts.kgsl_device) {
-        blocker = "no Qualcomm KGSL GPU device (/dev/kgsl-3d0): Turnip runs only on Adreno";
-    } else if (!facts.hooks_ready) {
-        blocker = facts.hooks_error.empty() ? "libadrenotools hook libraries unavailable" : facts.hooks_error;
-    } else if (imported) {
-        if (!facts.imported.ready) blocker = facts.imported.error;
-    } else if (!facts.bundled.ready) {
-        blocker = facts.bundled.error.empty() ? "this build bundles no Turnip driver" : facts.bundled.error;
-    } else if (!BundledCovers(facts)) {
-        blocker = "the bundled Turnip driver is not enabled for this GPU (chip id " + ChipText(facts.chip_id) + ")";
-    }
-    if (blocker.empty()) {
-        choice.source = imported ? Source::Imported : Source::Bundled;
-        choice.reason = std::string(request == Request::Turnip ? "Turnip selected" : "Auto") + ": " +
-                        (imported ? "imported package " + facts.imported.name
-                                  : "bundled package " + facts.bundled.name);
-        return choice;
-    }
-    if (request == Request::Turnip) {
-        choice.refused = true;
-        choice.reason = "Turnip requested but unavailable: " + blocker;
-        return choice;
-    }
-    choice.reason = "system driver (" + blocker + ")";
-    return choice;
+/// Stable name of what a process loads, used by the recovery record: "system", or source:package id.
+inline std::string DriverKey(Source source, const Facts& facts) {
+    const Package* package = PackageOf(source, facts);
+    if (!package) return "system";
+    return std::string(SourceKey(source)) + ":" + package->id;
 }
 
-/// What answered after a Turnip load. libadrenotools loads the vendor driver without an error when the custom one
-/// cannot be opened, so only the driver id proves Turnip is active. Empty when it is.
-inline std::string LoadedDriverError(bool enumerated, std::uint32_t devices, std::uint32_t driver_id) {
-    if (!enumerated || !devices) return "the loaded driver reports no Vulkan device (this GPU is not supported by it)";
-    if (driver_id != kTurnipDriverId) {
-        return "the vendor driver answered instead of Turnip (the package failed to load; driver id " +
-               std::to_string(driver_id) + ")";
+inline bool Blocked(const std::string& key, const Facts& facts) {
+    if (key.empty() || key == "system") return false;
+    std::size_t at = 0;
+    while (at <= facts.blocked.size()) {
+        std::size_t end = facts.blocked.find('\n', at);
+        if (end == std::string::npos) end = facts.blocked.size();
+        std::string_view line(facts.blocked.data() + at, end - at);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        if (line == key) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+inline char Upper(char c) {
+    return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+inline bool Alnum(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/// The Mali model of a Vulkan or OpenGL ES device name, upper case: "Mali-G715-Immortalis MC11", "Immortalis-G715 MC11",
+/// "Mali-G715 (Panfrost)" and JimVulkan's "PanVK-G715 MC11" are all "G715"; "Mali-G1-Ultra MC12" is "G1-ULTRA", "Mali-T880" is "T880". Empty when none.
+inline std::string MaliModel(std::string_view name) {
+    std::string upper;
+    for (const char c : name) upper += Upper(c);
+    for (const std::string_view brand : {"MALI-", "IMMORTALIS-", "PANVK-"}) {
+        std::size_t at = 0;
+        while ((at = upper.find(brand, at)) != std::string::npos) {
+            std::size_t i = at + brand.size();
+            at = i;
+            if (i + 1 >= upper.size() || (upper[i] != 'G' && upper[i] != 'T')) continue;
+            std::string model(1, upper[i++]);
+            while (i < upper.size() && upper[i] >= '0' && upper[i] <= '9') model += upper[i++];
+            if (model.size() < 2) continue;
+            if (model == "G1" && i < upper.size() && upper[i] == '-') {
+                std::size_t end = i + 1;
+                while (end < upper.size() && Alnum(upper[end])) ++end;
+                const std::string tier = upper.substr(i, end - i);
+                if (tier == "-ULTRA" || tier == "-PREMIUM" || tier == "-PRO") model += tier;
+            }
+            return model;
+        }
     }
     return {};
 }
 
+/// Whether `models` (space or comma separated, any case) names `model`.
+inline bool DeclaresModel(std::string_view models, std::string_view model) {
+    if (model.empty()) return false;
+    std::size_t at = 0;
+    while (at < models.size()) {
+        while (at < models.size() && (models[at] == ' ' || models[at] == ',')) ++at;
+        std::size_t end = at;
+        while (end < models.size() && models[end] != ' ' && models[end] != ',') ++end;
+        std::string token;
+        for (std::size_t i = at; i < end; ++i) token += Upper(models[i]);
+        if (token.rfind("IMMORTALIS-", 0) == 0) token.erase(0, 11);
+        if (token.rfind("MALI-", 0) == 0) token.erase(0, 5);
+        if (!token.empty() && token == model) return true;
+        at = end;
+    }
+    return false;
+}
+
+/// The Mali model of this device, from the Vulkan vendor id and device name of an earlier start; empty when unknown.
+inline std::string DeviceMaliModel(const Facts& facts) {
+    if (facts.gpu.vendor_id != 0 && facts.gpu.vendor_id != kArmVendorId) return {};
+    return MaliModel(facts.gpu.name);
+}
+
+enum class Fit { Declared, Unknown, Incompatible };
+
+struct ModelVerdict {
+    Fit fit = Fit::Unknown;
+    std::string why;
+};
+
+/// How a package's declared GPUs match this GPU. Only Declared is a model its upstream lists; Unknown is shown as such
+/// and stays an experimental choice; Incompatible is a GPU the driver cannot run on.
+inline ModelVerdict ModelFit(const Package& package, const Facts& facts) {
+    switch (package.family) {
+    case Family::Turnip:
+    case Family::Qualcomm: {
+        const int generation = ChipGeneration(facts.chip_id);
+        if (!generation) return {Fit::Unknown, "the Adreno model is not identified (chip id " + ChipText(facts.chip_id) + ")"};
+        const std::string adreno = "Adreno " + std::to_string(generation) + "xx";
+        if (package.generations.empty()) return {Fit::Unknown, "the package declares no Adreno generations"};
+        if (package.generations.find(static_cast<char>('0' + generation)) == std::string::npos) {
+            return {Fit::Incompatible, "not enabled for " + adreno + " (chip id " + ChipText(facts.chip_id) + ")"};
+        }
+        return {Fit::Declared, adreno + " is a declared GPU"};
+    }
+    case Family::PanVK: {
+        const std::string model = DeviceMaliModel(facts);
+        if (!model.empty() && model[0] == 'T') {
+            return {Fit::Incompatible, "Mali-" + model + " is a Midgard GPU; PanVK runs on Bifrost and newer Mali GPUs"};
+        }
+        if (model.empty()) return {Fit::Unknown, "the Mali model is not known yet (it is read at the first game start)"};
+        if (package.models.empty()) return {Fit::Unknown, "the package declares no Mali models"};
+        if (!DeclaresModel(package.models, model)) {
+            return {Fit::Unknown, "Mali-" + model + " is not among the GPUs it declares (" + package.models + ")"};
+        }
+        return {Fit::Declared, "Mali-" + model + " is a declared GPU"};
+    }
+    case Family::Other: return {Fit::Unknown, "an imported driver of another family declares no GPUs"};
+    }
+    return {};
+}
+
+/// Why `package` cannot run on this device; empty when it can. The same rules decide what the launcher lists as
+/// compatible and what a process agrees to load.
+inline std::string GpuIncompatibility(const Package& package, const Facts& facts) {
+    switch (package.family) {
+    case Family::Turnip:
+    case Family::Qualcomm:
+        if (!facts.kgsl_device) return "runs only on Qualcomm Adreno GPUs (no KGSL device /dev/kgsl-3d0)";
+        if (!package.generations.empty()) {
+            const int generation = ChipGeneration(facts.chip_id);
+            if (!generation || package.generations.find(static_cast<char>('0' + generation)) == std::string::npos) {
+                return "not enabled for this Adreno GPU (chip id " + ChipText(facts.chip_id) + ")";
+            }
+        }
+        return {};
+    case Family::PanVK:
+        if (facts.kgsl_device) return "runs only on Arm Mali GPUs; this device has a Qualcomm Adreno GPU";
+        if (!facts.mali_device && !facts.drm_render_node) {
+            return "no Arm Mali GPU device (/dev/mali0) or Panfrost render node (/dev/dri/renderD128)";
+        }
+        if (const ModelVerdict verdict = ModelFit(package, facts); verdict.fit == Fit::Incompatible) return verdict.why;
+        return {};
+    case Family::Other: return {};
+    }
+    return {};
+}
+
+inline std::string Incompatibility(const Package& package, const Facts& facts) {
+    std::string why = GpuIncompatibility(package, facts);
+    if (why.empty() && package.min_api > 0 && facts.api_level > 0 && package.min_api > facts.api_level) {
+        why = "needs Android API " + std::to_string(package.min_api) + "; this device has API " +
+              std::to_string(facts.api_level);
+    }
+    if (why.empty() && package.page_size > 0 && facts.page_size > package.page_size) {
+        why = "supports only " + std::to_string(package.page_size / 1024) + " KiB memory pages; this device uses " +
+              std::to_string(facts.page_size / 1024) + " KiB";
+    }
+    return why;
+}
+
+inline std::string DisplayName(Source source, const Package& package) {
+    if (!package.name.empty()) return package.name;
+    switch (source) {
+    case Source::Bundled: return "Turnip";
+    case Source::Legacy: return "Turnip Legacy";
+    case Source::Extra: return "the chosen bundled driver";
+    default: return "the imported driver";
+    }
+}
+
+/// Empty when `source` can be loaded, else why not.
+inline std::string Blocker(Source source, const Facts& facts) {
+    const Package* package = PackageOf(source, facts);
+    if (!package) return {};
+    if (source == Source::Custom && !facts.custom_present) return "no imported driver is selected";
+    const std::string why = Incompatibility(*package, facts);
+    if (!why.empty()) return DisplayName(source, *package) + " " + why;
+    if (!package->ready) {
+        if (!package->error.empty()) return package->error;
+        if (source == Source::Extra) return "this build does not bundle the chosen driver";
+        return source == Source::Legacy ? "this build bundles no Turnip Legacy driver"
+                                        : "this build bundles no Turnip driver";
+    }
+    if (!facts.hooks_ready) {
+        return facts.hooks_error.empty() ? "libadrenotools hook libraries unavailable" : facts.hooks_error;
+    }
+    return {};
+}
+
+inline std::string Label(Source source, const Facts& facts) {
+    const Package* package = PackageOf(source, facts);
+    if (!package) return "the system driver";
+    const char* what = source == Source::Bundled  ? "bundled package "
+                       : source == Source::Legacy ? "bundled legacy package "
+                       : source == Source::Extra  ? "bundled package "
+                                                  : "imported package ";
+    return what + package->name;
+}
+
+/// Auto: the bundled driver recommended for this exact device, then bundled Turnip on the Adreno GPUs it is enabled for,
+/// then bundled Turnip Legacy, then the system driver. It never loads an imported package or another bundled one meant
+/// for a choice by hand, and skips a driver that failed at an earlier start.
+inline Choice ChooseAuto(const Facts& facts, std::string notes) {
+    Choice choice;
+    if (!facts.recommendation.empty()) {
+        const std::string blocker = Blocked(DriverKey(Source::Extra, facts), facts)
+                                        ? Label(Source::Extra, facts) + " failed at an earlier start"
+                                        : Blocker(Source::Extra, facts);
+        if (blocker.empty()) {
+            choice.source = Source::Extra;
+            choice.family = facts.extra.family;
+            choice.reason = "Auto: " + Label(Source::Extra, facts) + " (recommended for this device: " +
+                            facts.recommendation + ")";
+            return choice;
+        }
+        notes = "recommended driver not used: " + blocker;
+    }
+    for (const Source source : {Source::Bundled, Source::Legacy}) {
+        const Package* package = PackageOf(source, facts);
+        if (source == Source::Legacy && !package->ready && package->error.empty()) continue;
+        std::string blocker = Blocked(DriverKey(source, facts), facts)
+                                  ? Label(source, facts) + " failed at an earlier start"
+                                  : Blocker(source, facts);
+        if (blocker.empty()) {
+            choice.source = source;
+            choice.family = package->family;
+            choice.reason = "Auto: " + Label(source, facts) + (notes.empty() ? "" : " (" + notes + ")");
+            return choice;
+        }
+        if (source == Source::Bundled || facts.kgsl_device) notes += (notes.empty() ? "" : "; ") + blocker;
+    }
+    choice.reason = "system driver (" + (notes.empty() ? std::string("Auto") : notes) + ")";
+    return choice;
+}
+
+inline Choice Choose(Request request, const Facts& facts) {
+    if (request == Request::System) {
+        Choice choice;
+        choice.reason = "system driver selected";
+        return choice;
+    }
+    if (request == Request::Auto) return ChooseAuto(facts, {});
+    const Source target = request == Request::Turnip         ? Source::Bundled
+                          : request == Request::TurnipLegacy ? Source::Legacy
+                          : request == Request::Extra        ? Source::Extra
+                                                             : Source::Custom;
+    const std::string key = DriverKey(target, facts);
+    if (Blocked(key, facts)) {
+        Choice choice = ChooseAuto(facts, {});
+        choice.recovery = true;
+        choice.reason = "recovery: " + Label(target, facts) + " failed at an earlier start; this start uses " +
+                        (choice.Custom() ? Label(choice.source, facts) : std::string("the system driver")) +
+                        " until the driver is retried or another one is chosen";
+        return choice;
+    }
+    Choice choice;
+    const std::string blocker = Blocker(target, facts);
+    if (!blocker.empty()) {
+        choice.refused = true;
+        choice.reason = std::string(RequestKey(request)) + " driver requested but unavailable: " + blocker;
+        return choice;
+    }
+    choice.source = target;
+    choice.family = PackageOf(target, facts)->family;
+    choice.reason = std::string(RequestKey(request)) + " selected: " + Label(target, facts);
+    return choice;
+}
+
+/// What answered after a package load. libadrenotools loads the vendor driver without an error when the custom one
+/// cannot be opened, so a known family must report its own driver id, and any package must be mapped in the process
+/// (`mapped`). Empty when the package answered.
+inline std::string LoadedDriverError(Family family, bool enumerated, std::uint32_t devices, std::uint32_t driver_id,
+                                     bool mapped) {
+    if (!enumerated || !devices) return "the loaded driver reports no Vulkan device (this GPU is not supported by it)";
+    const std::uint32_t expected = family == Family::Turnip    ? kTurnipDriverId
+                                   : family == Family::PanVK    ? kPanVKDriverId
+                                   : family == Family::Qualcomm ? kQualcommDriverId
+                                                                : 0;
+    if (expected && driver_id != expected) {
+        return "another driver answered (driver id " + std::to_string(driver_id) + ", expected " +
+               std::to_string(expected) + "): the package failed to load";
+    }
+    if (!mapped) return "the package's library is not loaded in this process: the system driver answered instead";
+    return {};
+}
+
+/// True when a line of /proc/self/maps names `path`.
+inline bool MapsName(std::string_view maps, std::string_view path) {
+    if (path.empty()) return false;
+    std::size_t at = 0;
+    while ((at = maps.find(path, at)) != std::string_view::npos) {
+        const std::size_t end = at + path.size();
+        if (end == maps.size() || maps[end] == '\n' || maps[end] == ' ') return true;
+        at = end;
+    }
+    return false;
+}
+
 inline const char* Compatibility(const Facts& facts) {
-    if (!facts.kgsl_device) return "experimental (not an Adreno GPU)";
-    if (facts.bundled.ready && BundledCovers(facts)) return "Adreno with bundled Turnip (not validated on this game)";
-    return "Adreno without bundled Turnip: system or imported driver";
+    if (facts.kgsl_device) {
+        if (facts.bundled.ready && Incompatibility(facts.bundled, facts).empty()) {
+            return "Adreno with bundled Turnip (not validated on this game)";
+        }
+        return "Adreno without bundled Turnip: system or imported driver";
+    }
+    if (facts.mali_device) return "experimental (Arm Mali: system driver, or a bundled or imported PanVK by choice)";
+    return "experimental (not an Adreno or Mali GPU)";
 }
 
 /// An ELF64 little-endian AArch64 shared object; empty when it is one, else why not.
@@ -154,6 +478,17 @@ inline bool SafeLibraryName(std::string_view name) {
         if (!ok) return false;
     }
     return name.find("..") == std::string_view::npos;
+}
+
+/// A package id: the directory name the store gives it ([A-Za-z0-9_-]).
+inline bool SafePackageId(std::string_view id) {
+    if (id.empty() || id.size() > 96) return false;
+    for (const char c : id) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                        c == '-';
+        if (!ok) return false;
+    }
+    return true;
 }
 
 } // namespace DcpVulkanDriver

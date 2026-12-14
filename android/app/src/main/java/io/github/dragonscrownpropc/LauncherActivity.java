@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
@@ -62,6 +63,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private static final int REQUEST_TOOLS = 2;
     private static final int REQUEST_PICK_PACKAGE = 3;
     private static final int REQUEST_PICK_FOLDER = 4;
+    private static final int REQUEST_PICK_DRIVER = 5;
     // The poll may still see the field active for a frame after Hide keyboard ended its edit.
     private static final long KEYBOARD_HIDE_GRACE_MS = 400;
     private static final long KEYBOARD_POLL_MS = 150;
@@ -231,7 +233,17 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void sendLayout() {
-        if (ready) NativeBridge.nativeLauncherLayout(keyboardCovers, getResources().getDisplayMetrics().density);
+        if (ready) {
+            NativeBridge.nativeLauncherLayout(keyboardCovers, getResources().getDisplayMetrics().density,
+                    getResources().getConfiguration().fontScale);
+        }
+    }
+
+    // Rotation and font size changes keep this activity, so the launcher's unsaved settings survive them.
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        sendLayout();
     }
 
     private void startLauncher() {
@@ -296,6 +308,12 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
             toolsClosed();
             return;
         }
+        if (request == REQUEST_PICK_DRIVER) {
+            Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) driverResult(true, "");
+            else copier.execute(() -> importDriver(uri));
+            return;
+        }
         if (request == REQUEST_PICK_PACKAGE || request == REQUEST_PICK_FOLDER) {
             Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
             if (uri == null) NativeBridge.nativeLauncherPickEnded(true, "");
@@ -341,10 +359,48 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         long seconds = started > 0 ? ((exit != null && exit.timestamp > 0 ? exit.timestamp : System.currentTimeMillis())
                 - started) / 1000 : -1;
+        settleDriver(new DriverHealth.Ending(pid, !clean, SessionOutcome.killed(exit), endingText(gameResult, exit)));
         if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, clean, gameResult, seconds))) {
             queueReport(game, started, exit, clean, gameResult, seconds, display);
             sendReports();
         }
+    }
+
+    private static String endingText(String gameResult, SessionOutcome.Exit exit) {
+        StringBuilder text = new StringBuilder(gameResult == null ? "" : gameResult);
+        if (exit != null) {
+            text.append('\n').append(exit.description);
+            if (exit.reason == SessionOutcome.REASON_CRASH_NATIVE && exit.trace != null) {
+                text.append('\n').append(SessionOutcome.tombstoneSummary(exit.trace));
+            }
+        }
+        return text.toString();
+    }
+
+    /**
+     * A start that ended before its driver presented a frame: a fatal GPU stop, a crash, a timeout or an error marks the
+     * driver as failed, so the next start uses a safe one; a kill from outside alone does not. The player's choice is
+     * never rewritten; the launcher shows why.
+     */
+    private void settleDriver(DriverHealth.Ending ending) {
+        try {
+            String failure = DriverHealth.settle(VulkanDriverStore.root(this), ending, this::alive,
+                    System.currentTimeMillis());
+            if (failure == null) return;
+            NativeWorkerService.mark(log, "Vulkan driver: failed start recorded: " + failure);
+            copier.execute(() -> driverResult(false, "The GPU driver failed at the last game start: " + failure));
+        } catch (IOException | RuntimeException e) {
+            NativeWorkerService.mark(log, "Vulkan driver: start record not read (" + e.getMessage() + ")");
+        }
+    }
+
+    private boolean alive(int pid) {
+        if (pid == Process.myPid()) return true;
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        List<ActivityManager.RunningAppProcessInfo> running = manager == null ? null : manager.getRunningAppProcesses();
+        if (running == null) return new File("/proc/" + pid).exists();
+        for (ActivityManager.RunningAppProcessInfo info : running) if (info.pid == pid) return true;
+        return false;
     }
 
     /** True only for the call that wrote it: a session's outcome, and so its report, is recorded once. */
@@ -422,9 +478,12 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
                 if (exit == null) continue;
                 long seconds = started > 0 && exit.timestamp > started ? (exit.timestamp - started) / 1000 : -1;
                 String result = "unknown (the launcher was not running when the game ended)";
+                settleDriver(new DriverHealth.Ending(exit.pid, exit.reason != SessionOutcome.REASON_EXIT_SELF
+                        || exit.status != 0, SessionOutcome.killed(exit), endingText(result, exit)));
                 if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, false, result, seconds)))
                     queueReport(game, started, exit, false, result, seconds, display);
             }
+            settleDriver(null);
             sendReports();
         }, "dcp-session-recovery").start();
     }
@@ -509,6 +568,58 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         GameImporter importer = copying;
         if (importer != null && NativeBridge.nativeLauncherPickCancelRequested()) importer.cancel();
         openRequestedLink();
+        String driver = NativeBridge.nativeLauncherTakeDriverCommand();
+        if (driver != null) driverCommand(driver);
+    }
+
+    /** The GPU Driver section: the picker opens here, everything else runs off the UI thread. */
+    private void driverCommand(String command) {
+        NativeWorkerService.mark(log, "launcher: GPU driver command " + command);
+        if (!command.equals("import")) {
+            copier.execute(() -> {
+                try {
+                    driverResult(true, VulkanDriverStore.command(this, command));
+                } catch (IOException | RuntimeException | LinkageError e) {
+                    driverResult(false, e.getMessage());
+                }
+            });
+            return;
+        }
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*"), REQUEST_PICK_DRIVER);
+        } catch (ActivityNotFoundException e) {
+            driverResult(false, "No file picker is available on this device.");
+        }
+    }
+
+    private void importDriver(Uri uri) {
+        try {
+            DriverPackage.Installed pkg = VulkanDriverStore.importPackage(this, uri);
+            NativeWorkerService.mark(log, "Vulkan driver: imported " + pkg.name + " " + pkg.version + " ("
+                    + pkg.family().key + ", " + pkg.library + ", package sha256 " + pkg.packageSha() + ")");
+            driverResult(true, "Driver imported: " + pkg.name + " " + pkg.version + ".", pkg.id());
+        } catch (DriverPackage.Rejected e) {
+            NativeWorkerService.mark(log, "Vulkan driver: import refused (" + e.failure + "): " + e.getMessage());
+            driverResult(false, "The driver package was not imported: " + e.getMessage());
+        }
+    }
+
+    /** Applies the choice again in this process, which never loads Vulkan, so the launcher shows the next start's driver. */
+    private void driverResult(boolean ok, String message) {
+        driverResult(ok, message, null);
+    }
+
+    private void driverResult(boolean ok, String message, String importedId) {
+        String catalog = "";
+        try {
+            VulkanDriverStore.Applied applied = VulkanDriverStore.applied(this);
+            catalog = DriverCatalog.withImport(applied.catalog, importedId);
+            NativeWorkerService.mark(log, "Vulkan driver: " + applied.result);
+        } catch (RuntimeException | UnsatisfiedLinkError e) {
+            NativeWorkerService.mark(log, "Vulkan driver: catalog not refreshed (" + e + ")");
+        }
+        NativeBridge.nativeLauncherDriverResult(ok, message == null ? "" : message, catalog);
     }
 
     private void openRequestedLink() {

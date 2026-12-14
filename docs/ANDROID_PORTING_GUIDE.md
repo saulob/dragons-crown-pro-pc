@@ -73,7 +73,8 @@ Search the runtime and video core for architecture-specific constructs and class
 
 ## 8. Choose GPU support deliberately
 
-- Start with vendor drivers. Treat Mesa Turnip as an optional, bundled driver for supported Adreno GPUs only.
+- Start with vendor drivers. Bundle Mesa Turnip for supported Adreno GPUs, keep other drivers (PanVK for Mali) an
+  explicit choice, verify which driver really answered, and recover from one that fails at start.
 - If the development device's GPU family has no reference port, put its validation on the critical path.
 
 ## 9. Keep online shared
@@ -98,6 +99,10 @@ Search the runtime and video core for architecture-specific constructs and class
 - Code-cache files trusted without validation: validate them against the image and build, and drop a cache that is
   implicated in a crash.
 - Assuming that a public repository's code can be reused: check each license and its additional terms.
+- Build scripts verified only on a machine that already has the caches and markers: a first build takes other paths.
+  Keep `Set-StrictMode`, test absent, empty, one-item and many-item files, and run the script tests in both Windows
+  PowerShell 5.1 and PowerShell 7 ([ANDROID_BUILD.md](ANDROID_BUILD.md#script-compatibility-and-caches)).
+- A build step that relies on tools another step installs: it fails once that other step is cached.
 
 ## Foundation order used here (phase 02)
 

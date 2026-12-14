@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
@@ -70,6 +71,7 @@ public final class AndroidDiagnosticsTests {
         TouchControlsTests.run(new File(scratch, "touch"));
         DeviceDiagnosticsTests.run(new File(scratch, "device"));
         AndroidTextTests.run(new File(scratch, "text"));
+        DriverStoreTests.run(new File(scratch, "driver-store"));
         System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
         System.exit(failures == 0 ? 0 : 1);
     }
@@ -94,11 +96,13 @@ public final class AndroidDiagnosticsTests {
         return head;
     }
 
-    private static byte[] zip(Object... nameAndBytes) throws IOException {
+    static byte[] zip(Object... nameAndBytes) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream out = new ZipOutputStream(bytes)) {
             for (int i = 0; i < nameAndBytes.length; i += 2) {
-                out.putNextEntry(new ZipEntry((String) nameAndBytes[i]));
+                ZipEntry entry = new ZipEntry((String) nameAndBytes[i]);
+                entry.setTime(946_684_800_000L); // the clock would change a package's hash between two calls
+                out.putNextEntry(entry);
                 Object data = nameAndBytes[i + 1];
                 out.write(data instanceof String ? ((String) data).getBytes(StandardCharsets.UTF_8) : (byte[]) data);
                 out.closeEntry();
@@ -129,8 +133,13 @@ public final class AndroidDiagnosticsTests {
     }
 
     private static DriverPackage.Failure pinRejected(DriverPackage.Source source, File dir, DriverPackage.Pin pin, int api) {
+        return pinRejected(source, dir, pin, api, 4096);
+    }
+
+    private static DriverPackage.Failure pinRejected(DriverPackage.Source source, File dir, DriverPackage.Pin pin, int api,
+            long pageSize) {
         try {
-            DriverPackage.installPinned(source, dir, pin, api, 4096);
+            DriverPackage.installPinned(source, dir, pin, api, pageSize);
             return null;
         } catch (DriverPackage.Rejected e) {
             return e.failure;
@@ -182,54 +191,279 @@ public final class AndroidDiagnosticsTests {
         check(updated.sha256.equals(hex(newer)) && dir.list().length == 1, "bundled driver: an update replaces the old version");
     }
 
+    static DriverPackage.Pin extraPin(String id, String family, String generations, byte[] archive, byte[] library,
+            int minApi, int pageSize) throws Exception {
+        return DriverPackage.Pin.parse("id " + id + "\nrole extra\nname " + id + "\nversion 1.0\nfamily " + family
+                + "\nexperimental yes\ngpus Mali-G57, G77\npackage " + id + ".zip\nsha256 " + hex(archive)
+                + "\nlibrary libvulkan_panfrost.so\nlibrary-sha256 " + hex(library) + "\nmin-api " + minApi + "\npage-size "
+                + pageSize + "\n" + (generations.isEmpty() ? "" : "generations " + generations + "\n"));
+    }
+
+    private static boolean descriptorRejected(String text) {
+        try {
+            DriverPackage.Pin.parse(text);
+            return false;
+        } catch (DriverPackage.Rejected e) {
+            return e.failure == DriverPackage.Failure.BAD_META;
+        }
+    }
+
+    private static void extraDrivers(File root) throws Exception {
+        String meta = "{\"name\": \"PanVK\", \"minApi\": 29, \"libraryName\": \"libvulkan_panfrost.so\"}";
+        byte[] fauxLibrary = elf(183);
+        byte[] kbaseLibrary = elf(183);
+        kbaseLibrary[300] = 9;
+        byte[] fauxArchive = zip("meta.json", meta, "libvulkan_panfrost.so", fauxLibrary);
+        byte[] kbaseArchive = zip("meta.json", meta, "libvulkan_panfrost.so", kbaseLibrary);
+        DriverPackage.Pin faux = extraPin("panvk-faux123", "panvk", "", fauxArchive, fauxLibrary, 29, 4096);
+        DriverPackage.Pin kbase = extraPin("panvk-kbase", "panvk", "", kbaseArchive, kbaseLibrary, 29, 16384);
+        check(faux.role.equals("extra") && faux.family == DriverPackage.Family.PANVK && faux.experimental
+                && faux.gpus.equals("Mali-G57, G77") && faux.generations.isEmpty() && faux.pageSize == 4096,
+                "bundled extra: the descriptor parses");
+        check(faux.deviceError(29, 4096) == null && faux.deviceError(29, 16384).contains("4 KiB")
+                && faux.deviceError(28, 4096).contains("API 29") && kbase.deviceError(29, 16384) == null,
+                "bundled extra: page size and minimum API are checked before anything is extracted");
+        check(descriptorRejected("id x\nrole other\nversion 1\npackage p.zip\nsha256 a\nlibrary l.so\nlibrary-sha256 b\n"
+                        + "min-api 29\nfamily panvk\n")
+                && descriptorRejected("id Bad_Id\nrole extra\nversion 1\npackage p.zip\nsha256 a\nlibrary l.so\n"
+                        + "library-sha256 b\nmin-api 29\nfamily panvk\n")
+                && descriptorRejected("id t\nrole extra\nversion 1\npackage p.zip\nsha256 a\nlibrary l.so\n"
+                        + "library-sha256 b\nmin-api 29\nfamily turnip\n"),
+                "bundled extra: an unknown role, an invalid id and a Turnip without generations are rejected");
+
+        File fauxDir = new File(root, faux.id);
+        File kbaseDir = new File(root, kbase.id);
+        check(pinRejected(() -> new java.io.ByteArrayInputStream(fauxArchive), fauxDir, faux, 33, 16384)
+                == DriverPackage.Failure.BAD_LIBRARY && !fauxDir.exists(),
+                "bundled extra: a 4 KiB-page driver is refused on a 16 KiB-page device before extraction");
+        DriverPackage.Installed a = DriverPackage.installPinned(() -> new java.io.ByteArrayInputStream(fauxArchive), fauxDir, faux,
+                33, 4096);
+        DriverPackage.Installed b = DriverPackage.installPinned(() -> new java.io.ByteArrayInputStream(kbaseArchive), kbaseDir,
+                kbase, 33, 4096);
+        check(a.dir.getParentFile().equals(fauxDir.getCanonicalFile()) && b.dir.getParentFile().equals(kbaseDir.getCanonicalFile())
+                && a.sha256.equals(hex(fauxLibrary)) && b.sha256.equals(hex(kbaseLibrary)),
+                "bundled extra: each driver is extracted into its own directory");
+        check(DriverPackage.installedPin(fauxDir, kbase) == null && DriverPackage.installedPin(kbaseDir, faux) == null,
+                "bundled extra: one driver's files never stand for another's");
+        Files.write(new File(a.dir, a.library).toPath(), new byte[] {1});
+        DriverPackage.Installed repaired = DriverPackage.installPinned(() -> new java.io.ByteArrayInputStream(fauxArchive), fauxDir,
+                faux, 33, 4096);
+        check(DriverPackage.integrityError(repaired) == null && DriverPackage.integrityError(b) == null
+                && kbaseDir.list().length == 1, "bundled extra: repairing one driver leaves the others alone");
+        DriverPackage.Pin wrongFamily = extraPin("turnip-faux123", "turnip", "6 7 8", fauxArchive, fauxLibrary, 29, 4096);
+        check(pinRejected(() -> new java.io.ByteArrayInputStream(fauxArchive), new File(root, "wrong"), wrongFamily, 33, 4096)
+                == DriverPackage.Failure.BAD_META, "bundled extra: a package of another family than its descriptor is rejected");
+    }
+
+    /**
+     * A shared object as an imported driver must be: the HMI hardware module among its dynamic symbols, and DT_NEEDED
+     * entries for {@code needed}.
+     */
+    static byte[] driverElf(int machine, String... needed) {
+        byte[] out = elf(machine);
+        ByteArrayOutputStream strings = new ByteArrayOutputStream();
+        strings.write(0);
+        int hmi = strings.size();
+        strings.writeBytes("HMI\0".getBytes(StandardCharsets.US_ASCII));
+        int[] names = new int[needed.length];
+        for (int i = 0; i < needed.length; i++) {
+            names[i] = strings.size();
+            strings.writeBytes((needed[i] + "\0").getBytes(StandardCharsets.US_ASCII));
+        }
+        byte[] table = strings.toByteArray();
+        System.arraycopy(table, 0, out, 1024, table.length);
+        put(out, 1536 + 24, hmi, 4);
+        put(out, 1536 + 24 + 6, 1, 2); // defined: a section index other than SHN_UNDEF
+        for (int i = 0; i < needed.length; i++) {
+            put(out, 2048 + i * 16, 1, 8); // DT_NEEDED
+            put(out, 2048 + i * 16 + 8, names[i], 8);
+        }
+        long[][] sections = {{3, 1024, table.length, 0, 0}, {11, 1536, 48, 1, 24}, {6, 2048, 16L * (needed.length + 1), 1, 16}};
+        put(out, 40, 3072, 8);
+        put(out, 58, 64, 2);
+        put(out, 60, sections.length + 1, 2);
+        for (int i = 0; i < sections.length; i++) {
+            int at = 3072 + (i + 1) * 64;
+            put(out, at + 4, sections[i][0], 4);
+            put(out, at + 24, sections[i][1], 8);
+            put(out, at + 32, sections[i][2], 8);
+            put(out, at + 40, sections[i][3], 4);
+            put(out, at + 56, sections[i][4], 8);
+        }
+        return out;
+    }
+
+    private static void put(byte[] data, int at, long value, int bytes) {
+        for (int i = 0; i < bytes; i++) data[at + i] = (byte) (value >>> (8 * i));
+    }
+
+    /** Sets a field of every central directory entry, as a tool other than ZipOutputStream would write it. */
+    private static byte[] patchCentral(byte[] zip, int offset, long value, int bytes) {
+        byte[] out = zip.clone();
+        for (int i = 0; i + 46 <= out.length; i++) {
+            if (out[i] == 0x50 && out[i + 1] == 0x4b && out[i + 2] == 1 && out[i + 3] == 2) put(out, i + offset, value, bytes);
+        }
+        return out;
+    }
+
+    private static DriverPackage.Failure rejected(byte[] zip, File packages, DriverPackage.Device device) {
+        try {
+            DriverPackage.install(new java.io.ByteArrayInputStream(zip), packages, device);
+            return null;
+        } catch (DriverPackage.Rejected e) {
+            return e.failure;
+        }
+    }
+
+    private static DriverPackage.Device device(int api, boolean kgsl, boolean mali) {
+        return new DriverPackage.Device(api, 4096, true, kgsl, mali, name -> name.equals("libvendor_only.so"));
+    }
+
     private static void driverPackages(File dir) throws Exception {
         File packages = new File(dir, "packages");
         String meta = "{\"schemaVersion\": 1, \"name\": \"Turnip v26.2.5\", \"description\": \"x\", "
                 + "\"vendor\": \"Mesa\", \"driverVersion\": \"Vulkan 1.4\", \"minApi\": 27, "
                 + "\"libraryName\": \"libvulkan_freedreno.so\", \"extra\": {\"a\": [1, 2]}}";
+        byte[] turnip = driverElf(183, "libc.so", "libm.so");
         DriverPackage.Installed pkg = DriverPackage.install(new java.io.ByteArrayInputStream(
-                zip("meta.json", meta, "libvulkan_freedreno.so", elf(183))), packages, 30, 4096);
+                zip("meta.json", meta, "libvulkan_freedreno.so", turnip)), packages, 30, 4096);
         check(pkg.name.equals("Turnip v26.2.5") && pkg.version.equals("Vulkan 1.4") && pkg.library.equals("libvulkan_freedreno.so"),
                 "driver package: a Turnip package installs with its meta.json");
-        check(pkg.sha256.length() == 64 && pkg.dir.getParentFile().getCanonicalFile().equals(packages.getCanonicalFile()),
-                "driver package: installed under the packages directory with its SHA-256");
+        check(pkg.sha256.length() == 64 && pkg.packageSha().length() == 64 && !pkg.packageSha().equals(pkg.sha256)
+                && pkg.dir.getParentFile().getCanonicalFile().equals(packages.getCanonicalFile()),
+                "driver package: installed under the packages directory with its library and package SHA-256");
+        check(pkg.id().startsWith("Turnip_v26_2_5-") && pkg.id().endsWith(pkg.packageSha().substring(0, 12)),
+                "driver package: the id is stable and tied to the package hash");
         DriverPackage.Installed again = DriverPackage.read(pkg.dir);
-        check(again != null && again.library.equals(pkg.library) && again.sha256.equals(pkg.sha256), "driver package: reads back");
-        check(DriverPackage.install(new java.io.ByteArrayInputStream(zip("meta.json", meta, "libvulkan_freedreno.so", elf(183))),
-                packages, 30, 4096).id().equals(pkg.id()), "driver package: the same package re-imports in place");
+        check(again != null && again.library.equals(pkg.library) && again.sha256.equals(pkg.sha256)
+                && again.family() == DriverPackage.Family.TURNIP && again.minApi() == 27 && again.get("vendor").equals("Mesa")
+                && again.packageSha().equals(pkg.packageSha()), "driver package: reads back with its details");
+        File kept = new File(pkg.dir, "kept-by-the-test");
+        Files.write(kept.toPath(), new byte[] {1});
+        byte[] turnipZip = zip("meta.json", meta, "libvulkan_freedreno.so", turnip);
+        check(DriverPackage.install(new java.io.ByteArrayInputStream(turnipZip), packages, 30, 4096).id().equals(pkg.id()),
+                "driver package: the same package re-imports in place");
+        check(kept.isFile(), "driver package: a valid installation is reused, not reinstalled");
+        Files.write(new File(pkg.dir, "meta.json").toPath(), new byte[] {1});
+        DriverPackage.Installed repaired = DriverPackage.install(new java.io.ByteArrayInputStream(turnipZip), packages, 30, 4096);
+        check(repaired.id().equals(pkg.id()) && !kept.exists()
+                && new File(pkg.dir, "meta.json").length() == meta.getBytes(StandardCharsets.UTF_8).length,
+                "driver package: importing the same package repairs a damaged installation");
 
         check(rejected("not a zip".getBytes(StandardCharsets.UTF_8), packages, 30) == DriverPackage.Failure.BAD_ZIP,
                 "driver package: not a zip is rejected");
-        check(rejected(zip("../evil.so", elf(183), "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+        check(rejected(zip("../evil.so", turnip, "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
                 "driver package: a path traversal entry is rejected");
-        check(rejected(zip("sub/libvulkan_freedreno.so", elf(183), "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
-                "driver package: nested entries are rejected");
-        check(rejected(zip("/abs.so", elf(183)), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+        check(rejected(zip("a/b/libvulkan_freedreno.so", turnip, "a/b/meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: entries two folders deep are rejected");
+        check(rejected(zip("sub/libvulkan_freedreno.so", turnip, "meta.json", meta), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: files split between the root and a folder are rejected");
+        check(rejected(zip("/abs.so", turnip), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
                 "driver package: an absolute entry is rejected");
-        check(rejected(zip("libvulkan_freedreno.so", elf(183)), packages, 30) == DriverPackage.Failure.MISSING_META,
+        check(rejected(zip("meta.json", meta, "Meta.json", meta, "libvulkan_freedreno.so", turnip), packages, 30)
+                == DriverPackage.Failure.UNSAFE_ENTRY, "driver package: duplicate names are rejected");
+        byte[] plain = zip("meta.json", meta, "libvulkan_freedreno.so", turnip);
+        check(rejected(patchCentral(plain, 8, 1, 2), packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY,
+                "driver package: encrypted entries are rejected");
+        byte[] link = patchCentral(patchCentral(plain, 5, 3, 1), 38, 0xA1FF0000L, 4);
+        check(rejected(link, packages, 30) == DriverPackage.Failure.UNSAFE_ENTRY, "driver package: symbolic links are rejected");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", turnip, "padding.bin", new byte[8 << 20]), packages, 30)
+                == DriverPackage.Failure.TOO_LARGE, "driver package: a decompression bomb is rejected before extraction");
+        Object[] many = new Object[2 * 80];
+        for (int i = 0; i < 80; i++) {
+            many[2 * i] = "f" + i + ".txt";
+            many[2 * i + 1] = "x";
+        }
+        check(rejected(zip(many), packages, 30) == DriverPackage.Failure.TOO_LARGE, "driver package: too many files are rejected");
+        check(rejected(zip("libvulkan_freedreno.so", turnip), packages, 30) == DriverPackage.Failure.MISSING_META,
                 "driver package: no meta.json is rejected");
-        check(rejected(zip("meta.json", "{\"libraryName\": ", "libvulkan_freedreno.so", elf(183)), packages, 30) == DriverPackage.Failure.BAD_META,
+        check(rejected(zip("meta.json", "{\"libraryName\": ", "libvulkan_freedreno.so", turnip), packages, 30) == DriverPackage.Failure.BAD_META,
                 "driver package: malformed meta.json is rejected");
-        check(rejected(zip("meta.json", meta.replace("libvulkan_freedreno.so", "../x.so"), "libvulkan_freedreno.so", elf(183)), packages, 30)
+        check(rejected(zip("meta.json", meta.replace("libvulkan_freedreno.so", "../x.so"), "libvulkan_freedreno.so", turnip), packages, 30)
                 == DriverPackage.Failure.BAD_META, "driver package: an unsafe libraryName is rejected");
         check(rejected(zip("meta.json", meta), packages, 30) == DriverPackage.Failure.NO_LIBRARY,
                 "driver package: a missing library is rejected");
-        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", elf(62)), packages, 30) == DriverPackage.Failure.BAD_LIBRARY,
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", driverElf(62)), packages, 30) == DriverPackage.Failure.BAD_LIBRARY,
                 "driver package: a library for another architecture is rejected");
-        byte[] vendorLib = elf(183);
-        java.util.Arrays.fill(vendorLib, 200, 230, (byte) 0);
-        String vendorMeta = meta.replace("libvulkan_freedreno.so", "libvulkan_adreno.so").replace("Mesa", "Qualcomm");
-        check(rejected(zip("meta.json", vendorMeta, "libvulkan_adreno.so", vendorLib), packages, 30) == DriverPackage.Failure.NOT_TURNIP,
-                "driver package: a non-Turnip driver is rejected");
-        check(rejected(zip("meta.json", meta.replace("\"minApi\": 27", "\"minApi\": 99"), "libvulkan_freedreno.so", elf(183)), packages, 30)
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", turnip, "libextra.so", elf(40)), packages, 30)
+                == DriverPackage.Failure.BAD_LIBRARY, "driver package: a dependency for another architecture is rejected");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", elf(183)), packages, 30) == DriverPackage.Failure.NOT_DRIVER,
+                "driver package: a library without the HMI module is not a Vulkan driver");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", driverElf(183, "libmissing.so")), packages, 30)
+                == DriverPackage.Failure.DEPENDENCY, "driver package: a dependency neither the package nor Android has is rejected");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", driverElf(183, "libvendor_only.so")), new File(dir, "vendor"),
+                device(34, true, false)) == null, "driver package: a dependency the device provides is accepted");
+        check(rejected(zip("meta.json", meta.replace("\"minApi\": 27", "\"minApi\": 99"), "libvulkan_freedreno.so", turnip), packages, 30)
                 == DriverPackage.Failure.API, "driver package: a package for a newer Android is rejected");
+
+        File others = new File(dir, "others");
+        DriverPackage.Installed bundledDep = DriverPackage.install(new java.io.ByteArrayInputStream(zip("meta.json", meta,
+                "libvulkan_freedreno.so", driverElf(183, "libextra.so"), "libextra.so", driverElf(183))), others, 30, 4096);
+        check(bundledDep.get("libraries").equals("libextra.so,libvulkan_freedreno.so"),
+                "driver package: a dependency carried by the package is accepted and recorded");
+        DriverPackage.Installed wrapped = DriverPackage.install(new java.io.ByteArrayInputStream(zip("Turnip/", new byte[0],
+                "Turnip/meta.json", meta.replace("\"minApi\": 27, ", "").replace("\"libraryName\": \"libvulkan_freedreno.so\", ", ""),
+                "Turnip/libvulkan_freedreno.so", turnip)), others, 30, 4096);
+        check(wrapped.library.equals("libvulkan_freedreno.so") && new File(wrapped.dir, "meta.json").isFile(),
+                "driver package: a package in one folder and without libraryName (one Vulkan library) installs");
+        String newerMeta = meta.replace("Vulkan 1.4", "Vulkan 1.4.1");
+        DriverPackage.Installed second = DriverPackage.install(new java.io.ByteArrayInputStream(
+                zip("meta.json", newerMeta, "libvulkan_freedreno.so", turnip)), others, 30, 4096);
+        check(!second.id().equals(bundledDep.id()) && DriverPackage.read(bundledDep.dir) != null && DriverPackage.read(second.dir) != null,
+                "driver package: two versions of one driver are kept side by side");
+
+        String panvkMeta = "{\"schemaVersion\": 1, \"name\": \"Mali PanVK\", \"description\": \"PanVK for Mali (kbase)\", "
+                + "\"author\": \"JimVulkan\", \"packageVersion\": \"1.6.0-r10\", \"vendor\": \"Mesa\", \"driverVersion\": \"26.0.0\", "
+                + "\"minApi\": \"31\", \"libraryName\": \"libvulkan_panfrost.so\", \"kernelInterface\": \"kbase\"}";
+        byte[] panvkZip = zip("meta.json", panvkMeta, "libvulkan_panfrost.so", driverElf(183, "libc.so"));
+        File mali = new File(dir, "mali");
+        DriverPackage.Installed panvk = DriverPackage.install(new java.io.ByteArrayInputStream(panvkZip), mali, device(33, false, true));
+        check(panvk.family() == DriverPackage.Family.PANVK && panvk.minApi() == 31 && panvk.get("author").equals("JimVulkan"),
+                "driver package: a PanVK package installs on a Mali device (Android 13)");
+        check(rejected(panvkZip, mali, device(30, false, true)) == DriverPackage.Failure.API,
+                "driver package: PanVK with minApi 31 is refused on Android 11");
+        check(rejected(panvkZip, mali, device(34, true, false)) == DriverPackage.Failure.GPU,
+                "driver package: PanVK is refused on Adreno");
+        check(rejected(zip("meta.json", meta, "libvulkan_freedreno.so", turnip), mali, device(33, false, true))
+                == DriverPackage.Failure.GPU, "driver package: Turnip is refused on Mali");
+        check(rejected(zip("meta.json", meta.replace("\"minApi\": 27", "\"minApi\": 99"), "libvulkan_freedreno.so", turnip), mali,
+                device(33, false, true)) == DriverPackage.Failure.GPU, "driver package: the GPU reason comes before the API one");
+        String[] malis = mali.list();
+        check(malis != null && malis.length == 1, "driver package: refused imports leave the installed one alone");
+
+        File interrupted = new File(dir, "interrupted");
+        java.io.InputStream broken = new java.io.InputStream() {
+            private int left = 70_000;
+
+            @Override
+            public int read() throws IOException {
+                if (left-- <= 0) throw new IOException("the picker's stream ended");
+                return 0;
+            }
+        };
+        DriverPackage.Failure cut = null;
+        try {
+            DriverPackage.install(broken, interrupted, 30, 4096);
+        } catch (DriverPackage.Rejected e) {
+            cut = e.failure;
+        }
+        String[] leftovers = interrupted.list();
+        check(cut == DriverPackage.Failure.IO && leftovers != null && leftovers.length == 0,
+                "driver package: an interrupted import leaves nothing behind");
+
+        check(rejected(Arrays.copyOf(turnipZip, turnipZip.length / 2), packages, 30) != null,
+                "driver package: a truncated package is rejected");
         String[] left = packages.list();
         check(left != null && left.length == 1, "driver package: rejected imports leave nothing behind");
+        DriverPackage.Installed survivor = DriverPackage.read(pkg.dir);
+        check(survivor != null && DriverPackage.integrityError(survivor) == null,
+                "driver package: rejected imports keep the valid installation");
 
-        Map<String, String> parsed = DriverPackage.parseFlatJson("{\"a\": \"x\\u0041\", \"b\": 3, \"c\": true}".getBytes(StandardCharsets.UTF_8));
+        Map<String, String> parsed = DriverPackage.parseFlatJson("﻿{\"a\": \"x\\u0041\", \"b\": 3, \"c\": true}".getBytes(StandardCharsets.UTF_8));
         check("xA".equals(parsed.get("a")) && "3".equals(parsed.get("b")) && "true".equals(parsed.get("c")), "driver package: JSON members");
+        check(DriverPackage.parseInt("31.0", 0) == 31 && DriverPackage.parseInt("x", 7) == 7, "driver package: minApi as a number or a string");
 
-        byte[] small = elf(183);
+        byte[] small = driverElf(183);
         small[64 + 49] = 0x10;
         byte[] smallZip = zip("meta.json", meta, "libvulkan_freedreno.so", small);
         File aligned = new File(dir, "aligned");
@@ -242,6 +476,7 @@ public final class AndroidDiagnosticsTests {
         }
         check(large == DriverPackage.Failure.BAD_LIBRARY, "driver package: 4 KiB segments are rejected on 16 KiB pages");
         pinnedDriver(new File(dir, "default"));
+        extraDrivers(new File(dir, "extras"));
 
         boolean refused = false;
         try {
@@ -250,6 +485,8 @@ public final class AndroidDiagnosticsTests {
             refused = true;
         }
         check(refused && dir.isDirectory(), "driver package: removal outside the packages directory is refused");
+        DriverPackage.removeTree(second.dir, others);
+        check(!second.dir.exists() && DriverPackage.read(bundledDep.dir) != null, "driver package: removing one version keeps the other");
     }
 
     private static void installOperations() {

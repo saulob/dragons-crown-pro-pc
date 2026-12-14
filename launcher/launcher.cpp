@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -32,6 +33,10 @@
 #include "trg/platform.h"
 
 #include "android_gpu_record.h"
+#ifdef __ANDROID__
+#include "android_driver_page.h"
+#include "mobile_nav.h"
+#endif
 #include "character_art.h"
 #include "controller_assignment.h"
 #include "controller_prompts.h"
@@ -59,6 +64,7 @@
 #include "home_page.h"
 #include "integrity_badge.h"
 #include "leaderboard_page.h"
+#include "mobile_dialog.h"
 #include "character_sync.h"
 #include "combat_records.h"
 #include "host.h"
@@ -320,6 +326,12 @@ trg::Theme LauncherTheme() {
     // Warnings stay red-orange so they are never mistaken for the gold accent.
     theme.warn = ImVec4(0.47f, 0.18f, 0.10f, 1.0f);
     theme.warn_dot = ImVec4(1.0f, 0.45f, 0.30f, 1.0f);
+#ifdef __ANDROID__
+    // Solid, darker surfaces and brighter secondary text for a small screen.
+    theme.panel = ImVec4(0.043f, 0.059f, 0.110f, 1.0f);
+    theme.popup = ImVec4(0.063f, 0.086f, 0.155f, 1.0f);
+    theme.dim = ImVec4(0.720f, 0.780f, 0.890f, 1.0f);
+#endif
     return theme;
 }
 
@@ -334,7 +346,8 @@ trg::HeaderPainter LauncherHeader(std::function<ImTextureID(int, int)> art, floa
         };
         fade(kHeaderFade);
         // The PNG carries its own left and bottom fades, so it goes over the faded gradient unchanged.
-        const HeaderArtRect rect = PlaceHeaderArt(c.min.y, c.max.x, c.max.y, art_aspect);
+        const float right = c.max.x - c.reserved_right;
+        const HeaderArtRect rect = PlaceHeaderArt(c.min.y, right, c.max.y, art_aspect);
         const float framebuffer = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1.0f);
         const ImTextureID texture = art(static_cast<int>((rect.max_x - rect.min_x) * framebuffer + 0.5f),
                                         static_cast<int>((rect.max_y - rect.min_y) * framebuffer + 0.5f));
@@ -345,6 +358,12 @@ trg::HeaderPainter LauncherHeader(std::function<ImTextureID(int, int)> art, floa
         for (const HeaderArtStrip& strip : SplitHeaderArt(rect)) {
             c.draw->AddImage(ImTextureRef(texture), ImVec2(strip.min_x, rect.min_y), ImVec2(strip.max_x, rect.max_y),
                              ImVec2(strip.min_u, 0.0f), ImVec2(strip.max_u, 1.0f));
+        }
+        if (c.reserved_right > 0.0f) {  // the art ends before the header's button
+            const ImU32 clear = trg::Col(c.theme.bg, 0.0f), solid = trg::Col(c.theme.bg);
+            c.draw->AddRectFilledMultiColor(ImVec2(right - 32.0f * c.scale, c.min.y), ImVec2(right, c.max.y), clear, solid,
+                                            solid, clear);
+            c.draw->AddRectFilled(ImVec2(right, c.min.y), c.max, solid);
         }
         c.draw->PopClipRect();
     };
@@ -578,7 +597,7 @@ public:
             [this] {
                 if (!ConfirmLeaderboards(settings_)) Log("leaderboards: could not save the confirmation");
             },
-            [this] { GoTo(PageId::kOnline); },
+            [this] { OpenOnline(OnlineTab::kSettings); },
             [this] { GoTo(PageId::kTrophies); },
             [this] { return LocalSnapshotLoader(); },
             [this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); },
@@ -627,7 +646,7 @@ public:
                                   [](std::string_view note) { Log("startup: %.*s", int(note.size()), note.data()); }},
                 shots ? home::Fetch() : home::HttpFetch(std::string("DragonsCrownProPC-Launcher/") + DCP_PORT_VERSION),
                 HomeHooks{[this] { return files_ == GameFileState::kValid; }, [this] { launcher_->RequestPlay(); },
-                          [this] { GoTo(PageId::kPlay); }, [this] { GoTo(PageId::kOnline); },
+                          [this] { GoTo(PageId::kPlay); }, [this] { OpenOnline(OnlineTab::kLobby); },
                           [this] { return ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr); },
                           [this](const uint8_t* rgba, int width, int height) { return host_.CreateTexture(rgba, width, height); },
                           [this](ImTextureID texture) { host_.DestroyTexture(texture); },
@@ -713,6 +732,7 @@ private:
         TrackPlacement();
 #ifdef __ANDROID__
         PollAndroidPick();
+        PollDriverAnswer();
 #endif
         PollInstall();
         PollPrompts();
@@ -924,15 +944,16 @@ private:
     // The game process records its Vulkan device when it starts; the launcher runs no Vulkan of its own, and the
     // system driver it could ask is not the one the game takes.
     void DetectGraphics() {
-        android_gpu_ = android_gpu::Parse(ReadText(UserDir() / "gpu_runtime.txt"));
+        driver_.record = android_gpu::Parse(ReadText(UserDir() / "gpu_runtime.txt"));
+        const AndroidGpuRecord& record = driver_.record;
         cards_ = GraphicsCards{};
-        if (android_gpu_.known) {
+        if (record.known) {
             cards_.state = GraphicsCards::State::kProbed;
             cards_.vulkan = DcpVulkanProbe::Status::Available;
-            cards_.names = {android_gpu_.device};
+            cards_.names = {record.device};
         }
         gpu_names_ = cards_.names;
-        Log("startup: android graphics record %s", android_gpu_.known ? android_gpu_.device.c_str() : "none yet");
+        Log("startup: android graphics record %s", record.known ? record.device.c_str() : "none yet");
     }
 
     // The system picker reaches the one file or folder chosen, without All files access. A folder is copied into the
@@ -983,11 +1004,74 @@ private:
 
     // About: what the game ran on at its last start, recorded by the game process.
     void AndroidDeviceRows(trg::Ui& ui) {
+        const AndroidGpuRecord& record = driver_.record;
         ui.Heading("Graphics at the last game start");
-        const std::string ran = android_gpu::RanOn(android_gpu_);
-        ui.InfoGrid({{"Graphics card", android_gpu_.known ? android_gpu_.device : Tr("Known after the game starts once")},
-                     {"Vulkan driver", ran.empty() ? Tr("Not started yet") : ran},
-                     {"Vulkan version", android_gpu_.api.empty() ? Tr("Not started yet") : android_gpu_.api}});
+        const std::string ran = android_gpu::RanOn(record);
+        const std::string gpu = android_driver::PhysicalGpu(driver_.gl_renderer, driver_.device);
+        std::vector<std::pair<std::string, std::string>> rows = {
+            {"Graphics card", gpu.empty() ? Tr("Unknown") : gpu},
+            {"Vulkan driver", ran.empty() ? Tr("Not started yet") : ran},
+            {"Vulkan version", driver_.LastVulkanVersion()}};
+        if (!driver_.catalog.soc.empty()) rows.push_back({"SoC", driver_.catalog.soc});
+        if (driver_.device.api_level > 0) {
+            rows.push_back({"Android", driver_.AndroidName() + " (API " + std::to_string(driver_.device.api_level) + ")"});
+        }
+        if (record.known) {
+            if (!record.driver_request.empty()) {
+                rows.push_back({"Requested driver", android_gpu::ConfiguredLabel(record.driver_request)});
+            }
+            if (!record.driver_family.empty()) {
+                rows.push_back({"Driver family", android_driver::FamilyName(record.driver_family)});
+            }
+            if (!record.version.empty()) rows.push_back({"Driver version", record.version});
+            if (const android_driver::Entry* entry = driver_.DriverOfKey(record.driver_key)) {
+                rows.push_back({"Driver origin", entry->Imported() ? "Imported" : "Bundled"});
+                rows.push_back({"Package SHA-256", entry->sha.substr(0, 16)});
+            }
+            if (!record.profile.empty()) rows.push_back({"Renderer profile", record.profile});
+            if (record.driver_recovery || (record.driver_family == "system" &&
+                                                 !record.driver_request.empty() &&
+                                                 record.driver_request != "system")) {
+                rows.push_back({"Fallback reason", record.driver_reason});
+            }
+            if (!record.missing.empty()) rows.push_back({"Missing features", record.missing});
+        }
+        ui.InfoGrid(rows);
+    }
+
+    // The app lists the drivers and applies every change; the native policy in this process says what the next game
+    // start loads.
+    void PollDriverAnswer() {
+        driver_.Poll(ImGui::GetTime());
+        const DriverAnswer answer = TakeDriverAnswer();
+        if (!answer.ready) return;
+        const bool listed = driver_.Receive(answer.ok, answer.catalog, answer.message);
+        const AndroidDriverFacts facts = AndroidDriverPolicyFacts();
+        android_driver::Device& device = driver_.device;
+        device = {facts.api_level, facts.kgsl, facts.chip_id, facts.mali, facts.drm_render_node, facts.page_size,
+                  driver_.catalog.gpu};
+        if (device.gpu.name.empty()) device.gpu = {facts.gpu_vendor_id, facts.gpu_device_id, facts.gpu_name};
+        android_driver::IdentifyMali(device, facts.gl_renderer);
+        driver_.gl_renderer = facts.gl_renderer;
+        driver_.android_release = facts.android_release;
+        driver_.next = android_driver::ParseNext(facts.next);
+        if (listed && !driver_.catalog.imported_id.empty()) driver_.OfferImported();
+        if (!answer.message.empty()) {
+            Log("GPU driver: %s", answer.message.c_str());
+            launcher_->SetStatus(TrValue(answer.message), 8.0);
+        }
+    }
+
+    // Play's shortcut to the section at the top of Display.
+    void GpuDriverShortcut(trg::Ui& ui) {
+        driver_.Shortcut(ui, [this] {
+            driver_.FocusSelector();
+            GoTo(PageId::kDisplay);
+        });
+    }
+
+    void GpuDriverRows(trg::Ui& ui) {
+        driver_.Rows(ui);
     }
 #else
     void DetectGraphics() {
@@ -1058,6 +1142,7 @@ private:
         c.theme = LauncherTheme();
 #ifdef __ANDROID__
         c.hints.clear();
+        c.mobile = MobileNavigation();
 #else
         c.hints = "Enter  Play     Alt+F4  Quit     Ctrl+S  Save";
 #endif
@@ -1245,6 +1330,9 @@ private:
             ImGui::PopStyleColor();
             ui.Spacer(4);
         }
+#ifdef __ANDROID__
+        GpuDriverShortcut(ui);
+#endif
         ui.Row("Game files");
         if (removing_build_) {
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0),
@@ -1410,6 +1498,11 @@ private:
         if (const int index = PageIndex(page); index >= 0) {
             launcher_->GoToPage(index);
         }
+    }
+
+    void OpenOnline(OnlineTab tab) {
+        online_page_->ShowTab(tab);
+        GoTo(PageId::kOnline);
     }
 
     bool CopyingPickedFolder() const {
@@ -1756,6 +1849,10 @@ private:
 
     void PageDisplay(trg::Ui& ui) {
         const DcpAspectRatio& previous_aspect = SavedAspectRatio();
+#ifdef __ANDROID__ // the driver decides whether the game renders at all, so it comes first
+        GpuDriverRows(ui);
+        ui.Heading("Screen");
+#endif
 #ifndef __ANDROID__ // Android: the game fills the screen; no window or monitor to choose
         ui.Choice("Display mode", "Borderless Fullscreen fills the monitor. F11 switches while playing.", kDisplayModeKey,
                   "windowed", {{"windowed", "Windowed"}, {"borderless", "Borderless Fullscreen"}}, 2);
@@ -1783,7 +1880,7 @@ private:
                   kTrueUltrawideKey, false, "Off", "On");
         ImGui::EndDisabled();
         CameraRows(ui);
-#ifndef __ANDROID__ // Android: Vulkan only; the game picks Turnip or the system driver itself
+#ifndef __ANDROID__ // Android: Vulkan only; the GPU Driver section chooses the driver
         RendererRow(ui);
         ui.Row("Graphics card", kGraphicsCardHelp);
         GraphicsCardCombo();
@@ -1832,7 +1929,7 @@ private:
         if (ImGui::BeginCombo("##window_size", WindowSizeLabel(current).c_str())) {
             for (const WindowSize size : WindowSizesFor(SavedAspectRatio())) {
                 const bool selected = size == current;
-                if (ImGui::Selectable(WindowSizeLabel(size).c_str(), selected) && !selected) {
+                if (trg::Selectable(WindowSizeLabel(size).c_str(), selected) && !selected) {
                     settings_.SetInt(kWindowWidthKey, size.width);
                     settings_.SetInt(kWindowHeightKey, size.height);
                 }
@@ -1849,7 +1946,7 @@ private:
         const std::string current = settings_.Get(kGraphicsCardKey);
         if (ImGui::BeginCombo("##graphics_card", current.c_str())) {
             for (const std::string& name : gpu_names_) {
-                if (ImGui::Selectable(name.c_str(), name == current) && name != current) {
+                if (trg::Selectable(name.c_str(), name == current) && name != current) {
                     settings_.Set(kGraphicsCardKey, name);
                 }
             }
@@ -1885,7 +1982,7 @@ private:
         if (ImGui::BeginCombo("##renderer", label(*current).c_str())) {
             for (const RendererChoice& choice : kRendererChoices) {
                 const bool selected = &choice == current;
-                if (ImGui::Selectable(label(choice).c_str(), selected) && !selected) {
+                if (trg::Selectable(label(choice).c_str(), selected) && !selected) {
                     settings_.Set(kRendererKey, std::string(choice.key));
                 }
             }
@@ -1897,7 +1994,7 @@ private:
         const int current = settings_.GetInt(kMonitorKey, 1);
         if (ImGui::BeginCombo("##monitor", MonitorLabel(current, displays_).c_str())) {
             for (int i = 1; i <= static_cast<int>(displays_.size()); ++i) {
-                if (ImGui::Selectable(MonitorLabel(i, displays_).c_str(), i == current) && i != current) {
+                if (trg::Selectable(MonitorLabel(i, displays_).c_str(), i == current) && i != current) {
                     settings_.SetInt(kMonitorKey, i);
                 }
             }
@@ -2191,11 +2288,11 @@ private:
         ImGui::BeginDisabled(locked);
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##control", shown.c_str())) {
-            if (ImGui::Selectable(Tr("(none)"), targets == 0)) {
+            if (trg::Selectable(Tr("(none)"), targets == 0)) {
                 chosen = -1;
             }
             for (int target = 0; target < DCP_PAD_TARGET_COUNT; ++target) {
-                if (ImGui::Selectable(Tr(dcp_pad_target_label(target)), targets == (1u << target))) {
+                if (trg::Selectable(Tr(dcp_pad_target_label(target)), targets == (1u << target))) {
                     chosen = target;
                 }
             }
@@ -2327,7 +2424,7 @@ private:
         if (ImGui::BeginCombo("##controller_prompts", Tr(shown))) {
             for (const PromptStyle style : {PromptStyle::kPlayStation, PromptStyle::kXbox}) {
                 const bool selected = style == prompts_installed_;
-                if (ImGui::Selectable(Tr(PromptStyleLabel(style)), selected) && !selected) {
+                if (trg::Selectable(Tr(PromptStyleLabel(style)), selected) && !selected) {
                     StartPatches(style, safe_mode_installed_, PatchAction::kPrompts);
                 }
                 if (selected) {
@@ -2530,6 +2627,14 @@ private:
     void PageBugReport(trg::Ui& ui) { incident_page_->Draw(ui, CurrentReportFacts()); }
 
     void PageAbout(trg::Ui& ui) {
+#ifdef __ANDROID__
+        ui.Centered("Dragon's Crown Pro", trg::layout::kTextSection, ui.theme().accent, ui.fonts().bold);
+        ui.Centered((std::string(Tr("Android Port")) + " \xC2\xB7 v" DCP_PORT_VERSION).c_str(), trg::layout::kTextHelp,
+                    ui.theme().dim);
+        ui.Spacer(10);
+        ui.SponsorCard("Support the project", "This free, open-source project is developed in my spare time.");
+        ui.Spacer(10);
+#else
         ui.SponsorCard(
             "This open source PC port is maintained and developed in my free time. If you enjoy the project and would "
             "like to support its continued development, you can sponsor my work on GitHub.",
@@ -2537,13 +2642,12 @@ private:
         ui.Paragraph("Dragon's Crown Pro for PlayStation 4, running natively on this PC. The game itself is not included; "
                      "it runs from the user's own copy.");
         ui.Spacer(4);
+#endif
         std::error_code ec;
         const std::filesystem::path user = PathFromUtf8(config_.user_dir ? config_.user_dir : "user");
         std::filesystem::create_directories(user, ec);
-#ifdef __ANDROID__ // Android: the app's private storage, which no file manager opens
-        ui.InfoGrid({{"Game files", std::filesystem::is_directory(paths_.app0, ec) ? Utf8(paths_.app0) : Tr("Not installed")},
-                     {"Saves and settings", Utf8(user)}});
-#else
+// Android's private storage opens in no file manager: its paths are listed under Game files below.
+#ifndef __ANDROID__
         if (std::filesystem::is_directory(paths_.app0, ec)) {
             ui.FolderRow("Game files", "Where the prepared game is read from.", "Open game folder", Utf8(paths_.app0));
         }
@@ -2583,13 +2687,30 @@ private:
 #else
         const char* platform = "Linux x86-64 (experimental)";
 #endif
+#ifdef __ANDROID__
+        if (ui.Section("Device information")) {
+            AndroidDeviceRows(ui);
+        }
+        if (ui.Section("Game files")) {
+            ui.InfoGrid(
+                {{"Game files", std::filesystem::is_directory(paths_.app0, ec) ? Utf8(paths_.app0) : Tr("Not installed")},
+                 {"Saves and settings", Utf8(user)}});
+        }
+        if (ui.Section("Project information")) {
+            ui.Paragraph("Dragon's Crown Pro for PlayStation 4, running natively on this PC. The game itself is not "
+                         "included; it runs from the user's own copy.");
+            PortFacts(ui, platform);
+        }
+#else
+        PortFacts(ui, platform);
+#endif
+    }
+
+    void PortFacts(trg::Ui& ui, const char* platform) {
         ui.InfoGrid({{"Port version", DCP_PORT_VERSION},
                      {"Game", InstalledGameName(files_, build_)},
                      {"Renderer", "Vulkan"},
                      {"Platform", platform}});
-#ifdef __ANDROID__
-        AndroidDeviceRows(ui);
-#endif
         char libraries[96];
         std::snprintf(libraries, sizeof(libraries), "SDL %d.%d.%d  \xC2\xB7  Dear ImGui %s  \xC2\xB7  TRG Launcher %s",
                       SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
@@ -2643,7 +2764,11 @@ private:
     std::vector<std::string> gpu_names_;
     GraphicsCards cards_;
 #ifdef __ANDROID__
-    AndroidGpuRecord android_gpu_;
+    AndroidDriverPage driver_{[](const std::string& command) {
+                                  Log("GPU driver: %s", command.c_str());
+                                  SendDriverCommand(command);
+                              },
+                              [](const std::string& reason) { Log("GPU driver: %s", reason.c_str()); }};
 #endif
     trg::Fonts fonts_;
     std::unique_ptr<trg::Launcher> launcher_;

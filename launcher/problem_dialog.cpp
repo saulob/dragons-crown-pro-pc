@@ -49,6 +49,7 @@ void ProblemDialog::Draw(const trg::Fonts& fonts, const trg::Theme& theme) {
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
     if (ImGui::BeginPopupModal(title.c_str(), nullptr, kFlags)) {
+        const bool dismissed = trg::TouchDismissed();
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(Tr("Dragon's Crown Pro PC cannot run on this system."));
         ImGui::Spacing();
@@ -64,7 +65,7 @@ void ProblemDialog::Draw(const trg::Fonts& fonts, const trg::Theme& theme) {
         ImGui::PushStyleColor(ImGuiCol_Text, theme.on_accent);
         const bool clicked = ImGui::Button(Tr("OK"), ImVec2(fonts.size * 6.0f, 0.0f));
         ImGui::PopStyleColor();
-        if (clicked || key) {
+        if (clicked || key || dismissed) {
             ImGui::CloseCurrentPopup();
             open_ = false;
         }

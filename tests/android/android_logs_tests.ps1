@@ -3,6 +3,7 @@
 param([Parameter(Mandatory = $true)][string]$Scratch)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\..\tools\_common.ps1')
 . (Join-Path $PSScriptRoot '..\..\tools\_android_logs.ps1')
 
 $Scratch = [IO.Path]::GetFullPath($Scratch)
@@ -206,6 +207,71 @@ if (-not $removable.StartsWith($Scratch + [IO.Path]::DirectorySeparatorChar, [St
 Remove-Item -LiteralPath $removable -Recurse -Force
 $next = New-NumberedCollection $zipBase
 Test-Case ((Split-Path $next -Leaf) -eq 'android_002') 'collection: a number whose archive remains is not reused'
+
+# The whole collection of a package against a device that answers from a table.
+function Invoke-Adb([string[]]$Arguments) {
+    $key = $Arguments -join ' '
+    if ($script:Device.Fail -contains $key) { return [pscustomobject]@{ Code = 1; Bytes = [byte[]]@(); Error = 'Permission denied' } }
+    $text = if ($script:Device.Answers.ContainsKey($key)) { $script:Device.Answers[$key] } else { '' }
+    return [pscustomobject]@{ Code = 0; Bytes = [byte[]]$Utf8.GetBytes($text); Error = '' }
+}
+
+$app = 'io.github.dragonscrownpropc.dev'
+$script:RepoRoot = $Scratch
+function Invoke-Collection([string]$Case, [hashtable]$Answers, [string[]]$Fail = @()) {
+    $script:Device = @{ Answers = $Answers; Fail = $Fail }
+    $script:Written = New-Object System.Collections.Generic.List[string]
+    $script:Problems = New-Object System.Collections.Generic.List[string]
+    $script:Notes = New-Object System.Collections.Generic.List[string]
+    $out = Join-Path $Scratch "collect-$Case"
+    New-Item -ItemType Directory -Path $out | Out-Null
+    $summary = @(); $threw = ''
+    try { $summary = @(Save-Package $app $out) } catch { $threw = $_.Exception.Message }
+    return [pscustomobject]@{ Dir = Join-Path $out $app; Summary = $summary; Threw = $threw; Problems = @($script:Problems) }
+}
+
+$logs = "exec-out run-as $app ls -1 files/logs"
+$diag = "exec-out run-as $app ls -1 files/logs/diag"
+$state = "exec-out run-as $app ls -1 files/vulkan-driver"
+function Get-Answers([string[]]$Images) {
+    $answers = @{
+        $logs                                                  = "dcp_android_001.log`ndiag`n"
+        "exec-out run-as $app cat files/logs/dcp_android_001.log" = "12:00:00.000 [launcher] build: 20261213-1+local`n"
+        $diag                                                  = (($Images -join "`n") + "`n")
+    }
+    foreach ($image in $Images) { $answers["exec-out run-as $app cat files/logs/diag/$image"] = 'png' }
+    return $answers
+}
+
+$images = @('dcp_diag_001_s0_guest_rt.png', 'dcp_diag_001_s3_swapchain_final.png', 'dcp_diag_001_s4_readback.png')
+foreach ($count in 0, 1, 3) {
+    $chosen = @($images | Select-Object -First $count)
+    $run = Invoke-Collection "images-$count" (Get-Answers $chosen)
+    $saved = @(if (Test-Path -LiteralPath (Join-Path $run.Dir 'diag')) { Get-ChildItem -LiteralPath (Join-Path $run.Dir 'diag') })
+    Test-Case (-not $run.Threw -and $run.Summary -contains "diagnostic images: $count" -and $saved.Count -eq $count -and
+        (Test-Path -LiteralPath (Join-Path $run.Dir 'dcp_android_001.log')) -and (Test-Path -LiteralPath (Join-Path $run.Dir 'exit_info.txt'))) "collection with $count diagnostic images completes"
+}
+
+$answers = @{ $logs = 'ls: files/logs: No such file or directory'; $diag = 'ls: files/logs/diag: No such file or directory' }
+$run = Invoke-Collection 'no-logs' $answers
+Test-Case (-not $run.Threw -and $run.Summary -contains 'session logs: 0 ()' -and $run.Summary -contains 'diagnostic images: 0') 'collection without any log or image still reports'
+
+$answers = Get-Answers @()
+$answers[$state] = "attempt`nbundled`ndefault`ngpu-identity`nhealth`nselection`n"
+$answers["exec-out run-as $app cat files/vulkan-driver/health"] = "failed`textra:panvk-kbase`t1`tstopped`n"
+$dropbox = @('Drop box contents: 2 entries', '========================================',
+    '2026-12-13 16:11:26 data_app_native_crash (text, 100 bytes)', "Process: ${app}:native", 'signal 11', '========================================',
+    '2026-12-13 16:12:00 data_app_native_crash (text, 100 bytes)', 'Process: com.example.other', 'secret') -join "`n"
+$answers['shell dumpsys dropbox --print data_app_native_crash'] = $dropbox
+$run = Invoke-Collection 'state' $answers
+$driver = @(Get-ChildItem -LiteralPath (Join-Path $run.Dir 'driver') | ForEach-Object { $_.Name } | Sort-Object)
+Test-Case (($driver -join ',') -eq 'attempt,gpu-identity,health,selection') 'driver state: the choice, recovery record and GPU identity, no package files'
+$crashes = [IO.File]::ReadAllText((Join-Path $run.Dir 'dropbox_crashes.txt'))
+Test-Case ($crashes.Contains('signal 11') -and -not $crashes.Contains('com.example.other') -and -not $crashes.Contains('secret')) 'dropbox: only this package''s crash reports'
+
+$run = Invoke-Collection 'denied' (Get-Answers @($images[0])) @("exec-out run-as $app cat files/logs/diag/$($images[0])", 'shell dumpsys dropbox --print data_app_crash')
+Test-Case (-not $run.Threw -and @($run.Problems | Where-Object { $_ -like '*dropbox data_app_crash*' }).Count -eq 1 -and
+    (Test-Path -LiteralPath (Join-Path $run.Dir 'dcp_android_001.log'))) 'a refused read is reported and the rest is still collected'
 
 if ($script:Failures) { Write-Output "$($script:Failures) failed"; exit 1 }
 Write-Output 'all Android log collection tests passed'

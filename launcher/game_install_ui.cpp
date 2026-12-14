@@ -49,7 +49,7 @@ std::optional<InstallSelection> InstallSourceMenu(bool open, PackageKind kind, c
     if (!ImGui::BeginPopup(popup)) return std::nullopt;
     std::optional<InstallSelection> chosen;
     for (const InstallSource source : {InstallSource::kPackage, InstallSource::kFolder}) {
-        if (ImGui::Selectable(InstallSourceLabel(source))) chosen = InstallSelection{source, kind};
+        if (trg::Selectable(InstallSourceLabel(source))) chosen = InstallSelection{source, kind};
         if (source == InstallSource::kPackage) ImGui::SetItemDefaultFocus();
     }
     ImGui::EndPopup();
@@ -108,12 +108,13 @@ RemoveVersionChoice RemoveVersionDialog::Draw(float scale) {
         }
         return RemoveVersionChoice::kNone;
     }
+    const bool dismissed = trg::TouchDismissed();
     ImGui::TextUnformatted(Tr(blocked_ ? "Cannot remove this version" : "Remove this version?"));
     ImGui::Spacing();
     ImGui::TextWrapped("%s", message_.c_str());
     ImGui::Spacing();
     RemoveVersionChoice choice = RemoveVersionChoice::kNone;
-    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool escape = dismissed || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (blocked_) {
         if (ImGui::Button(Tr("OK")) || escape) choice = RemoveVersionChoice::kAcknowledged;
     } else {

@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -182,6 +184,47 @@ inline std::string_view ToString(StoreVerdict verdict) {
         return "written on another GPU or by another cache version";
     }
     return "unknown";
+}
+
+/// The Vulkan driver a process really loaded. Two Turnip or PanVK builds report the same vendor,
+/// device and driver ids, so the package and its library take part too.
+struct DriverCacheIdentity {
+    std::string driver_key; // "system", "bundled:turnip", "extra:panvk-kbase", "custom:<id>"
+    std::string package_version;
+    std::string library_sha256;
+    std::uint32_t vendor_id{};
+    std::uint32_t device_id{};
+    std::uint32_t driver_id{};
+    std::uint32_t driver_version{};
+    std::string device_name;
+    std::array<std::uint8_t, 16> pipeline_cache_uuid{};
+};
+
+/// The cache folder suffix of one loaded driver: a readable key and a digest of everything a
+/// compatible cache depends on, so another driver, version or library never opens it.
+inline std::string DriverCacheNamespace(const DriverCacheIdentity& identity) {
+    std::vector<std::uint8_t> bytes;
+    const auto text = [&bytes](std::string_view value) {
+        Detail::Append(bytes, std::uint32_t(value.size()));
+        bytes.insert(bytes.end(), value.begin(), value.end());
+    };
+    text(identity.driver_key.empty() ? "system" : identity.driver_key);
+    text(identity.package_version);
+    text(identity.library_sha256);
+    Detail::Append(bytes, identity.vendor_id);
+    Detail::Append(bytes, identity.device_id);
+    Detail::Append(bytes, identity.driver_id);
+    Detail::Append(bytes, identity.driver_version);
+    text(identity.device_name);
+    bytes.insert(bytes.end(), identity.pipeline_cache_uuid.begin(), identity.pipeline_cache_uuid.end());
+    std::string key;
+    for (const char c : identity.driver_key.empty() ? std::string("system") : identity.driver_key) {
+        const bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (key.size() < 40) key += keep ? c : (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : '-';
+    }
+    char digest[17];
+    std::snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(Fnv1a(bytes)));
+    return "-drv-" + key + "-" + digest;
 }
 
 /// Driver-dependent: recorded after a pipeline failed while the warm-up built in parallel.

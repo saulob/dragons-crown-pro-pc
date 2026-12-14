@@ -22,12 +22,13 @@ const char* OnlineTabLabel(OnlineTab tab) {
 
 std::vector<OnlineSection> OnlinePageSections(bool on, OnlineTab tab, size_t friend_requests, bool lobby_visible) {
     if (!on) {
-        return {OnlineSection::kOnlinePlay};
+        return {OnlineSection::kTabs, tab == OnlineTab::kSettings ? OnlineSection::kOnlinePlay : OnlineSection::kOnlineOff};
     }
-    std::vector<OnlineSection> sections{OnlineSection::kOnlinePlay, OnlineSection::kTabs};
+    std::vector<OnlineSection> sections{OnlineSection::kTabs};
     switch (tab) {
     case OnlineTab::kSettings:
-        for (const OnlineSection section : {OnlineSection::kOnlineName, OnlineSection::kFriendCode,
+        for (const OnlineSection section : {OnlineSection::kCharacterIntegrity, OnlineSection::kOnlinePlay,
+                                            OnlineSection::kParticipation, OnlineSection::kOnlineName, OnlineSection::kFriendCode,
                                             OnlineSection::kConnectionTest, OnlineSection::kPingDisplay,
                                             OnlineSection::kEarlyStoryOnline}) {
             sections.push_back(section);

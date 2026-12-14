@@ -1,10 +1,10 @@
 # Android (ARM64)
 
-Status: **experimental, first released in v2.0.0.** The Android port runs the game's own x86-64 code on ARM64 through
+Status: **experimental, first released in v2.0.0; 2.1.0, with the bundled GPU drivers, is in preparation.** The Android port runs the game's own x86-64 code on ARM64 through
 FEXCore (an embedded CPU translator), with the same PS4 runtime replacement, Vulkan video core, launcher, settings,
 saves and online client as the Windows and Linux builds. It is not a general emulator and does not emulate a PS4.
 
-What is true of v2.0.0, and what is not:
+What is true of the current source, and what is not:
 
 - The package is an ARM64 (`arm64-v8a`) APK for Android 11 (API 30) and newer, aligned for 16 KiB pages. Its CPU
   translator needs a kernel with 4 KiB pages, so devices that run a 16 KiB-page kernel stop at startup, before any game code or graphics start, with
@@ -15,9 +15,14 @@ What is true of v2.0.0, and what is not:
 - The maintainer has run the port on physical devices. There is no automated Android device test: the repository's
   automated checks are host-side (native model tests, Java tests and package validation scripts). Performance, device
   compatibility and long-session stability are not established, and no list of working devices exists.
-- Qualcomm Adreno is the target GPU, through a bundled Mesa Turnip driver. Arm Mali and other GPUs run on the system driver and
-  are experimental: the Mali-G57 MC2 tested during bring-up did not meet the renderer's requirements at the time (see
-  [ANDROID_VULKAN.md](ANDROID_VULKAN.md)).
+- Qualcomm Adreno is the target GPU. The APK bundles Mesa Turnip (Android 14 and newer) and Mesa Turnip Legacy (Android
+  11 to 13, and the fallback on 14 and newer after Mesa Turnip failed), Turnip faux123 and three experimental PanVK builds for Mali, with no download and no root. Arm Mali and
+  other GPUs use the phone's driver unless you choose another, and are experimental: the Mali-G57 MC2 tested during
+  bring-up shows a black screen with its own driver and runs with PanVK Faux123 2.0.0 (about 21 FPS), which Automatic
+  uses on that phone (Realme 10, Android 14) only; **no other bundled
+  or imported driver is validated with this game on a device.** The Display page's **GPU Driver** section (first on the
+  page, with a shortcut on Play) chooses, imports and removes drivers and recovers from one that fails. See [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) for the catalog, selection,
+  compatibility and [troubleshooting](ANDROID_VULKAN.md#troubleshooting).
 - Desktop-only rows (window modes, Keyboard Player, Controller Assignment, OpenGL and Direct3D 11, overlay programs and the desktop
   updater) are not shown on Android.
 - The public APK is `io.github.dragonscrownpropc` ("Dragon's Crown Pro PC", versionCode 20000), signed with the

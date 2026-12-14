@@ -64,25 +64,55 @@ function Test-AdrenotoolsPackage([byte[]]$NativeBytes, [string[]]$Entries, [stri
     return $null
 }
 
-# android\turnip-driver.txt: the Turnip package an arm64 -Gpu build bundles.
-function Read-TurnipPin([string]$Descriptor) {
+# android\drivers\<id>.txt: one Vulkan driver package an arm64 -Gpu build bundles.
+function Read-DriverPin([string]$Descriptor) {
     $pin = @{ Needs = @() }
     foreach ($line in Get-Content -LiteralPath $Descriptor) {
         if ($line -match '^\s*(#|$)') { continue }
         $key, $value = $line.Trim() -split '\s+', 2
         if ($key -eq 'needs') { $pin.Needs += $value } else { $pin[$key] = $value }
     }
-    foreach ($key in 'version', 'tag', 'package', 'url', 'sha256', 'library', 'library-sha256', 'min-api', 'generations') {
+    foreach ($key in 'id', 'role', 'name', 'version', 'family', 'experimental', 'gpus', 'source', 'corresponding-source',
+        'tag', 'package', 'url', 'sha256', 'library', 'library-sha256', 'min-api', 'page-size', 'license') {
         if (-not $pin[$key]) { throw "$Descriptor has no $key" }
     }
-    foreach ($key in 'package', 'library') {
+    if ($pin.id -cnotmatch '^[a-z0-9][a-z0-9-]*$' -or [IO.Path]::GetFileNameWithoutExtension($Descriptor) -cne $pin.id) {
+        throw "${Descriptor}: id '$($pin.id)' must be the file name, in lowercase letters, digits and dashes"
+    }
+    if ($pin.role -cnotin 'bundled', 'legacy', 'extra') { throw "${Descriptor}: role must be bundled, legacy or extra" }
+    if ($pin.family -cnotin 'turnip', 'panvk') { throw "${Descriptor}: family must be turnip or panvk" }
+    if ($pin.experimental -cnotin 'yes', 'no') { throw "${Descriptor}: experimental must be yes or no" }
+    if ($pin['page-size'] -notin '4096', '16384') { throw "${Descriptor}: page-size must be 4096 or 16384" }
+    if ($pin.family -eq 'turnip' -and $pin.generations -notmatch '^[678]( [678])*$') { throw "${Descriptor}: a Turnip package needs Adreno generations" }
+    if ($pin.family -eq 'panvk' -and $pin.models -cnotmatch '^G\d+(-Ultra|-Premium|-Pro)?( G\d+(-Ultra|-Premium|-Pro)?)*$') { throw "${Descriptor}: a PanVK package needs its upstream's Mali models (G57 G610 ...)" }
+    if ($pin.role -ne 'extra' -and $pin.family -ne 'turnip') { throw "${Descriptor}: only Turnip is chosen automatically" }
+    if ($pin['min-api'] -notmatch '^\d+$') { throw "${Descriptor}: min-api is not a number" }
+    foreach ($key in 'sha256', 'library-sha256') {
+        if ($pin[$key] -cnotmatch '^[0-9a-f]{64}$') { throw "${Descriptor}: $key is not a lowercase SHA-256" }
+    }
+    foreach ($key in 'package', 'library', 'license') {
         if ($pin[$key] -notmatch '^[A-Za-z0-9_][A-Za-z0-9._-]*$') { throw "${Descriptor}: $key is not a plain file name" }
     }
+    if (-not $pin.Needs.Count) { throw "${Descriptor}: no needs lines (the library's DT_NEEDED)" }
     return $pin
 }
 
-# $null for an ELF64 little-endian AArch64 shared object whose LOAD segments are 16 KiB-aligned, else why not.
-function Test-AndroidDriverElf([byte[]]$Bytes) {
+# Every descriptor of android\drivers, by id: one Turnip for Automatic, one Turnip Legacy, any number chosen by hand.
+function Read-DriverCatalog([string]$Directory) {
+    $pins = @(Get-ChildItem -LiteralPath $Directory -Filter '*.txt' -File | Sort-Object Name | ForEach-Object { Read-DriverPin $_.FullName })
+    foreach ($role in 'bundled', 'legacy') {
+        $count = @($pins | Where-Object { $_.role -eq $role }).Count
+        if ($count -ne 1) { throw "$Directory has $count drivers with role $role; exactly one is required" }
+    }
+    foreach ($key in 'package', 'library-sha256') {
+        $dup = @($pins | Group-Object { $_[$key] } | Where-Object Count -gt 1)
+        if ($dup.Count) { throw "$Directory bundles the same $key twice: $($dup[0].Name)" }
+    }
+    return ,$pins
+}
+
+# $null for an ELF64 little-endian AArch64 shared object whose LOAD segments fit $PageSize-byte pages, else why not.
+function Test-AndroidDriverElf([byte[]]$Bytes, [uint64]$PageSize = 0x4000) {
     if ($Bytes.Length -lt 64 -or $Bytes[0] -ne 0x7f -or $Bytes[1] -ne 0x45 -or $Bytes[2] -ne 0x4c -or $Bytes[3] -ne 0x46) { return 'not an ELF file' }
     if ($Bytes[4] -ne 2 -or $Bytes[5] -ne 1) { return 'not a 64-bit little-endian ELF file' }
     if ([BitConverter]::ToUInt16($Bytes, 18) -ne 183) { return 'not an AArch64 library' }
@@ -96,9 +126,38 @@ function Test-AndroidDriverElf([byte[]]$Bytes) {
         $header = [int]($table + $i * $size)
         if ([BitConverter]::ToUInt32($Bytes, $header) -ne 1) { continue }
         $loads++
-        if ([BitConverter]::ToUInt64($Bytes, $header + 48) -lt 0x4000) { return 'LOAD segments are not 16 KiB-aligned' }
+        if ([BitConverter]::ToUInt64($Bytes, $header + 48) -lt $PageSize) { return "LOAD segments are not aligned for $PageSize-byte pages" }
     }
     if (-not $loads) { return 'no LOAD segment' }
+    return $null
+}
+
+# The Android API level the library was compiled for (.note.android.ident), or 0 when it carries no such note.
+function Get-AndroidNoteApi([byte[]]$Bytes) {
+    $name = [Text.Encoding]::ASCII.GetBytes("Android`0")
+    for ($at = 12; $at -le $Bytes.Length - 24; $at += 4) {
+        if ($Bytes[$at] -ne 0x41 -or [BitConverter]::ToUInt32($Bytes, $at - 12) -ne 8 -or [BitConverter]::ToUInt32($Bytes, $at - 4) -ne 1) { continue }
+        $match = $true
+        for ($i = 1; $i -lt 8; $i++) { if ($Bytes[$at + $i] -ne $name[$i]) { $match = $false; break } }
+        if ($match -and [BitConverter]::ToUInt32($Bytes, $at - 8) -ge 4) { return [int][BitConverter]::ToUInt32($Bytes, $at + 8) }
+    }
+    return 0
+}
+
+$script:BionicVersionApi = @{ LIBC_N = 24; LIBC_O = 26; LIBC_P = 28; LIBC_Q = 29; LIBC_R = 30; LIBC_S = 31; LIBC_T = 33; LIBC_U = 34; LIBC_V = 35; LIBC_W = 36 }
+
+# The minimum Android version a library really needs must not exceed what its descriptor declares: the API it was
+# compiled for and the newest Bionic symbol version it imports, and only the libraries the descriptor lists.
+function Test-DriverLibrary($Pin, [string[]]$Needed, [string[]]$Versions, [int]$NoteApi) {
+    $unexpected = @($Needed | Where-Object { $Pin.Needs -notcontains $_ })
+    if (-not $Needed.Count -or $unexpected.Count) { return "$($Pin.library) has unexpected dependencies: $($unexpected -join ', ')" }
+    $minApi = [int]$Pin['min-api']
+    if ($NoteApi -gt $minApi) { return "$($Pin.library) was compiled for Android API $NoteApi, newer than its descriptor's $minApi" }
+    foreach ($version in $Versions) {
+        $api = $script:BionicVersionApi[$version]
+        if ($null -eq $api -and $version -ne 'LIBC') { return "$($Pin.library) imports the unknown Bionic version $version" }
+        if ($api -gt $minApi) { return "$($Pin.library) imports $version symbols (Android API $api), newer than its descriptor's $minApi" }
+    }
     return $null
 }
 
@@ -118,41 +177,54 @@ function Get-BytesSha256([byte[]]$Bytes) {
 }
 
 # What the archive holds must be what the descriptor and the in-app installer expect; nothing in it is executed.
-function Test-TurnipPackage([string]$Archive, $Pin) {
+function Test-DriverPackage([string]$Archive, $Pin) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
         $nested = @($zip.Entries | Where-Object { $_.FullName -match '[/\\:]' })
-        if ($nested.Count) { return "the Turnip package has an entry outside its root: $($nested[0].FullName)" }
+        if ($nested.Count) { return "the package has an entry outside its root: $($nested[0].FullName)" }
         $metaBytes = Read-ZipEntryBytes $zip 'meta.json'
-        if ($null -eq $metaBytes) { return 'the Turnip package has no meta.json' }
+        if ($null -eq $metaBytes) { return 'the package has no meta.json' }
         try { $meta = [Text.Encoding]::UTF8.GetString($metaBytes) | ConvertFrom-Json }
-        catch { return 'the Turnip package meta.json is not valid JSON' }
+        catch { return 'the package meta.json is not valid JSON' }
         $declared = @{}
         foreach ($property in $meta.PSObject.Properties) { $declared[$property.Name] = "$($property.Value)" }
-        if ($declared['libraryName'] -cne $Pin['library']) { return "the Turnip package names '$($declared['libraryName'])', not $($Pin['library'])" }
-        if ($declared['minApi'] -ne $Pin['min-api']) { return "the Turnip package needs API '$($declared['minApi'])', the descriptor says $($Pin['min-api'])" }
+        if ($declared['libraryName'] -cne $Pin['library']) { return "the package names '$($declared['libraryName'])', not $($Pin['library'])" }
+        if ($declared['minApi'] -ne $Pin['min-api']) { return "the package needs API '$($declared['minApi'])', the descriptor says $($Pin['min-api'])" }
+        $text = "$($declared['name']) $($declared['description']) $($declared['author']) $($declared['backend']) $($Pin['library'])".ToLowerInvariant()
+        $family = if ($text -match 'panvk|panfrost|panthor') { 'panvk' } elseif ($text -match 'turnip|freedreno') { 'turnip' } else { 'other' }
+        if ($family -ne $Pin.family) { return "the package describes a $family driver, the descriptor says $($Pin.family)" }
         $library = Read-ZipEntryBytes $zip $Pin['library']
-        if ($null -eq $library) { return "the Turnip package lacks $($Pin['library'])" }
+        if ($null -eq $library) { return "the package lacks $($Pin['library'])" }
         if ((Get-BytesSha256 $library) -ne $Pin['library-sha256']) { return "$($Pin['library']) does not match its pinned SHA-256" }
-        $elf = Test-AndroidDriverElf $library
+        $elf = Test-AndroidDriverElf $library ([uint64]$Pin['page-size'])
         if ($elf) { return "$($Pin['library']): $elf" }
+        $others = @($zip.Entries | Where-Object { $_.FullName -like '*.so' -and $_.FullName -cne $Pin['library'] })
+        if ($others.Count) { return "the package holds libraries the descriptor does not pin: $($others.FullName -join ', ')" }
         return $null
     } finally { $zip.Dispose() }
 }
 
-# The APK carries the verified package and its descriptor exactly when the build loads Turnip.
-function Test-TurnipAssets([string[]]$Entries, [string]$PackageSha256, $Pin, [bool]$Expected) {
-    $assets = @($Entries | Where-Object { $_ -like 'assets/turnip/*' })
+# The APK carries every pinned package with its descriptor and license exactly when the build loads drivers.
+function Test-DriverAssets([string[]]$Entries, [hashtable]$PackageSha256, $Pins, [bool]$Expected) {
+    $assets = @($Entries | Where-Object { $_ -like 'assets/drivers/*' -or $_ -like 'assets/turnip/*' -or $_ -like 'assets/turnip-legacy/*' })
     if (-not $Expected) {
-        if ($assets.Count) { return "the package holds a Turnip driver although this build cannot load it: $($assets -join ', ')" }
+        if ($assets.Count) { return "the package holds a GPU driver although this build cannot load it: $($assets -join ', ')" }
         return $null
     }
-    foreach ($name in 'assets/turnip/turnip-driver.txt', "assets/turnip/$($Pin['package'])", 'assets/licenses/turnip/Mesa-Turnip-LICENSE.txt') {
-        if ($Entries -notcontains $name) { return "the APK lacks $name" }
+    $known = @()
+    foreach ($pin in $Pins) {
+        $descriptor = "assets/drivers/$($pin.id)/driver.txt"
+        $archive = "assets/drivers/$($pin.id)/$($pin.package)"
+        $license = "assets/licenses/drivers/$($pin.license)"
+        foreach ($name in $descriptor, $archive, $license) {
+            if ($Entries -notcontains $name) { return "the APK lacks $name ($($pin.name) $($pin.version))" }
+        }
+        if ($PackageSha256[$pin.id] -ne $pin.sha256) { return "$($pin.name) in the APK does not match its pinned SHA-256" }
+        $known += $descriptor, $archive
     }
-    if ($assets.Count -ne 2) { return "unexpected files in assets/turnip: $($assets -join ', ')" }
-    if ($PackageSha256 -ne $Pin['sha256']) { return 'the Turnip package in the APK does not match its pinned SHA-256' }
+    $unexpected = @($assets | Where-Object { $known -notcontains $_ })
+    if ($unexpected.Count) { return "unexpected driver files in the APK: $($unexpected -join ', ')" }
     return $null
 }
 
@@ -277,22 +349,35 @@ function Test-RemovableOutput([string]$Path, [string]$Directory) {
 function Invoke-BoundedProcess([string]$File, [string[]]$Arguments, [int]$TimeoutSeconds) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
-    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    # Windows PowerShell has no ArgumentList: one command line, quoted as the C runtime splits it.
+    $info.Arguments = (@($Arguments) | ForEach-Object {
+            if ($_ -match '[\s"]' -or $_ -eq '') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' } else { $_ }
+        }) -join ' '
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($info)
-    $processId = $process.Id
-    $out = $process.StandardOutput.ReadToEndAsync()
-    $err = $process.StandardError.ReadToEndAsync()
-    $finished = $process.WaitForExit($TimeoutSeconds * 1000)
-    if (-not $finished) {
-        try { $process.Kill($true) } catch { }
-        $null = $process.WaitForExit(10000)
-    }
-    $lines = @(($out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()) -split "\r?\n" | Where-Object { $_ })
-    [pscustomobject]@{ TimedOut = (-not $finished); ExitCode = $(if ($finished) { $process.ExitCode } else { $null }); Lines = $lines
-                       Seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1); ProcessId = $processId }
+    try {
+        $processId = $process.Id
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+        if (-not $finished) {
+            # No Kill($true) in Windows PowerShell. taskkill only while ours still runs: the open handle keeps its id.
+            try { $process.Kill($true) } catch {
+                if (-not $process.HasExited) {
+                    try { & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $processId /T /F 2>&1 | Out-Null } catch { }
+                }
+            }
+            $null = $process.WaitForExit(10000)
+        }
+        # A process left holding a pipe must not turn the limit into an endless read.
+        $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out, $err), 10000)
+        $text = foreach ($reader in $out, $err) { if ($reader.IsCompleted) { $reader.Result } }
+        $lines = @(($text -join "`n") -split "\r?\n" | Where-Object { $_ })
+        [pscustomobject]@{ TimedOut = (-not $finished); ExitCode = $(if ($finished) { $process.ExitCode } else { $null }); Lines = $lines
+                           Seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1); ProcessId = $processId }
+    } finally { $process.Dispose() }
 }

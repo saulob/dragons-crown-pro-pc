@@ -5,7 +5,7 @@ the runtime, hooks, memory, signals and timing. The current model is described i
 [ANDROID_ARCHITECTURE.md](ANDROID_ARCHITECTURE.md); reference projects are in [ANDROID_REFERENCES.md](ANDROID_REFERENCES.md).
 
 Nothing in this document has been built or run on ARM64. Phase 02 implemented the guest-CPU interface and the
-FEXCore backend (see [The guest-CPU interface](#the-guest-cpu-interface-implemented-in-phase-02-not-built)) and the
+FEXCore backend (see [The guest-CPU interface](#the-guest-cpu-interface-phase-02-built-into-the-first-arm64-package-in-and-03-not-yet-run-successfully)) and the
 synthetic self-tests ([ANDROID_TESTING.md](ANDROID_TESTING.md)); none of it has been compiled yet.
 
 ## What the guest code needs

@@ -100,20 +100,45 @@ final class DeviceReport {
         }
     }
 
+    /**
+     * The lobby accepts only turnip and system (server/lobby/src/device_diagnostics.js); a run on PanVK or another
+     * imported driver reports no driver kind rather than a wrong one.
+     */
+    static String driverKind(Map<String, String> record) {
+        String family = record.get("driver_family");
+        if (family == null) return "1".equals(record.get("turnip")) ? "turnip" : "system";
+        if (family.equals("turnip") || family.equals("system")) return family;
+        return null;
+    }
+
+    static String configuredKind(String request) {
+        if (request == null) return null;
+        switch (request) {
+            case "auto":
+            case "system":
+            case "turnip":
+                return request;
+            case "turnip-legacy":
+                return "turnip";
+            default:
+                return null;
+        }
+    }
+
     static Map<String, Object> graphics(Map<String, String> record, SessionStats stats) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (!record.isEmpty()) {
             putText(out, "vulkan_device", record.get("device"));
-            out.put("driver", "1".equals(record.get("turnip")) ? "turnip" : "system");
+            String driver = driverKind(record);
+            if (driver != null) out.put("driver", driver);
             putText(out, "driver_version", record.get("version"));
             putText(out, "vulkan_version", record.get("api"));
             putText(out, "profile", record.get("profile"));
             out.put("backend", "vulkan");
         }
         if (stats != null) {
-            String configured = stats.driverConfigured;
-            if ("auto".equals(configured) || "turnip".equals(configured) || "system".equals(configured))
-                out.put("driver_configured", configured);
+            String configured = configuredKind(stats.driverConfigured);
+            if (configured != null) out.put("driver_configured", configured);
             if (stats.renderWidth > 0 && stats.renderHeight > 0 && stats.renderWidth <= 16384 && stats.renderHeight <= 16384) {
                 out.put("render_width", stats.renderWidth);
                 out.put("render_height", stats.renderHeight);

@@ -1,4 +1,4 @@
-Turnip, Mesa's Vulkan driver for Qualcomm Adreno GPUs, as bundled in assets/turnip
+Mesa Turnip 26.3.1, Mesa's Vulkan driver for Qualcomm Adreno GPUs, as bundled in assets/drivers/turnip
 
 Source: https://gitlab.freedesktop.org/mesa/mesa, tag mesa-26.3.1 (commit fec8830e9c94b1d67f3d8469467d5529fb2978cd),
 without modifications. Binary built by https://github.com/v3kt0r-87/Mesa-Turnip-Builder, release 29_nov_2026

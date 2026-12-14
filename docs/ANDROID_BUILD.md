@@ -1,14 +1,9 @@
 # Android build
 
-Status: **FEXCore builds on Windows; no APK has been produced yet.** Phase 02 added the Gradle project (`android/`),
-the native library (`android/native/`, `libdcp_android.so`) and the build script `tools/build-android.ps1`. Confirmed by
-the owner's build log (`build_593.log`): NDK r30 (30.0.16248370, clang 21) installed itself, the C++20 probes passed,
-the FEXCore headers compiled, all 184 FEXCore steps succeeded in `build/android/fex/build-arm64-<hash>`, and Gradle
-configured and compiled the Java sources. Native compilation of `libdcp_android.so` then stopped on the FEX
-integration (the syscall handler lacked `LookupExecutableFileSection`, below); that and the compiler warnings of the
-log are corrected, and the native library and the APK have still not been built. Compilation success is not runtime
-validation: nothing here has run on a device. The desktop build (`tools/build.ps1`, `tools/build.sh`) is unchanged apart from one new test target (see
-[ANDROID_TESTING.md](ANDROID_TESTING.md)).
+Status: **the APK builds on Windows.** The Gradle project is in `android/`, the native library in `android/native/`
+(`libdcp_android.so`) and the build script is `tools/build-android.ps1`. Compilation success is not runtime validation;
+device results are in [ANDROID_TESTING.md](ANDROID_TESTING.md). The desktop builds use `tools/build.ps1` and
+`tools/build.sh`.
 
 ## Principles
 
@@ -105,8 +100,8 @@ appearance runtime and the launcher.
 `-Gpu` (optional, experimental, arm64-v8a only) also builds the video core and links it into `libdcp_android.so`. It
 copies the needed headers from the MSYS2 CLANG64 installation into `build\android\gpu-deps` and uses its `glslang`
 (neither is version-pinned), and packages the video core's license texts under `assets/licenses/gpu`. Package
-validation requires the video core in a `-Gpu` APK and rejects it in any other. The native library of the `-Gpu`
-configuration compiles and links; its APK has not been packaged yet.
+validation requires the video core in a `-Gpu` APK and rejects it in any other. With `-Gpu` on arm64-v8a the APK
+also carries libadrenotools and the [bundled GPU drivers](#libadrenotools-and-bundled-drivers).
 
 ```powershell
 .\tools\build-android.ps1 -Fex -Gpu
@@ -324,7 +319,7 @@ linker never pulls those objects. This is static inspection; the link itself has
 The FEX header directories are `SYSTEM` include directories of the target (`android/native/fex_includes.cmake`), so FEX's
 own warnings are hidden while the project's `-Wall -Wextra` still applies to its sources.
 
-## libadrenotools and Turnip
+## libadrenotools and bundled drivers
 
 `.\tools\build-android.ps1 -Fex -Gpu` is the whole procedure: no WSL, no Mesa build and no manual download. With
 `-Gpu` on arm64-v8a, the script:
@@ -334,13 +329,49 @@ own warnings are hidden while the project's `-Wall -Wextra` still applies to its
   `max-page-size=16384`, 4 jobs) in a build directory named by its inputs, which the next build reuses;
 - hands the build directory to CMake (`DCP_ADRENOTOOLS_*`, linked into `libdcp_android.so`) and the two hooks to
   Gradle as `jniLibs`;
-- downloads the Turnip package of `android/turnip-driver.txt` into `cache/deps/turnip/` unless a copy with the pinned
-  SHA-256 is already there, verifies it and bundles it under `assets/turnip/`.
+- downloads the driver package of each `android/drivers/<id>.txt` into `cache/deps/drivers/<id>/<version>/` unless a
+  copy with the pinned SHA-256 is already there, verifies the package and its library (hashes, `meta.json`, ELF,
+  dependencies, minimum API) and bundles each once under `assets/drivers/<id>/`, with its license.
 
 The hooks use the static C++ runtime because they load in a linker namespace that cannot see the APK's
 `libc++_shared.so`. Package validation fails when the library lacks libadrenotools, a hook is missing, the bundled
 driver or its license is missing or differs from the pin, or a build without `-Gpu` still carries any of them. FEXCore
-is not rebuilt for this. The driver itself is described in [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers).
+is not rebuilt for this.
+
+**Bundled drivers** (catalog, pins and licenses in `android/drivers/` and `android/licenses/drivers/`; described in
+[ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers)): Mesa Turnip 26.3.1, Mesa Turnip Legacy 26.3.1, Turnip faux123 1.3.1,
+PanVK Faux123 2.0.0, PanVK JimVulkan r10 and PanVK Kbase 26.3.1. The build stops if a descriptor is invalid
+(exactly one `bundled` and one `legacy` driver, no repeated package or library), or a package, library or license does
+not match it. The six take 28.5 MB of the APK, an estimated 26.6 MB more than in 2.0.0. They are stored once each in the APK and extracted on
+the device only when a start needs one; nothing is downloaded at run time.
+
+A build with all of them, and the tests:
+
+```powershell
+.\tools\build-android.ps1 -Fex -Gpu
+.\tools\test.ps1
+```
+
+## Script compatibility and caches
+
+`tools\build-android.ps1` runs in Windows PowerShell 5.1 and PowerShell 7, under `Set-StrictMode -Version Latest`.
+
+- **Collections.** `$x = if (...) { @(...) } else { @() }` unrolls: with nothing or one item the variable is `$null` or a
+  scalar and `.Count` throws. A fresh FEX checkout has no `build\android\fex\patches.applied`, so its first build
+  stopped there, while a tree that already had the marker hid the fault. Such variables start as `@()` and are assigned
+  inside the `if`.
+- **Bounded processes.** `Invoke-BoundedProcess` (the FEX probes) builds one quoted command line, because
+  `ProcessStartInfo.ArgumentList` does not exist in Windows PowerShell; `Process.Kill($true)` does not either, and the
+  fallback is `taskkill /T /F` on the started process id, only while that process still runs. A pipe left open by
+  another process stops being read after ten seconds. No process is ever stopped by name.
+- **Dependencies.** Each step installs the MSYS2 packages it needs itself. This port has no FFmpeg step; OpenSSL, the
+  only MSYS2 build, installs its tools when it has to be built. A port that adds FFmpeg must request `bzip2` and
+  `pkgconf` in the FFmpeg step, not only when OpenSSL is rebuilt.
+- **Caches.** `build\android\fex` (with its marker), the OpenSSL build and `cache\deps` are kept between builds; none has
+  to be deleted to reproduce or verify these cases, which `tests\android\android_package_tests.ps1` covers in temporary
+  directories.
+
+The two corrections and their tests come from the Android port of God of War Sons of Sparta.
 
 ## SDK tooling messages
 
@@ -439,7 +470,7 @@ system packages except zlib and the Vulkan loader:
 | FreeType, libpng | Fetched at the commits in `android/deps.txt` and built from source with the native library |
 | OpenSSL | `libcrypto` and `libssl` 3.5.7 built from source by `tools/build-android.ps1`, for the installer (`launcher/crypto_openssl.cpp`) and online TLS (`src/net/websocket_posix.cpp`, trusting the system CA directory) |
 | Xbyak | Not used on ARM64 |
-| Mesa Turnip | Pinned prebuilt package bundled by `-Gpu` arm64 builds; see [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) |
+| Mesa Turnip and PanVK drivers | Six pinned prebuilt packages bundled by `-Gpu` arm64 builds; see [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) |
 
 **License note.** OpenSSL 3 is Apache-2.0, compatible with GPL-3.0 but not GPL-2.0-only. This project is
 GPL-2.0-or-later and the Linux AppImage already bundles OpenSSL; the Android package, which links `libcrypto` and
@@ -456,5 +487,4 @@ Remaining CMake work for those phases: Android branches for the runtime (no non-
 | Broad storage permission | Possible | Restricted |
 | Bundled GPU drivers | Possible | Must be bundled, not downloaded |
 
-The design avoids the broad storage permission. The channel is an open decision; nothing is distributed during
-development.
+The design avoids the broad storage permission. Releases ship a sideloaded APK on GitHub; Google Play is not used.

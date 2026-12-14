@@ -1,5 +1,8 @@
 # Android roadmap
 
+**Historical plan**, written before v2.0.0. For the current state see [ANDROID.md](ANDROID.md); for GPU drivers,
+[ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers).
+
 Target: Dragon's Crown Pro PC **v2.0.0** with an Android ARM64 build, goal date 2026-12-25. The date is a goal; no
 phase is shortened by skipping validation, parity or license work to meet it. Written on 2026-12-05 at the end of
 phase 01. Durations are rough estimates of focused working days, not commitments; they assume the device answers in
@@ -217,7 +220,7 @@ FEXCore self-test 25/25, Storage/PKG benchmarks PASS (589.2 MiB/s), complete CUS
 
 The Android boot ran the stock title flow because only the Direct Touch hooks were installed. It now runs the desktop
 loader's installers through `android/native/game_patches_android.c`; what Android still lacks is listed in
-[ANDROID_ARM64.md](ANDROID_ARM64.md#the-desktop-patches-on-android-and-19) and in every boot report.
+[ANDROID_ARM64.md](ANDROID_ARM64.md#the-desktop-patches-on-android-and-19-and-20) and in every boot report.
 
 ### AND-22: the desktop launcher on Android (implemented, awaiting build and device test)
 

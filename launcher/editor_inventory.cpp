@@ -251,7 +251,7 @@ void EditorPage::DrawInventory(trg::Ui& ui) {
         for (const InventoryGroup group : {InventoryGroup::kWeaponsShields, InventoryGroup::kAccessories, InventoryGroup::kItems,
                                            InventoryGroup::kOther}) {
             if (group == InventoryGroup::kOther && !has_other) continue;
-            if (ImGui::Selectable(Tr(GroupLabel(group)), group == inventory_query_.group)) inventory_query_.group = group;
+            if (trg::Selectable(Tr(GroupLabel(group)), group == inventory_query_.group)) inventory_query_.group = group;
         }
         ImGui::EndCombo();
     }
@@ -264,7 +264,7 @@ void EditorPage::DrawInventory(trg::Ui& ui) {
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##inventory_sort", SortPreview(inventory_query_.sort).c_str())) {
         for (const InventorySort sort : {InventorySort::kName, InventorySort::kCategory, InventorySort::kLevel, InventorySort::kRank}) {
-            if (ImGui::Selectable(Tr(SortLabel(sort)), sort == inventory_query_.sort)) inventory_query_.sort = sort;
+            if (trg::Selectable(Tr(SortLabel(sort)), sort == inventory_query_.sort)) inventory_query_.sort = sort;
         }
         ImGui::EndCombo();
     }

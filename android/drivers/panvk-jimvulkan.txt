@@ -1,0 +1,29 @@
+# PanVK Mali by JimVulkan (Mesa 27.0.0-devel) on mali_kbase. Uses the platform's libc++ and gralloc libraries.
+id              panvk-jimvulkan
+role            extra
+name            PanVK JimVulkan
+version         r10
+family          panvk
+vendor          Mesa
+experimental    yes
+gpus            Mali Bifrost (G31 to G76), Valhall (G57, G68, G77, G78), G610 to G720, Immortalis-G925, G1-Ultra
+models          G31 G51 G52 G71 G72 G76 G57 G68 G77 G78 G610 G615 G710 G715 G720 G925 G1-Ultra
+source          https://github.com/JimVulkan/mali-panvk
+corresponding-source https://github.com/JimVulkan/mali-panvk/tree/v1.6.0
+tag             v1.6.0
+package         mali-panvk-27.0.0-devel-r10.zip
+url             https://github.com/JimVulkan/mali-panvk/releases/download/v1.6.0/mali-panvk-27.0.0-devel-r10.zip
+sha256          7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c
+library         libvulkan_panfrost.so
+library-sha256  80acd461bdf07f5fb99af5c7f516e272103340b6775c22dcd347a6d418c7ac0d
+min-api         31
+page-size       16384
+license         panvk-jimvulkan-LICENSE.txt
+needs           libhardware.so
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libc++.so
+needs           libdl.so
+needs           libc.so

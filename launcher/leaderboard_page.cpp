@@ -84,25 +84,6 @@ void EndCard() {
     ImGui::PopID();
 }
 
-// The yellow card of the Leaderboards' notices: a title, an optional line and one accent button; true when pressed.
-bool AttentionCard(trg::Ui& ui, const char* id, const char* title, const char* text, const char* button) {
-    const trg::Theme& t = ui.theme();
-    BeginCard(id, Panel(t), Accent(t, 0.85f), 1.5f);
-    ImGui::PushFont(ui.fonts().semibold, 0.0f);
-    ImGui::TextWrapped("%s", Tr(title));
-    ImGui::PopFont();
-    if (text && *text) {
-        ImGui::PushStyleColor(ImGuiCol_Text, t.dim);
-        ImGui::TextWrapped("%s", Tr(text));
-        ImGui::PopStyleColor();
-    }
-    ImGui::Dummy(ImVec2(0, 2.0f * ui.scale()));
-    const bool pressed = ui.AccentButton(button, ImVec2(0, 0));
-    EndCard();
-    ui.Spacer(4);
-    return pressed;
-}
-
 void Dim(const trg::Ui& ui, const std::string& text) {
     ImGui::PushFont(nullptr, kHelpSize);
     ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
@@ -152,7 +133,7 @@ bool PickChoice(const char* id, const char* tooltip, const Choice (&list)[N], in
     if (ImGui::BeginCombo(id, Tr(list[index].label), ImGuiComboFlags_HeightLarge)) {
         for (int i = first; i < int(N); ++i) {
             const bool selected = i == index;
-            if (ImGui::Selectable(Tr(list[i].label), selected)) {
+            if (trg::Selectable(Tr(list[i].label), selected)) {
                 changed = i != index;
                 index = i;
             }
@@ -216,6 +197,21 @@ void PopTable() {
 constexpr ImGuiTableFlags kTableFlags =
     ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_NoSavedSettings;
 
+// A data table wider than a narrow screen scrolls sideways by itself; the page around it never does. True when
+// EndSideways has a child to close.
+bool BeginSideways(const char* id, float least) {
+    const float width = trg::TouchTableSize(least).x;
+    if (width <= 0.0f) return false;
+    ImGui::SetNextWindowContentSize(ImVec2(width, 0.0f));
+    ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    return true;
+}
+
+void EndSideways(bool open) {
+    if (open) ImGui::EndChild();
+}
+
 } // namespace
 
 struct LeaderboardPage::Background {
@@ -223,6 +219,24 @@ struct LeaderboardPage::Background {
     bool done = false;
     std::optional<LocalSnapshot> result;
 };
+
+bool AttentionCard(trg::Ui& ui, const char* id, const char* title, const char* text, const char* button) {
+    const trg::Theme& t = ui.theme();
+    BeginCard(id, Panel(t), Accent(t, 0.85f), 1.5f);
+    ImGui::PushFont(ui.fonts().semibold, 0.0f);
+    ImGui::TextWrapped("%s", Tr(title));
+    ImGui::PopFont();
+    if (text && *text) {
+        ImGui::PushStyleColor(ImGuiCol_Text, t.dim);
+        ImGui::TextWrapped("%s", Tr(text));
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(0, 2.0f * ui.scale()));
+    const bool pressed = ui.AccentButton(button, ImVec2(0, 0));
+    EndCard();
+    ui.Spacer(4);
+    return pressed;
+}
 
 bool DrawLeaderboardsNotice(trg::Ui& ui) {
     return AttentionCard(ui, "leaderboards-notice", kNoticeTitle, kNoticeText, "Confirm");
@@ -634,7 +648,7 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
         if (ImGui::BeginCombo("##board", Tr(BoardLabel(board)), ImGuiComboFlags_HeightLarge)) {
             for (size_t i = 0; i < count; ++i) {
                 if (boards[i] == Board::kFightAllFastest) ImGui::Separator();
-                if (ImGui::Selectable(Tr(BoardLabel(boards[i])), boards[i] == board)) board = boards[i];
+                if (trg::Selectable(Tr(BoardLabel(boards[i])), boards[i] == board)) board = boards[i];
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tr(BoardHelp(boards[i])));
             }
             ImGui::EndCombo();
@@ -848,6 +862,7 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const Filters& filters
     const float cup = std::round(16.0f * s);
     const float face = std::round(24.0f * s);
     const float medal = std::round(24.0f * s);
+    const bool sideways = BeginSideways("##ranking_wide", 600.0f);
     if (ImGui::BeginTable("##ranking", count, kTableFlags)) {
         for (const Column column : columns) {
             if (column == Column::kCombat) {
@@ -1067,6 +1082,7 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const Filters& filters
         }
         ImGui::EndTable();
     }
+    EndSideways(sideways);
     PopTable();
     if (stale) ImGui::PopStyleVar();
 }
@@ -1213,6 +1229,7 @@ void LeaderboardPage::DrawTrophies(trg::Ui& ui, double now) {
     Title(ui, "Top 10 Most Earned Trophies");
     const float small = std::round(16.0f * s);
     PushTable(ui.theme());
+    const bool sideways = BeginSideways("##top_trophies_wide", 480.0f);
     if (ImGui::BeginTable("##top_trophies", 4, kTableFlags)) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.4f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 3.0f);
@@ -1248,6 +1265,7 @@ void LeaderboardPage::DrawTrophies(trg::Ui& ui, double now) {
         }
         ImGui::EndTable();
     }
+    EndSideways(sideways);
     PopTable();
     if (stats->since > 0) Dim(ui, TrValue("Share of players with a synced collection, since " + FormatDate(stats->since)));
 }
@@ -1445,6 +1463,7 @@ void LeaderboardPage::DrawMyCharacters(trg::Ui& ui, const MyRecords& mine) {
     DrawCharacterCounts(ui, integrities);
     ImGui::PopFont();
     PushTable(t);
+    const bool sideways = BeginSideways("##my_characters_wide", 480.0f);
     if (ImGui::BeginTable("##my_characters", 4, kTableFlags)) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.6f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.9f);
@@ -1478,6 +1497,7 @@ void LeaderboardPage::DrawMyCharacters(trg::Ui& ui, const MyRecords& mine) {
         }
         ImGui::EndTable();
     }
+    EndSideways(sideways);
     PopTable();
 }
 
@@ -1494,6 +1514,7 @@ void LeaderboardPage::DrawLocal(trg::Ui& ui, const MyRecords* mine) {
     if (!local.found) return;
     const trg::Theme& t = ui.theme();
     PushTable(t);
+    const bool sideways = BeginSideways("##personal_wide", 480.0f);
     if (ImGui::BeginTable("##personal", 4, kTableFlags)) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.6f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -1525,6 +1546,7 @@ void LeaderboardPage::DrawLocal(trg::Ui& ui, const MyRecords* mine) {
         }
         ImGui::EndTable();
     }
+    EndSideways(sideways);
     PopTable();
 }
 
@@ -1610,7 +1632,7 @@ void LeaderboardPage::DrawMyCombat(trg::Ui& ui, const MyRecords* mine) {
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 320.0f * ui.scale()));
     if (ImGui::BeginCombo("##combat-character", name(*selected).c_str())) {
         for (const CombatCharacter* c : characters)
-            if (ImGui::Selectable(name(*c).c_str(), c->id == combat_character_)) combat_character_ = c->id;
+            if (trg::Selectable(name(*c).c_str(), c->id == combat_character_)) combat_character_ = c->id;
         ImGui::EndCombo();
     }
     const CombatCharacter* local = find(local_->combat);
@@ -1625,6 +1647,7 @@ void LeaderboardPage::DrawMyCombat(trg::Ui& ui, const MyRecords* mine) {
     const CombatCharacter* ranked = competitive ? find(mine->combat) : nullptr;
     const auto& theme = ui.theme();
     PushTable(theme);
+    const bool sideways = BeginSideways("##combat-records_wide", 440.0f);
     if (ImGui::BeginTable("##combat-records", 3, kTableFlags)) {
         const auto value = [](const CombatCharacter* c, combat::Metric metric) -> std::optional<int64_t> {
             return c ? combat::At(c->totals, metric) : std::nullopt;
@@ -1649,6 +1672,7 @@ void LeaderboardPage::DrawMyCombat(trg::Ui& ui, const MyRecords* mine) {
         }
         ImGui::EndTable();
     }
+    EndSideways(sideways);
     PopTable();
     Dim(ui, Tr("Local: every stage this PC played, whatever the character's integrity. Competitive: what this character "
                "did while it and the session were clean, published to the Leaderboards. Healing Done is not tracked."));

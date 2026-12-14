@@ -20,6 +20,7 @@
 #include "dcp_settings.h"
 #include "sdl_window.h"
 #include "video_core/cache_storage.h"
+#include "video_core/pipeline_cache_policy.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -367,7 +368,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         physical_device, compat.Modern() || compat.UsesExtension(VulkanCompat::Ext::FormatFeatureFlags2));
     CollectDeviceParameters();
     LogCompatibility();
-    Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat));
+    Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix());
     SetHostShaderTarget(!compat.Modern());
     DCP_GPU_MILESTONE("Vulkan physical device selected and compatibility profile evaluated");
     if (!compat.supported) {
@@ -389,6 +390,9 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         std::fflush(stdout);
         throw DeviceInitializationError(failure);
     }
+#ifdef __ANDROID__
+    dcp_vulkan_driver_device_ready(properties.vendorID, properties.deviceID, properties.deviceName.data());
+#endif
     CollectPhysicalMemoryInfo();
     CollectImageFormatInfo();
     CollectToolingInfo();
@@ -1306,20 +1310,48 @@ void Instance::CreateAllocator() {
 #ifdef __ANDROID__
 // The launcher shows what this process really runs on, not what the system driver would report.
 static void WriteRuntimeRecord(const std::string& model, const std::string& driver, const std::string& version,
-                               const std::string& api, std::string_view profile, std::string_view requested) {
+                               const std::string& api, std::string_view profile, std::string_view requested,
+                               const VulkanCompat::Decision& compat) {
     const char* path = std::getenv("DCP_GPU_RUNTIME_RECORD");
     if (!path || !*path) return;
     const std::string temp = std::string(path) + ".tmp";
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         out << "device=" << model << "\ndriver=" << driver << "\nversion=" << version << "\napi=" << api << "\nturnip="
-            << dcp_vulkan_driver_is_turnip() << "\nprofile=" << profile << "\nrequested=" << requested << "\n";
+            << dcp_vulkan_driver_is_turnip() << "\nprofile=" << profile << "\nrequested=" << requested << "\n"
+            << identity << "missing=" << fmt::format("{}", fmt::join(compat.missing, ", ")) << "\nfallbacks="
+            << fmt::format("{}", fmt::join(VulkanCompat::EnabledFallbacks(compat), ", ")) << "\n";
         if (!out) return;
     }
     std::error_code ec;
     std::filesystem::rename(temp, path, ec);
 }
 #endif
+
+// Android loads one of several drivers that report the same GPU ids; each keeps its own caches.
+std::string Instance::DriverCacheSuffix() const {
+#ifdef __ANDROID__
+    dcp_driver_cache_identity loaded{};
+    dcp_vulkan_driver_cache_identity(&loaded);
+    PipelineCachePolicy::DriverCacheIdentity identity{
+        .driver_key = loaded.key,
+        .package_version = loaded.version,
+        .library_sha256 = loaded.library_sha256,
+        .vendor_id = properties.vendorID,
+        .device_id = properties.deviceID,
+        .driver_id = u32(driver_id),
+        .driver_version = properties.driverVersion,
+        .device_name = properties.deviceName.data(),
+    };
+    std::copy(properties.pipelineCacheUUID.begin(), properties.pipelineCacheUUID.end(),
+              identity.pipeline_cache_uuid.begin());
+    return PipelineCachePolicy::DriverCacheNamespace(identity);
+#else
+    return {};
+#endif
+}
 
 void Instance::CollectDeviceParameters() {
     vk::PhysicalDeviceDriverProperties driver{};
@@ -1352,7 +1384,7 @@ void Instance::CollectDeviceParameters() {
             .c_str());
 #ifdef __ANDROID__
     WriteRuntimeRecord(model_name, driver_name, driver_version, api_version, VulkanCompat::ProfileKey(compat.profile),
-                       VulkanCompat::ProfileKey(request.profile));
+                       VulkanCompat::ProfileKey(request.profile), compat);
 #endif
 }
 
