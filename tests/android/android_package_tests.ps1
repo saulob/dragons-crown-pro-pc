@@ -425,7 +425,7 @@ Test-Case (-not $launcherActivity.Contains('Android setup') -and -not $launcherA
 # AND-29: Install, Reinstall and Install update use the system picker from the Game files row, without All files access.
 $recovery = $devLauncher.Substring($devLauncher.IndexOf('private void recoveryControls('), $devLauncher.IndexOf('private void developmentControls(') - $devLauncher.IndexOf('private void recoveryControls('))
 Test-Case (-not $launcherCpp.Contains('AndroidPickerRow') -and -not $launcherCpp.Contains('"Android file picker"') -and
-    [regex]::IsMatch($launcherCpp, '(?s)#ifdef __ANDROID__\s*if \(CopyingPickedFolder\(\)\) \{.*?RequestAndroidPick\(source, kind\);\s*return;\s*#endif') -and
+    [regex]::IsMatch($launcherCpp, '(?s)#ifdef __ANDROID__\s*if \(CopyingPickedFolder\(\) \|\| GameStorageBusy\(\) \|\| storage_->offering\(\) \|\| removing_build_\) \{[^}]*return;\s*\}\s*if \(!GameStorageUsable\(\) && !\(reinstall_elsewhere_ && kind == PackageKind::kBase\)\) \{[^}]*return;\s*\}\s*RequestAndroidPick\(source, kind\);\s*return;\s*#endif') -and
     $launcherCpp.Contains('InstallPackageDescriptor(descriptor->fd, Utf8(source), roots, hooks)') -and
     $launcherCpp.Contains('StartInstall(replace_source_, PackageKind::kUpdate, true, replace_descriptor_);') -and
     $launcherActivity.Contains('new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_PICK_FOLDER') -and
@@ -433,6 +433,29 @@ Test-Case (-not $launcherCpp.Contains('AndroidPickerRow') -and -not $launcherCpp
     -not $launcherActivity.Contains('askAllFilesAccess') -and -not $launcherActivity.Contains('ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION') -and
     -not $launcherActivity.Contains('DevLauncherActivity.ACTION_IMPORT') -and -not $devLauncher.Contains('EXTRA_ACTION') -and
     -not $recovery.Contains('pickPackage') -and -not $recovery.Contains('pickFolder')) 'Android launcher: every Game files install uses the system picker; the recovery tools install nothing'
+function Get-MethodBody([string]$Text, [string]$Signature) {
+    [regex]::Match($Text, '(?s)' + [regex]::Escape($Signature) + '.*?\r?\n    }\r?\n').Value
+}
+# Issue #111: a picked source is only read until the player confirms a destination.
+$pollPick = Get-MethodBody $launcherCpp 'void PollAndroidPick() {'
+$readOnly = (Get-MethodBody $launcherCpp 'void AnalyzePick(') + (Get-MethodBody $launcherCpp 'void FinishAnalysis() {')
+Test-Case ($pollPick.Contains('AnalyzePick(std::make_shared<PickedDescriptor>(pick.fd)') -and $pollPick.Contains('AnalyzePick(nullptr, pick.sfo') -and
+    $readOnly.Contains('storage_->Offer(offer);') -and
+    -not [regex]::IsMatch($readOnly, 'StartInstall\(|BeginInstall|CopyAndroidFolder\(Utf8|InstallPackage|InstallGame')) 'Android storage: a picked source is only read until the player confirms'
+$confirm = Get-MethodBody $launcherCpp 'void ConfirmOffer('
+Test-Case ([regex]::IsMatch($confirm, '(?s)StorageDecision::kCancel\) \{.*?return;.*?!BeginInstallTarget\(volume_id\)\) \{\s*DropOffer\(\);\s*return;\s*\}.*?CopyAndroidFolder\(Utf8\(folder_root_\)\);\s*return;.*?StartInstall\(') -and
+    [regex]::Matches($launcherCpp, 'CopyAndroidFolder\(Utf8\(').Count -eq 1) 'Android storage: nothing is copied or installed before the destination is confirmed and accepted'
+$beginTarget = Get-MethodBody $launcherCpp 'bool BeginInstallTarget('
+$endTarget = Get-MethodBody $launcherCpp 'void EndInstallTarget('
+Test-Case ([regex]::IsMatch($beginTarget, '(?s)android::storage::BeginInstall\(GameDir\(\), volumes, \*volume, error\);\s*if \(!target\) \{.*?return false;') -and
+    [regex]::IsMatch($endTarget, '(?s)if \(installed && android::storage::CommitInstall\(.*?\} else \{.*?android::storage::AbortInstall\(') -and
+    [regex]::Matches($launcherCpp, 'storage::CommitInstall\(').Count -eq 1 -and $launcherCpp.Contains('EndInstallTarget(outcome_ && outcome_->ok());') -and
+    $launcherCpp.Contains('roots = InstallRoots()')) 'Android storage: the destination is validated and becomes active only with a completed install'
+$importer = Get-Content -LiteralPath (Join-Path $java 'GameImporter.java') -Raw
+$folderImport = Get-MethodBody $importer 'String installFolder('
+$installSession = Get-Content -LiteralPath (Join-Path $root 'android\native\install_session.cpp') -Raw
+Test-Case ([regex]::IsMatch($folderImport, '(?s)File root = storageRoot\(\);\s*if \(root == null\) \{\s*return .*?privateChild\(root, TOOLS_SOURCE_COPY\)') -and
+    $importer.Contains('NativeBridge.nativeGameStorageRoot(') -and $installSession.Contains('const GameRoots roots = RootsOf(game_dir);')) 'Android storage: the recovery tools import on the active location or not at all'
 foreach ($method in @('nativeLauncherHideKeyboard', 'nativeLauncherAndroidAction', 'nativeLauncherPickPackage', 'nativeLauncherPickFolder',
                       'nativeLauncherPickProgress', 'nativeLauncherPickEnded', 'nativeLauncherPickCancelRequested')) {
     Test-Case ($nativeBridge.Contains(" $method(") -and $launcherHost.Contains("NativeBridge_$method(")) "Android launcher: $method is declared and exported"

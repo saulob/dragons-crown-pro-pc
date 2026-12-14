@@ -44,20 +44,32 @@ void ShowNativeError(const std::string& title, const std::string& text);
 enum class AndroidAction { kNone = 0, kImportPackage = 1, kImportFolder = 2, kRecovery = 3 };
 void RequestAndroidAction(AndroidAction action);
 
-// The system picker's answer. A package is an open descriptor the launcher then owns; a folder is first copied into the
-// app (kCopying, done of total bytes) and installed from that copy.
+// The system picker's answer. A package is an open descriptor the launcher then owns. A folder is first listed
+// (kFolderScanned: its param.sfo, size and largest file); after the Install Game confirmation CopyAndroidFolder copies it
+// into the chosen Game Storage (kCopying, done of total bytes) and it is installed from that copy (kFolder).
 struct AndroidPick {
-    enum class State { kNone, kCopying, kPackage, kFolder, kCancelled, kFailed };
+    enum class State { kNone, kCopying, kPackage, kFolder, kFolderScanned, kCancelled, kFailed };
     State state = State::kNone;
     int fd = -1;
     std::string path;
     std::string detail;
+    std::string sfo;
     uint64_t done = 0, total = 0;
+    uint64_t payload = 0, largest = 0;
 };
 // A finished answer once, then kNone; kCopying until the copy ends.
 AndroidPick TakeAndroidPick();
 // Stops the folder copy; the activity then reports kCancelled.
 void CancelAndroidPick();
+// Copies the scanned folder into <root>/install-source; an empty root forgets it (the confirmation was cancelled).
+void CopyAndroidFolder(const std::string& root);
+
+// The volumes the activity lists (game_storage.h ParseVolumes text) and a number that changes with every listing, as
+// storage is mounted or removed. RefreshAndroidVolumes asks for a new listing.
+std::string AndroidVolumes(uint64_t* serial = nullptr);
+void RefreshAndroidVolumes();
+// Keeps the screen on while a game storage operation runs.
+void SetAndroidBusy(bool busy);
 // The screen's density-independent pixel size in physical pixels; 0 when unknown.
 float AndroidDisplayDensity();
 

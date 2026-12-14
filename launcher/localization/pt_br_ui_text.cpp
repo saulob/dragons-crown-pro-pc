@@ -1906,6 +1906,94 @@ Problem	Problema
 Automatic uses it on this device:	O Automático o usa neste aparelho:
 The picture rating was removed.	A avaliação da imagem foi removida.
 Marked as showing a correct picture.	Marcado como imagem correta.
-Marked as showing a picture problem.	Marcado como imagem com problema.)PTBR";
+Marked as showing a picture problem.	Marcado como imagem com problema.
+Install Game	Instalar Jogo
+(update)	(atualização)
+This update needs its base game. Install the base game first, then the update.	Esta atualização precisa do jogo base. Instale primeiro o jogo base e depois a atualização.
+This version is already installed in %s.	Esta versão já está instalada em %s.
+Keep Installation	Manter Instalação
+Reinstall	Reinstalar
+Installation Location	Local de Instalação
+Installed versions stay together, so this goes to %s. Use Move Game Installation to change it.	As versões instaladas ficam juntas, então esta vai para %s. Use Mover Instalação do Jogo para mudar.
+Your default location, %s, cannot take this installation.	Seu local padrão, %s, não comporta esta instalação.
+Your default location is not available right now.	Seu local padrão não está disponível no momento.
+Internal storage does not have enough free space, so %s is selected.	O armazenamento interno não tem espaço livre suficiente, então %s foi selecionado.
+No storage is available.	Nenhum armazenamento está disponível.
+Required space	Espaço necessário
+More space needed	Espaço adicional necessário
+Space remaining after installation	Espaço restante após a instalação
+A game file is 4 GB or larger and this storage uses FAT32, which cannot hold it. Choose another location.	Um arquivo do jogo tem 4 GB ou mais e este armazenamento usa FAT32, que não comporta esse arquivo. Escolha outro local.
+Your saves and settings will remain on internal storage	Seus saves e configurações continuarão no armazenamento interno
+Game files are kept in a folder managed by the app and are normally removed when the app is uninstalled.	Os arquivos do jogo ficam em uma pasta gerenciada pelo app e normalmente são removidos quando o app é desinstalado.
+Recommended	Recomendado
+Removable storage	Armazenamento removível
+Read-only	Somente leitura
+Cannot hold a game file of 4 GB or more (FAT32)	Não comporta um arquivo do jogo de 4 GB ou mais (FAT32)
+%s more space needed	Faltam %s de espaço
+%s free	%s livres
+%s used	%s usados
+of %s	de %s
+Internal Storage	Armazenamento Interno
+SD Card	Cartão SD
+USB Storage	Armazenamento USB
+Removable Storage	Armazenamento Removível
+Ask every time	Perguntar sempre
+Saved storage (not available now)	Armazenamento salvo (indisponível agora)
+Default Installation Location	Local de Instalação Padrão
+Selected first for new installations. Every installation still asks.	Selecionado primeiro em novas instalações. Cada instalação ainda pergunta.
+Game Storage	Armazenamento do Jogo
+unavailable	indisponível
+Calculating...	Calculando...
+Installed game size	Tamanho do jogo instalado
+Available space	Espaço disponível
+Move Game Installation	Mover Instalação do Jogo
+Moves every installed version together, without the original package. Your saves and settings stay on internal storage.	Move todas as versões instaladas juntas, sem o pacote original. Seus saves e configurações ficam no armazenamento interno.
+Move...	Mover...
+An earlier move was interrupted. It is finished when its storage is available.	Uma transferência anterior foi interrompida. Ela será concluída quando o armazenamento estiver disponível.
+To	Para
+No other storage is available.	Nenhum outro armazenamento está disponível.
+Game size	Tamanho do jogo
+The game stays where it is until the copy is complete and verified.	O jogo permanece onde está até a cópia ser concluída e verificada.
+Move Game	Mover Jogo
+Change Location	Alterar Local
+The storage at the game's location does not hold this game installation.	O armazenamento no local do jogo não contém esta instalação do jogo.
+The game storage setting cannot be read.	A configuração do armazenamento do jogo não pode ser lida.
+The SD card containing your game installation is not available.	O cartão SD com a instalação do jogo não está disponível.
+The storage containing your game installation is not available.	O armazenamento com a instalação do jogo não está disponível.
+Your saves and settings remain on internal storage	Seus saves e configurações continuam no armazenamento interno
+Game storage unavailable	Armazenamento do jogo indisponível
+Preparing the move	Preparando a transferência
+Copying the game files	Copiando os arquivos do jogo
+Verifying the copy	Verificando a cópia
+Activating the new location	Ativando o novo local
+Removing the old copy	Removendo a cópia antiga
+about %s left	cerca de %s restantes
+Checking game storage...	Verificando o armazenamento do jogo...
+Reading the selected game...	Lendo o jogo selecionado...
+Reading the selected folder...	Lendo a pasta selecionada...
+This game cannot be installed	Este jogo não pode ser instalado
+The selected storage cannot be used.	O armazenamento selecionado não pode ser usado.
+Choose the game folder again.	Escolha a pasta do jogo novamente.
+Game installation moved.	Instalação do jogo movida.
+Game installation moved. The old copy is removed when its storage is available.	Instalação do jogo movida. A cópia antiga será removida quando seu armazenamento estiver disponível.
+Move cancelled. The game stays where it was.	Transferência cancelada. O jogo permanece onde estava.
+Not enough free space on the destination. The game stays where it was.	Não há espaço livre suficiente no destino. O jogo permanece onde estava.
+The destination cannot hold a game file of 4 GB or more (FAT32). The game stays where it was.	O destino não comporta um arquivo do jogo de 4 GB ou mais (FAT32). O jogo permanece onde estava.
+The storage became unavailable. The game stays where it was.	O armazenamento ficou indisponível. O jogo permanece onde estava.
+Finish the current operation before moving the game.	Conclua a operação atual antes de mover o jogo.
+The move failed. The game stays where it was.	A transferência falhou. O jogo permanece onde estava.
+Install Again...	Instalar novamente...
+The game files on the missing storage cannot be moved while it is absent. To play now, install the game again from its package or folder and choose the new location before anything is written.	Os arquivos do jogo no armazenamento ausente não podem ser transferidos enquanto ele estiver ausente. Para jogar agora, instale o jogo novamente a partir do pacote ou da pasta e escolha o novo local antes que qualquer coisa seja gravada.
+The installation on the missing storage is not deleted. It stays the active one until the new installation is complete, and you can remove it later when that storage is back.	A instalação no armazenamento ausente não é excluída. Ela continua sendo a ativa até que a nova instalação seja concluída, e você poderá removê-la depois, quando esse armazenamento voltar.
+The installation on %s is kept and is not transferred. You can remove it when that storage is available again.	A instalação em %s é mantida e não é transferida. Você poderá removê-la quando esse armazenamento estiver disponível novamente.
+An earlier installation is kept on %s, which is not available. It can be removed when that storage is back.	Uma instalação anterior é mantida em %s, que não está disponível. Ela poderá ser removida quando esse armazenamento voltar.
+An earlier installation is kept on %s. Removing it frees its space; your saves and settings are not affected.	Uma instalação anterior é mantida em %s. Removê-la libera o espaço ocupado; seus saves e configurações não são afetados.
+Remove the old copy of the game?	Remover a cópia antiga do jogo?
+Old game copy	Cópia antiga do jogo
+Remove...	Remover...
+Remove Old Copy	Remover cópia antiga
+Old copy removed.	Cópia antiga removida.
+The old copy could not be removed.	Não foi possível remover a cópia antiga.
+Removing the old copy...	Removendo a cópia antiga...)PTBR";
 
 } // namespace dcp::localization

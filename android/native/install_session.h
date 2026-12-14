@@ -29,7 +29,8 @@ const char* StageName(Stage stage);
 // The stage a phase of the desktop installer belongs to.
 Stage StageOfPhase(std::string_view phase);
 
-// The app's game folder holds the desktop layout: prepared/<build> and image/<build>.
+// The desktop layout, prepared/<build> and image/<build>, at the active Game Storage location (game_storage.h); the
+// app's game folder itself on internal storage.
 GameRoots RootsOf(const std::filesystem::path& game_dir);
 
 struct SourceInfo {
@@ -43,6 +44,23 @@ SourceInfo DescribeSfo(const std::string& sfo, std::span<const GameBuild> builds
 std::string SourceText(const SourceInfo& info);
 // "Dragon's Crown Pro, CUSA10454, USA, version 1.00" for the progress display.
 std::string SourceSummary(const SourceInfo& info);
+
+// What a source is, read before anything is written, for the Install Game confirmation.
+struct SourceAnalysis {
+    bool ok = false;
+    std::string error;
+    SourceInfo info;
+    uint64_t payload = 0, largest_file = 0;
+    size_t files = 0;
+    bool installed = false;      // this build is installed and ready at `roots`
+    bool base_installed = false; // its base game is installed at `roots`
+    bool title_installed = false; // any build of its title is (a complete package takes an update too)
+    uint64_t base_bytes = 0;
+};
+SourceAnalysis AnalyzeSfo(const std::string& sfo, const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
+// A package's metadata and file table, read through `fd` (POSIX) or `path`; nothing is unpacked.
+SourceAnalysis AnalyzePackage(int fd, const std::filesystem::path& path, const GameRoots& roots,
+                              std::span<const GameBuild> builds = SupportedBuilds());
 
 // Free space needed before installing: the data written plus the installer's margin. Folder sources are copied into
 // the app first and hard-linked from there, so the copy is the only data written.

@@ -73,6 +73,7 @@ public final class AndroidDiagnosticsTests {
         DeviceDiagnosticsTests.run(new File(scratch, "device"));
         AndroidTextTests.run(new File(scratch, "text"));
         DriverStoreTests.run(new File(scratch, "driver-store"));
+        GameStorageTests.run();
         System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
         System.exit(failures == 0 ? 0 : 1);
     }

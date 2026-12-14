@@ -34,6 +34,7 @@
 #include "device_reports.h"
 #include "game_import.h"
 #include "game_process.h"
+#include "game_storage.h"
 #include "imgui_impl_opengl3.h"
 #include "trg/platform.h"
 #include "vulkan_driver.h"
@@ -79,6 +80,12 @@ struct Shared {
     std::deque<std::string> driver_commands; // dcp::SendDriverCommand, taken by the activity's poll
     dcp::DriverAnswer driver_answer;
     bool cancel_pick = false;
+    std::string folder_copy;     // CopyAndroidFolder's root, taken by the activity's poll
+    bool folder_copy_asked = false;
+    std::string volumes;         // the activity's listing
+    uint64_t volumes_serial = 0;
+    bool refresh_volumes = false;
+    bool busy = false;
     int keyboard_covers = 0;
     float density = 0.0f;
     float font_scale = 1.0f;
@@ -290,6 +297,29 @@ void CancelAndroidPick() {
     g.cancel_pick = true;
 }
 
+void CopyAndroidFolder(const std::string& root) {
+    std::scoped_lock lock(g.lock);
+    g.folder_copy = root;
+    g.folder_copy_asked = true;
+    if (!root.empty()) g.cancel_pick = false;
+}
+
+std::string AndroidVolumes(uint64_t* serial) {
+    std::scoped_lock lock(g.lock);
+    if (serial) *serial = g.volumes_serial;
+    return g.volumes;
+}
+
+void RefreshAndroidVolumes() {
+    std::scoped_lock lock(g.lock);
+    g.refresh_volumes = true;
+}
+
+void SetAndroidBusy(bool busy) {
+    std::scoped_lock lock(g.lock);
+    g.busy = busy;
+}
+
 void SendDriverCommand(const std::string& command) {
     std::scoped_lock lock(g.lock);
     if (g.driver_commands.size() < 16) g.driver_commands.push_back(command);
@@ -497,14 +527,23 @@ JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
     setenv("DCP_ANDROID_BASE_PATH", (base_path + "/").c_str(), 1);
     setenv(dcp::kGameLockVariable, (game_path + "/user/.game-running").c_str(), 1);
 
+    namespace storage = dcp::android::storage;
+    std::vector<storage::Volume> volumes;
+    {
+        std::scoped_lock lock(g.lock);
+        volumes = storage::ParseVolumes(g.volumes);
+    }
+    const storage::Location location =
+        storage::Refresh(game_path, volumes, [](const std::string& line) { dcp_log("%s", line.c_str()); });
     DcpActiveGame active{};
-    const bool installed = dcp_game_active_info(game_path.c_str(), &active) == 0;
+    const bool installed = location.available() && dcp_game_active_info(game_path.c_str(), &active) == 0;
+    const dcp::GameRoots roots = storage::RootsFor(location);
     const std::string user_dir = game_path + "/user";
     const std::string settings = user_dir + "/dcp.ini";
     const std::string logs = game_path + "/../logs";
-    // Without a prepared build the paths only name the roots (game_import.h) the Play page installs into.
-    const std::string app0 = installed ? active.app0 : game_path + "/" DCP_GAME_PREPARED_DIR "/none";
-    const std::string image_dir = installed ? active.image_dir : game_path + "/" DCP_GAME_IMAGE_DIR "/none";
+    // Without a prepared build the paths only name the Game Storage roots the Play page installs into.
+    const std::string app0 = installed ? active.app0 : (roots.prepared / "none").string();
+    const std::string image_dir = installed ? active.image_dir : (roots.image / "none").string();
     DcpLauncherConfig config{};
     config.app0 = app0.c_str();
     config.image_dir = image_dir.c_str();
@@ -700,6 +739,60 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
     g.pick = dcp::AndroidPick{};
     g.pick.state = cancelled ? dcp::AndroidPick::State::kCancelled : dcp::AndroidPick::State::kFailed;
     g.pick.detail = String(env, detail);
+}
+
+// A listed folder waiting for the Install Game confirmation: its param.sfo, unpacked size and largest file.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickFolderScanned(JNIEnv* env, jclass,
+                                                                                                     jbyteArray sfo,
+                                                                                                     jlong payload,
+                                                                                                     jlong largest) {
+    std::string bytes;
+    if (sfo) {
+        const jsize size = env->GetArrayLength(sfo);
+        if (size > 0 && size <= (1 << 20)) {
+            bytes.resize(static_cast<size_t>(size));
+            env->GetByteArrayRegion(sfo, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+        }
+    }
+    std::scoped_lock lock(g.lock);
+    g.pick = dcp::AndroidPick{};
+    g.pick.state = dcp::AndroidPick::State::kFolderScanned;
+    g.pick.sfo = std::move(bytes);
+    g.pick.payload = static_cast<uint64_t>(std::max<jlong>(payload, 0));
+    g.pick.largest = static_cast<uint64_t>(std::max<jlong>(largest, 0));
+}
+
+// The volumes the activity listed (StorageVolumes.java), sent at start and whenever storage is mounted or removed.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherVolumes(JNIEnv* env, jclass,
+                                                                                           jstring text) {
+    std::string listing = String(env, text);
+    std::scoped_lock lock(g.lock);
+    if (listing == g.volumes && g.volumes_serial) return;
+    g.volumes = std::move(listing);
+    ++g.volumes_serial;
+}
+
+// The launcher's next request to the activity's storage code, once: "volumes", "copy\t<root>" or "forget"; null
+// when none.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeStorageRequest(JNIEnv* env,
+                                                                                                     jclass) {
+    std::string request;
+    {
+        std::scoped_lock lock(g.lock);
+        if (g.folder_copy_asked) {
+            g.folder_copy_asked = false;
+            request = g.folder_copy.empty() ? std::string("forget") : "copy\t" + g.folder_copy;
+        } else if (g.refresh_volumes) {
+            g.refresh_volumes = false;
+            request = "volumes";
+        }
+    }
+    return request.empty() ? nullptr : env->NewStringUTF(request.c_str());
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherBusy(JNIEnv*, jclass) {
+    std::scoped_lock lock(g.lock);
+    return g.running && g.busy ? JNI_TRUE : JNI_FALSE;
 }
 
 // True once after the launcher's Cancel during a folder copy.

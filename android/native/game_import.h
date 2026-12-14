@@ -31,6 +31,7 @@ typedef enum {
     DCP_GAME_UNSUPPORTED, /* not a supported build */
     DCP_GAME_OTHER_BUILD, /* a supported build, but not this phase's target (CUSA10454 1.00 USA) */
     DCP_GAME_TARGET,      /* CUSA10454 1.00 USA, verified */
+    DCP_GAME_STORAGE_UNAVAILABLE, /* the volume holding the installation is absent or not this installation */
 } DcpGameState;
 
 /* Checks the active installed build with the desktop readiness check (launcher/game_files.cpp, read only) and reads

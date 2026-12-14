@@ -239,7 +239,8 @@ set_target_properties(trg_launcher_headless PROPERTIES CXX_STANDARD 17 CXX_STAND
 # Focused tests with synthetic data and temporary folders (tools\test.ps1); not part of the default build.
 add_executable(dcp-launcher-tests EXCLUDE_FROM_ALL ../tests/launcher_tests.cpp ${DCP_LOG_SOURCES}
     ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp
-    android_driver_page.cpp mobile_dialog.cpp online_lists.cpp online_page.cpp launcher_input.cpp)
+    android_driver_page.cpp android_storage_page.cpp ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp
+    mobile_dialog.cpp online_lists.cpp online_page.cpp launcher_input.cpp)
 target_compile_definitions(dcp-launcher-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(dcp-launcher-tests PRIVATE dcp_launcher_core dcp_imgui_sdl trg_launcher_headless PNG::PNG)
 target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim ${PROJECT_SOURCE_DIR}/android/native)
@@ -402,7 +403,8 @@ target_compile_options(dcp-game-install-tests PRIVATE -Wall -Wextra)
 
 # The Android game installation (android/native/install_session.cpp) over the desktop installer: stages, metadata of
 # every build, invalid packages, descriptors and 64-bit sizes, cancellation and failures that keep the installed game.
-set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp
+set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp ../tests/android_storage_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp updater/update_paths.cpp)
 if (NOT WIN32)
@@ -419,7 +421,7 @@ target_compile_options(dcp-android-install-tests PRIVATE -Wall -Wextra)
 # Package unpacking (pkg_extract.cpp, pkg_xts.h) over a synthetic fake package: AES-XTS against the earlier algorithm,
 # byte-identical output in the pipelined and sequential forms, cancellation, failures, statistics and timings.
 add_executable(dcp-pkg-extract-tests EXCLUDE_FROM_ALL ../tests/pkg_extract_tests.cpp
-    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp)
 target_include_directories(dcp-pkg-extract-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
 target_link_libraries(dcp-pkg-extract-tests PRIVATE dcp_launcher_core)

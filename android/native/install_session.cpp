@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "install_session.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "executable_identity.h"
+#include "game_storage.h"
 #include "game_profile.h"
 #include "pkg_extract.h"
 
@@ -211,7 +213,7 @@ Stage StageOfPhase(std::string_view phase) {
 }
 
 GameRoots RootsOf(const fs::path& game_dir) {
-    return {game_dir / "prepared", game_dir / "image"};
+    return storage::RootsFor(storage::Resolve(game_dir));
 }
 
 SourceInfo DescribeSfo(const std::string& sfo, std::span<const GameBuild> builds) {
@@ -428,10 +430,14 @@ InstallOutcome RunInstall(const InstallRequest& request, const InstallObserver& 
     out.report += SourceText(out.source);
     if (observer.source) observer.source(out.source);
 
-    const GameRoots roots = RootsOf(request.game_dir);
+    const storage::Location location = storage::Resolve(request.game_dir);
+    if (!location.available()) {
+        return finish(InstallStatus::kWriteFailed, "game storage unavailable: " + location.reason);
+    }
+    const GameRoots roots = storage::RootsFor(location);
     fs::create_directories(roots.prepared, ec);
     fs::create_directories(roots.image, ec);
-    const fs::space_info space = fs::space(request.game_dir, ec);
+    const fs::space_info space = fs::space(roots.prepared.parent_path(), ec);
     const StoragePlan plan = PlanStorage(payload, ec ? 0 : space.available);
     Line(out.report, StorageText(plan));
     log(out.report);
@@ -529,6 +535,70 @@ InstallOutcome RunInstall(const InstallRequest& request, const InstallObserver& 
     }
     Line(out.report, duration);
     return out;
+}
+
+namespace {
+
+uint64_t FolderBytes(const fs::path& dir) {
+    uint64_t bytes = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) bytes += it->file_size(ec);
+    }
+    return bytes;
+}
+
+} // namespace
+
+SourceAnalysis AnalyzeSfo(const std::string& sfo, const GameRoots& roots, std::span<const GameBuild> builds) {
+    SourceAnalysis analysis;
+    analysis.info = DescribeSfo(sfo, builds);
+    if (!analysis.info.build) {
+        analysis.error = analysis.info.identity;
+        return analysis;
+    }
+    analysis.ok = true;
+    for (const InstalledBuild& entry : InstalledBuilds(roots, builds)) {
+        if (std::string_view(entry.build->title_id) != analysis.info.build->title_id) continue;
+        analysis.title_installed = true;
+        if (entry.build->layers.size() == 1 && entry.has_image) {
+            analysis.base_installed = true;
+            analysis.base_bytes = FolderBytes(BuildPaths(roots, *entry.build).app0);
+        }
+        if (entry.build == analysis.info.build && entry.has_image &&
+            CheckGameFiles(BuildPaths(roots, *entry.build), builds, true).state == GameFileState::kValid) {
+            analysis.installed = true;
+        }
+    }
+    return analysis;
+}
+
+SourceAnalysis AnalyzePackage(int fd, const fs::path& path, const GameRoots& roots, std::span<const GameBuild> builds) {
+    Package package;
+#ifndef _WIN32
+    const PackageResult opened = fd >= 0 ? package.OpenDescriptor(fd, "selected package") : package.Open(path);
+#else
+    (void)fd;
+    const PackageResult opened = package.Open(path);
+#endif
+    if (!opened.ok()) {
+        SourceAnalysis failed;
+        failed.error = opened.detail.empty() ? std::string(DescribeInstall(FromPackageCode(opened.code)).title)
+                                             : opened.detail;
+        return failed;
+    }
+    SourceAnalysis analysis = AnalyzeSfo(package.sfo(), roots, builds);
+    if (!analysis.ok) return analysis;
+    if (const PackageResult loaded = package.LoadFiles(); !loaded.ok()) {
+        analysis.ok = false;
+        analysis.error = loaded.detail.empty() ? std::string(DescribeInstall(FromPackageCode(loaded.code)).title)
+                                               : loaded.detail;
+        return analysis;
+    }
+    analysis.payload = package.total_bytes();
+    analysis.files = package.file_count();
+    for (const PackageFile& file : package.Files()) analysis.largest_file = std::max(analysis.largest_file, file.size);
+    return analysis;
 }
 
 std::string InstalledGameInfo(const fs::path& game_dir, std::span<const GameBuild> builds) {

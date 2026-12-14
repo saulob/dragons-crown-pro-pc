@@ -129,7 +129,8 @@ set(launcher_pages
     save_sfo save_zip save_ps3 save_ps3_layout crypto_hmac sprite_render character_art editor_model appearance_runtime
     appearance_loader wizard_hood hp_override_runtime appearance_remote home_page incident_page launcher
     leaderboard_page integrity_badge my_reports online_lists online_page package_browser problem_dialog shift_key trophy_page
-    update_config editor_page editor_inventory game_install_ui mobile_dialog save_page android_driver_page)
+    update_config editor_page editor_inventory game_install_ui mobile_dialog save_page android_driver_page
+    android_storage_page)
 set(launcher_updater json github_release sha256 update_controller update_job update_paths update_platform update_ui
     update_zip version)
 list(TRANSFORM launcher_pages PREPEND ${root}/launcher/)

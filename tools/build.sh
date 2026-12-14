@@ -21,6 +21,8 @@
 #                              ownership in every pose of the Sorceress, Amazon and Dwarf) with the online appearance
 #                              tests and the supported-build parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
+#   tools/build.sh --android-storage build and run only the Android Game Storage tests: installation and storage, package
+#                              unpacking, launcher, Android Java parts and package validator (no game build)
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
@@ -38,7 +40,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0
 loader_args=()
 while (($#)); do
     case $1 in
@@ -58,6 +60,7 @@ while (($#)); do
         --vulkan-pipeline) vulkan_pipeline=1 ;;
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
+        --android-storage) android_storage=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
@@ -108,9 +111,9 @@ android_diagnostics_tests() {
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
         "$src/DriverHealth.java" "$src/DriverSelection.java" "$src/DriverCatalog.java" "$src/DriverRecommendation.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
-        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$src/StorageVolumes.java" "$root/tests/android/TouchControlsTests.java" \
         "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
-        "$root/tests/android/DriverStoreTests.java" \
+        "$root/tests/android/DriverStoreTests.java" "$root/tests/android/GameStorageTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&
         timeout 60 java -cp "$work/classes" io.github.dragonscrownpropc.AndroidDiagnosticsTests "$work/scratch" || status=$?
     case $work in "${TMPDIR:-/tmp}"/dcp-android-tests-?*) rm -rf -- "$work" ;; esac
@@ -424,6 +427,27 @@ if ((appearance_poses)); then
     run_test 'supported-build parity tests' "$build_dir/bin/dcp-build-parity-tests" || failed=1
     exit "$failed"
 fi
+if ((android_storage)); then
+    step 'Building the Android Game Storage tests'
+    rm -f "$build_dir/bin/dcp-launcher-tests"
+    ninja -C "$build_dir" -j 4 dcp-android-install-tests dcp-pkg-extract-tests dcp-launcher-tests
+    keep_going=1
+    run_test 'Android game installation and Game Storage tests' "$build_dir/bin/dcp-android-install-tests"
+    run_test 'package unpacking tests' "$build_dir/bin/dcp-pkg-extract-tests"
+    run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
+    if command -v javac >/dev/null && command -v java >/dev/null; then
+        run_test 'Android diagnostics tests (storage volumes, installer destinations)' android_diagnostics_tests
+    else
+        printf 'Android diagnostics tests: SKIPPED (no JDK)\n'
+    fi
+    if command -v pwsh >/dev/null; then
+        run_test 'Android package validator tests' android_package_tests
+    else
+        printf 'Android package validator tests: SKIPPED (no PowerShell 7)\n'
+    fi
+    finish_tests
+    exit 0
+fi
 if ((launcher)); then
     step 'Building the launcher tests'
     ninja -C "$build_dir" dcp-launcher-tests dcp-executable-identity-tests dcp-game-install-tests
@@ -621,7 +645,7 @@ if ((test)); then
     run_test 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' "$build_dir/bin/dcp-pixel-diag-tests"
     run_test 'audio frames tests (8-channel mapping, volume, stereo fold, the Android sink ring)' "$build_dir/bin/dcp-audio-frames-tests"
     run_test 'crypto tests (SHA-1, SHA-256, HMAC, AES and RSA known answers on the platform backend)' "$build_dir/bin/dcp-crypto-tests"
-    run_test 'Android game installation tests (stages, every build, invalid packages, cancellation, existing install kept)' "$build_dir/bin/dcp-android-install-tests"
+    run_test 'Android game installation and Game Storage tests (stages, every build, invalid packages, cancellation, existing install kept, volumes, moves, recovery)' "$build_dir/bin/dcp-android-install-tests"
     run_test 'package unpacking tests (AES-XTS against the earlier algorithm, synthetic fake package, pipelined and sequential extraction, cancellation, failures)' "$build_dir/bin/dcp-pkg-extract-tests"
     if command -v javac >/dev/null && command -v java >/dev/null; then
         run_test 'Android diagnostics tests (numbered session logs, export, execution environment detection)' android_diagnostics_tests

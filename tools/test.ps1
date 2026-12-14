@@ -159,10 +159,10 @@
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
 .DESCRIPTION
-  The default run is the current branch's work: Nintendo Controls (the real pad runtime on fake SDL gamepads, the Android
-  pad adapter, the Options menu rows, the launcher settings) and the fast shared checks (the guest file layer, startup
-  milestones, the Null renderer, the save-data hooks, the original archive view and the test target link closure). The
-  headless boots are the -StartupBoots selector; every other group stays under -Full, which includes all of them.
+  The default run is the current branch's work: Android Game Storage (issue #111): the installation and storage tests,
+  package unpacking, the launcher (mobile-ui), the Android Java parts, the Android package validator, the link closure
+  and, through WSL, tools/build.sh --android-storage. The headless boots are the -StartupBoots selector; every other
+  group stays under -Full, which includes all of them.
   A build that is not installed is staged from the local PKGs by the launcher's headless installer into
   build\test-runtime\staged.
 
@@ -569,8 +569,8 @@ function Invoke-AndroidDiagnosticsTests {
     try {
         $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
         $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
-            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'), (Join-Path $src 'PadAxis.java'),
-            (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\DriverStoreTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
+            (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'), (Join-Path $src 'PadAxis.java'), (Join-Path $src 'StorageVolumes.java'),
+            (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\DriverStoreTests.java'), (Join-Path $script:RepoRoot 'tests\android\GameStorageTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
         if ($r.Code -eq 0) {
             $r = Invoke-Native $java @('-cp', $classes, 'io.github.dragonscrownpropc.AndroidDiagnosticsTests', $scratch) $true $script:RepoRoot
         }
@@ -689,7 +689,7 @@ $tests = @(
     (Test-Step 'Android pad tests (guest pad handle, on-screen controller without a gamepad, taps, merge with a gamepad)' 'dcp-android-pad-tests' -Parity),
     (Test-Step 'audio frames tests (8-channel mapping, volume, stereo fold, the Android sink ring)' 'dcp-audio-frames-tests' -Parity),
     (Test-Step 'crypto tests (SHA-1, SHA-256, HMAC, AES and RSA known answers on the platform backend)' 'dcp-crypto-tests' -Parity),
-    (Test-Step 'Android game installation tests (stages, every build, invalid packages, cancellation, existing install kept)' 'dcp-android-install-tests' -Parity),
+    (Test-Step 'Android game installation and Game Storage tests (stages, every build, invalid packages, cancellation, existing install kept, volumes, moves, recovery)' 'dcp-android-install-tests' -Parity),
     (Test-Step 'package unpacking tests (AES-XTS against the earlier algorithm, synthetic fake package, pipelined and sequential extraction, cancellation, failures)' 'dcp-pkg-extract-tests' -Parity),
     (Test-Step 'Android diagnostics tests (numbered session logs, export, execution environment detection, install operations and sources, Turnip driver packages, touch controls)' -Block { Invoke-AndroidDiagnosticsTests } -Capture -Key 'Android diagnostics tests'),
     (Test-Step 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' -Block { Invoke-AndroidLogsTests } -Capture -Key 'Android log collection tests'),
@@ -812,45 +812,19 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android GPU drivers (six bundled drivers, Automatic and Turnip Legacy fallback, GPU model, API and page size compatibility, crash recovery, per-driver shader and pipeline caches, probe and renderer identity); DCP-KDSBGG launcher controller input; DCP-MGBAAJ Android on-screen controller; DCP-CGJH5E Adreno 740 startup (Turnip Legacy choice, Int64-free fault shader, fault report bounds, atomic fault bits and guest address limit); DCP-PGWAAY Adreno 830 (Odin3 Portal driver choices, Issue #84 pipeline samples, quad list interpolation, clip distance forwarding, experimental geometry quad route)'
-$defaultFocusSuites = @('dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-pipeline-cache-tests', 'dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-launcher-tests', 'dcp-issue84-tests', 'dcp-gpu-compat-tests')
-$defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests', 'Android log collection tests')
+$defaultFocusName = 'current branch: Android Game Storage, issue #111 (SD card and removable storage install and move, removal safety, install targets and recovery)'
+$defaultFocusSuites = @('dcp-android-install-tests', 'dcp-pkg-extract-tests', 'dcp-launcher-tests')
+$defaultFocusKeys = @('Android diagnostics tests', 'Android package validator tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{
-    'Android driver manager host model' = @('PASS  fit: PanVK faux123 declares G57, G77, G610, G615 and G710', 'PASS  fit: before the first start the Mali model is unknown and said so, never declared',
-                                            'PASS  fit: Automatic uses Mesa Turnip Legacy on Android 14+ after Mesa Turnip failed', 'PASS  fit: PanVK faux123 is incompatible with 16 KiB pages, the 16 KiB-aligned ones are not',
-                                            'PASS  cache: the three Turnips and the system driver never share a cache, on the same GPU and driver id', 'PASS  cache: the three PanVKs never share a cache',
-                                            'PASS  cache: two imported drivers never share a cache', 'PASS  cache: after the fallback the key is the system driver''s',
-                                            'PASS  catalog: a bundled driver not yet extracted is offered next to an import', 'PASS  states: an integrated driver not yet extracted is offered',
-                                            'PASS  states: a corrupted package and a driver missing from the APK are not offered',
-                                            'PASS  ui: driver names carry their version once', 'PASS  ui: an imported version coexists with the bundled one',
-                                            'PASS  ui: Automatic names the driver it is expected to load', 'PASS  ui: a difference between chosen and loaded is told apart',
-                                            'PASS  ui: the phone GPU, not the name a Vulkan driver reports', 'PASS  ui: the last used driver is the one the last game start loaded',
-                                            'PASS  rp6: Automatic loads Mesa Turnip Legacy and says why Mesa Turnip was skipped',
-                                            'PASS  rp6: after Turnip Legacy failed, Automatic uses the system driver',
-                                            'PASS  odin3: Adreno 830 is a declared GPU of Turnip Faux123 on API 35',
-                                            'PASS  odin3: Automatic keeps the system driver and says why Turnip was skipped',
-                                            'PASS  odin3: Turnip Faux123 chosen by hand is loaded',
-                                            'PASS  Android host model tests')
-    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-controller-input|PASS')
+    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS')
     'Android diagnostics tests' = @('Android diagnostics tests: ')
-    'Android package validator tests' = @('PASS  Android touch: the on-screen controller follows only the Off | On choice, never the gamepads',
-                                          'PASS  driver catalog: exactly the six mandatory drivers are bundled', 'PASS  driver catalog: Mali models each PanVK upstream declares',
-                                          'PASS  driver pin: a PanVK descriptor needs its Mali models',
-                                         'PASS  Android display: GPU Driver is the first section of Display, on Android only',
-                                         'PASS  Android play: the GPU Driver shortcut opens the Display section and keeps one choice',
-                                         'PASS  Android display: the explanations and the driver management open from the info button',
-                                         'PASS  Android launcher: portrait and landscape without recreation; the game stays landscape',
-                                         'PASS  Android display: last used, phone GPU and Android are shown; Vulkan stays with the driver that reported it',
-                                         'PASS  Android drivers: the list shows names and versions only',
-                                         'PASS  Android drivers: an import is named and offered for selection',
-                                         'PASS  bounded process: a timeout stops what the program started',
-                                         'PASS  bounded process: an unrelated process is left running',
-                                         'PASS  bounded process: Windows PowerShell 5.1 compatible, and only its own tree is stopped',
-                                         'PASS  FEX patch marker: absent is counted under StrictMode')
-    'Android log collection tests' = @('PASS  collection with 0 diagnostic images completes', 'PASS  collection with 1 diagnostic images completes',
-                                       'PASS  collection with 3 diagnostic images completes', 'PASS  driver state: the choice, recovery record and GPU identity, no package files')
+    'Android package validator tests' = @('PASS  Android launcher: every Game files install uses the system picker',
+                                         'PASS  Android storage: a picked source is only read until the player confirms',
+                                         'PASS  Android storage: nothing is copied or installed before the destination is confirmed and accepted',
+                                         'PASS  Android storage: the destination is validated and becomes active only with a completed install',
+                                         'PASS  Android storage: the recovery tools import on the active location or not at all')
 }
 $useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
@@ -1122,11 +1096,11 @@ if ($VoiceLanguage) {
     Sync-GpuDependencies
 } else {
     $tests = @(
-        ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key -and $_.Exe -ne 'dcp-android-host-model-tests' })
-        (Test-Step 'Android driver manager host model (driver choice, GPU model fit, page size, Turnip Legacy fallback, per-driver caches)' 'dcp-android-host-model-tests' -Capture `
-            -Key 'Android driver manager host model')
+        ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key })
         ($tests | Where-Object { $defaultFocusKeys -contains $_.Key })
         ($tests | Where-Object { $_.Key -eq 'link closure' })
+        (Test-Step 'Linux Android Game Storage tests (WSL: tools/build.sh --android-storage; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--android-storage' } `
+            -Key 'Linux Android Game Storage tests (WSL)' -Nominal 300)
     )
     $requiredSuites = $defaultFocusSuites
 }

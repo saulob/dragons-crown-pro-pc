@@ -168,6 +168,87 @@ OpenSSL `libcrypto` built by `tools/build-android.ps1` (see [ANDROID_BUILD.md](A
 (`crypto_win.cpp`). It decrypts what the desktop backends decrypt (the public fake-package keys in
 `launcher/pkg_keys.h`) and nothing else.
 
+## Game Storage: choosing where the game is installed (2.1.0)
+
+Status: **implemented, not built; untested on a device.** Behaviour on real SD cards, USB drives and file systems
+depends on the device and has not been validated yet.
+
+The game files (the prepared builds and their boot images, about the size of the game) can be installed on internal
+storage, on a microSD card or on another removable volume the system offers to the app. Everything else stays on
+internal storage: saves, `dcp.ini` and every other setting, Character Integrity, appearance and overrides, Combat
+Statistics, trophies, leaderboards, friends and online identity, the GPU drivers and their history, shader and
+translator caches, logs and diagnostics, and the records of installs and moves. Nothing of yours is written to the card.
+
+**Where the files go.** Only the app's own folder on each volume is used (`getExternalFilesDirs`), so the app asks for
+no storage permission, and the files are removed when the app is uninstalled. The primary shared storage is the same
+partition as internal storage and is not offered as a second place. A volume is recognised by its file-system UUID,
+never by its position in the list. On a card the game lives in `Android/data/<app>/files/game-<id>/`, which holds
+`prepared/`, `image/` and an identity file; an installation made by 2.0.0 stays in `files/game/` and is used where it is.
+
+**Installing.** After a PKG or game folder is chosen, the launcher reads its metadata (nothing is unpacked or copied
+yet) and shows **Install Game**: the game, region, version and Title ID, a card for each location with its free and
+total space, the space required, what remains afterwards, and a reminder that saves and settings stay on internal
+storage. A location without enough room, read-only, or on FAT32 when a game file is 4 GB or larger, cannot be chosen
+and says why. When internal storage is too small, the SD card is selected and the dialog says so. A PKG is never
+copied; a game folder is copied onto the chosen volume, installed from there with hard links, and the copy removed.
+Updates, reinstalls and other versions go to the location of the installed versions: all versions stay together.
+An update whose base game is not installed is refused before anything is written. All staging uses the chosen volume;
+installing on a card needs no free space on internal storage beyond the small records.
+
+**When a new location becomes active.** Choosing a location writes nothing to the record of the active installation.
+The new location is only the installation's target until the game is installed there and passes the readiness check;
+only then is it recorded as active. A cancelled or failed install, the app being ended, or the card being removed before
+that point leave the previous installation active and untouched; the empty target folder is removed, or, if its card is
+absent, kept and listed until the card returns.
+
+**Default Installation Location** (Play page, Game Storage section): Ask every time (default), Internal Storage, SD Card
+or another listed volume. It only decides which card is selected first; every installation still asks, and changing it
+never moves an installed game.
+
+**Move Game Installation** moves every installed version to another volume without the original package. The copy goes
+to a staging folder on the destination, each file is hashed (SHA-256) as it is read and again after it is written,
+hard links are kept where the destination supports them, and the desktop readiness check runs on the copy. Only then is
+the new location recorded; the old copy is removed afterwards. A cancel, an I/O error, a full or removed card before
+that point removes the partial copy and leaves the game where it was; the error shown names the cause (full storage, a
+file too large for the destination's file system, read-only or removed storage). The destination's identity is checked
+again right before the new location is recorded, so a card swapped during the move is never recorded. If the old copy
+cannot be removed (its card was removed), the new location is used and the old copy is removed at a later start.
+
+**Interruptions.** A move is recorded in internal storage at each step. When the launcher opens after the app was ended
+mid-move, an unfinished copy is removed, a verified copy is checked again and activated, and an activated move finishes
+its cleanup. An install that was ended after its files were complete is activated; otherwise it is rolled back. Nothing
+is deleted on a volume that is absent or whose identity is not proven, and nothing is removed or activated while an
+installer is writing to the old copy; the step waits. A folder's name is never enough to remove it: a game folder needs
+the identity file of that installation on that volume, and a move's copy folder needs the move's record or the identity
+file written into it.
+
+**Card removed.** The launcher keeps working: the Play page shows **Game storage unavailable** with **Retry** and
+**Change Location**, and Play and installs are disabled. The game is not treated as uninstalled and nothing is installed
+on internal storage by itself. The same card returning restores Play; a different card, even with the same folder
+name, is not trusted. **Change Location** explains that the files on the missing card cannot be transferred and offers
+**Install Again...**: the game is installed from its package or folder, and the location is chosen and confirmed in
+Install Game before anything is written. The installation on the missing card stays active until the new one is
+complete; it is then listed as an **Old game copy** and is never deleted by itself. When the card returns, the Game
+Storage section offers **Remove...** with a confirmation, and only a folder whose identity file matches is removed. A
+card removed while the game runs stops the game; saves are on internal storage and stay available with or without it.
+
+**File systems.** FAT32 cards cannot hold files of 4 GB or more; exFAT, ext4 and f2fs can. Where hard links are not
+supported (FAT32, exFAT), a folder install and an update need more room, and the space shown includes it.
+
+**Recovery tools.** Import PKG, Import Game Folder and Import Prepared Game in the recovery tools install to the active
+location. A folder is copied onto that location's volume (`install-source-tools/`), installed from there with hard
+links and the copy removed, so a card install needs no room on internal storage. While the active location's storage
+is absent they refuse and write nothing; installing elsewhere is done from the launcher (Change Location).
+
+**Permissions.** Game Storage uses only the app's own folders and the system pickers. It does not depend on All files
+access (`MANAGE_EXTERNAL_STORAGE`, still declared in the manifest by an earlier feature) and works the same when that
+access is not granted.
+
+Records, all in `files/game/` on internal storage: `game-storage.ini` (the active location),
+`game-storage-default.ini` (the default), `game-storage-install.ini` (an install's target until it is activated),
+`game-storage-move.ini` (a move in progress) and `game-storage-retired.ini` (old copies left on absent storage). Logs name volumes as
+`<internal-storage>` or `<sd-card abcd...>`, never by path or full UUID.
+
 ## Implemented in phase 02 (superseded by AND-07)
 
 - **Logs**: `files/logs/dcp_android_NNN.log` (the newest ten are kept), mirrored to logcat with tag `DCP`; stdout and
@@ -205,8 +286,8 @@ app-specific storage, which needs no permission:
 `<app files>` is either internal app storage (`Context.getFilesDir()`) or app-specific external storage
 (`Context.getExternalFilesDir()`). Internal storage is private and usually on the fastest partition; app-specific
 external storage is easier to reach over USB on some devices. Both are removed when the app is uninstalled unless the
-user chooses to keep app data (`android:hasFragileUserData`). The choice is made in phase 05; game files and user data
-may use different roots.
+user chooses to keep app data (`android:hasFragileUserData`). User data stays on internal storage; the game files may be
+on another volume (see "Game Storage" above).
 
 Build names, folder names inside each root, and every file format stay as on the desktop.
 

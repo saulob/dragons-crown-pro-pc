@@ -209,6 +209,16 @@ final class NativeBridge {
     static native String nativeLauncherTakeDriverCommand();
     /** A driver command's answer: {@code message} in English (the launcher translates it) and the refreshed catalog. */
     static native void nativeLauncherDriverResult(boolean ok, String message, String catalog);
+    /** A chosen folder, listed but not copied, waiting for the launcher's Install Game confirmation. */
+    static native void nativeLauncherPickFolderScanned(byte[] sfo, long payload, long largest);
+    /** The volumes the game can be installed on (StorageVolumes.format), at start and as storage comes and goes. */
+    static native void nativeLauncherVolumes(String text);
+    /** The launcher's next storage request, once: "volumes", "copy\t<root>" or "forget"; null when none. */
+    static native String nativeLauncherTakeStorageRequest();
+    /** True while the launcher installs or moves the game: the screen stays on. */
+    static native boolean nativeLauncherBusy();
+    /** The active game storage folder (prepared/ and image/ live in it); "" while its storage is absent. */
+    static native String nativeGameStorageRoot(String gameDir);
     static final int LAUNCHER_ACTION_IMPORT_PKG = 1;
     static final int LAUNCHER_ACTION_IMPORT_FOLDER = 2;
     static final int LAUNCHER_ACTION_RECOVERY = 3;

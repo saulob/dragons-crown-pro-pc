@@ -20,8 +20,9 @@ import java.util.List;
 /**
  * Installs the game in the ":native" worker process with the desktop installer (android/native/install_session.cpp):
  * a PKG document is read through its descriptor, never copied; a game folder, or a build's prepared folder from a
- * desktop installation, is first copied into the app's own storage, installed from there with hard links and the copy
- * removed. The source is only read. The installation goes to files/game in the desktop layout.
+ * desktop installation, is first copied into the active Game Storage folder (files/game, or a folder on the storage
+ * the player chose; android/native/game_storage.h), installed from there with hard links on the same volume and the
+ * copy removed. The source is only read. The installation goes to that folder in the desktop layout.
  */
 final class GameImporter {
     interface Publisher {
@@ -33,8 +34,11 @@ final class GameImporter {
     static final String FAILED = NativeOperation.RESULT_FAILED;
 
     private static final String SOURCE_COPY = "install-source";
+    /** The recovery tools' own copy folder: the launcher may clean its install-source while the tools run. */
+    static final String TOOLS_SOURCE_COPY = "install-source-tools";
     private static final String EARLIER_STAGING = "game.importing";
     private static final int BUFFER_BYTES = 1 << 20;
+    private static final long MOST_SFO_BYTES = 1 << 20;
 
     private final ContentResolver resolver;
     private final File filesDir;
@@ -62,6 +66,7 @@ final class GameImporter {
     /** {@code reinstall}: a full installation even when the package's build is the active, ready one. */
     String installPackage(Uri uri, boolean reinstall) {
         removeEarlierStaging();
+        removeToolsCopy();
         ParcelFileDescriptor document;
         try {
             document = resolver.openFileDescriptor(uri, "r");
@@ -110,30 +115,35 @@ final class GameImporter {
                     : "no game found: select an extracted PS4 game folder (eboot.bin and sce_sys/param.sfo)");
         }
         long payload = game.totalBytes();
-        long available = filesDir.getUsableSpace();
+        File root = storageRoot();
+        if (root == null) {
+            return result(FAILED, "the game storage is not available: reconnect the storage that holds the installation,"
+                    + " or install again from the launcher's Play page; nothing was written");
+        }
+        long available = root.getUsableSpace();
         NativeBridge.nativeLog("install source: " + (prepared ? "prepared build folder" : "game folder") + ", "
-                + game.fileCount() + " files, " + InstallProgress.bytes(payload) + "; app storage "
+                + game.fileCount() + " files, " + InstallProgress.bytes(payload) + "; game storage "
                 + InstallProgress.bytes(available) + " free");
         if (!InstallSource.enoughSpace(payload, available)) {
             return result(FAILED, "not enough free space: " + InstallProgress.bytes(InstallSource.requiredBytes(payload))
-                    + " needed (the folder is copied into the app first), " + InstallProgress.bytes(available) + " free;"
-                    + " nothing was written");
+                    + " needed on the game storage (the folder is copied there first), " + InstallProgress.bytes(available)
+                    + " free; nothing was written");
         }
 
         File staging;
         try {
-            staging = privateChild(SOURCE_COPY);
+            staging = privateChild(root, TOOLS_SOURCE_COPY);
             deleteTree(staging);
         } catch (IOException e) {
             return result(FAILED, e.getMessage());
         }
         File copy = new File(staging, "game");
         try {
-            stage(3, "Extracting or importing files - copying the folder into the app");
+            stage(3, "Extracting or importing files - copying the folder into the game storage");
             copyTotal = payload;
             copied = 0;
             copyTree(tree, game, copy, "");
-            NativeBridge.nativeLog("install source: copied " + InstallProgress.bytes(copied) + " into the app");
+            NativeBridge.nativeLog("install source: copied " + InstallProgress.bytes(copied) + " into the game storage");
             return nativeInstall(-1, prepared ? "selected prepared build" : "selected folder", copy.getAbsolutePath(),
                     prepared, false);
         } catch (InterruptedIOException e) {
@@ -149,11 +159,35 @@ final class GameImporter {
         }
     }
 
-    /**
-     * The launcher's installer reads a chosen game or update folder from this copy in the app's storage. Null when
-     * nothing was copied: {@code failure[0]} says why, or is empty when the copy was cancelled.
-     */
-    File copyFolder(Uri tree, String[] failure) {
+    /** The active Game Storage folder, where prepared/ and image/ are; null while its storage is absent. */
+    private File storageRoot() {
+        String root;
+        try {
+            root = NativeBridge.nativeGameStorageRoot(gameDir(filesDir).getAbsolutePath());
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        }
+        return root == null || root.isEmpty() ? null : new File(root);
+    }
+
+    /** A chosen game folder, listed but not copied: what the launcher's Install Game confirmation reads. */
+    static final class Scanned {
+        final Uri tree;
+        final InstallSource.Node game;
+        final byte[] sfo;
+        final long payload, largest;
+
+        Scanned(Uri tree, InstallSource.Node game, byte[] sfo, long payload, long largest) {
+            this.tree = tree;
+            this.game = game;
+            this.sfo = sfo;
+            this.payload = payload;
+            this.largest = largest;
+        }
+    }
+
+    /** Lists a chosen game or update folder and reads its param.sfo; nothing is written. Null with {@code failure[0]}. */
+    Scanned scanFolder(Uri tree, String[] failure) {
         removeEarlierStaging();
         InstallSource.Node root;
         try {
@@ -172,39 +206,70 @@ final class GameImporter {
             failure[0] = "No game found: select an extracted PS4 game or update folder (eboot.bin and sce_sys/param.sfo).";
             return null;
         }
-        long payload = game.totalBytes();
-        long available = filesDir.getUsableSpace();
-        if (!InstallSource.enoughSpace(payload, available)) {
-            failure[0] = "Not enough free space: " + InstallProgress.bytes(InstallSource.requiredBytes(payload))
+        InstallSource.Node sfo = game.child("sce_sys").child("param.sfo");
+        if (sfo.size <= 0 || sfo.size > MOST_SFO_BYTES) {
+            failure[0] = "The game's param.sfo cannot be read.";
+            return null;
+        }
+        byte[] bytes = new byte[(int) sfo.size];
+        try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, sfo.id))) {
+            int read = 0;
+            for (int n; in != null && read < bytes.length && (n = in.read(bytes, read, bytes.length - read)) > 0; ) read += n;
+            if (read != bytes.length) throw new IOException("short read");
+        } catch (IOException | SecurityException e) {
+            failure[0] = "The game's param.sfo cannot be read.";
+            return null;
+        }
+        return new Scanned(tree, game, bytes, game.totalBytes(), largest(game));
+    }
+
+    private static long largest(InstallSource.Node node) {
+        long most = node.directory ? 0 : node.size;
+        for (InstallSource.Node child : node.children) most = Math.max(most, largest(child));
+        return most;
+    }
+
+    /**
+     * Copies a scanned folder into {@code root}/install-source, on the storage the player chose, so the installer links
+     * its files from the same volume. Null when nothing was copied: {@code failure[0]} says why, or is empty when the
+     * copy was cancelled.
+     */
+    File copyScanned(Scanned scanned, File root, String[] failure) {
+        long available = root.getUsableSpace();
+        if (!InstallSource.enoughSpace(scanned.payload, available)) {
+            failure[0] = "Not enough free space: " + InstallProgress.bytes(InstallSource.requiredBytes(scanned.payload))
                     + " needed, " + InstallProgress.bytes(available) + " free. Nothing was written.";
             return null;
         }
         File staging;
         try {
-            staging = privateChild(SOURCE_COPY);
+            staging = privateChild(root, SOURCE_COPY);
             deleteTree(staging);
         } catch (IOException e) {
             failure[0] = e.getMessage();
             return null;
         }
         File copy = new File(staging, "game");
-        copyTotal = payload;
+        copyTotal = scanned.payload;
         copied = 0;
         try {
-            copyTree(tree, game, copy, "");
-            NativeBridge.nativeLog("install source: copied " + InstallProgress.bytes(copied) + " into the app");
+            copyTree(scanned.tree, scanned.game, copy, "");
+            NativeBridge.nativeLog("install source: copied " + InstallProgress.bytes(copied) + " into the game storage");
             return copy;
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             if (!(e instanceof InterruptedIOException)) failure[0] = "Copying the folder failed: " + e.getMessage();
-            removeSourceCopy(filesDir);
+            removeSourceCopy(root);
             return null;
         }
     }
 
-    /** The launcher's folder copy; the installed game links its files, so removing it frees no installed file. */
-    static void removeSourceCopy(File filesDir) {
+    /**
+     * The launcher's folder copy in {@code dir} (the files directory, or a game storage folder); the installed game links
+     * its files, so removing it frees no installed file.
+     */
+    static void removeSourceCopy(File dir) {
         try {
-            deleteTree(privateChild(filesDir, SOURCE_COPY));
+            deleteTree(privateChild(dir, SOURCE_COPY));
         } catch (IOException e) {
             NativeBridge.nativeLog("install source: the app's copy could not be removed: " + e.getMessage());
         }
@@ -262,6 +327,17 @@ final class GameImporter {
             deleteTree(privateChild(SOURCE_COPY));
         } catch (IOException e) {
             NativeBridge.nativeLog("install: an earlier staging folder could not be removed: " + e.getMessage());
+        }
+    }
+
+    /** A copy an interrupted recovery-tools import left in the game storage; the worker runs one operation at a time. */
+    private void removeToolsCopy() {
+        File root = storageRoot();
+        if (root == null) return;
+        try {
+            deleteTree(privateChild(root, TOOLS_SOURCE_COPY));
+        } catch (IOException e) {
+            NativeBridge.nativeLog("install: an earlier copy in the game storage could not be removed: " + e.getMessage());
         }
     }
 

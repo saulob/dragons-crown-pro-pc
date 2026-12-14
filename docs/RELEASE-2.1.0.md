@@ -26,6 +26,13 @@
 - **Driver crash recovery**: a driver that fails before the first frame is skipped at the next start, your choice is kept
   and **Retry** tries it again.
 
+- **Install the game on an SD card**: Install Game asks where the game files go (internal storage, a microSD card or
+  another removable volume) and shows the space each one has and needs. **Move Game Installation** moves an installed
+  game between them without the package, verifying every file before the old copy is removed. Saves and settings always
+  stay on internal storage. A new location becomes active only once the game is installed there and checked, so a
+  cancelled or failed install keeps the previous one. With the card removed, the launcher shows **Game storage
+  unavailable** with Retry and Change Location (install again elsewhere; the card's copy is kept and can be removed when
+  it is back). See [ANDROID_STORAGE.md](ANDROID_STORAGE.md#game-storage-choosing-where-the-game-is-installed-210).
 - **On-screen Controller: Off or On**: On by default, on the launcher's **Controls** page and in the game menu, and it
   stays on with a physical controller connected. The **Auto** choice of 2.0.0, which could hide the virtual controls,
   is gone and becomes On; Off stays Off.
@@ -68,6 +75,9 @@ See [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) for the catalog, selection ru
 - The first start on 2.1.0 rebuilds the Android shader cache once; caches of drivers no longer used are kept, not
   deleted.
 - 16 KiB-page kernels are not supported by the app (see Compatibility).
+- Game Storage on SD cards and USB drives is not validated on a device yet. FAT32 cannot hold files of 4 GB or more, and
+  FAT32 and exFAT have no hard links, so installs there need more space. Game files on a card are in the app's own
+  folder and are removed when the app is uninstalled.
 - The six bundled drivers take 28.5 MB of the APK, an estimated 26.6 MB more than in 2.0.0.
 
 ## Credits

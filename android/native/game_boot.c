@@ -769,7 +769,8 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     const DcpGameState state = dcp_game_check(game_dir, check, sizeof(check));
     say(o, "%s", check);
     if (state != DCP_GAME_TARGET && state != DCP_GAME_OTHER_BUILD) {
-        say(o, "STOP: no valid supported build is installed\n");
+        say(o, state == DCP_GAME_STORAGE_UNAVAILABLE ? "STOP: game storage unavailable\n"
+                                                     : "STOP: no valid supported build is installed\n");
         g_boot.active = 0;
         return -1;
     }

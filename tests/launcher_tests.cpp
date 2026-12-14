@@ -56,6 +56,7 @@
 #include "dcp_vulkan_compat.h"
 #include "dcp_title.h"
 #include "android_driver_page.h"
+#include "android_storage_page.h"
 #include "controller_assignment.h"
 #include "mobile_nav.h"
 #include "on_screen_controller.h"
@@ -6451,6 +6452,183 @@ std::unique_ptr<HeadlessLauncher> PageLauncher(const LogicalWindow& window, bool
         if (mobile) config.mobile = MobileNavigation();
         config.pages.front().draw = draw;
     });
+}
+
+// Game Storage on the Android launcher in real frames with no window: internal storage alone until the activity lists
+// volumes, the Install Game confirmation picking the SD card when internal storage is too small, Back cancelling it, the
+// section's rows, the move's progress, and the card shown while the installation's SD card is absent.
+void TestAndroidStoragePage() {
+    namespace storage = android::storage;
+    const fs::path temp = fs::canonical(fs::temp_directory_path());
+    const std::string prefix = "dcp_storage_page_" + std::to_string(getpid()) + "_";
+    const fs::path base = temp / (prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = fs::create_directory(base);
+    CHECK(created);
+    if (!created) return;
+    const fs::path game_dir = base / "files" / "game";
+    const fs::path sd_app = base / "sd" / "files";
+    fs::create_directories(game_dir);
+    fs::create_directories(sd_app);
+
+    std::vector<std::string> logged;
+    AndroidStoragePage page(game_dir, [&](const std::string& line) { logged.push_back(line); },
+                            [](const fs::path&) { return true; });
+    page.Refresh(false);
+    CHECK(page.volumes().size() == 1 && page.volumes()[0].id == storage::kInternalId && page.available());
+
+    const std::string listing = "volume\tinternal\tinternal\t0\t1\t" + std::to_string(64ull << 30) + "\t" +
+                                std::to_string(1ull << 30) + "\t" + Utf8(game_dir.parent_path()) + "\t\n" +
+                                "volume\tabcd-1234\tsd\t1\t1\t" + std::to_string(128ull << 30) + "\t" +
+                                std::to_string(100ull << 30) + "\t" + Utf8(sd_app) + "\tSD card\n";
+    page.SetVolumes(storage::ParseVolumes(listing));
+    CHECK(page.volumes().size() == 2);
+    StorageOffer offer;
+    offer.title = "Dragon's Crown Pro";
+    offer.region = "USA";
+    offer.version = "01.00";
+    offer.title_id = "CUSA10454";
+    offer.need = {8ull << 30, 1ull << 30, 0, storage::SourceKind::kPackage};
+    const std::vector<storage::Destination> plan = page.Plan(offer.need, true);
+    CHECK(plan.size() == 2 && !plan[0].usable() && plan[1].usable() && plan[1].volume->id == "abcd-1234");
+    for (const std::string& line : logged) CHECK(line.find(Utf8(base)) == std::string::npos);
+
+    StorageDecision last = StorageDecision::kNone;
+    std::string chosen;
+    MoveMeter meter;
+    meter.stage = 2;
+    meter.total = 4ull << 30;
+    bool moving = false;
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        page.Offer(offer);
+        CHECK(page.offering());
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& rows) {
+            if (moving) {
+                meter.done = meter.done + (64ull << 20);
+                rows.Row("Game files");
+                page.MoveProgress(rows, meter, ImGui::GetTime());
+                rows.EndRows();
+            }
+            page.Rows(rows, moving);
+            std::string id;
+            const StorageDecision decision = page.InstallDialog(rows, id);
+            if (decision != StorageDecision::kNone) {
+                last = decision;
+                chosen = id;
+            }
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(!GImGui->OpenPopupStack.empty());
+        ui->Key(ImGuiKey_Escape);
+        CHECK(last == StorageDecision::kCancel && chosen.empty() && !page.offering());
+        moving = true;
+        ui->Frames(30);
+        moving = false;
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f && !ui->QuitAsked());
+        last = StorageDecision::kNone;
+    }
+    bool offered_sd = false, internal_short = false;
+    for (const std::string& line : logged) {
+        offered_sd = offered_sd || line.find("offer <sd-card abcd...>") != std::string::npos;
+        internal_short = internal_short || (line.find("offer <internal-storage>") != std::string::npos &&
+                                            line.find("not usable") != std::string::npos);
+    }
+    CHECK(offered_sd && internal_short);
+
+    // The SD card that holds the installation is removed: the card with Retry and Change Location, nothing installed
+    // anywhere else, and the location's name kept. Change Location only explains and offers a reinstall: cancelling it
+    // leaves the record, the card's folder and the old copy's listing exactly as they were.
+    std::string error;
+    storage::Record on_sd;
+    on_sd.volume = "abcd-1234";
+    on_sd.kind = storage::VolumeKind::kSdCard;
+    on_sd.storage_id = storage::NewStorageId();
+    on_sd.root = storage::ExternalRoot(sd_app, on_sd.storage_id);
+    WriteAll(on_sd.root / storage::kMarkerFile, "storage_id=" + on_sd.storage_id + "\nvolume=abcd-1234\n");
+    CHECK(storage::WriteRecord(game_dir, on_sd, error));
+    storage::Record older = on_sd;
+    older.storage_id = storage::NewStorageId();
+    older.root = storage::ExternalRoot(sd_app, older.storage_id);
+    CHECK(storage::AddRetired(game_dir, older, error));
+    const std::string record_before = ReadAll(game_dir / storage::kRecordFile);
+    page.SetVolumes(storage::ParseVolumes(listing.substr(0, listing.find("volume\tabcd"))));
+    page.Refresh(true);
+    CHECK(!page.available() && page.location().state == storage::State::kMissing && page.LocationName() == "SD Card");
+    CHECK(page.retired().size() == 1 && !page.retired()[0].present);
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        ImRect change;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& rows) {
+            page.UnavailableCard(rows);
+            if (!ImGui::IsPopupOpen("##change_location")) change = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            page.Rows(rows, false);
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+        ui->Click(change.GetCenter());
+        CHECK(!GImGui->OpenPopupStack.empty());
+        ui->Frames(4);
+        ui->Key(window.width < window.height ? ImGuiKey_Escape : ImGuiKey_GamepadFaceRight);
+        CHECK(GImGui->OpenPopupStack.empty() && g_imgui_errors == 0 && !ui->QuitAsked());
+    }
+    CHECK(!page.TakeLocationChange() && !page.TakeRetiredRemoval());
+    CHECK(ReadAll(game_dir / storage::kRecordFile) == record_before);
+    CHECK(fs::is_regular_file(on_sd.root / storage::kMarkerFile) && storage::ReadRetired(game_dir).size() == 1);
+    CHECK(!fs::exists(game_dir / "prepared"));
+
+    // The card is back with two old copies: each has its own row and confirmation, dismissing removes nothing, and
+    // confirming only asks for the removal of that copy. The window is tall enough to show every row.
+    storage::Record second = on_sd;
+    second.storage_id = storage::NewStorageId();
+    second.root = storage::ExternalRoot(sd_app, second.storage_id);
+    CHECK(storage::AddRetired(game_dir, second, error));
+    for (const storage::Record& copy : {older, second}) {
+        WriteAll(copy.root / storage::kMarkerFile, "storage_id=" + copy.storage_id + "\nvolume=abcd-1234\n");
+    }
+    page.SetVolumes(storage::ParseVolumes(listing));
+    page.Refresh(true);
+    CHECK(page.available() && page.retired().size() == 2 && page.retired()[0].present && page.retired()[1].present);
+    {
+        const std::unique_ptr<HeadlessLauncher> ui =
+            PageLauncher(LogicalWindow{411, 2000}, true, [&](trg::Ui& rows) { page.Rows(rows, false); });
+        WatchImGuiErrors();
+        ui->Frames(30);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+        const ImRect body = ui->PageBody()->Rect();
+        std::map<ImGuiID, ImVec2> confirmations;
+        for (float y = body.Min.y + 5.0f; y < body.Max.y && confirmations.size() < 2; y += 10.0f) {
+            const ImVec2 at(body.Min.x + body.GetWidth() * 0.6f, y);
+            ui->Click(at);
+            if (GImGui->OpenPopupStack.empty()) continue;
+            const ImGuiPopupData& popup = GImGui->OpenPopupStack.back();
+            if (popup.Window && std::string_view(popup.Window->Name).starts_with("##confirm")) {
+                confirmations.emplace(popup.PopupId, at);
+            }
+            ui->Key(ImGuiKey_Escape);
+            CHECK(GImGui->OpenPopupStack.empty());
+        }
+        CHECK(confirmations.size() == 2 && !page.TakeRetiredRemoval() && !ui->QuitAsked());
+        if (confirmations.size() == 2) {
+            ui->Click(confirmations.begin()->second);
+            ui->Frames(2);
+            CHECK(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window);
+            if (!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window) {
+                const ImGuiWindow* popup = GImGui->OpenPopupStack.back().Window;
+                ui->Click(ImVec2(popup->Pos.x + popup->WindowPadding.x + 20.0f,
+                                 popup->Pos.y + popup->Size.y - popup->WindowPadding.y - 10.0f));
+            }
+            const std::optional<std::string> removal = page.TakeRetiredRemoval();
+            CHECK(removal && (*removal == older.storage_id || *removal == second.storage_id));
+            CHECK(GImGui->OpenPopupStack.empty() && g_imgui_errors == 0);
+        }
+    }
+    CHECK(fs::is_regular_file(older.root / storage::kMarkerFile) && fs::is_regular_file(second.root / storage::kMarkerFile));
+    CHECK(ReadAll(game_dir / storage::kRecordFile) == record_before);
+
+    const fs::path real = fs::canonical(base);
+    const bool isolated = real == base && real.parent_path() == temp && real.filename().string().starts_with(prefix);
+    CHECK(isolated);
+    if (isolated) fs::remove_all(real);
 }
 
 void TestDriverCatalogLoading() {
@@ -15363,6 +15541,7 @@ int main(int argc, char** argv) {
     InGroup("mobile-ui", TestMobileNavigation);
     InGroup("mobile-ui", TestDriverNames);
     InGroup("mobile-ui", TestAndroidDriverPage);
+    InGroup("mobile-ui", TestAndroidStoragePage);
     InGroup("mobile-ui", TestDriverCatalogLoading);
     InGroup("mobile-ui", TestHeaderSponsorButton);
     InGroup("mobile-ui", TestPlayLabelCentred);

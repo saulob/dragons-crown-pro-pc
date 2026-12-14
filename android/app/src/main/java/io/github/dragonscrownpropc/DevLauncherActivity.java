@@ -302,7 +302,8 @@ public final class DevLauncherActivity extends Activity {
         cancel.setEnabled(busy && !running.startsWith("Replacing"));
         cancel.setText(this.text.t(running.startsWith("Cancelling") ? "Stop the operation now" : "Cancel the running operation"));
         for (Button button : actions) button.setEnabled(!busy);
-        boolean installed = InstallSource.hasInstalledBuild(GameImporter.gameDir(getFilesDir()));
+        String storage = gameStorageRoot();
+        boolean installed = !storage.isEmpty() && InstallSource.hasInstalledBuild(new File(storage));
         for (Button button : gameActions) button.setEnabled(!busy && installed);
         if (installProgress != null) {
             installView.setText(installProgress.text(installOp, SystemClock.elapsedRealtime() - installStartedAt, text));
@@ -320,6 +321,15 @@ public final class DevLauncherActivity extends Activity {
 
     private String gamePath() {
         return GameImporter.gameDir(getFilesDir()).getAbsolutePath();
+    }
+
+    /** Where prepared/ and image/ are (Game Storage may be an SD card); "" while that storage is absent. */
+    private String gameStorageRoot() {
+        try {
+            return NativeBridge.nativeGameStorageRoot(gamePath());
+        } catch (UnsatisfiedLinkError e) {
+            return gamePath();
+        }
     }
 
     private String javaDeviceInfo() {

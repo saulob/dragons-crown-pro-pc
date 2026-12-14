@@ -35,6 +35,8 @@
 #include "android_gpu_record.h"
 #ifdef __ANDROID__
 #include "android_driver_page.h"
+#include "android_storage_page.h"
+#include "install_session.h"
 #include "mobile_nav.h"
 #include "on_screen_controller.h"
 #endif
@@ -662,13 +664,23 @@ public:
         }
         ApplySavedPatches();
 
-        if (!FinishInterruptedRemovals(RootsOf(paths_))) {
-            Log("an interrupted update removal could not be finished yet");
-        }
-        if (!FinishInterruptedInstalls(RootsOf(paths_))) {
-            Log("an interrupted game installation could not be put back yet");
+#ifdef __ANDROID__
+        storage_ = std::make_unique<AndroidStoragePage>(GameDir(), [](const std::string& line) { Log("%s", line.c_str()); });
+        storage_->SetVolumes(android::storage::ParseVolumes(AndroidVolumes(&volumes_serial_)));
+#endif
+        // Interrupted operations on a storage that is absent wait until it is back.
+        if (GameStorageUsable()) {
+            if (!FinishInterruptedRemovals(RootsOf(paths_))) {
+                Log("an interrupted update removal could not be finished yet");
+            }
+            if (!FinishInterruptedInstalls(RootsOf(paths_))) {
+                Log("an interrupted game installation could not be put back yet");
+            }
         }
         installed_builds_ = InstalledBuilds(RootsOf(paths_));
+#ifdef __ANDROID__
+        storage_->Refresh(!installed_builds_.empty());
+#endif
 
         outcome = Outcome::kRunning;
         host_.BeginFrame();
@@ -734,6 +746,7 @@ private:
 #ifdef __ANDROID__
         PollAndroidPick();
         PollDriverAnswer();
+        PollStorage();
 #endif
         PollInstall();
         PollPrompts();
@@ -866,8 +879,12 @@ private:
         if (play_.starting()) {
             return;
         }
-        if (removing_build_ || install_.running() || CopyingPickedFolder()) {
+        if (removing_build_ || install_.running() || CopyingPickedFolder() || GameStorageBusy()) {
             launcher_->SetStatus(Tr("Wait for the current game files operation to finish."), 6.0);
+            return;
+        }
+        if (!GameStorageUsable()) {
+            launcher_->SetStatus(Tr("Game storage unavailable"), 6.0);
             return;
         }
         Recheck();
@@ -971,20 +988,310 @@ private:
         AndroidPick pick = TakeAndroidPick();
         android_copy_ = pick.state == AndroidPick::State::kCopying ? pick : AndroidPick{};
         switch (pick.state) {
-        case AndroidPick::State::kPackage: {
-            auto descriptor = std::make_shared<PickedDescriptor>(pick.fd);
-            StartInstall(Tr("Selected package"), android_pick_kind_, false, descriptor);
+        case AndroidPick::State::kPackage:
+            AnalyzePick(std::make_shared<PickedDescriptor>(pick.fd), {}, 0, 0);
             break;
-        }
-        case AndroidPick::State::kFolder: StartInstall(pick.path, android_pick_kind_); break;
+        case AndroidPick::State::kFolderScanned: AnalyzePick(nullptr, pick.sfo, pick.payload, pick.largest); break;
+        case AndroidPick::State::kFolder: StartInstall(pick.path, offered_kind_); break;
         case AndroidPick::State::kFailed:
             Log("Android picker: %s", pick.detail.c_str());
             launcher_->SetStatus(Tr(pick.detail.c_str()), 8.0);
+            RemoveFolderCopy();
+            EndInstallTarget(false);
             break;
-        case AndroidPick::State::kCancelled: Log("Android picker: nothing chosen or the copy was cancelled"); break;
+        case AndroidPick::State::kCancelled:
+            Log("Android picker: nothing chosen or the copy was cancelled");
+            RemoveFolderCopy();
+            EndInstallTarget(false);
+            break;
         case AndroidPick::State::kNone:
         case AndroidPick::State::kCopying: break;
         }
+    }
+
+    std::filesystem::path GameDir() const { return UserDir().parent_path(); }
+
+    GameRoots StorageRoots() const { return android::storage::RootsFor(storage_->location()); }
+
+    // The location, the installed versions and the paths follow the record again (a move, a new choice, a volume).
+    void StorageChanged() {
+        storage_->Refresh(false);
+        paths_ = ActiveBuildPaths(StorageRoots());
+        RefreshInstalledVersions();
+    }
+
+    void PollStorage() {
+        if (storage_->offering() && launcher_->page() != PageIndex(PageId::kPlay)) GoTo(PageId::kPlay);
+        PollVolumes();
+        if (const std::optional<std::string> id = storage_->TakeMoveRequest()) StartMove(*id);
+        if (storage_->TakeLocationChange()) {
+            Log("game storage: install again elsewhere while the storage is unavailable");
+            reinstall_elsewhere_ = true;
+            open_reinstall_menu_ = true;
+        }
+        if (const std::optional<std::string> id = storage_->TakeRetiredRemoval()) StartRetiredRemoval(*id);
+        if (storage_->TakeRetry()) {
+            Log("game storage: retry");
+            RefreshAndroidVolumes();
+            volumes_changed_ = true;
+        }
+        std::string error;
+        const trg::Task::State state = storage_task_.Finish(&error);
+        if (state == trg::Task::State::kIdle) return;
+        switch (std::exchange(storage_job_, StorageJob::kNone)) {
+        case StorageJob::kAnalyze: FinishAnalysis(); break;
+        case StorageJob::kMove: FinishMove(); break;
+        case StorageJob::kRefresh: StorageChanged(); break;
+        case StorageJob::kRemoveRetired:
+            Log("game storage: old copy removal %s%s", error.empty() ? "done" : "failed: ", error.c_str());
+            launcher_->SetStatus(Tr(error.empty() ? "Old copy removed." : "The old copy could not be removed."), 8.0);
+            StorageChanged();
+            break;
+        case StorageJob::kNone: break;
+        }
+    }
+
+    // A new listing (storage mounted or removed) is checked once nothing writes to the game files.
+    void PollVolumes() {
+        uint64_t serial = 0;
+        std::string text = AndroidVolumes(&serial);
+        if (serial != volumes_serial_) {
+            volumes_serial_ = serial;
+            volumes_changed_ = true;
+        }
+        if (!volumes_changed_ || storage_task_.running() || install_.running() || removing_build_ ||
+            CopyingPickedFolder() || !folder_root_.empty() || play_.starting() || storage_->offering() ||
+            install_target_pending_) {
+            return;
+        }
+        volumes_changed_ = false;
+        std::vector<android::storage::Volume> volumes = android::storage::ParseVolumes(text);
+        storage_->SetVolumes(volumes);
+        storage_job_ = StorageJob::kRefresh;
+        storage_task_.Start(Tr("Checking game storage..."), [game_dir = GameDir(), volumes = std::move(volumes)](trg::Task&) {
+            android::storage::Refresh(game_dir, volumes, [](const std::string& line) { Log("%s", line.c_str()); });
+            return std::string();
+        });
+    }
+
+    // A picked package or scanned folder is read for the Install Game confirmation; nothing is written yet.
+    void AnalyzePick(std::shared_ptr<PickedDescriptor> descriptor, std::string sfo, uint64_t payload, uint64_t largest) {
+        const bool folder = !descriptor;
+        if (storage_task_.running() || install_.running() || removing_build_ || storage_->offering()) {
+            if (folder) CopyAndroidFolder("");
+            launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return;
+        }
+        install_failure_.clear();
+        install_failure_text_.clear();
+        offered_descriptor_ = descriptor;
+        offered_folder_ = folder;
+        offered_kind_ = android_pick_kind_;
+        analysis_ = std::make_shared<android::SourceAnalysis>();
+        storage_job_ = StorageJob::kAnalyze;
+        storage_task_.Start(Tr("Reading the selected game..."),
+                            [result = analysis_, descriptor, sfo = std::move(sfo), payload, largest,
+                             roots = StorageRoots()](trg::Task&) {
+                                if (descriptor) {
+                                    *result = android::AnalyzePackage(descriptor->fd, {}, roots);
+                                } else {
+                                    *result = android::AnalyzeSfo(sfo, roots);
+                                    result->payload = payload;
+                                    result->largest_file = largest;
+                                }
+                                return std::string();
+                            });
+        Log("game storage: reading the selected %s", folder ? "folder" : "package");
+    }
+
+    void FinishAnalysis() {
+        const std::shared_ptr<android::SourceAnalysis> analysis = std::move(analysis_);
+        if (!analysis || !analysis->ok) {
+            const std::string error = analysis ? analysis->error : std::string();
+            Log("game storage: the selected source cannot be installed: %s", error.c_str());
+            install_failure_ = "This game cannot be installed";
+            install_failure_text_ = TrValue(error);
+            launcher_->SetStatus(Tr("Install failed: ") + std::string(Tr(install_failure_.c_str())), 8.0);
+            DropOffer();
+            return;
+        }
+        const android::SourceInfo& info = analysis->info;
+        StorageOffer offer;
+        offer.title = info.title;
+        offer.region = info.build && info.build->region ? info.build->region : "";
+        offer.version = info.version.empty() ? info.app_ver : info.version;
+        offer.title_id = info.title_id;
+        offer.folder = offered_folder_;
+        offer.update = info.update;
+        offer.installed = analysis->installed;
+        offer.base_missing = info.update && !analysis->title_installed;
+        offer.need.payload = analysis->payload;
+        offer.need.largest_file = analysis->largest_file;
+        offer.need.base_bytes = info.update ? analysis->base_bytes : 0;
+        offer.need.kind = offered_folder_ ? android::storage::SourceKind::kFolder
+                          : info.update   ? android::storage::SourceKind::kUpdate
+                                          : android::storage::SourceKind::kPackage;
+        Log("game storage: %s, %zu files, %llu MiB, largest file %llu MiB%s", info.title_id.c_str(), analysis->files,
+            static_cast<unsigned long long>(analysis->payload >> 20),
+            static_cast<unsigned long long>(analysis->largest_file >> 20), analysis->installed ? ", installed" : "");
+        storage_->Offer(offer);
+        GoTo(PageId::kPlay);
+    }
+
+    void DropOffer() {
+        if (offered_folder_) CopyAndroidFolder("");
+        offered_descriptor_.reset();
+        offered_folder_ = false;
+        reinstall_elsewhere_ = false;
+    }
+
+    void ConfirmOffer(StorageDecision decision, const std::string& volume_id) {
+        if (decision == StorageDecision::kCancel) {
+            Log("game storage: installation cancelled before anything was written");
+            DropOffer();
+            return;
+        }
+        install_roots_.reset();
+        if (decision == StorageDecision::kInstall && !BeginInstallTarget(volume_id)) {
+            DropOffer();
+            return;
+        }
+        reinstall_elsewhere_ = false;
+        const GameRoots roots = install_roots_ ? *install_roots_ : StorageRoots();
+        if (offered_folder_) {
+            offered_folder_ = false;
+            folder_root_ = roots.prepared.parent_path();
+            CopyAndroidFolder(Utf8(folder_root_));
+            return;
+        }
+        StartInstall(Tr("Selected package"), offered_kind_, false, std::move(offered_descriptor_));
+    }
+
+    void StartRetiredRemoval(const std::string& storage_id) {
+        if (storage_task_.running() || install_.running() || removing_build_ || CopyingPickedFolder()) return;
+        storage_job_ = StorageJob::kRemoveRetired;
+        storage_task_.Start(Tr("Removing the old copy..."),
+                            [game_dir = GameDir(), volumes = storage_->volumes(), storage_id](trg::Task&) {
+                                std::string error;
+                                return android::storage::RemoveRetired(game_dir, volumes, storage_id, error)
+                                           ? std::string()
+                                           : (error.empty() ? std::string("failed") : error);
+                            });
+    }
+
+    // The confirmed location; a new one is only a target until the installation there is complete and validated.
+    bool BeginInstallTarget(const std::string& volume_id) {
+        if (storage_task_.running()) {
+            launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return false;
+        }
+        const std::vector<android::storage::Volume> volumes = storage_->volumes();
+        const android::storage::Volume* volume = android::storage::FindVolume(volumes, volume_id);
+        std::string error = "the storage is not listed";
+        std::optional<android::storage::InstallTarget> target;
+        if (volume) target = android::storage::BeginInstall(GameDir(), volumes, *volume, error);
+        if (!target) {
+            Log("game storage: cannot install to %s: %s",
+                volume ? android::storage::LogName(volume->kind, volume->id).c_str() : "<game-storage>", error.c_str());
+            launcher_->SetStatus(Tr("The selected storage cannot be used."), 8.0);
+            return false;
+        }
+        install_target_pending_ = target->pending;
+        if (target->pending) install_roots_ = android::storage::RootsFor(target->location);
+        Log("game storage: installing to %s%s", android::storage::LogName(volume->kind, volume->id).c_str(),
+            target->pending ? " (activated once the installation is complete)" : "");
+        return true;
+    }
+
+    // Commits the target after a validated install, or drops it; the active location changes only on success.
+    void EndInstallTarget(bool installed) {
+        install_roots_.reset();
+        if (!std::exchange(install_target_pending_, false)) return;
+        const auto log = [](const std::string& line) { Log("%s", line.c_str()); };
+        std::string error;
+        if (installed && android::storage::CommitInstall(GameDir(), storage_->volumes(), error)) {
+            Log("game storage: new location activated");
+        } else {
+            if (installed) Log("game storage: the new location could not be activated: %s", error.c_str());
+            android::storage::AbortInstall(GameDir(), storage_->volumes(), log);
+        }
+        StorageChanged();
+    }
+
+    // The folder copied into the app for an installation; the installer has linked or copied what it needs.
+    void RemoveFolderCopy() {
+        if (folder_root_.empty()) return;
+        std::string error;
+        if (!android::storage::RemoveManagedChild(folder_root_, folder_root_ / android::storage::kSourceCopy,
+                                                  android::storage::kSourceCopy, error)) {
+            Log("game storage: the folder copy stays until the next start: %s", error.c_str());
+        }
+        folder_root_.clear();
+    }
+
+    void StartMove(const std::string& volume_id) {
+        if (storage_task_.running() || install_.running() || removing_build_ || CopyingPickedFolder()) return;
+        const std::vector<android::storage::Volume> volumes = storage_->volumes();
+        const android::storage::Volume* target = android::storage::FindVolume(volumes, volume_id);
+        if (!target) return;
+        move_result_ = std::make_shared<android::storage::MoveResult>();
+        move_meter_.stage = static_cast<int>(android::storage::MoveStage::kPreparing);
+        move_meter_.done = 0;
+        move_meter_.total = 0;
+        storage_job_ = StorageJob::kMove;
+        SetAndroidBusy(true);
+        storage_task_.Start(Tr("Preparing the move"), [result = move_result_, meter = &move_meter_, game_dir = GameDir(),
+                                                        volumes, to = *target](trg::Task& task) {
+            android::storage::MoveObserver observer;
+            observer.progress = [&task, meter](android::storage::MoveStage stage, uint64_t done, uint64_t total) {
+                meter->stage = static_cast<int>(stage);
+                meter->done = done;
+                meter->total = total;
+                return !task.cancelled();
+            };
+            observer.log = [](const std::string& line) { Log("%s", line.c_str()); };
+            *result = android::storage::MoveInstallation(game_dir, volumes, to, observer);
+            return result->ok() ? std::string() : result->detail;
+        });
+    }
+
+    void FinishMove() {
+        SetAndroidBusy(false);
+        const std::shared_ptr<android::storage::MoveResult> result = std::move(move_result_);
+        StorageChanged();
+        if (!result) return;
+        using android::storage::MoveStatus;
+        const char* text = "The move failed. The game stays where it was.";
+        switch (result->status) {
+        case MoveStatus::kMoved: text = "Game installation moved."; break;
+        case MoveStatus::kCleanupPending:
+            text = "Game installation moved. The old copy is removed when its storage is available.";
+            break;
+        case MoveStatus::kCancelled: text = "Move cancelled. The game stays where it was."; break;
+        case MoveStatus::kNoSpace: text = "Not enough free space on the destination. The game stays where it was."; break;
+        case MoveStatus::kFileTooLarge:
+            text = "The destination cannot hold a game file of 4 GB or more (FAT32). The game stays where it was.";
+            break;
+        case MoveStatus::kStorageUnavailable: text = "The storage became unavailable. The game stays where it was."; break;
+        case MoveStatus::kBusy: text = "Finish the current operation before moving the game."; break;
+        case MoveStatus::kFailed: break;
+        }
+        Log("game storage: move finished: %s%s%s", text, result->detail.empty() ? "" : " ", result->detail.c_str());
+        launcher_->SetStatus(Tr(text), 8.0);
+    }
+
+    // The Game files row while the storage task runs; false when it does not.
+    bool StorageProgress(trg::Ui& ui) {
+        if (!storage_task_.running()) return false;
+        if (storage_job_ == StorageJob::kMove) {
+            if (storage_->MoveProgress(ui, move_meter_, ImGui::GetTime())) {
+                Log("game storage: move cancel requested");
+                storage_task_.Cancel();
+            }
+            return true;
+        }
+        ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0), storage_task_.label().c_str());
+        return true;
     }
 
     bool AndroidCopyProgress() {
@@ -994,8 +1301,11 @@ private:
         const float fraction =
             android_copy_.total > 0 ? float(double(android_copy_.done) / double(android_copy_.total)) : 0.0f;
         const float cancel_width = ImGui::CalcTextSize(Tr("Cancel")).x + ImGui::GetStyle().FramePadding.x * 4.0f;
-        ImGui::ProgressBar(fraction, ImVec2(-(cancel_width + ImGui::GetStyle().ItemSpacing.x), 0),
-                           Tr("Copying the selected folder into the app..."));
+        // No total yet: the folder is still being listed for the Install Game confirmation.
+        ImGui::ProgressBar(android_copy_.total > 0 ? fraction : -static_cast<float>(ImGui::GetTime()),
+                           ImVec2(-(cancel_width + ImGui::GetStyle().ItemSpacing.x), 0),
+                           android_copy_.total > 0 ? Tr("Copying the selected folder into the app...")
+                                                   : Tr("Reading the selected folder..."));
         ImGui::SameLine();
         if (ImGui::Button(Tr("Cancel"), ImVec2(-FLT_MIN, 0))) {
             CancelAndroidPick();
@@ -1315,7 +1625,12 @@ private:
         const std::string title = ready && build_ ? std::string(StatusTitle(files_)) + " \xC2\xB7 " + build_->label
                                                   : StatusTitle(files_);
         const std::string detail = ready && build_ ? BuildMetadataText(*build_) : StatusDetail(files_);
-        ui.StatusCard(ready ? trg::Status::kReady : trg::Status::kAttention, title.c_str(), detail.c_str());
+#ifdef __ANDROID__
+        if (!storage_->available()) {
+            storage_->UnavailableCard(ui);
+        } else
+#endif
+            ui.StatusCard(ready ? trg::Status::kReady : trg::Status::kAttention, title.c_str(), detail.c_str());
         if (!install_failure_.empty()) {
             ui.Spacer(4);
             ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().warn_dot);
@@ -1340,10 +1655,16 @@ private:
                                Tr("Removing installed version..."));
 #ifdef __ANDROID__
         } else if (AndroidCopyProgress()) {
+        } else if (StorageProgress(ui)) {
 #endif
         } else if (!ui.TaskProgress(install_)) {
-            const bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
-                                       : ui.AccentButton("Install game...");
+            ImGui::BeginDisabled(!GameStorageUsable());
+            bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
+                                 : ui.AccentButton("Install game...");
+            ImGui::EndDisabled();
+#ifdef __ANDROID__
+            clicked = std::exchange(open_reinstall_menu_, false) || clicked;
+#endif
             const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), ready};
             if (const auto source = InstallSourceMenu(clicked, PackageKind::kBase, kMobileDialogs ? &dialog : nullptr)) {
                 BrowseAndInstall(*source);
@@ -1354,7 +1675,8 @@ private:
 
         ui.Row("Install update");
         if (removing_build_ || !ui.TaskProgress(install_)) {
-            ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned() || CopyingPickedFolder());
+            ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned() || CopyingPickedFolder() || GameStorageBusy() ||
+                                 !GameStorageUsable());
             const bool clicked = ImGui::Button(Tr("Install update..."), ImVec2(-FLT_MIN, 0));
             ImGui::EndDisabled();
             const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), false};
@@ -1380,6 +1702,14 @@ private:
         }
 
         InstalledVersionRows(ui);
+#ifdef __ANDROID__
+        ui.Spacer(4);
+        storage_->Rows(ui, GameStorageBusy() || install_.running() || removing_build_ || CopyingPickedFolder());
+        std::string volume_id;
+        if (const StorageDecision decision = storage_->InstallDialog(ui, volume_id); decision != StorageDecision::kNone) {
+            ConfirmOffer(decision, volume_id);
+        }
+#endif
 
         ui.Toggle("Show this launcher", kShowLauncherHelp, kShowLauncherKey, true, "Off", "On");
         ui.EndRows();
@@ -1407,8 +1737,12 @@ private:
             return;
         }
 #ifdef __ANDROID__
-        if (CopyingPickedFolder()) {
+        if (CopyingPickedFolder() || GameStorageBusy() || storage_->offering() || removing_build_) {
             launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return;
+        }
+        if (!GameStorageUsable() && !(reinstall_elsewhere_ && kind == PackageKind::kBase)) {
+            launcher_->SetStatus(Tr("Game storage unavailable"), 6.0);
             return;
         }
         RequestAndroidPick(source, kind);
@@ -1506,6 +1840,23 @@ private:
         GoTo(PageId::kOnline);
     }
 
+    // Android: the installation's storage is present and holds it. Always true on the desktop.
+    bool GameStorageUsable() const {
+#ifdef __ANDROID__
+        return !storage_ || storage_->available();
+#else
+        return true;
+#endif
+    }
+
+    bool GameStorageBusy() const {
+#ifdef __ANDROID__
+        return storage_task_.running();
+#else
+        return false;
+#endif
+    }
+
     bool CopyingPickedFolder() const {
 #ifdef __ANDROID__
         return android_copy_.state == AndroidPick::State::kCopying;
@@ -1528,6 +1879,9 @@ private:
     void StartInstall(const std::string& picked, PackageKind kind = PackageKind::kBase,
                       bool replace_complete_package = false, std::shared_ptr<PickedDescriptor> descriptor = {}) {
         if (picked.empty() || install_.running() || prompts_.running() || BuildPinned()) {
+#ifdef __ANDROID__
+            if (!install_.running()) EndInstallTarget(false);
+#endif
             return;
         }
         install_failure_.clear();
@@ -1540,7 +1894,7 @@ private:
         outcome_ = std::make_shared<InstallResult>();
         const bool started = install_.Start(
             kInstallStartLabel,
-            [outcome = outcome_, source = PathFromUtf8(picked), roots = RootsOf(paths_),
+            [outcome = outcome_, source = PathFromUtf8(picked), roots = InstallRoots(),
              replace = files_ == GameFileState::kValid, kind, replace_complete_package, descriptor](trg::Task& task) {
                 InstallHooks hooks;
                 hooks.replace_active = replace;
@@ -1567,7 +1921,19 @@ private:
         if (started) {
             Log("%s from %s%s", kind == PackageKind::kUpdate ? "installing an update" : "installing the game",
                 picked.c_str(), replace_complete_package ? ", replacing the installed complete package" : "");
+#ifdef __ANDROID__
+            SetAndroidBusy(true);
+        } else {
+            EndInstallTarget(false);
+#endif
         }
+    }
+
+    GameRoots InstallRoots() const {
+#ifdef __ANDROID__
+        if (install_roots_) return *install_roots_;
+#endif
+        return RootsOf(paths_);
     }
 
     void RefreshInstalledVersions() {
@@ -1582,6 +1948,9 @@ private:
         voice_languages_ = VoiceLanguagesOffered(paths_.app0, build_);
         safe_mode_installed_ = InstalledSafeMode(paths_.app0);
         ApplySavedPatches();
+#ifdef __ANDROID__
+        if (storage_) storage_->Refresh(!installed_builds_.empty());
+#endif
     }
 
     // Runs every frame so a finished install is picked up whichever page is open.
@@ -1591,6 +1960,11 @@ private:
         if (state == trg::Task::State::kIdle) {
             return;
         }
+#ifdef __ANDROID__
+        SetAndroidBusy(false);
+        RemoveFolderCopy();
+        if (!removing_build_) EndInstallTarget(outcome_ && outcome_->ok());
+#endif
         if (removing_build_) {
             FinishRemoval(state, task_error);
             return;
@@ -2826,6 +3200,22 @@ private:
 #ifdef __ANDROID__
     PackageKind android_pick_kind_ = PackageKind::kBase;
     AndroidPick android_copy_; // kCopying while the activity copies a chosen folder into the app
+    std::unique_ptr<AndroidStoragePage> storage_;
+    uint64_t volumes_serial_ = 0;
+    bool volumes_changed_ = false;
+    enum class StorageJob { kNone, kAnalyze, kMove, kRefresh, kRemoveRetired } storage_job_ = StorageJob::kNone;
+    std::shared_ptr<android::SourceAnalysis> analysis_;
+    std::shared_ptr<android::storage::MoveResult> move_result_;
+    MoveMeter move_meter_; // before storage_task_, whose thread writes it until the task is joined
+    trg::Task storage_task_;
+    std::shared_ptr<PickedDescriptor> offered_descriptor_;
+    bool offered_folder_ = false;
+    PackageKind offered_kind_ = PackageKind::kBase;
+    std::filesystem::path folder_root_; // where the confirmed folder is copied for its installation
+    std::optional<GameRoots> install_roots_; // the confirmed target, when it is not the active location
+    bool install_target_pending_ = false;    // that target becomes the active location only after a validated install
+    bool reinstall_elsewhere_ = false;       // Change Location: install again while the storage is absent
+    bool open_reinstall_menu_ = false;
 #endif
 };
 

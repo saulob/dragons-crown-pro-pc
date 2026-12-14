@@ -56,6 +56,12 @@ std::optional<int> MobileChoiceDialog(const char* id, bool open, const char* tit
 void MobileTopicDialog(const char* id, bool open, const char* title, std::span<const MobileTopic> topics,
                        const MobileDialogStyle& style, bool disabled = false);
 
+// The same modal with any content: `content` gets the touch height and returns true to close it; `dismissed` runs when
+// the close button, a tap outside, B or Back closed it instead.
+void MobileContentDialog(const char* id, bool open, const char* title, const MobileDialogStyle& style,
+                         const std::function<bool(float touch_height)>& content,
+                         const std::function<void()>& dismissed = {});
+
 // A round "i" drawn `glyph` units wide inside a button of `size` units; true when pressed.
 bool InfoButton(const char* id, float size, float glyph, const trg::Theme& theme);
 

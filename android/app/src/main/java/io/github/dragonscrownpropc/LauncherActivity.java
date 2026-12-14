@@ -5,8 +5,10 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.graphics.Color;
@@ -14,11 +16,15 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.os.StatFs;
 import android.os.SystemClock;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
@@ -47,6 +53,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,7 +89,13 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable keyboardPoll = this::pollKeyboard;
     private final ExecutorService copier = Executors.newSingleThreadExecutor();
+    // Volume listings are quick and must not wait behind a folder copy.
+    private final ExecutorService lister = Executors.newSingleThreadExecutor();
     private volatile GameImporter copying;
+    // The folder listed for the Install Game confirmation; copied once the launcher names the storage.
+    private volatile GameImporter.Scanned scanned;
+    private boolean mediaRegistered;
+    private boolean keepScreenOn;
     private android.app.AlertDialog linkError;
     private LauncherSurface surface;
     private TextView message;
@@ -166,7 +179,96 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         ready = true;
         surface.getHolder().addCallback(this);
+        watchStorage();
         startLauncher();
+    }
+
+    /** Storage mounted or removed: the launcher gets a new listing and checks the game's location again. */
+    private void watchStorage() {
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_MEDIA_MOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_EJECT);
+        filter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        filter.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
+        filter.addDataScheme("file");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mediaReceiver, filter);
+        mediaRegistered = true;
+    }
+
+    private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            NativeWorkerService.mark(log, "launcher: storage " + intent.getAction());
+            lister.execute(LauncherActivity.this::sendVolumes);
+        }
+    };
+
+    /** Internal storage and each mounted secondary volume's app folder; never a broad storage permission. */
+    private void sendVolumes() {
+        List<StorageVolumes.Entry> entries = new ArrayList<>();
+        File files = getFilesDir();
+        long[] internal = space(files);
+        entries.add(StorageVolumes.internal(internal[0], internal[1], files.getAbsolutePath()));
+        StorageManager manager = getSystemService(StorageManager.class);
+        for (File dir : getExternalFilesDirs(null)) {
+            if (dir == null || manager == null) continue;
+            StorageVolume volume = manager.getStorageVolume(dir);
+            if (volume == null) continue;
+            long[] room = space(dir);
+            entries.add(StorageVolumes.external(volume.getUuid(), volume.isPrimary(), volume.isEmulated(),
+                    volume.isRemovable(), Environment.getExternalStorageState(dir), dir.canWrite(), room[0], room[1],
+                    dir.getAbsolutePath(), volume.getDescription(this)));
+        }
+        List<StorageVolumes.Entry> listed = StorageVolumes.unique(entries);
+        StringBuilder kinds = new StringBuilder();
+        for (StorageVolumes.Entry entry : listed) kinds.append(kinds.length() == 0 ? "" : ", ").append(entry.kind)
+                .append(entry.writable ? "" : " (read-only)");
+        NativeWorkerService.mark(log, "launcher: game storage volumes: " + kinds);
+        NativeBridge.nativeLauncherVolumes(StorageVolumes.format(listed));
+    }
+
+    private static long[] space(File dir) {
+        try {
+            StatFs stat = new StatFs(dir.getAbsolutePath());
+            return new long[] {stat.getTotalBytes(), stat.getAvailableBytes()};
+        } catch (IllegalArgumentException e) {
+            return new long[] {0, 0};
+        }
+    }
+
+    /** A copy request's folder, when it is the game folder or a game storage folder of a listed volume. */
+    private File storageRoot(String path) {
+        try {
+            File root = new File(path).getCanonicalFile();
+            List<File> appDirs = new ArrayList<>();
+            for (File dir : getExternalFilesDirs(null)) if (dir != null) appDirs.add(dir.getCanonicalFile());
+            File game = GameImporter.gameDir(getFilesDir()).getCanonicalFile();
+            return root.isDirectory() && StorageVolumes.managedRoot(root, game, appDirs) ? root : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void storageRequest(String request) {
+        if (request.equals("volumes")) {
+            lister.execute(this::sendVolumes);
+            return;
+        }
+        GameImporter.Scanned folder = scanned;
+        scanned = null;
+        if (request.equals("forget")) return;
+        if (!request.startsWith("copy\t")) return;
+        File root = storageRoot(request.substring(5));
+        if (folder == null || root == null) {
+            NativeWorkerService.mark(log, "launcher: folder copy refused (" + (folder == null ? "no folder listed"
+                    : "not a game storage folder") + ")");
+            NativeBridge.nativeLauncherPickEnded(false, folder == null ? "Choose the game folder again."
+                    : "The selected storage cannot be used.");
+            return;
+        }
+        copyScanned(folder, root);
     }
 
     private int dp(int value) {
@@ -255,6 +357,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         String base = basePath();
         NativeWorkerService.mark(log, "BEGIN launcher");
         new Thread(null, () -> {
+            sendVolumes();
             int result = NativeBridge.nativeLauncherRun(game, base);
             NativeWorkerService.mark(log, "END launcher (" + result + ")");
             runOnUiThread(() -> launcherClosed(result));
@@ -264,6 +367,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
 
     private void launcherClosed(int result) {
         running = false;
+        scanned = null;
+        screenOn(false);
         showKeyboard(false);
         if (isFinishing() || isDestroyed()) return;
         File files = getFilesDir();
@@ -567,6 +672,9 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         GameImporter importer = copying;
         if (importer != null && NativeBridge.nativeLauncherPickCancelRequested()) importer.cancel();
+        String storage = NativeBridge.nativeLauncherTakeStorageRequest();
+        if (storage != null) storageRequest(storage);
+        screenOn(copying != null || NativeBridge.nativeLauncherBusy());
         openRequestedLink();
         String driver = NativeBridge.nativeLauncherTakeDriverCommand();
         if (driver != null) driverCommand(driver);
@@ -665,22 +773,54 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** A folder has no path the installer can read: it is copied into the app first, and installed from there. */
+    /**
+     * A folder has no path the installer can read. It is listed first for the Install Game confirmation, then copied
+     * into the chosen game storage and installed from there.
+     */
     private void pickedFolder(Uri tree) {
+        GameImporter importer = new GameImporter(getContentResolver(), getFilesDir(), progress -> {});
+        copying = importer;
+        scanned = null;
+        NativeBridge.nativeLauncherPickProgress(0, 0);
+        NativeWorkerService.mark(log, "launcher: folder chosen with the Android picker, listing it");
+        copier.execute(() -> {
+            String[] failure = {""};
+            GameImporter.Scanned folder = importer.scanFolder(tree, failure);
+            copying = null;
+            NativeWorkerService.mark(log, "launcher: folder listing " + (folder != null ? "ready, " + folder.payload
+                    + " bytes" : failure[0].isEmpty() ? "cancelled" : "failed: " + failure[0]));
+            if (folder == null) {
+                NativeBridge.nativeLauncherPickEnded(failure[0].isEmpty(), failure[0]);
+                return;
+            }
+            scanned = folder;
+            NativeBridge.nativeLauncherPickFolderScanned(folder.sfo, folder.payload, folder.largest);
+        });
+    }
+
+    private void copyScanned(GameImporter.Scanned folder, File root) {
         GameImporter importer = new GameImporter(getContentResolver(), getFilesDir(),
                 progress -> NativeBridge.nativeLauncherPickProgress(progress.done(), progress.total()));
         copying = importer;
-        NativeBridge.nativeLauncherPickProgress(0, 0);
-        NativeWorkerService.mark(log, "launcher: folder chosen with the Android picker, copying it into the app");
+        NativeBridge.nativeLauncherPickProgress(0, folder.payload);
+        NativeWorkerService.mark(log, "launcher: copying the chosen folder into the game storage");
         copier.execute(() -> {
             String[] failure = {""};
-            File copy = importer.copyFolder(tree, failure);
+            File copy = importer.copyScanned(folder, root, failure);
             copying = null;
             NativeWorkerService.mark(log, "launcher: folder copy " + (copy != null ? "ready"
                     : failure[0].isEmpty() ? "cancelled" : "failed: " + failure[0]));
             if (copy != null) NativeBridge.nativeLauncherPickFolder(copy.getAbsolutePath());
             else NativeBridge.nativeLauncherPickEnded(failure[0].isEmpty(), failure[0]);
         });
+    }
+
+    /** Installing or moving the game keeps the screen on, so the system does not suspend the copy. */
+    private void screenOn(boolean on) {
+        if (on == keepScreenOn) return;
+        keepScreenOn = on;
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void show(String text) {
@@ -885,7 +1025,10 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         if (linkError != null) linkError.dismiss();
         GameImporter importer = copying;
         if (importer != null) importer.cancel();
+        if (mediaRegistered) unregisterReceiver(mediaReceiver);
+        mediaRegistered = false;
         copier.shutdown();
+        lister.shutdown();
         if (ready && running) NativeBridge.nativeLauncherQuit();
         super.onDestroy();
     }

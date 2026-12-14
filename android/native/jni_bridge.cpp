@@ -28,6 +28,7 @@
 #include "dcp_touchscreen.h"
 #include "device_probe.h"
 #include "game_import.h"
+#include "game_storage.h"
 #include "game_surface.h"
 #include "guest_cpu.h"
 #include "guest_selftest.h"
@@ -678,6 +679,13 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAc
     DcpActiveGame active{};
     if (dcp_game_active_info(String(env, game_dir).c_str(), &active) != 0) return Java(env, "");
     return Java(env, std::string(active.title_id) + "\n" + active.build_label);
+}
+
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameStorageRoot(JNIEnv* env, jclass,
+                                                                                              jstring game_dir) {
+    namespace storage = dcp::android::storage;
+    const storage::Location location = storage::Resolve(std::filesystem::path(String(env, game_dir)));
+    return Java(env, location.available() ? location.record.root.string() : std::string());
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCancelGameBoot(JNIEnv*, jclass) {

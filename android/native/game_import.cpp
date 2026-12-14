@@ -4,6 +4,7 @@
 #include "boot_tables.h"
 #include "game_files.h"
 #include "game_profile.h"
+#include "game_storage.h"
 #include "install_session.h"
 
 #include <algorithm>
@@ -71,7 +72,14 @@ extern "C" DcpGameState dcp_game_check(const char* game_dir, char* report_out, s
     };
     namespace fs = std::filesystem;
     const fs::path root = game_dir ? game_dir : "";
-    const dcp::GameRoots roots = dcp::android::RootsOf(root);
+    const dcp::android::storage::Location location = dcp::android::storage::Resolve(root);
+    if (!location.available()) {
+        Append(report, std::string("game storage unavailable: ") +
+                           dcp::android::storage::LogName(location.record.kind, location.record.volume) + ", " +
+                           location.reason);
+        return done(DCP_GAME_STORAGE_UNAVAILABLE);
+    }
+    const dcp::GameRoots roots = dcp::android::storage::RootsFor(location);
     const dcp::GameBuild* last = dcp::LastPreparedBuild(roots);
     if (!last) {
         std::error_code ec;

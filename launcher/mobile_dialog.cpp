@@ -173,6 +173,11 @@ void MobileTopicDialog(const char* id, bool open, const char* title, std::span<c
     });
 }
 
+void MobileContentDialog(const char* id, bool open, const char* title, const MobileDialogStyle& style,
+                         const std::function<bool(float)>& content, const std::function<void()>& dismissed) {
+    Modal(id, open, title, style, [&](float height) { return content(height); }, dismissed);
+}
+
 bool InfoButton(const char* id, float size, float glyph, const trg::Theme& theme) {
     const bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size), ImGuiButtonFlags_EnableNav);
     const ImVec2 min = ImGui::GetItemRectMin();

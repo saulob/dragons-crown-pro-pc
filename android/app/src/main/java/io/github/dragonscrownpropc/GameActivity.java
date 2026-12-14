@@ -4,7 +4,11 @@ package io.github.dragonscrownpropc;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
 import android.graphics.Color;
 import android.hardware.input.InputManager;
 import android.media.AudioAttributes;
@@ -78,6 +82,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private String result;
     private boolean ready;
     private boolean booting;
+    private String storageRoot = "";
+    private boolean mediaRegistered;
     private long bootStartedAt;
     private long stopRequestedAt;
     private boolean clean;
@@ -178,6 +184,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 .build();
         InputManager input = getSystemService(InputManager.class);
         if (input != null) input.registerInputDeviceListener(this, handler);
+        watchGameStorage();
         onScreenApplied = touchSettings.onScreenController;
         NativeWorkerService.mark(log, "game screen: on-screen controller " + onScreenState());
         if (touchSettings.upgradedFromAuto) {
@@ -187,6 +194,35 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         applyTouchSettings();
         updatePads();
     }
+
+    /** Game Storage on a card that is ejected or removed while the game runs: the game is stopped, saves are internal. */
+    private void watchGameStorage() {
+        try {
+            storageRoot = NativeBridge.nativeGameStorageRoot(game);
+        } catch (UnsatisfiedLinkError e) {
+            storageRoot = "";
+        }
+        if (storageRoot.isEmpty() || storageRoot.startsWith(getFilesDir().getAbsolutePath())) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_MEDIA_EJECT);
+        filter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        filter.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
+        filter.addDataScheme("file");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mediaReceiver, filter);
+        mediaRegistered = true;
+    }
+
+    private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Uri data = intent.getData();
+            if (data == null || !StorageVolumes.within(storageRoot, data.getPath())) return;
+            NativeWorkerService.mark(log, "game screen: the game storage is no longer available (" + intent.getAction() + ")");
+            if (booting) requestStop("the game storage was removed");
+        }
+    };
 
     private String onScreenState() {
         return touchSettings.onScreenController ? "On (player 1)" : "Off";
@@ -730,6 +766,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         releaseInput();
         InputManager input = getSystemService(InputManager.class);
         if (input != null && ready) input.unregisterInputDeviceListener(this);
+        if (mediaRegistered) unregisterReceiver(mediaReceiver);
+        mediaRegistered = false;
         if (booting) requestStop("the game screen was destroyed");
         super.onDestroy();
         // Delayed so the system already holds the result of finish().

@@ -16,6 +16,7 @@ add_library(dcp_android SHARED
     dcp_android_log.c
     device_probe.c
     game_import.cpp
+    game_storage.cpp
     jni_bridge.cpp
     vulkan_driver.cpp
     vulkan_loader.cpp
@@ -199,8 +200,8 @@ target_compile_options(dcp_android PRIVATE -Wall -Wextra "$<$<COMPILE_LANGUAGE:C
 # Only the installer closure is optimized; the runtime, loader and Vulkan code keep their debug codegen and diagnostics.
 set(DCP_ANDROID_INSTALLER_OPT "-O2" CACHE STRING "Optimization flag of the installer sources (empty keeps the build type's)")
 set(installer_sources
-    android/native/game_import.cpp android/native/install_benchmark.cpp android/native/install_session.cpp
-    src/net/crypto.cpp
+    android/native/game_import.cpp android/native/game_storage.cpp android/native/install_benchmark.cpp
+    android/native/install_session.cpp src/net/crypto.cpp
     launcher/atlas_signatures.cpp launcher/boot_image.cpp launcher/build_diagnostics.cpp launcher/build_scan.cpp
     launcher/build_scan_sites.cpp launcher/cpk_patch.cpp launcher/crypto_openssl.cpp launcher/executable_identity.cpp
     launcher/feature_sites.cpp launcher/game_files.cpp launcher/game_install.cpp launcher/game_profile.cpp
