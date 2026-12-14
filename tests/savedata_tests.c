@@ -64,6 +64,14 @@ static int fake_unit_character(uint64_t unit, char id[RUNTIME_INTEGRITY_ID]) {
     }
     return unit == 0xb ? 0 : -1;
 }
+static struct { int calls, fail; char title[16], dir[33]; } settles;
+int dcp_character_integrity_settle(const char *user, const char *title, const char *dir) {
+    (void)user;
+    ++settles.calls;
+    snprintf(settles.title, sizeof(settles.title), "%s", title);
+    snprintf(settles.dir, sizeof(settles.dir), "%s", dir);
+    return !settles.fail;
+}
 int dcp_character_integrity(const char *user, const char *title, const char *dir, const char *character) {
     (void)user, (void)title, (void)dir;
     return character && character[0] == 'e' ? 2 : 0;
@@ -652,6 +660,52 @@ static void test_cheat_marks_only_its_beneficiary(void) {
     end();
 }
 
+/* DCP-N22GTM: an unattributed cheat is narrowed to the save's characters only after the game wrote that campaign save:
+ * a read-only mount, a writable mount that changed nothing and a Boss Battle copy never settle it. */
+static void test_written_campaign_save_settles_unattributed_cheats(void) {
+    begin("integrity-settle", "CUSA10454");
+    char save[1200], save_file[1300];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA00");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    MountResult mounted;
+    memset(&settles, 0, sizeof(settles));
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+
+    CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &mounted) == 0);
+    write_text(save_file, "first save");
+    unmount_save(&mounted);
+    CHECK(settles.calls == 1 && !strcmp(settles.title, "CUSA10454") && !strcmp(settles.dir, "SAVEDATA00"));
+
+    CHECK(mount_save(1, "SAVEDATA00", MODE_RDONLY, &mounted) == 0);
+    unmount_save(&mounted);
+    CHECK(mount_save(1, "SAVEDATA00", 0, &mounted) == 0);
+    unmount_save(&mounted);
+    CHECK(settles.calls == 1);
+
+    settles.fail = 1;
+    CHECK(mount_save(1, "SAVEDATA00", 0, &mounted) == 0);
+    write_text(save_file, "second save, longer");
+    unmount_save(&mounted);
+    CHECK(settles.calls == 2);
+    settles.fail = 0;
+
+    CHECK(runtime_savedata_isolate());
+    CHECK(mount_save(1, "SAVEDATA00", 0, &mounted) == 0);
+    char copy_file[1400];
+    snprintf(copy_file, sizeof(copy_file), "%s/SAVE0.DAT", mounted_host);
+    write_text(copy_file, "boss battle copy, written");
+    unmount_save(&mounted);
+    CHECK(settles.calls == 2);
+    runtime_savedata_release();
+
+    runtime_savedata_set_campaign_written(NULL);
+    CHECK(mount_save(1, "SAVEDATA00", 0, &mounted) == 0);
+    write_text(save_file, "no sink, no settle");
+    unmount_save(&mounted);
+    CHECK(settles.calls == 2);
+    end();
+}
+
 /* Read-write mounts report save activity and are the only ones whose files are tracked; a read-write mount keeps the
  * save busy only while its steps are recent or a save file is open. The journal is off by default (desktop). */
 static void test_read_write_mounts_report_busy(void) {
@@ -844,6 +898,7 @@ int main(void) {
     test_cheat_use_marks_only_the_campaign_save();
     test_cheat_use_marks_the_party_characters();
     test_cheat_marks_only_its_beneficiary();
+    test_written_campaign_save_settles_unattributed_cheats();
     test_read_write_mounts_report_busy();
     test_journal_restores_a_stopped_save();
     test_journal_commit_and_recovery_order();

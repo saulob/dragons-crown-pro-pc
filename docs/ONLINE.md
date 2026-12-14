@@ -874,9 +874,15 @@ A cheat marks only what gained from it, when it changed a value: the character o
 the unit belongs to (Infinite Health, Mana, Lives, Arrows, Skill Uses, Durability, Movement Speed, Add Skill Points, Level
 Up, the F10 health refill), the shared scope for gold (Infinite Gold, Add Gold), and the characters of this PC's human
 seats for party-wide effects (damage and experience multipliers, one-hit kills, skill point protection and budget). An AI
-ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. When the
-character cannot be resolved the shared scope is marked unresolved, and every character of that save without marks of its
-own reads Unknown Character Integrity. When the game identity names several characters of the save (a copied DATA slot),
+ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. A cheat
+whose character is not in the saved file yet (a new character, or a save being written) is kept under that character's game
+identity, and becomes its own once the game saves it; no other character is touched. When the game cannot tell which
+character gained, the shared scope is marked unresolved, and every character of that save without marks of its own reads
+Unknown Character Integrity until the game next writes that save; from then on the mark is kept on each character the save
+held, and characters created later are not reached by it. An unresolved mark left by an earlier version is narrowed the same
+way the first time the launcher or the game reads every save with their character IDs; when the save or the IDs cannot be
+read, it stays on the whole save. A copy of a character the mark may have reached reads Unknown too. These characters stay
+Unknown: the mark does not say which of them gained, so none is proven clean, and none is counted as a cheat. When the game identity names several characters of the save (a copied DATA slot),
 only those characters are marked unresolved and read unknown; the save keeps the cheat, and the file becomes version 3.
 A character with no marks whose game identity another character of the same save shares, and that character has marks,
 reads unknown too: the two cannot be told apart. Unknown is kept for these, for an integrity file that cannot be read or
@@ -898,7 +904,8 @@ the save-wide mark is kept, so every character of that container reads unknown r
 on a character, left by an earlier build's migration, is history and makes no character unclean. Save backups are not
 used as evidence: they are taken before Editor Applies, imports,
 restores and on request, so a difference between two mixes play, imports and edits, and backups can be deleted.
-The file stays version 1 until a scoped mark exists, and version 2 until a character is marked unresolved, since older builds read a newer version as unknown. The launcher and every
+The file stays version 1 until a scoped mark exists, version 2 until a character is marked unresolved, and version 3 while
+no unresolved mark waits for the game's save (version 4), since older builds read a newer version as unknown. The launcher and every
 game process hold an OS lock on `online_integrity.dat.lock` while they read, mark and write the file, so no writer
 replaces marks it did not read; the OS drops the lock with a process that dies. An Editor Apply that fails takes back only
 the bits it added, never marks written meanwhile.

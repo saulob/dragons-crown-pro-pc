@@ -197,6 +197,8 @@ void runtime_file_sync_saves(void);
  * and names. The marker is the same generation, lock-free, and 0 while isolated. */
 unsigned runtime_savedata_campaign(char *title, size_t title_size, char *dir, size_t dir_size);
 unsigned runtime_savedata_campaign_marker(void);
+/* Called after a campaign save mounted for writing is unmounted with its SAVE0.DAT changed. */
+void runtime_savedata_set_campaign_written(void (*sink)(const char *title, const char *dir));
 void runtime_thread_attach_host(const char *name);
 /* Name of a guest thread handle, or NULL when it is not a live thread. */
 const char *runtime_thread_name(void *handle);

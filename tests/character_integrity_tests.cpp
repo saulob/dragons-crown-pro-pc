@@ -175,7 +175,7 @@ void TestVersionsAndCorruption(const fs::path& root) {
         if (parsed) std::fprintf(stderr, "accepted: %s\n", what);
     };
     std::vector<uint8_t> newer = valid;
-    newer[4] = 4;
+    newer[4] = 5;
     rejects(newer, "newer version");
     std::vector<uint8_t> magic = valid;
     magic[0] = 'X';
@@ -721,7 +721,7 @@ void TestSaveWideMigration(const fs::path& root) {
     CharacterIntegrityStore reread(root / "migrate.dat");
     CHECK(reread.Parse(store.Serialize()) && reread.scoped() == store.scoped() && reread.Serialize() == store.Serialize());
     std::vector<uint8_t> newer = store.Serialize();
-    newer[4] = 4;
+    newer[4] = 5;
     CHECK(!reread.Parse(newer));
 
     // A file an earlier build migrated: characters without evidence carry only the unattributed bit, which is history.
@@ -971,6 +971,177 @@ void TestFourCharactersKeepTheirIntegrity(const fs::path& root) {
     CHECK(ReadFile(CharacterIntegrityStorePath(user)) == truncated);
 }
 
+
+void PutCharacter(std::vector<uint8_t>& bytes, int slot, int index, CharacterClass klass, uint8_t seed, const char* name) {
+    const size_t base = RecordBase(slot, index);
+    std::memset(bytes.data() + base, 0, kCharacterStride);
+    PutU16(bytes, base + kCharHpCurrent, 180);
+    PutU16(bytes, base + kCharHpMax, 180);
+    bytes[base + kCharLevel] = 3;
+    bytes[base + kCharClass] = uint8_t(klass);
+    for (size_t i = 0; i < kCharIdentityBytes; ++i) bytes[base + kCharIdentity + i] = uint8_t(seed + i);
+    std::memcpy(bytes.data() + base + kCharName, name, 4);
+    std::memcpy(bytes.data() + base + kCharNameSecond, name, 4);
+}
+
+// The state DCP-N22GTM reported with 2.0.0: four characters, no marks of their own, and the shared scope's cheat whose
+// character could not be told, as a version 2 file.
+fs::path UnattributedUser(const fs::path& root, const char* name) {
+    const fs::path user = root / name;
+    fs::remove_all(user);
+    WriteFile(SaveFile(user, kUsa), MakeFourCharacterSave());
+    CharacterIntegrityStore v2(CharacterIntegrityStorePath(user));
+    v2.MarkScope(kUsa, kSharedScope, kCheat | kIntegrityUnresolved);
+    CHECK(v2.Serialize()[4] == 2);
+    WriteFile(CharacterIntegrityStorePath(user), v2.Serialize());
+    return user;
+}
+
+std::vector<std::string> FourIds(const fs::path& user) {
+    return {PublishedAt(user, 0, 0), PublishedAt(user, 0, 1), PublishedAt(user, 0, 2), PublishedAt(user, 0, 3)};
+}
+
+// DCP-N22GTM: an unattributed cheat cannot be given back to the characters the save held, so they stay unknown, but it
+// never reaches a character created after it, nor turns a copy of a reached character clean.
+void TestUnattributedCheatStaysWithItsCharacters(const fs::path& root) {
+    const std::vector<int> unknown(4, -1);
+    const fs::path clean = root / "dcpn22gtm_clean";
+    fs::remove_all(clean);
+    WriteFile(SaveFile(clean, kUsa), MakeFourCharacterSave());
+    CHECK((Synced(clean, FourIds(clean)) == std::vector<int>{0, 0, 0, 0}));
+
+    const fs::path user = UnattributedUser(root, "dcpn22gtm");
+    const fs::path store = CharacterIntegrityStorePath(user);
+    const std::vector<std::string> ids = FourIds(user);
+    CHECK(Synced(user, ids) == unknown);
+    const std::string line = IntegrityLine(user);
+    CHECK(line.find("0 clean, 0 cheats, 0 Editor, 0 cheats and Editor, 4 unknown") != std::string::npos);
+    CHECK(line.find("4 unattributed cheat in the save, kept for the characters it may have reached") != std::string::npos);
+    CharacterIntegrityStore narrowed(store);
+    CHECK(narrowed.Load() && narrowed.ScopeFlags(kUsa, kSharedScope) == (kCheat | kIntegrityUnattributed));
+    for (const std::string& id : ids) CHECK(narrowed.ScopeFlags(kUsa, id) == (kIntegrityUnresolved | kIntegrityUnattributed));
+    CHECK(narrowed.ScopeIntegrity(kUsa, kSharedScope) == int(kCheat) && ReadFile(store)[4] == 3);
+    CHECK(SessionIntegrityFlags(user, "CUSA10454", "SAVEDATA00") == int(kCheat));
+    const std::vector<uint8_t> settled = ReadFile(store);
+    CHECK(Synced(user, ids) == unknown && Synced(user, ids) == unknown && ReadFile(store) == settled);
+
+    // The player creates a character afterwards: nothing it did is in the old mark.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) { PutCharacter(b, 1, 0, CharacterClass::kSorceress, 0xB1, "NEWB"); });
+    const std::string created = PublishedAt(user, 1, 0);
+    CHECK(character_sync::PublishedId(created) && std::ranges::find(ids, created) == ids.end());
+    CHECK((Synced(user, {created}) == std::vector<int>{0}));
+    CHECK(Synced(user, ids) == unknown && ReadFile(store) == settled);
+
+    // A copy of a character the mark may have reached cannot be told from it.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) {
+        std::memmove(b.data() + RecordBase(2, 0), b.data() + RecordBase(0, 3), kCharacterStride + 0xD0);
+    });
+    const std::string copy = PublishedAt(user, 2, 0);
+    CHECK(character_sync::PublishedId(copy) && copy != ids[3]);
+    CHECK((Synced(user, {copy, ids[3]}) == std::vector<int>{-1, -1}));
+
+    // A reached character is deleted and its slot reused: the new one is clean, the others keep their state.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) { PutCharacter(b, 0, 2, CharacterClass::kDwarf, 0xC1, "DWRF"); });
+    const std::string reused = PublishedAt(user, 0, 2);
+    CHECK(character_sync::PublishedId(reused) && reused != ids[2]);
+    CHECK((Synced(user, {reused, ids[0], ids[1], ids[2], created}) == std::vector<int>{0, -1, -1, -2, 0}));
+}
+
+// The mark is narrowed only when every character of the save can be named and the result can be kept.
+void TestUnattributedCheatWaitsForEvidence(const fs::path& root) {
+    const fs::path lineage = UnattributedUser(root, "dcpn22gtm_lineage");
+    WriteFile(lineage / "character_lineage.json", {'{', 'x'});
+    const std::vector<uint8_t> untouched = ReadFile(CharacterIntegrityStorePath(lineage));
+    const std::string hero = ScopeOf(SaveModel::FromBytes(MakeFourCharacterSave()), 0, 0);
+    const std::vector<DiscoveredSave> saves = DiscoverSaves(lineage, "");
+    CharacterIntegrityReader reader(lineage, saves);
+    CHECK(!reader.Ids().ready() && reader.Scope(kUsa, hero) == -1);
+    CHECK(!character_sync::ReadSnapshot(lineage).complete);
+    CHECK(ReadFile(CharacterIntegrityStorePath(lineage)) == untouched);
+
+    const fs::path broken = UnattributedUser(root, "dcpn22gtm_broken_save");
+    CHECK(FourIds(broken).size() == 4);
+    WriteFile(SaveFile(broken, kUsa), std::vector<uint8_t>(64, 0));
+    const std::vector<uint8_t> unread = ReadFile(CharacterIntegrityStorePath(broken));
+    const std::vector<DiscoveredSave> broken_saves = DiscoverSaves(broken, "");
+    CharacterIntegrityReader broken_reader(broken, broken_saves);
+    CHECK(broken_reader.Scope(kUsa, kSharedScope) == int(kCheat));
+    CHECK(!character_sync::ReadSnapshot(broken).complete);
+    CHECK(ReadFile(CharacterIntegrityStorePath(broken)) == unread);
+
+    const fs::path busy = UnattributedUser(root, "dcpn22gtm_busy");
+    const fs::path store = CharacterIntegrityStorePath(busy);
+    const std::vector<std::string> ids = FourIds(busy);
+    const std::vector<uint8_t> before = ReadFile(store);
+    std::vector<int> while_busy;
+    CHECK(WithCharacterFileLock(store, [&] {
+        while_busy = Synced(busy, ids);
+        return true;
+    }));
+    CHECK(while_busy == std::vector<int>(4, -1) && ReadFile(store) == before);
+    CHECK(Synced(busy, ids) == std::vector<int>(4, -1) && ReadFile(store)[4] == 3);
+}
+
+// A cheat whose character is not in the saved file yet is kept under its game identity: the four saved characters stay
+// clean and the new one is a cheat character once the game saves it.
+void TestUnplacedCheatNamesItsCharacter(const fs::path& root) {
+    const fs::path user = root / "dcpn22gtm_unplaced";
+    fs::remove_all(user);
+    WriteFile(SaveFile(user, kUsa), MakeFourCharacterSave());
+    const std::vector<std::string> ids = FourIds(user);
+    std::vector<uint8_t> later = MakeFourCharacterSave();
+    PutCharacter(later, 1, 0, CharacterClass::kSorceress, 0xB1, "NEWB");
+    PutU32(later, 0, SaveCrc32(later));
+    const std::string newcomer = ScopeOf(SaveModel::FromBytes(later), 1, 0);
+    const char* cheat[] = {newcomer.c_str()};
+    CHECK(dcp_character_integrity_mark(user.string().c_str(), "CUSA10454", "SAVEDATA00", cheat, 1, kCheat) == 1);
+    CHECK((Synced(user, ids) == std::vector<int>{0, 0, 0, 0}));
+    CHECK(IntegrityLine(user).find("4 clean, 0 cheats, 0 Editor, 0 cheats and Editor, 0 unknown") != std::string::npos);
+    CHECK(SessionIntegrityFlags(user, "CUSA10454", "SAVEDATA00") == int(kCheat));
+
+    PlayInPlace(user, [](std::vector<uint8_t>& b) { PutCharacter(b, 1, 0, CharacterClass::kSorceress, 0xB1, "NEWB"); });
+    const std::string saved = PublishedAt(user, 1, 0);
+    CHECK((Synced(user, {saved, ids[0], ids[1], ids[2], ids[3]}) == std::vector<int>{int(kCheat), 0, 0, 0, 0}));
+    // Copied into another DATA slot, the identity names two characters: both unknown, never clean.
+    PlayInPlace(user, [](std::vector<uint8_t>& b) {
+        std::memmove(b.data() + RecordBase(2, 0), b.data() + RecordBase(1, 0), kCharacterStride + 0xD0);
+    });
+    CHECK((Synced(user, {saved, PublishedAt(user, 2, 0), ids[0]}) == std::vector<int>{-1, -1, 0}));
+}
+
+// A cheat the game could not attribute while it ran stays save-wide until the game writes the save, since the character
+// may not be in the file yet; then it covers only the characters the save holds.
+void TestAwaitingCheatSettlesAfterSave(const fs::path& root) {
+    const fs::path user = root / "dcpn22gtm_awaiting";
+    fs::remove_all(user);
+    WriteFile(SaveFile(user, kUsa), MakeFourCharacterSave());
+    const fs::path store = CharacterIntegrityStorePath(user);
+    const std::vector<std::string> ids = FourIds(user);
+    const std::string dir = user.string();
+    CHECK(dcp_character_integrity_settle(dir.c_str(), "CUSA10454", "SAVEDATA00") == 1 && !fs::exists(store));
+    const char* shared[] = {"shared"};
+    CHECK(dcp_character_integrity_mark(dir.c_str(), "CUSA10454", "SAVEDATA00", shared, 1, kCheat | kIntegrityUnresolved) == 1);
+    CHECK(ReadFile(store)[4] == 4);
+    CHECK(Synced(user, ids) == std::vector<int>(4, -1));
+    CHECK(IntegrityLine(user).find("4 unattributed cheat in the save until the game saves") != std::string::npos);
+
+    PlayInPlace(user, [](std::vector<uint8_t>& b) { PutCharacter(b, 1, 0, CharacterClass::kSorceress, 0xB1, "NEWB"); });
+    const std::string unsaved = PublishedAt(user, 1, 0);
+    CHECK((Synced(user, {unsaved}) == std::vector<int>{-1}));
+    CharacterIntegrityStore waiting(store);
+    CHECK(waiting.Load() && (waiting.ScopeFlags(kUsa, kSharedScope) & kIntegrityAwaitingSave));
+
+    CHECK(dcp_character_integrity_settle(dir.c_str(), "CUSA10454", "SAVEDATA00") == 1);
+    CharacterIntegrityStore settled(store);
+    CHECK(settled.Load() && settled.ScopeFlags(kUsa, kSharedScope) == (kCheat | kIntegrityUnattributed) && ReadFile(store)[4] == 3);
+    CHECK((Synced(user, {ids[0], ids[1], ids[2], ids[3], unsaved}) == std::vector<int>(5, -1)));
+    const std::vector<uint8_t> once = ReadFile(store);
+    CHECK(dcp_character_integrity_settle(dir.c_str(), "CUSA10454", "SAVEDATA00") == 1 && ReadFile(store) == once);
+
+    PlayInPlace(user, [](std::vector<uint8_t>& b) { PutCharacter(b, 2, 0, CharacterClass::kWizard, 0xD1, "LATE"); });
+    CHECK((Synced(user, {PublishedAt(user, 2, 0)}) == std::vector<int>{0}));
+}
+
 int main() {
     const fs::path root = fs::temp_directory_path() / "dcp_character_integrity_tests";
     fs::remove_all(root);
@@ -989,6 +1160,12 @@ int main() {
         {"integrity-characters", [](const fs::path& r) { TestCharacterScopes(r); TestSaveWideMigration(r); TestIdentityCollisions(r); }},
         {"integrity-concurrency", TestConcurrentWriters},
         {"integrity-dcp-65hd6c", TestFourCharactersKeepTheirIntegrity},
+        {"integrity-dcp-n22gtm", [](const fs::path& r) {
+             TestUnattributedCheatStaysWithItsCharacters(r);
+             TestUnattributedCheatWaitsForEvidence(r);
+             TestUnplacedCheatNamesItsCharacter(r);
+             TestAwaitingCheatSettlesAfterSave(r);
+         }},
     };
     for (const Group& group : groups) {
         const int before = g_failures;

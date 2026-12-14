@@ -70,12 +70,15 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
 static char title_id[16]="UNKNOWN";
 #define JOURNAL_FILES 64
+typedef struct { long long size, mtime; int exists; } SaveStamp;
 static struct {
-    int used, writable, journal_count;
-    char host[700], meta[700];
+    int used, writable, journal_count, campaign;
+    char host[700], meta[700], title[16], dir[33];
     uint64_t blocks;
     uint32_t journaled[JOURNAL_FILES];
+    SaveStamp save0;
 } slots[SLOTS];
+static void (*campaign_written)(const char *title, const char *dir);
 static char memory_path[720];
 static uint64_t memory_size;
 static int32_t memory_user;
@@ -204,6 +207,15 @@ void runtime_savedata_release(void) {
     if (was) puts("Runtime: save data released: campaign saves writable again");
 }
 int runtime_savedata_isolated(void) { return atomic_load(&isolated); }
+void runtime_savedata_set_campaign_written(void (*sink)(const char *title, const char *dir)) { campaign_written=sink; }
+static SaveStamp save0_stamp(const char *host) {
+    char path[720];
+    snprintf(path,sizeof(path),"%s/SAVE0.DAT",host);
+    struct stat st;
+    SaveStamp stamp={0,0,0};
+    if (!stat(path,&st)) stamp=(SaveStamp){(long long)st.st_size,(long long)st.st_mtime,1};
+    return stamp;
+}
 /* Called with the lock held, for a mount outside the Boss Battle copy. */
 static void note_campaign(const char *title, const char *dir) {
     if (!strcmp(campaign_title,title) && !strcmp(campaign_dir,dir)) return;
@@ -334,8 +346,12 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
     slots[slot].writable=!(mode & MODE_RDONLY);
     slots[slot].journal_count=0;
     slots[slot].blocks=blocks;
+    slots[slot].campaign=!atomic_load(&isolated);
     snprintf(slots[slot].host,sizeof(slots[slot].host),"%s",host);
     snprintf(slots[slot].meta,sizeof(slots[slot].meta),"%s",meta);
+    snprintf(slots[slot].title,sizeof(slots[slot].title),"%s",title && *title ? title : title_id);
+    snprintf(slots[slot].dir,sizeof(slots[slot].dir),"%s",dir->data);
+    slots[slot].save0=save0_stamp(host);
     memset(result,0,sizeof(*result));
     char point[32];
     snprintf(point,sizeof(point),"/savedata%d",slot&15);
@@ -381,11 +397,19 @@ static ABI int32_t save_umount(const MountPoint *point) {
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
     const int writable=slot>=0 && slots[slot].writable;
+    int written=0;
+    char title[16]="", dir[33]="";
     if (slot>=0) {
         runtime_file_unmount(point->data);
         if (writable && slots[slot].journal_count) {
             runtime_file_sync_saves();
             save_journal_clear(slots[slot].meta);
+        }
+        if (writable && slots[slot].campaign && campaign_written) {
+            const SaveStamp now=save0_stamp(slots[slot].host), was=slots[slot].save0;
+            written=now.exists && (!was.exists || now.size!=was.size || now.mtime!=was.mtime);
+            snprintf(title,sizeof(title),"%s",slots[slot].title);
+            snprintf(dir,sizeof(dir),"%s",slots[slot].dir);
         }
         slots[slot].used=0;
         slots[slot].writable=0;
@@ -393,6 +417,7 @@ static ABI int32_t save_umount(const MountPoint *point) {
     }
     pthread_mutex_unlock(&lock);
     if (writable) note_save_activity();
+    if (written) campaign_written(title,dir);
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
 #define BLOCK_SIZE 32768

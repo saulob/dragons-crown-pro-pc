@@ -26,14 +26,18 @@ bool WithCharacterFileLock(const std::filesystem::path& file, const std::functio
 inline constexpr uint32_t kIntegrityCheatUsed = 1u << 0;
 inline constexpr uint32_t kIntegrityInventoryEditorUsed = 1u << 1;
 inline constexpr uint32_t kIntegrityKnownBits = kIntegrityCheatUsed | kIntegrityInventoryEditorUsed;
-// Only in a scoped mark: kept from a save-wide mark whose character could not be told. History only: it makes no
-// character unclean.
+// Only in a scoped mark: kept from a save-wide or unresolved mark whose character could not be told. Alone it makes no
+// character unclean; with kIntegrityUnresolved on a character it is a narrowed unresolved cheat.
 inline constexpr uint32_t kIntegrityUnattributed = 1u << 2;
 // On the shared scope: a cheat whose character could not be found; every character of the container reads as unknown
 // until it has marks of its own. On a character: a cheat that one of the characters sharing its game identity received;
 // that character reads as unknown until it has marks of its own (file version 3).
 inline constexpr uint32_t kIntegrityUnresolved = 1u << 3;
-inline constexpr uint32_t kIntegrityScopedBits = kIntegrityKnownBits | kIntegrityUnattributed | kIntegrityUnresolved;
+// On the shared scope, with kIntegrityUnresolved: the cheat may have reached a character the game had not saved yet, so
+// the mark is narrowed to the save's characters only after the game writes the save (file version 4).
+inline constexpr uint32_t kIntegrityAwaitingSave = 1u << 4;
+inline constexpr uint32_t kIntegrityScopedBits =
+    kIntegrityKnownBits | kIntegrityUnattributed | kIntegrityUnresolved | kIntegrityAwaitingSave;
 // The scope of save-wide resources (gold, storage, shared progress); every other scope is a character id (32 hex).
 inline constexpr std::string_view kSharedScope = "shared";
 
@@ -54,6 +58,8 @@ enum class IntegrityUnknown {
     kStoreUnreadable,   // online_integrity.dat or character_overrides.dat could not be read or written
     kSaveWideMark,      // a save-wide mark no character evidence explains
     kUnresolvedCheat,   // a cheat in the container whose character could not be found
+    kUnresolvedHistory, // such a cheat, kept for each character the container held when it was narrowed
+    kAwaitingSave,      // such a cheat, until the game writes the save
     kAmbiguousCheat,    // a cheat one of the characters sharing this game identity received
     kSharedIdentity,    // another character with the same game identity has marks
     kNoIdentity,        // no published id for the character
@@ -69,7 +75,7 @@ struct ScopedMark {
 
 // user/online_integrity.dat. Written atomically; an unreadable or newer file is never overwritten. A save-wide mark
 // (`Mark`) is the version 1 record; a scoped mark makes the file version 2, an unresolved mark on a character version 3,
-// each read as unknown by builds older than it.
+// an awaiting mark version 4, each read as unknown by builds older than it.
 class CharacterIntegrityStore {
 public:
     explicit CharacterIntegrityStore(std::filesystem::path path) : path_(std::move(path)) {}
@@ -93,6 +99,9 @@ public:
     // Turns a save-wide mark into scoped ones: the characters with evidence are edited; the shared scope keeps the old
     // bits with kIntegrityUnattributed; every other character stays clean. false when nothing changed.
     bool MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited);
+    // Moves the shared scope's unresolved cheat onto `candidates`, every character the container holds, so characters
+    // created later are not reached. An awaiting mark moves only once `saved`. false when nothing changed.
+    bool NarrowUnresolved(const SaveKey& key, std::span<const std::string> candidates, bool saved);
     const std::vector<std::pair<SaveKey, uint32_t>>& entries() const { return entries_; }
     const std::vector<ScopedMark>& scoped() const { return scoped_; }
 
@@ -158,6 +167,11 @@ int SessionIntegrityFlags(const std::filesystem::path& user_dir, std::string_vie
 // marks.
 int MergeCharacterIntegrity(int a, int b);
 
+// Every character `key`'s container holds, by published id: nullopt when the container cannot be read or a character has
+// no id, so an unresolved cheat is never narrowed past a character it may have reached.
+std::optional<std::vector<std::string>> UnresolvedCandidates(std::span<const DiscoveredSave> saves,
+                                                             const character_sync::CharacterIds& ids, const SaveKey& key);
+
 // Reads each title's store once, migrated as LoadCharacterIntegrity does.
 class CharacterIntegrityReader {
 public:
@@ -172,6 +186,7 @@ public:
 private:
     // Another character of the save with the same game identity and marks: the two cannot be told apart.
     bool TwinHasMarks(const DiscoveredSave& save, const CharacterView& character, std::string_view native);
+    bool SharesIdentity(const DiscoveredSave& save, const CharacterView& character, std::string_view native) const;
 
     std::filesystem::path user_dir_;
     std::span<const DiscoveredSave> saves_;
@@ -192,6 +207,9 @@ extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* tit
 // Marks each scope (a 32 hex character id or "shared"). 1 when the bits are recorded.
 extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
                                               const char* const* scopes, int count, unsigned bits);
+// After the game wrote this container's save: narrows its awaiting unresolved cheat to the characters it holds. 1 when
+// nothing waits any more.
+extern "C" int dcp_character_integrity_settle(const char* user_dir, const char* title_id, const char* save_dir);
 // One character's integrity over all its copies (CharacterIntegrityReader::Character), by its native or published id: 0 to
 // 3, or -1 when unknown. title_id and save_dir name the mounted container, which must be readable.
 extern "C" int dcp_character_integrity(const char* user_dir, const char* title_id, const char* save_dir,

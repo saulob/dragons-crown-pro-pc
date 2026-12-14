@@ -1018,6 +1018,7 @@ int main(int argc, char **argv) {
     runtime_cheats_set_online(runtime_online_play_enabled());
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
                          dcp_saved_movement_speed(settings_file), dcp_saved_damage_taken(settings_file),

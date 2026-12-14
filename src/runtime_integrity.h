@@ -13,6 +13,9 @@ extern "C" {
  * campaign save was mounted. runtime_integrity_cheat_used is the party form. */
 void runtime_integrity_cheat_benefit(int benefit, uint64_t unit_or_owner);
 void runtime_integrity_cheat_used(void);
+/* runtime_savedata_set_campaign_written: the game wrote that campaign save, so an unattributed cheat in it can only have
+ * reached the characters it holds. */
+void runtime_integrity_campaign_written(const char *title, const char *dir);
 
 /* integrity_flags for the lobby hello: the mounted campaign save's, or every save of the title before one is mounted;
  * -1 when unknown. */

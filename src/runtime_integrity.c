@@ -13,6 +13,7 @@ int dcp_session_integrity_flags(const char *user_dir, const char *title_id, cons
 int dcp_character_integrity_mark(const char *user_dir, const char *title_id, const char *save_dir,
                                    const char *const *scopes, int count, unsigned bits);
 int dcp_character_integrity(const char *user_dir, const char *title_id, const char *save_dir, const char *character);
+int dcp_character_integrity_settle(const char *user_dir, const char *title_id, const char *save_dir);
 
 #define CHEAT_USED 1u
 #define UNRESOLVED 8u /* character_integrity.h kIntegrityUnresolved */
@@ -118,6 +119,11 @@ void runtime_integrity_cheat_benefit(int benefit, uint64_t unit) {
 
 void runtime_integrity_cheat_used(void) {
     runtime_integrity_cheat_benefit(CHEAT_BENEFIT_PARTY, 0);
+}
+
+void runtime_integrity_campaign_written(const char *title, const char *dir) {
+    if (title && dir && !dcp_character_integrity_settle(runtime_file_user_dir(), title, dir))
+        printf("Character integrity: an unattributed cheat in %s/%s stays save-wide until a later save\n", title, dir);
 }
 
 int runtime_integrity_session_flags(void) {
