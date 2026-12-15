@@ -246,6 +246,127 @@ Test-Case ($directTable.Count -eq 0 -and $directVirtual -eq 0) "Android parity: 
 Test-Case ([regex]::IsMatch($bossHook, '(?s)guest_hook_translated\(\)\)\s*guest_hook_call_xmm\(\(uintptr_t\)screen_functions\.row_frame')) 'Android parity: the float row frame call passes xmm0 under a translator'
 Test-Case ($bootSource.Contains('guest_hooks_set_guest_call_xmm(guest_call_xmm)')) 'Android parity: float arguments reach game functions through FEX'
 
+# Link closure of the package without the video core (no -Gpu, always so for x86_64): nothing its sources use may be
+# defined only by the sources gpu.cmake adds. A static reading of both source lists and their preprocessor blocks.
+function Get-ActiveSource([string]$Text, [hashtable]$Macros) {
+    $code = [regex]::Replace($Text, '(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|''(?:\\.|[^''\\\n])*''', ' ')
+    $active = New-Object System.Text.StringBuilder
+    $blocks = New-Object System.Collections.Generic.Stack[object]
+    $on = $true
+    $value = {
+        param($kind, $expression)
+        if ($kind -eq 'ifdef' -or $kind -eq 'ifndef') { $expression = "defined($($expression.Trim()))" }
+        foreach ($name in $Macros.Keys) { $expression = $expression -replace "defined\s*(\(\s*$name\s*\)|\s$name\b)", [string][int]$Macros[$name] }
+        if ($expression -notmatch '^[\s01!&|()]+$') { return $null }
+        $result = [bool](Invoke-Expression ($expression -replace '1', '$$true' -replace '0', '$$false' -replace '&&', ' -and ' -replace '\|\|', ' -or ' -replace '!', ' -not '))
+        if ($kind -eq 'ifndef') { return -not $result }
+        return $result
+    }
+    foreach ($line in $code -split "`r?`n") {
+        if ($line -match '^\s*#\s*(ifdef|ifndef|if)\b(.*)$') {
+            $condition = & $value $Matches[1] $Matches[2]
+            $blocks.Push(@{ Outer = $on; Known = $condition })
+            $on = $on -and $condition -ne $false
+        } elseif ($line -match '^\s*#\s*elif\b(.*)$') {
+            $block = $blocks.Peek()
+            $condition = & $value 'if' $Matches[1]
+            $on = $block.Outer -and $block.Known -ne $true -and $condition -ne $false
+            if ($condition -eq $true) { $block.Known = $true }
+        } elseif ($line -match '^\s*#\s*else\b') {
+            $block = $blocks.Peek()
+            $on = $block.Outer -and $block.Known -ne $true
+        } elseif ($line -match '^\s*#\s*endif\b') {
+            $on = $blocks.Pop().Outer
+        } elseif ($on -and $line -notmatch '^\s*#') { [void]$active.AppendLine($line) }
+    }
+    return $active.ToString()
+}
+function Get-CFunctions([string]$Code, [bool]$Static) {
+    @([regex]::Matches($Code, '(?m)^(?<head>[A-Za-z_][\w \t\*]*?)\b(?<name>[a-z][a-z0-9]*_[a-z0-9_]+)\s*\([^;{}]*\)\s*\{') |
+        Where-Object { ($_.Groups['head'].Value -match '\bstatic\b') -eq $Static } | ForEach-Object { $_.Groups['name'].Value })
+}
+# A call from another file needs a header declaration, which leaves out macro-made and file-local names.
+function Get-LinkGaps([string[]]$Sources, [string[]]$OtherSources, [string]$Headers) {
+    $elsewhere = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($text in $OtherSources) {
+        foreach ($name in Get-CFunctions $text $false) { if ($Headers -match "\b$name\s*\(") { [void]$elsewhere.Add($name) } }
+    }
+    foreach ($text in $Sources) { foreach ($name in Get-CFunctions $text $false) { [void]$elsewhere.Remove($name) } }
+    $gaps = @{}
+    foreach ($text in $Sources) {
+        $own = @(Get-CFunctions $text $true) +
+            @([regex]::Matches($text, '(?m)^static\b[^;(){}=]*?\b([a-z][a-z0-9]*_[a-z0-9_]+)\s*[=;\[]') | ForEach-Object { $_.Groups[1].Value })
+        $uses = [regex]::Replace($text, '(?m)^[A-Za-z_][\w \t\*]*\([^;{}]*\)\s*;', ' ')
+        foreach ($m in [regex]::Matches($uses, '(?<![.\w>:])[a-z][a-z0-9]*_[a-z0-9_]+\b')) {
+            if ($elsewhere.Contains($m.Value) -and $own -notcontains $m.Value) { $gaps[$m.Value] = $true }
+        }
+    }
+    @($gaps.Keys | Sort-Object)
+}
+$fixtureCaller = "void caller(void) {`n#ifdef DCP_ANDROID_GPU`n    video_only_call();`n#else`n    other_video_call();`n#endif`n}`n"
+$fixtureVideo = "int video_only_call(void) {`n    return 0;`n}`nint other_video_call(void) {`n    return 0;`n}`n"
+Test-Case ((@(Get-LinkGaps @(Get-ActiveSource $fixtureCaller @{ DCP_ANDROID_GPU = $false }) @($fixtureVideo) $fixtureVideo) -join ',') -eq 'other_video_call') 'Android link: the closure check reports an unguarded call and skips a guarded one'
+
+$cmakeCode = $nativeCmakeText -replace '(?m)#.*$', ''
+$baseList = [regex]::Match($cmakeCode, '(?s)add_library\(dcp_android SHARED(.*?)\)').Groups[1].Value
+$videoList = [regex]::Match($cmakeCode, '(?s)set\(dcp_android_game_services(.*?\.cpp)\)').Groups[1].Value + ($android -replace '(?m)#.*$', '')
+function Resolve-NativeSources([string]$List) {
+    @([regex]::Matches($List, '(?<![\w}/.-])(\$\{root\}/)?([\w/-]+\.(?:cpp|c))\b') | ForEach-Object {
+            $path = if ($_.Groups[1].Success) { $_.Groups[2].Value } else { "android/native/$($_.Groups[2].Value)" }
+            if (Test-Path -LiteralPath (Join-Path $root $path) -PathType Leaf) { $path }
+        } | Sort-Object -Unique)
+}
+$basePaths = @(Resolve-NativeSources $baseList)
+$videoPaths = @(Resolve-NativeSources $videoList) + @(Get-ChildItem -LiteralPath (Join-Path $root 'gpu\shim') -Filter *.cpp -Recurse |
+    ForEach-Object { $_.FullName })
+function Read-NativeSource([string]$Path, [hashtable]$Macros) {
+    if (-not [IO.Path]::IsPathRooted($Path)) { $Path = Join-Path $root $Path }
+    Get-ActiveSource (Get-Content -LiteralPath $Path -Raw) $Macros
+}
+$videoMacros = @{ DCP_ANDROID_GPU = $true; __ANDROID__ = $true; _WIN32 = $false }
+$cpuMacros = @{ DCP_ANDROID_GPU = $false; __ANDROID__ = $true; _WIN32 = $false }
+$videoText = @($videoPaths | ForEach-Object { Read-NativeSource $_ $videoMacros })
+$headerText = (@('src', 'android\native', 'gpu\shim', 'launcher') | ForEach-Object {
+        Get-ChildItem -LiteralPath (Join-Path $root $_) -Filter *.h -Recurse | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }
+    }) -join "`n"
+Test-Case ($basePaths.Count -ge 90 -and $basePaths -contains 'src/runtime.c' -and $videoPaths -contains 'src/runtime_online.cpp' -and
+    $videoPaths -contains 'src/boss_battle_telemetry_sender.cpp') "Android link: both source lists are read ($($basePaths.Count) without the video core)"
+$baseText = @($basePaths | ForEach-Object { Read-NativeSource $_ $cpuMacros })
+foreach ($guest in 'src/guest_cpu_none.c', 'src/guest_cpu_fex.cpp', 'src/guest_cpu_native.c') {
+    $gaps = @(Get-LinkGaps ($baseText + (Read-NativeSource $guest $cpuMacros)) $videoText $headerText)
+    Test-Case ($gaps.Count -eq 0) "Android link: without the video core, with $(Split-Path $guest -Leaf), nothing needs a video-core source $($gaps -join ', ')"
+}
+foreach ($use in @(@('src/runtime.c', 'runtime_online_resolve'), @('android/native/game_boot.c', 'runtime_online_active'),
+        @('android/native/game_patches_android.c', 'boss_battle_telemetry_set_frames_per_tick'))) {
+    Test-Case ((Read-NativeSource $use[0] $videoMacros) -match "\b$($use[1])\(" -and (Read-NativeSource $use[0] $cpuMacros) -notmatch "\b$($use[1])\(") "Android link: $($use[1]) is used by the package with the video core only"
+}
+Test-Case ((Read-NativeSource 'src/runtime.c' @{ __ANDROID__ = $false; DCP_ANDROID_GPU = $false }) -match '\bruntime_online_resolve\(') 'Android link: the desktop loader still resolves online imports'
+Test-Case ($nativeCmakeText.Contains('-Wl,--no-undefined')) 'Android link: undefined symbols stay a link error'
+
+# What the validator looks for in the library, per configuration: a source compiled in that configuration must hold it.
+function Get-MarkerGaps([string[]]$Paths, [string[]]$Markers) {
+    $text = @($Paths | ForEach-Object {
+            $path = if ([IO.Path]::IsPathRooted($_)) { $_ } else { Join-Path $root $_ }
+            Get-Content -LiteralPath $path -Raw
+        }) -join "`n"
+    @($Markers | Where-Object { -not $text.Contains($_) })
+}
+$versionMarker = '"DCP_PORT_VERSION=" DCP_PORT_VERSION'
+foreach ($case in @(
+        @{ Name = 'arm64 without FEX or video core'; Guest = 'src/guest_cpu_none.c'; Gpu = $false; Markers = @() },
+        @{ Name = 'arm64 with FEX'; Guest = 'src/guest_cpu_fex.cpp'; Gpu = $false; Markers = @('FEXCore JIT (ARM64)') },
+        @{ Name = 'arm64 with FEX and the video core'; Guest = 'src/guest_cpu_fex.cpp'; Gpu = $true; Markers = @('FEXCore JIT (ARM64)', $script:AndroidVideoCoreCapability) },
+        @{ Name = 'x86_64'; Guest = 'src/guest_cpu_native.c'; Gpu = $false; Markers = @('native x86-64') })) {
+    $paths = @($basePaths) + $case.Guest
+    if ($case.Gpu) { $paths += $videoPaths }
+    $gaps = @(Get-MarkerGaps $paths (@($versionMarker, 'DCP_BUILD_FINGERPRINT', 'dcp::net::port_version()') + $case.Markers))
+    Test-Case ($gaps.Count -eq 0) "Android identity ($($case.Name)): the package compiles what the validator reads $($gaps -join ', ')"
+}
+$jniText = Get-Content -LiteralPath (Join-Path $root 'android\native\jni_bridge.cpp') -Raw
+Test-Case ($basePaths -contains 'src/net/online_version.cpp' -and $videoPaths -notcontains 'src/net/online_version.cpp' -and
+    $nativeCmakeText.Contains('DCP_PORT_VERSION="${PROJECT_VERSION}"') -and -not ($nativeCmakeText + $jniText).Contains('DCP_ANDROID_VERSION') -and
+    $jniText -notmatch '"\d+\.\d+\.\d+"') 'Android identity: one version source for every configuration, the project VERSION'
+
 # Options on Android: the overlay takes the touch overlay's menu key, its fingers and the game's text requests.
 $windowSource = Get-Content -LiteralPath (Join-Path $root 'android\native\gpu_window_android.cpp') -Raw
 $activitySource = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\GameActivity.java') -Raw
@@ -500,6 +621,8 @@ Test-Case ($debugType.Contains("applicationIdSuffix '.dev'") -and $debugType.Con
     $debugType.Contains("(Android dev)")) 'Android identity: Debug keeps the development ID io.github.dragonscrownpropc.dev beside the release'
 Test-Case ($releaseType -and $releaseType.Contains('if (releaseSigned) signingConfig signingConfigs.release') -and -not $releaseType.Contains('signingConfigs.debug') -and
     -not $gradleText.Contains('signingConfigs.debug')) 'Android signing: the release is never signed with the debug key'
+Test-Case ($gradleText.Contains('def releaseSigned = !x86Development && releaseSigningSet.size() == releaseSigningNames.size()') -and
+    -not $gradleText.Contains("GradleException('the x86_64 development package")) 'Android identity: configured signing leaves the x86_64 package unsigned instead of stopping its build'
 Test-Case ($gradleText -match "prop\('dcpReleaseStorePassword', ''\)" -and $gradleText -notmatch '(?i)(storePassword|keyPassword)\s+[''"]' -and
     $gradleText.Contains('the release keystore must be kept outside the repository')) 'Android signing: credentials come from outside the repository, never literals'
 $gitignoreText = Get-Content -LiteralPath (Join-Path $root '.gitignore') -Raw
@@ -537,7 +660,9 @@ Remove-Item -LiteralPath $pinFile -Force
 $buildScript = Get-Content -LiteralPath (Join-Path $root 'tools\build-android.ps1') -Raw
 Test-Case ($buildScript.Contains('Get-PublicApkError $Configuration $Abi ([bool]$Fex) ([bool]$Gpu) $signerExit $signerOutput $pin') -and
     $buildScript.Contains('DragonsCrownProPC-v$portVersion-android-arm64.apk') -and
-    ([regex]::Matches($buildScript, 'Copy-Item -LiteralPath \$apk -Destination \$publicApk').Count -eq 1)) 'build-android.ps1: the public APK is written only after the signature check'
+    ([regex]::Matches($buildScript, 'Publish-PublicApk \$apk \$apkSha256 \$publicApk').Count -eq 1) -and
+    $buildScript.IndexOf('Publish-PublicApk $apk') -gt $buildScript.IndexOf('Get-PublicApkError $Configuration') -and
+    $buildScript -notmatch 'Remove-Item[^\r\n]*\$public') 'build-android.ps1: the public APK is written only after the signature check'
 
 # Pixel diagnostics stall the GPU and write PNGs: off on every platform unless explicitly requested.
 $pixelDiagSource = Get-Content -LiteralPath (Join-Path $root 'gpu\shadps4\video_core\renderer_vulkan\vk_pixel_diag.cpp') -Raw
@@ -1114,7 +1239,8 @@ function Get-UnrolledCountVariables([string]$Text) {
     @([regex]::Matches($Text, '(?m)^\s*\$(\w+)\s*=\s*if\s*\(.*\{\s*@\(') | ForEach-Object { $_.Groups[1].Value } |
         Sort-Object -Unique | Where-Object { $Text -match ('\$' + $_ + '\.Count\b') })
 }
-$unrolled = @('build-android.ps1', '_android_package.ps1', '_android_logs.ps1', 'android-logs.ps1' | ForEach-Object {
+$unrolled = @('build-android.ps1', '_android_package.ps1', '_android_logs.ps1', 'android-logs.ps1', '_android_adb.ps1',
+        '_android_signing.ps1', '_android_device.ps1', 'build-android-device.ps1' | ForEach-Object {
         $name = $_
         Get-UnrolledCountVariables (Get-Content -Raw -LiteralPath (Join-Path $root "tools\$name")) | ForEach-Object { "${name}: `$$_" }
     })

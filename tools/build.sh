@@ -3,6 +3,10 @@
 # Defaults to RelWithDebInfo. The AppImage uses Release.
 #
 #   tools/build.sh            build build/cmake/linux/bin/dragons_crown_pro
+#   tools/build.sh --verbose  print every line in the terminal (without it: one progress area and a report, with the
+#                              complete output under build/logs/validation, latest/summary.txt)
+#   tools/build.sh --validate-all  the incremental build and the headless tests, with the Android checks Linux can run;
+#                              the Android packages are built on Windows only (tools\test.ps1 -AndroidAll)
 #   tools/build.sh --clean    delete build/cmake/linux first
 #   tools/build.sh --release  build with the Release configuration
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
@@ -42,9 +46,12 @@ build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
 clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0
 loader_args=()
+original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
     case $1 in
         --clean) clean=1 ;;
+        --verbose) verbose=1 ;;
+        --validate-all) validate_all=1 ;;
         --release) config=Release ;;
         --test) test=1 ;;
         --test-only) test=1; test_only=1 ;;
@@ -65,7 +72,7 @@ while (($#)); do
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -76,6 +83,41 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 if ((test_only && (clean || image || run))); then
     die '--test-only cannot be combined with --clean, --image or --run.'
+fi
+if ((validate_all && (clean || image || run))); then
+    die '--validate-all cannot be combined with --clean, --image or --run.'
+fi
+
+# Run by hand, the script runs itself as a captured step and shows progress and a report. CI keeps the plain output.
+if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z ${CI:-} ]]; }; then
+    # shellcheck source=_validation.sh
+    . "$root/tools/_validation.sh"
+    validation_verbose=$verbose
+    child_args=()
+    for argument in ${original_args[@]+"${original_args[@]}"}; do
+        case $argument in --verbose|--validate-all) ;; *) child_args+=("$argument") ;; esac
+    done
+    command="tools/build.sh${original_args[*]:+ ${original_args[*]}}"
+    trap validation_abort EXIT
+    trap 'exit 130' INT TERM HUP
+    if ((validate_all)); then
+        release=()
+        [[ $config != Release ]] || release=(--release)
+        validation_start 'Linux validation' "$command" 3
+        validation_step LINUX 'Linux build' 14400 linux-build.log bash "$root/tools/build.sh" ${release[@]+"${release[@]}"}
+        validation_step LINUX 'Linux tests and Android checks' 14400 linux-tests.log bash "$root/tools/build.sh" --test-only ${release[@]+"${release[@]}"}
+        validation_skip ANDROID 'Android packages' android-packages.log \
+            'tools/build-android.ps1 is Windows only: run .\tools\test.ps1 -AndroidAll on Windows'
+    else
+        kind=build
+        ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
+            vulkan_pipeline || native_frames || ai_cooking || localization || korean || manual_visual || android_storage))) || kind=tests
+        validation_start "Linux $kind" "$command" 1
+        validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
+    fi
+    code=0
+    validation_finish || code=$?
+    exit "$code"
 fi
 
 update_image() {
@@ -174,6 +216,15 @@ android_package_tests() {
     work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-package-tests-XXXXXX")
     timeout 60 pwsh -NoProfile -NonInteractive -File "$root/tests/android/android_package_tests.ps1" "$work" || status=$?
     case $work in "${TMPDIR:-/tmp}"/dcp-android-package-tests-?*) rm -rf -- "$work" ;; esac
+    return "$status"
+}
+
+# tools/build-android-device.ps1's decisions against a simulated device (the script itself is Windows only).
+android_device_tests() {
+    local work status=0
+    work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-device-tests-XXXXXX")
+    timeout 120 pwsh -NoProfile -NonInteractive -File "$root/tests/android/android_device_tests.ps1" "$work" || status=$?
+    case $work in "${TMPDIR:-/tmp}"/dcp-android-device-tests-?*) rm -rf -- "$work" ;; esac
     return "$status"
 }
 
@@ -601,6 +652,7 @@ if ((test)); then
     rm -f -- "$failure_logs"/linux-*.log
     start_editor
     run_test 'build.sh test-run function tests (a failing group does not hide the others, the summary, an unfinished editor run)' bash "$root/tests/build_sh_tests.sh" "$root"
+    run_test 'validation report tests (tools/_validation.sh on synthetic steps: results, logs, redaction, timeout, interruption)' bash "$root/tests/validation_sh_tests.sh" "$root"
     run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
     run_test 'launcher startup without Vulkan tests' "$build_dir/bin/dcp-launcher-startup-tests"
     run_test 'Korean localization tests (USA and Europe profiles, corpus, Hangul atlas and glyph table)' "$build_dir/bin/dcp-korean-localization-tests"
@@ -696,6 +748,7 @@ if ((test)); then
     if command -v pwsh >/dev/null; then
         run_test 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' android_logs_tests
         run_test 'Android package validator tests (system libraries, packaged libraries, API 30 stubs)' android_package_tests
+        run_test 'Android device deploy tests (signing preflight, device choice, APK checks, verified transfer)' android_device_tests
     else
         printf 'Android log collection tests: SKIPPED (no PowerShell 7)\n'
     fi

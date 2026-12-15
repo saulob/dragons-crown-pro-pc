@@ -1,5 +1,19 @@
 # The dependency rules of the Android package validator (tools\build-android.ps1); dot-sourced by it and by its tests.
 
+$script:FexCommit = 'f2b679f6028ce1c38875233aecfcf5d3f8ebecec'
+
+function Get-GradleProperty([string]$Name) {
+    $line = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'android\gradle.properties') |
+        Where-Object { $_ -match "^\s*$([regex]::Escape($Name))\s*=" } | Select-Object -First 1
+    if (-not $line) { Stop-Tool "android\gradle.properties has no $Name" }
+    return ($line -split '=', 2)[1].Trim()
+}
+
+function Test-FexCorePackage([byte[]]$NativeBytes) {
+    if ((Test-BytesContain $NativeBytes 'FEXCore JIT (ARM64)') -and (Test-BytesContain $NativeBytes $script:FexCommit)) { return $null }
+    return 'libdcp_android.so was built without the FEXCore backend, or not from the pinned commit'
+}
+
 # Libraries the Android system provides at the minimum API level (the NDK's public sysroot stubs of API 30).
 $script:AndroidSystemLibraries = @('libaaudio.so', 'libandroid.so', 'libEGL.so', 'libGLESv3.so', 'libjnigraphics.so', 'liblog.so', 'libdl.so', 'libm.so', 'libc.so', 'libz.so')
 
@@ -308,6 +322,11 @@ function Get-PublicApkError([string]$Configuration, [string]$Abi, [bool]$Fex, [b
     if ($Configuration -ne 'Release') { return 'a Debug APK is never a public artifact' }
     if ($Abi -ne 'arm64-v8a') { return "the $Abi package is a development package, never a public artifact" }
     if (-not $Fex -or -not $Gpu) { return 'a public APK needs -Fex and -Gpu' }
+    return Get-ReleaseSignatureError $SignerExitCode $SignerOutput $PinnedDigest
+}
+
+# apksigner's report of one APK: signed once, with v2 or v3, by the pinned release certificate.
+function Get-ReleaseSignatureError([int]$SignerExitCode, [string]$SignerOutput, [string]$PinnedDigest) {
     if ($SignerExitCode -ne 0) { return 'the APK is not signed (apksigner verify failed); an unsigned APK is never a public artifact' }
     if ($SignerOutput -notmatch '(?m)^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true\s*$') {
         return 'the APK has no APK Signature Scheme v2 or v3 signature'
@@ -361,6 +380,28 @@ function Test-RemovableOutput([string]$Path, [string]$Directory) {
     $parent = [IO.Path]::GetDirectoryName($full)
     return $parent -and $parent.Equals($dir, [StringComparison]::OrdinalIgnoreCase) -and
         [IO.Path]::GetFileName($full) -notin @('', '.', '..') -and -not (Test-Path -LiteralPath $full -PathType Container)
+}
+
+# The previous public APK and its SHA-256 are replaced only once the new copy is verified. Returns an error or $null.
+function Publish-PublicApk([string]$Apk, [string]$Sha256, [string]$PublicApk) {
+    $dist = Split-Path $PublicApk -Parent
+    $publicSha = "$PublicApk.sha256"
+    $newApk = "$PublicApk.new"
+    $newSha = "$publicSha.new"
+    foreach ($path in $PublicApk, $publicSha, $newApk, $newSha) {
+        if (-not (Test-RemovableOutput $path $dist)) { return "refusing to write $path" }
+    }
+    New-Item -ItemType Directory -Force -Path $dist | Out-Null
+    try {
+        Copy-Item -LiteralPath $Apk -Destination $newApk -Force
+        if ((Get-FileSha256 $newApk) -ne $Sha256) { return 'the copy of the APK in dist differs from the validated APK' }
+        [IO.File]::WriteAllText($newSha, "$Sha256  $(Split-Path $PublicApk -Leaf)`n", [Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $newApk -Destination $PublicApk -Force
+        Move-Item -LiteralPath $newSha -Destination $publicSha -Force
+        return $null
+    } finally {
+        foreach ($path in $newApk, $newSha) { if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force } }
+    }
 }
 
 # One program with a finite wall-clock limit: its output lines and exit code, or TimedOut with the process (and what it

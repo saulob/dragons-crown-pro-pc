@@ -41,12 +41,18 @@
   Deletes the selected ABI's Gradle and CMake output first (the FEX checkout and build are kept).
 .PARAMETER Check
   Only reports the prerequisites.
+.PARAMETER RequireSigned
+  arm64-v8a Release only: fails before compiling unless the four signing properties are set, the keystore exists and
+  its certificate is the pinned one, and fails afterwards unless apksigner verifies that certificate on the APK.
+.PARAMETER NoDist
+  Leaves dist\ untouched: no public APK is written or removed.
 .EXAMPLE
   .\tools\build-android.ps1 -Check
   .\tools\build-android.ps1
   .\tools\build-android.ps1 -Fex
   .\tools\build-android.ps1 -Fex -Gpu
   .\tools\build-android.ps1 -Abi x86_64
+  .\tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned -NoDist
 #>
 [CmdletBinding()]
 param(
@@ -55,17 +61,29 @@ param(
     [switch]$Fex,
     [switch]$Gpu,
     [switch]$Clean,
-    [switch]$Check
+    [switch]$Check,
+    [switch]$RequireSigned,
+    [switch]$NoDist
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_android_package.ps1')
+. (Join-Path $PSScriptRoot '_android_signing.ps1')
 
-function Get-GradleProperty([string]$Name) {
-    $line = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'android\gradle.properties') |
-        Where-Object { $_ -match "^\s*$([regex]::Escape($Name))\s*=" } | Select-Object -First 1
-    if (-not $line) { Stop-Tool "android\gradle.properties has no $Name" }
-    return ($line -split '=', 2)[1].Trim()
+$showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundParameters['Verbose'])
+$VerbosePreference = 'SilentlyContinue'
+# sdkmanager's license prompts need the console, which a captured build does not have.
+$sdk = Get-AndroidSdk
+$licensePrompt = $sdk -and -not [Console]::IsInputRedirected -and -not (Test-Path -LiteralPath (Join-Path $sdk 'licenses\android-sdk-license'))
+if (-not ($env:DCP_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $Check -or $licensePrompt)) {
+    . (Join-Path $PSScriptRoot '_validation.ps1')
+    . (Join-Path $PSScriptRoot '_validation_project.ps1')
+    exit (Invoke-CompactAndroidBuild $PSCommandPath $PSBoundParameters)
+}
+if (-not ($env:DCP_BUILD_GUARD -or $Check)) { Invoke-GuardedBuild $PSCommandPath $PSBoundParameters; exit $LASTEXITCODE }
+
+if ($RequireSigned -and ($Configuration -ne 'Release' -or $Abi -ne 'arm64-v8a')) {
+    Stop-Tool '-RequireSigned applies to -Configuration Release, arm64-v8a'
 }
 
 $NdkVersion = Get-GradleProperty 'dcp.ndkVersion'
@@ -73,7 +91,7 @@ $CmakeVersion = Get-GradleProperty 'dcp.cmakeVersion'
 $Platform = "android-$(Get-GradleProperty 'dcp.compileSdk')"
 $BuildTools = Get-GradleProperty 'dcp.buildToolsVersion'
 $GradleVersion = '8.9'
-$FexCommit = 'f2b679f6028ce1c38875233aecfcf5d3f8ebecec'
+$FexCommit = $script:FexCommit
 $FexSubmodules = @('External/fmt', 'External/xxhash', 'External/range-v3', 'External/unordered_dense', 'External/rpmalloc',
     'External/jemalloc_glibc', 'External/vixl', 'External/zydis', 'Source/Common/cpp-optparse')
 $FexApi = 30
@@ -126,30 +144,6 @@ function Get-SdkPackages([string]$Sdk) {
         @{ Name = "platform $Platform"; Package = "platforms;$Platform"; Path = (Join-Path $Sdk "platforms\$Platform") },
         @{ Name = "build-tools $BuildTools"; Package = "build-tools;$BuildTools"; Path = (Join-Path $Sdk "build-tools\$BuildTools") },
         @{ Name = 'platform-tools (adb)'; Package = 'platform-tools'; Path = (Join-Path $Sdk 'platform-tools\adb.exe') })
-}
-
-function Get-JavaMajor([string]$Java) {
-    $ErrorActionPreference = 'Continue'
-    $text = (& $Java -version 2>&1 | Out-String)
-    if ($text -match 'version "(\d+)') { return [int]$Matches[1] }
-    return 0
-}
-
-function Get-Java {
-    $candidates = @()
-    if ($env:JAVA_HOME) { $candidates += (Join-Path $env:JAVA_HOME 'bin\java.exe') }
-    $onPath = Get-Command java -ErrorAction SilentlyContinue
-    if ($onPath) { $candidates += $onPath.Source }
-    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
-        foreach ($pattern in @('Microsoft\jdk-*', 'Eclipse Adoptium\jdk-*', 'Java\jdk-*', 'Android\Android Studio\jbr')) {
-            $candidates += @(Get-ChildItem -Path (Join-Path $root $pattern) -Directory -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\java.exe' })
-        }
-    }
-    foreach ($java in $candidates) {
-        if ((Test-Path -LiteralPath $java) -and (Get-JavaMajor $java) -ge 17) { return $java }
-    }
-    return $null
 }
 
 function Get-Gradle {
@@ -413,6 +407,11 @@ if ($missing.Count) {
     Write-Host 'Missing prerequisites that the script does not install:' -ForegroundColor Yellow
     $missing | ForEach-Object { Write-Host "  $_" }
     exit 1
+}
+if ($RequireSigned) {
+    $signing = Test-ReleaseSigning $root $java
+    if ($signing.Error) { Stop-Tool $signing.Error }
+    Write-Ok "release signing: configured ($($signing.Sources)); the keystore holds the pinned certificate"
 }
 if ($Check) {
     if ($Fex -and -not $sdkMissing.Count -and -not (Test-FexNdk)) { exit 1 }
@@ -725,6 +724,7 @@ $built = Join-Path $gradleApkDir "app-$variant.apk"
 $releaseSigned = $Configuration -eq 'Release' -and (Test-Path -LiteralPath $built -PathType Leaf)
 if ($Configuration -eq 'Release' -and -not $releaseSigned) { $built = Join-Path $gradleApkDir "app-$variant-unsigned.apk" }
 if (-not (Test-Path -LiteralPath $built)) { Stop-Tool "Gradle reported success but $built is missing" }
+if ($RequireSigned -and -not $releaseSigned) { Stop-Tool 'Gradle produced an unsigned release APK although -RequireSigned was given' }
 $apkName = if ($Configuration -eq 'Debug') { "$apkBase-debug" } elseif ($releaseSigned) { "$apkBase-release" } else { "$apkBase-release-unsigned" }
 $finalApk = Join-Path $apkDir "$apkName.apk"
 $apk = Join-Path $apkDir "$apkName-unverified.apk"
@@ -768,6 +768,11 @@ if ($Configuration -eq 'Debug' -or $releaseSigned) {
     Write-Host $signerOutput
     if ($signerExit -ne 0) { Stop-Tool 'apksigner verify failed' }
 }
+if ($RequireSigned) {
+    $signatureError = Get-ReleaseSignatureError $signerExit $signerOutput (Read-ReleaseCertificatePin (Join-Path $root 'android\release-certificate.txt'))
+    if ($signatureError) { Stop-Tool $signatureError }
+    Write-Ok 'signed by the pinned release certificate'
+}
 if ($Configuration -eq 'Debug') {
     Write-Ok 'signed with the local debug keystore (development package, never published)'
 } elseif ($releaseSigned) {
@@ -803,7 +808,8 @@ Write-Ok "dependencies: $($needed -join ', ')"
 $nativeBytes = [IO.File]::ReadAllBytes($nativeLib)
 $nativeText = [Text.Encoding]::ASCII.GetString($nativeBytes)
 if ($Fex -and $Abi -eq 'arm64-v8a') {
-    if (-not $nativeText.Contains('FEXCore JIT (ARM64)') -or -not $nativeText.Contains($FexCommit)) { Stop-Tool 'libdcp_android.so was built without the FEXCore backend, or not from the pinned commit' }
+    $fexError = Test-FexCorePackage $nativeBytes
+    if ($fexError) { Stop-Tool $fexError }
     Write-Ok "FEXCore backend integrated (FEX $($FexCommit.Substring(0, 7)))"
 } elseif ($Abi -eq 'x86_64') {
     if (-not $nativeText.Contains('native x86-64')) { Stop-Tool 'libdcp_android.so lacks the native x86-64 guest CPU backend' }
@@ -873,26 +879,20 @@ Write-Ok "validated APK: $apk"
 Write-Ok "build fingerprint: $BuildFingerprint"
 Write-Ok "APK SHA-256: $apkSha256"
 
-if ($Configuration -eq 'Release') {
+if ($Configuration -eq 'Release' -and $NoDist) {
+    Write-Ok 'dist left untouched (-NoDist)'
+} elseif ($Configuration -eq 'Release') {
     Write-Step 'Public release APK'
     $dist = Join-Path $root 'dist'
     $publicName = "DragonsCrownProPC-v$portVersion-android-arm64.apk"
     $publicApk = Join-Path $dist $publicName
-    $publicSha = "$publicApk.sha256"
-    foreach ($stale in @($publicApk, $publicSha)) {
-        if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
-        if (-not (Test-RemovableOutput $stale $dist)) { Stop-Tool "refusing to remove $stale" }
-        Remove-Item -LiteralPath $stale -Force
-    }
     $pin = Read-ReleaseCertificatePin (Join-Path $root 'android\release-certificate.txt')
     $publicError = Get-PublicApkError $Configuration $Abi ([bool]$Fex) ([bool]$Gpu) $signerExit $signerOutput $pin
     if ($publicError) {
-        Write-Warn "no public APK: $publicError"
+        Write-Warn "no public APK: $publicError (earlier files in dist are kept)"
     } else {
-        New-Item -ItemType Directory -Force -Path $dist | Out-Null
-        Copy-Item -LiteralPath $apk -Destination $publicApk -Force
-        if ((Get-FileSha256 $publicApk) -ne $apkSha256) { Stop-Tool "the copy of the APK in dist differs from the validated APK" }
-        [IO.File]::WriteAllText($publicSha, "$apkSha256  $publicName`n", [Text.UTF8Encoding]::new($false))
+        $publishError = Publish-PublicApk $apk $apkSha256 $publicApk
+        if ($publishError) { Stop-Tool $publishError }
         Write-Ok "public APK (nothing was published): $publicApk"
         Write-Ok "SHA-256: $apkSha256 ($publicName.sha256)"
     }

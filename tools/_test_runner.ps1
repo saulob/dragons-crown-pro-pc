@@ -39,10 +39,97 @@ function ConvertTo-ArgumentString([string[]]$Arguments) {
 
 $script:LiveNative = New-Object System.Collections.Generic.List[object]
 
+# Set when tools\test.ps1 runs inside a validation run: every group gets its own log there and reports its result as a
+# "@@dcp-" line that the run collects.
+$script:SuiteLogDir = ''
+
+function Enable-ValidationMarkers([string]$Directory) {
+    $script:SuiteLogDir = $Directory
+    if ($Directory) { New-Item -ItemType Directory -Force -Path $Directory | Out-Null }
+}
+
+function Get-SuiteLogPath([string]$Name) {
+    if (-not $script:SuiteLogDir -or -not $Name) { return '' }
+    return Join-Path $script:SuiteLogDir ((($Name -replace '[^A-Za-z0-9._-]+', '_').Trim('_')) + '.log')
+}
+
+function Write-Marker([string]$Line) {
+    if (-not $script:SuiteLogDir) { return }
+    if (Get-Variable Progress -Scope Script -ErrorAction SilentlyContinue) { Clear-ProgressLine $script:Progress }
+    Write-Host $Line
+}
+
+function Write-ResultMarker([string]$Kind, [string]$Platform, [string]$Status, $Seconds, [string]$Name, [string]$Detail = '') {
+    Write-Marker ([string]::Format([Globalization.CultureInfo]::InvariantCulture, '@@dcp-{0}|{1}|{2}|{3:0.#}|{4}|{5}|{6}',
+            $Kind, $Platform, $Status, [double]$Seconds, $Name, (Get-SuiteLogPath $Name), ($Detail -replace '[\r\n]+', ' ')))
+}
+
+# The steps a Linux gate prints, listed one by one beside the group that ran it.
+function Write-LinuxStepMarkers([string]$Group, [string[]]$Lines) {
+    foreach ($line in $Lines) {
+        if ("$line" -match '^LINUX-STEP\|(.+?)\|(FAIL\|exit=(\d+)\|)?ms=(\d+)$') {
+            $status = if ($Matches[2]) { 'failed' } else { 'passed' }
+            $detail = if ($Matches[2]) { "exit code $($Matches[3])" } else { '' }
+            $seconds = [long]$Matches[4] / 1000
+            Write-Marker ([string]::Format([Globalization.CultureInfo]::InvariantCulture, '@@dcp-extra|linux|{0}|{1:0.#}|{2}|{3}|{4}',
+                    $status, $seconds, "Linux $($Matches[1])", (Get-SuiteLogPath $Group), $detail))
+        }
+    }
+}
+
+# A group may take four times its expected duration, and never less than half an hour, before it is stopped.
+function Get-TestLimit($Test) { [Math]::Max(1800, 4 * [int]$Test.Nominal) }
+$script:NativeLimit = 0
+
+# Every child carries its launcher's mark, which WSL processes inherit: killing wsl.exe alone can leave them running.
+function Set-ChildEnvironment($Info, [string]$File) {
+    # Windows PowerShell 5.1 started with PowerShell 7's module path loses its own modules (Get-FileHash).
+    if ($PSVersionTable.PSEdition -eq 'Core' -and [IO.Path]::GetFileNameWithoutExtension($File) -ieq 'powershell') {
+        $Info.EnvironmentVariables.Remove('PSModulePath')
+    }
+    $owner = [guid]::NewGuid().ToString('N')
+    $Info.EnvironmentVariables['DCP_RUN_OWNER'] = (@($env:DCP_RUN_OWNER, $owner) | Where-Object { $_ }) -join ','
+    if (@("$env:WSLENV".Split(':')) -notcontains 'DCP_RUN_OWNER/u') {
+        $Info.EnvironmentVariables['WSLENV'] = (@($env:WSLENV, 'DCP_RUN_OWNER/u') | Where-Object { $_ }) -join ':'
+    }
+    return $owner
+}
+
+function Invoke-Wsl([string[]]$Arguments) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo('wsl.exe')
+    $info.Arguments = ConvertTo-ArgumentString $Arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.EnvironmentVariables['WSL_UTF8'] = '1'
+    $process = [Diagnostics.Process]::Start($info)
+    $process.StandardInput.Close()
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $null = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(20000)) { $process.Kill(); return @{ Code = -1; Lines = @() } }
+    return @{ Code = $process.ExitCode; Lines = @($output.Result -split '\r?\n' | Where-Object { $_.Trim() }) }
+}
+
+# Ends only the Linux processes marked with $Owner, in the distributions that are already running.
+function Stop-WslOwned([string]$Owner) {
+    if (-not $Owner -or -not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return }
+    $script = 'owner=$1; list() { for f in /proc/[0-9]*/environ; do p=${f%/environ}; p=${p#/proc/}; [ $p = $$ ] && continue; ' +
+        'grep -qsz -e ^DCP_RUN_OWNER=.*$owner $f && echo $p; done; }; pids=$(list); [[ -z $pids ]] && exit 0; ' +
+        'kill -TERM $pids 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do pids=$(list); [[ -z $pids ]] && exit 0; sleep 0.2; done; ' +
+        'kill -KILL $pids 2>/dev/null; exit 0'
+    try {
+        $running = Invoke-Wsl @('--list', '--running', '--quiet')
+        if ($running.Code -ne 0) { return }
+        foreach ($distro in $running.Lines) { $null = Invoke-Wsl @('-d', $distro.Trim(), '--exec', 'bash', '-c', $script, 'dcp-stop', $Owner) }
+    } catch { Write-Warning "Linux processes of this run could not be stopped: $($_.Exception.Message)" }
+}
+
 # Starts a program with stdout and stderr merged. Its visible lines (with Quiet only result lines and a timing table; the rest
 # is kept in Hidden for a failure report) are written as they arrive, or kept in Shown for a Buffered program.
 # "@@dcp-progress" lines from instrumented suites feed the check count of Group and are not part of Lines.
-function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '', [string]$Group = '', [bool]$Buffered = $false) {
+function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '', [string]$Group = '', [bool]$Buffered = $false, [int]$Seconds = 0) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     if ($WorkingDirectory) { $info.WorkingDirectory = $WorkingDirectory }
@@ -52,13 +139,24 @@ function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = 
     $info.RedirectStandardError = $true
     $info.CreateNoWindow = $true
     $info.EnvironmentVariables['DCP_TEST_PROGRESS'] = '1'
+    $owner = Set-ChildEnvironment $info $File
     $job = [pscustomobject]@{ Process = $null; Readers = @(); Pending = @($null, $null); InTable = $false; Quiet = $Quiet; Buffered = $Buffered; Group = $Group
                               Lines = (New-Object System.Collections.Generic.List[string]); Hidden = (New-Object System.Collections.Generic.List[string])
-                              Shown = (New-Object System.Collections.Generic.List[string]) }
-    try { $job.Process = [System.Diagnostics.Process]::Start($info) }
-    catch {
+                              Shown = (New-Object System.Collections.Generic.List[string])
+                              Log = $null; Limit = $Seconds; Clock = [Diagnostics.Stopwatch]::StartNew(); TimedOut = $false; StoppedAt = 0.0 }
+    $logPath = Get-SuiteLogPath $Group
+    if ($logPath) {
+        $stream = New-Object IO.FileStream($logPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        $job.Log = New-Object IO.StreamWriter($stream, (New-Object Text.UTF8Encoding($false)))
+        $job.Log.AutoFlush = $true
+    }
+    try {
+        $job.Process = [System.Diagnostics.Process]::Start($info)
+        $job.Process | Add-Member -NotePropertyName DcpOwner -NotePropertyValue $owner
+    } catch {
         $job.Lines.Add("could not start ${File}: $($_.Exception.Message)")
         $job.Hidden.Add($job.Lines[0])
+        if ($job.Log) { $job.Log.WriteLine($job.Lines[0]); $job.Log.Dispose(); $job.Log = $null }
         return $job
     }
     $job.Readers = @($job.Process.StandardOutput, $job.Process.StandardError)
@@ -73,6 +171,9 @@ function Add-NativeLine($Job, [string]$Line) {
         $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $child.Checks $child.Expected $child.Estimate $child.Detail $Job.Group
         return
     }
+    # A suite's own output is never taken for a result line of this run.
+    if ($script:SuiteLogDir -and $Line.StartsWith('@@dcp-')) { $Line = " $Line" }
+    if ($Job.Log) { $Job.Log.WriteLine($Line) }
     $Job.Lines.Add($Line)
     if ($Line -cmatch '^.+ timing$') { $Job.InTable = $true } elseif ($Job.InTable -and -not $Line.StartsWith('  ')) { $Job.InTable = $false }
     if ($Job.Quiet -and -not $Job.InTable -and $Line -cnotmatch $quietLines) { $Job.Hidden.Add($Line); return }
@@ -91,7 +192,20 @@ function Read-Native($Job) {
             Add-NativeLine $Job $line
         }
     }
+    if ($Job.TimedOut) { return $Job.Clock.Elapsed.TotalSeconds - $Job.StoppedAt -lt 10 -and [bool]($Job.Pending[0] -or $Job.Pending[1]) }
+    if ($Job.Limit -gt 0 -and $Job.Process -and $Job.Clock.Elapsed.TotalSeconds -ge $Job.Limit -and ($Job.Pending[0] -or $Job.Pending[1])) {
+        $Job.TimedOut = $true
+        $Job.StoppedAt = $Job.Clock.Elapsed.TotalSeconds
+        Add-NativeLine $Job "TIMEOUT: no result within $($Job.Limit) s; the process and what it started were stopped"
+        Stop-NativeTree $Job.Process
+    }
     return [bool]($Job.Pending[0] -or $Job.Pending[1])
+}
+
+function Stop-NativeTree($Process) {
+    try { if (-not $Process.HasExited) { & taskkill.exe /PID $Process.Id /T /F *> $null } } catch { $null = $_ }
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch { $null = $_ }
+    if ($Process.PSObject.Properties['DcpOwner']) { Stop-WslOwned $Process.DcpOwner }
 }
 
 function Complete-Native($Job) {
@@ -102,19 +216,22 @@ function Complete-Native($Job) {
         $Job.Process.Dispose()
         $null = $script:LiveNative.Remove($Job)
     }
-    [pscustomobject]@{ Code = $code; Skip = ''; Lines = $Job.Lines.ToArray(); Hidden = $Job.Hidden.ToArray(); Shown = $Job.Shown.ToArray(); Streamed = $true }
+    if ($Job.Log) { $Job.Log.Dispose(); $Job.Log = $null }
+    if ($Job.TimedOut -and $code -eq 0) { $code = 1 }
+    [pscustomobject]@{ Code = $code; Skip = ''; Lines = $Job.Lines.ToArray(); Hidden = $Job.Hidden.ToArray(); Shown = $Job.Shown.ToArray(); Streamed = $true; TimedOut = $Job.TimedOut }
 }
 
 # An interrupted run must not leave its test processes behind.
 function Stop-LiveNative {
     foreach ($job in $script:LiveNative.ToArray()) {
-        try { if (-not $job.Process.HasExited) { & taskkill.exe /PID $job.Process.Id /T /F *> $null } } catch { $null = $_ }
+        Stop-NativeTree $job.Process
+        if ($job.Log) { $job.Log.Dispose(); $job.Log = $null }
     }
     $script:LiveNative.Clear()
 }
 
 function Invoke-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '') {
-    $job = Start-Native $File $Arguments $Quiet $WorkingDirectory $script:Progress.Foreground
+    $job = Start-Native $File $Arguments $Quiet $WorkingDirectory $script:Progress.Foreground $false $script:NativeLimit
     while (Read-Native $job) {
         $active = @($job.Pending | Where-Object { $_ })
         $null = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]$active, 500)
@@ -130,7 +247,13 @@ $script:Lanes = [ordered]@{}
 $script:FinishedRuns = New-Object System.Collections.Generic.Queue[object]
 $script:LaneStep = 0.0
 
+# Executables a failed build left behind: an old one must never report for the new sources.
+$script:StaleExecutables = @()
+
 function Get-NativeCommand($Test) {
+    if ($Test.Exe -and $script:StaleExecutables -contains $Test.Exe) {
+        return [pscustomobject]@{ Code = 0; Skip = "blocked: $($Test.Exe) did not build"; Lines = @(); Blocked = $true }
+    }
     if ($Test.Command) { return (& $Test.Command) }
     if ($Test.Script) {
         return [pscustomobject]@{ Skip = ''; File = 'powershell'
@@ -152,6 +275,7 @@ function Start-LaneNext($Lane) {
     while (-not $Lane.Job -and $Lane.Queue.Count) {
         $Lane.Test = $Lane.Queue.Dequeue()
         $name = Get-TestName $Lane.Test
+        Write-Marker "@@dcp-running|$name"
         try { $command = Get-NativeCommand $Lane.Test } catch {
             $failure = New-StepFailure $Lane.Test $_
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
@@ -160,6 +284,7 @@ function Start-LaneNext($Lane) {
             continue
         }
         if ($command.Skip) {
+            Write-SkipResult $Lane.Test $command
             $skipped[$name] = $command.Skip
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
             Complete-ProgressGroup $script:Progress 'SKIPPED' $script:Clock.Elapsed.TotalSeconds $null $name
@@ -167,7 +292,7 @@ function Start-LaneNext($Lane) {
             continue
         }
         Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
-        $Lane.Job = Start-Native $command.File $command.Arguments (Get-TestQuiet $Lane.Test) '' $name $true
+        $Lane.Job = Start-Native $command.File $command.Arguments (Get-TestQuiet $Lane.Test) '' $name $true (Get-TestLimit $Lane.Test)
     }
 }
 
@@ -218,6 +343,11 @@ function Save-FailureLog([string]$Name, $Run) {
     } catch { return '' }
 }
 
+function Write-SkipResult($Test, $Run) {
+    $status = if ($Run.PSObject.Properties['Blocked'] -and $Run.Blocked) { 'blocked' } else { 'skipped' }
+    Write-ResultMarker 'result' $Test.Platform $status 0 (Get-TestName $Test) $Run.Skip
+}
+
 # Records a group that ran: capture, failure lists, progress and, for a pass, its duration.
 function Complete-Test($Test, $Run) {
     $name = Get-TestName $Test
@@ -237,6 +367,20 @@ function Complete-Test($Test, $Run) {
     Complete-ProgressGroup $script:Progress $state $script:Clock.Elapsed.TotalSeconds $checks $name
     $seconds = (Get-ProgressGroup $script:Progress $name).Seconds
     $null = Add-TimingSample $script:History (Get-TimingKey $Test.Platform $mode $name) $state $seconds $checks
+    if ($script:SuiteLogDir) {
+        $logPath = Get-SuiteLogPath $name
+        if (-not (Test-Path -LiteralPath $logPath)) { [IO.File]::WriteAllLines($logPath, [string[]]@($Run.Lines), (New-Object Text.UTF8Encoding($false))) }
+        $status = 'passed'
+        $detail = ''
+        if ($Run.Code -ne 0) {
+            $unsigned = [uint32]($Run.Code -band 0xFFFFFFFFL)
+            $status = if ($Run.PSObject.Properties['TimedOut'] -and $Run.TimedOut) { 'timeout' }
+                      elseif ($unsigned -ge [uint32]3221225472 -or $unsigned -eq [uint32]2147483651) { 'crashed' } else { 'failed' }
+            $detail = Format-ExitCode $Run.Code
+        }
+        Write-ResultMarker 'result' $Test.Platform $status $seconds $name $detail
+        Write-LinuxStepMarkers $name @($Run.Lines)
+    }
     if ($seconds -ge 30) { $null = Save-TestHistory $script:History }
 }
 
@@ -258,6 +402,8 @@ function Invoke-Test($Test) {
     $name = Get-TestName $Test
     Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds
     Write-Step "Running the $($Test.Title)"
+    Write-Marker "@@dcp-running|$name"
+    $script:NativeLimit = Get-TestLimit $Test
     try {
         if ($Test.Block) { $run = & $Test.Block }
         else {
@@ -265,8 +411,10 @@ function Invoke-Test($Test) {
             $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
         }
     } catch { $run = New-StepFailure $Test $_ }
+    finally { $script:NativeLimit = 0 }
     if ($run -is [hashtable]) { $run = [pscustomobject]$run }
     if ($run.Skip) {
+        Write-SkipResult $Test $run
         $skipped[$name] = $run.Skip
         Complete-ProgressGroup $script:Progress 'SKIPPED' $script:Clock.Elapsed.TotalSeconds $null $name
     } else {
@@ -278,6 +426,7 @@ function Invoke-Test($Test) {
 # Runs every step. Parallel: the other lanes start first and the main list goes on beside them; steps that measure real time
 # wait for the Character Editor lane, and Final ones for every lane.
 function Invoke-TestList($Tests, [bool]$Parallel) {
+    Write-Marker "@@dcp-plan|$(@($Tests).Count)"
     if (-not $Parallel) {
         foreach ($test in $Tests) { Invoke-Test $test }
         return

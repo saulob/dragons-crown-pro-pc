@@ -18,8 +18,13 @@ PipeWire headers SDL needs to build those backends (SDL loads both at run time; 
 | `tools/build.sh` | fetches `gpu/deps.txt`, builds `build/cmake/linux/bin/dragons_crown_pro` |
 | `tools/build.sh --test` | also builds and runs the focused tests (`dcp-launcher-tests`, `dcp-cheats-tests`, `dcp-update-tests` and the others) |
 | `tools/build.sh --run` | starts the loader that was just built |
+| `tools/build.sh --validate-all` | the build, the tests and the Android checks that run on Linux, with one report |
 | `tools/package-linux.sh` | `dist/DragonsCrownProPC-v<version>-x86_64.AppImage` and `.sha256`; debug symbols in `dist/<name>-symbols/` (`--out-dir DIR` writes all three to DIR instead) |
 | `tools\package-release.ps1` (Windows) | the Windows ZIP and this AppImage, in one run: the AppImage is built in the WSL2 distribution `DcpFocalBuild` (`tools/package-release-linux.sh` mirrors the sources into `~/.cache/dragons-crown-pro-pc-build`, runs `package-linux.sh` there and copies the result back) |
+
+`tools/build.sh` shows its progress and a final report and keeps the full output in `build/logs/validation`
+(`latest/summary.txt`); `--verbose` prints everything, and CI output is not captured
+([reports](ANDROID_BUILD.md#build-and-test-reports)).
 
 The AppImage embeds `recomplauncher.json` at the AppDir root. The packager compares its bytes with the repository copy before and after making the AppImage. RecompLauncher unpacks the image and starts `AppRun` with its own data directory. Standalone AppImage data goes beside the original image or to the existing XDG fallback. [RecompLauncher setup and rollout](LAUNCHER.md#recomplauncher)
 

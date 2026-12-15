@@ -158,7 +158,8 @@ The script:
   `build\android\notices\fex`;
 - runs Gradle with `--max-workers=4` (`org.gradle.workers.max=4` too); CMake Ninja job pools hold the native build at
   4 compile jobs;
-- writes `build\logs\build\build_NNN.log` (the numbering shared with `tools\build.ps1`).
+- writes `build\logs\build\build_NNN.log` (the numbering shared with `tools\build.ps1`), and shows a
+  [progress area and report](#build-and-test-reports) instead of that output.
 
 The reference builds FEX on Linux. The first Windows-host FEX build got through configuration and the first 99 build
 steps and then failed on `gzip` (a man page FEX compresses); patch `fex-0005` removes that step for embedded builds and
@@ -352,6 +353,32 @@ A build with all of them, and the tests:
 .\tools\test.ps1
 ```
 
+## Build and test reports
+
+`build.ps1`, `build-android.ps1`, `build-android-device.ps1` and `test.ps1` print a progress area (stage, running item,
+elapsed time, passed and failed) and end with one report. Their output goes to log files while it is produced.
+
+| Command | What runs |
+| --- | --- |
+| `.\tools\test.ps1` | the current development focus |
+| `.\tools\test.ps1 -Full` | every Windows test, and the Linux ones through WSL |
+| `.\tools\test.ps1 -AndroidTests` | the Android test groups |
+| `.\tools\test.ps1 -AndroidAll` | Android prerequisites and tests, the ARM64 debug, `+FEX` and `+FEX+GPU` builds, the x86-64 debug build, the signed ARM64 release (`-RequireSigned -NoDist`) and the validation of its APK |
+| `.\tools\test.ps1 -All` | the incremental Windows and Linux (WSL) builds, the full tests and the Android validation |
+| `bash tools/build.sh --validate-all` | on Linux: the build, the tests and the Android checks that run there; Android packages are built on Windows only |
+
+`-AndroidAll` and `-All` need no device and copy, install or start nothing. A failed step does not stop the ones that
+do not depend on it; what depends on it is reported as blocked. An APK counts only when the build that just ran wrote
+it. The exit code is 0 when everything passed, 1 for a failure or an interruption and 2 for an incomplete run.
+
+The file to attach or share is **`build\logs\validation\latest\summary.txt`**. Each run also keeps its own
+`build\logs\validation\run_NNN` folder with `validation.log` (everything), `summary.txt`, `summary.json` and one log per
+step; earlier runs are never overwritten. Passwords, tokens and keystore properties are masked in these files.
+
+`-Verbose` (`--verbose` with `tools/build.sh`) prints the full output in the terminal. With the `CI` variable set, a
+single build or test script is not captured. When the Android SDK licenses are not accepted yet, `build-android.ps1`
+runs uncaptured so that you can answer `sdkmanager`.
+
 ## Script compatibility and caches
 
 `tools\build-android.ps1` runs in Windows PowerShell 5.1 and PowerShell 7, under `Set-StrictMode -Version Latest`.
@@ -425,6 +452,79 @@ verifies it, it has exactly one signer, that signer is not the Android debug cer
 Otherwise the build ends with `no public APK: <reason>` and `dist` holds no Android APK. Nothing is published.
 
 `.gitignore` excludes `*.jks`, `*.keystore`, `keystore.properties` and `signing.properties`.
+
+`-RequireSigned` (arm64-v8a Release) turns a missing or wrong signature into a failure: before anything is compiled the
+script checks that the four properties are set, that the keystore exists outside the repository, that the passwords open
+the key and that its certificate is the pinned one (with the JDK's `keytool`, passwords passed through the environment);
+after the build it requires `apksigner` to verify that certificate. Add `-Check` to run only the check. Without the
+switch a Release build behaves as above.
+
+`-NoDist` leaves `dist\` untouched. Without it, a Release build that is not public (for example unsigned) removes the
+public APK of the same version from `dist\`.
+
+### Configuring the key for this computer
+
+A value set in one PowerShell window (`$env:ORG_GRADLE_PROJECT_...`) is gone when the window closes. To keep it, add
+the four lines to `%USERPROFILE%\.gradle\gradle.properties` yourself:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.gradle" | Out-Null
+notepad "$env:USERPROFILE\.gradle\gradle.properties"
+```
+
+Save the file as UTF-8 **without** a byte order mark. It is a Java properties file: write the keystore path with `/`,
+and write each `\` of a password as `\\`. The file holds the passwords in clear text, so keep it in your own user
+profile. To check that a keystore is the release one, compare its `SHA256:` line (without the colons) with
+`android\release-certificate.txt`:
+
+```powershell
+keytool -list -v -keystore D:\keys\your-release.jks
+```
+
+Then check the whole configuration without building:
+
+```powershell
+.\tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned -Check
+```
+
+A different key cannot replace a lost one: Android refuses the update, and players would have to uninstall.
+
+## Build and copy to a device
+
+One command builds the signed release APK (incremental, FEXCore and video core), validates it and copies it to the
+device connected over USB:
+
+```powershell
+.\tools\build-android-device.ps1
+```
+
+```powershell
+.\tools\build-android-device.ps1 -CopyOnly
+.\tools\build-android-device.ps1 -Serial SERIAL
+.\tools\build-android-device.ps1 -Destination /sdcard/Download/other-name.apk
+```
+
+- **Device.** USB debugging must be on and accepted on the device. With one authorized USB device it is used
+  automatically; with several you pick a number (`-Serial` skips the question). Emulators and wireless connections are
+  ignored, and a device that cannot run arm64-v8a or is older than Android API 30 is refused before the build.
+- **Build.** It runs `build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned -NoDist` in the same PowerShell
+  (5.1 or 7), so the official APK and `.sha256` in `dist\` are not replaced or removed and the version does not change.
+- **Validation.** Only `build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-release.apk` is copied: it must match
+  its `.build.txt`, carry the pinned certificate (also compared with the official APK of the current version when it is
+  in `dist\`), application ID `io.github.dragonscrownpropc`, arm64-v8a only, FEXCore, the video core and its build
+  fingerprint. After a build it must be that build's APK. `-CopyOnly` skips the build and needs no key.
+- **Copy.** The destination must be an `.apk` under `/sdcard/`, outside `/sdcard/Android`. The file is pushed under a
+  temporary name and renamed once its SHA-256 matches on the device. The destination itself is then checked (regular
+  file, size, SHA-256, resolved path, active Android user); until it passes, an earlier copy is kept aside and put back
+  on failure. A file that the media index attributes to another application is not overwritten.
+- **Visibility.** A file written by `adb` can stay pending in Android's media index, which hides it from file managers.
+  The script asks Android to scan the file, publishes its own entry if it is still pending, and reads the index back.
+  When the index does not confirm the file, it says so instead of reporting it as visible.
+- **Install.** Nothing is installed, started or uninstalled. Open the Downloads folder on the device and install the
+  APK yourself; signed with the same key, it updates the installed app and keeps its saves.
+
+For another project, the values to change are at the top of `tools/build-android-device.ps1`; the device and transfer
+logic is in `tools/_android_device.ps1` and the signing check in `tools/_android_signing.ps1`.
 
 The public package is not debuggable, so `run-as` and `.\tools\android-logs.ps1` read only the development packages;
 players send the public app's logs with its Bug Report page.

@@ -715,7 +715,12 @@ static void *cancel_after_save(void *arg) {
 
 int dcp_game_save_busy(void) { return runtime_savedata_busy(); }
 
-int dcp_game_background_blocked(void) { return runtime_online_active() || runtime_savedata_busy(); }
+int dcp_game_background_blocked(void) {
+#ifdef DCP_ANDROID_GPU
+    if (runtime_online_active()) return 1;
+#endif
+    return runtime_savedata_busy();
+}
 
 /* Android's Exit Game: the stop a cancel makes, after any save in progress, instead of the desktop's process exit, so
  * the game screen returns to the launcher. */

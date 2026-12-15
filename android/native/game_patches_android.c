@@ -788,7 +788,9 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     if (known && frames > 1) {
         if (native_frames_install(image, size, entry, key, frames, REGION(DCP_PATCH_NATIVE_FRAMES))) {
             dcpgpu_native_frames_activate(frames);
+#ifdef DCP_ANDROID_GPU
             boss_battle_telemetry_set_frames_per_tick(frames);
+#endif
             applied(out, "Native frames");
         } else unavailable(out, "Native frames", "sites not verified, frames above 60 FPS are repeated");
     }

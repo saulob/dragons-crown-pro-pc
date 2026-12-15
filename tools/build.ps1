@@ -8,6 +8,10 @@
   The game is installed from the launcher (Play page, Install game...), as in a release.
   Each run writes one consolidated log, build\logs\build\build_NNN.log (next number, never reused): the
   configuration, incremental or complete mode, start and end, every tool's output and the result.
+  The terminal shows one progress area and a report; the full output also goes to build\logs\validation\latest
+  (summary.txt, validation.log).
+.PARAMETER Verbose
+  Prints every tool's output in the terminal, as -Run does.
 .PARAMETER Run
   Launches the loader that was just built and stays attached until the game is closed. The launcher opens first
   when its rules say so (docs\LAUNCHER.md). Logs to build\logs\dragons_crown_pro_NNN.log.
@@ -39,6 +43,13 @@ param(
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
+$showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundParameters['Verbose'])
+$VerbosePreference = 'SilentlyContinue'
+if (-not ($env:DCP_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $Run -or $CheckImports)) {
+    . (Join-Path $PSScriptRoot '_validation.ps1')
+    exit (Invoke-CompactScript $PSCommandPath $PSBoundParameters "Windows build ($Configuration)" 'Windows build' 'WINDOWS' 'windows-build.log' $false $true)
+}
+if (-not $env:DCP_BUILD_GUARD) { Invoke-GuardedBuild $PSCommandPath $PSBoundParameters; exit $LASTEXITCODE }
 $version = '1.03'
 $config = $Configuration
 $root = $script:RepoRoot
@@ -110,12 +121,12 @@ elseif (-not $KeepImage -and -not (Test-ImageCurrent)) {
 Write-Host ''
 Write-Host "Built $loader" -ForegroundColor Green
 Stop-BuildLog 0
-if (-not $Run) { return }
+if (-not $Run) { exit 0 }
 
 $running = @(Get-Process dragons_crown_pro -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $loader })
 if ($running.Count -gt 0) {
     Write-Warn "dragons_crown_pro.exe is already running (PID $($running.Id -join ', ')); not launching another copy."
-    return
+    exit 0
 }
 # The loader finds the game, the boot image, user\ and build\logs by itself in this tree.
 $arguments = @()

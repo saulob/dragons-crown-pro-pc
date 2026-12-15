@@ -278,8 +278,11 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (memory) return memory;
     uintptr_t kernel = runtime_kernel_resolve(name);
     if (kernel) return kernel;
+#if !defined(__ANDROID__) || defined(DCP_ANDROID_GPU)
+    /* Android builds online play with the video core only (android/native/gpu.cmake). */
     uintptr_t online = runtime_online_resolve(name);
     if (online) return online;
+#endif
     uintptr_t services = runtime_services_resolve(name);
     if (services) return services;
     uintptr_t rtc = runtime_rtc_resolve(name);

@@ -23,14 +23,14 @@ if (x86Development && prop('dcp.fexBuildDir', '')) throw new GradleException('FE
 def outputSuffix = abis == ['arm64-v8a'] ? '' : "-${abis.join('-')}"
 
 // Release signing comes only from outside the repository: Gradle user properties (~/.gradle/gradle.properties) or
-// ORG_GRADLE_PROJECT_<name> environment variables. Without all four, the release APK stays unsigned.
+// ORG_GRADLE_PROJECT_<name> environment variables. Without all four, the release APK stays unsigned; the x86_64
+// development package is never release-signed.
 def releaseSigningNames = ['dcpReleaseStoreFile', 'dcpReleaseStorePassword', 'dcpReleaseKeyAlias', 'dcpReleaseKeyPassword']
 def releaseSigningSet = releaseSigningNames.findAll { prop(it, '') }
 if (releaseSigningSet && releaseSigningSet.size() != releaseSigningNames.size()) {
     throw new GradleException("release signing needs all of ${releaseSigningNames.join(', ')}; missing: ${(releaseSigningNames - releaseSigningSet).join(', ')}")
 }
-def releaseSigned = releaseSigningSet.size() == releaseSigningNames.size()
-if (releaseSigned && x86Development) throw new GradleException('the x86_64 development package is never release-signed')
+def releaseSigned = !x86Development && releaseSigningSet.size() == releaseSigningNames.size()
 def releaseStore = releaseSigned ? new File(prop('dcpReleaseStoreFile', '')) : null
 if (releaseStore && !releaseStore.isFile()) throw new GradleException('dcpReleaseStoreFile does not name an existing keystore file')
 if (releaseStore && releaseStore.canonicalPath.startsWith(repoRoot.canonicalPath + File.separator)) {

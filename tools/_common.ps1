@@ -5,6 +5,28 @@ $ErrorActionPreference = 'Stop'
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
+# A WSL distribution that can build the Linux side, or $null.
+function Find-LinuxDistro {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
+    foreach ($name in @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })) {
+        & wsl.exe -d $name --exec bash -c 'command -v g++ >/dev/null && test -f /usr/include/openssl/ssl.h' 2>$null
+        if ($LASTEXITCODE -eq 0) { return $name }
+    }
+    return $null
+}
+
+# Ctrl+C skips Stop-Transcript, which would keep recording the caller's terminal into the build log: an unwrapped build
+# script runs itself once inside this guard.
+function Invoke-GuardedBuild([string]$Script, $Bound) {
+    $env:DCP_BUILD_GUARD = '1'
+    $env:DCP_BUILD_TRANSCRIPT = ''
+    try { & $Script @Bound }
+    finally {
+        if ($env:DCP_BUILD_TRANSCRIPT) { try { Stop-Transcript | Out-Null } catch { $null = $_ } }
+        Remove-Item env:DCP_BUILD_GUARD, env:DCP_BUILD_TRANSCRIPT -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-AndroidSdk {
     $markers = @('cmdline-tools', 'platform-tools', 'platforms', 'ndk', 'build-tools')
     $defaults = @()
@@ -52,6 +74,7 @@ function Start-BuildLog([string]$Project, [string]$Configuration, [string]$Mode)
     try { Start-Transcript -LiteralPath $path -Append -Force | Out-Null }
     catch { Write-Warn "Build log unavailable: $($_.Exception.Message)"; return }
     $script:BuildLogPath = $path
+    if ($env:DCP_BUILD_GUARD) { $env:DCP_BUILD_TRANSCRIPT = $path }
     Write-Host "Build log:     $path"
     Write-Host "Project:       $Project"
     Write-Host "Configuration: $Configuration"
@@ -74,6 +97,7 @@ function Stop-BuildLog([int]$ExitCode) {
     Write-Host "Finished:      $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
     Write-Host "Result:        $(if ($ExitCode -eq 0) { 'success' } else { 'failure' }), exit code $ExitCode"
     try { Stop-Transcript | Out-Null } catch { }
+    if ($env:DCP_BUILD_GUARD) { $env:DCP_BUILD_TRANSCRIPT = '' }
     Write-Host "Build log: $path"
 }
 

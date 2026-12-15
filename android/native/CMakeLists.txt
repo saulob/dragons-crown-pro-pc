@@ -67,6 +67,7 @@ add_library(dcp_android SHARED
     ${root}/src/trophies/trophy_view.cpp
     ${root}/src/trophies/trp_archive.cpp
     ${root}/src/net/crypto.cpp
+    ${root}/src/net/online_version.cpp
     ${root}/launcher/game_profile.cpp
     ${root}/launcher/localization/ui_text.cpp
     ${root}/launcher/localization/pt_br_ui_text.cpp
@@ -132,7 +133,6 @@ set(dcp_android_game_services
     ${root}/src/net/json.cpp
     ${root}/src/net/lobby_link.cpp
     ${root}/src/net/online_config.cpp
-    ${root}/src/net/online_version.cpp
     ${root}/src/net/peer_socket.cpp
     ${root}/src/net/relay_ends.cpp
     ${root}/src/net/relay_frame.cpp
@@ -193,8 +193,7 @@ set_property(SOURCE ${root}/third_party/trg-launcher/src/platform.cpp APPEND PRO
     OpenUrl=OpenUrlWithXdgOpen)
 target_include_directories(dcp_android PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${root}/src ${root}/launcher ${root}/gpu/shim
     ${root}/gpu ${root}/third_party/trg-launcher/include)
-target_compile_definitions(dcp_android PRIVATE DCP_ANDROID_VERSION="${PROJECT_VERSION}" DCP_NO_SDL=1
-    DCP_AUDIO_AAUDIO=1)
+target_compile_definitions(dcp_android PRIVATE DCP_NO_SDL=1 DCP_AUDIO_AAUDIO=1)
 target_compile_options(dcp_android PRIVATE -Wall -Wextra "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${root}/=>")
 # The Gradle Debug build compiles at -O0, which made package extraction crawl (the AES-XTS, inflate and hashing loops).
 # Only the installer closure is optimized; the runtime, loader and Vulkan code keep their debug codegen and diagnostics.

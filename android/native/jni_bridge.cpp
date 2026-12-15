@@ -34,6 +34,7 @@
 #include "guest_selftest.h"
 #include "install_benchmark.h"
 #include "install_session.h"
+#include "net/online_version.h"
 #include "runtime_memory_selftest.h"
 #include "runtime_pad_android.h"
 #include "vulkan_driver.h"
@@ -47,10 +48,6 @@
 // runtime_memory.c: set around a speculative guest read of the renderer.
 extern "C" __thread sigjmp_buf* runtime_fault_recover;
 extern "C" int runtime_online_play_enabled(void);
-#endif
-
-#ifndef DCP_ANDROID_VERSION
-#error DCP_ANDROID_VERSION comes from the project VERSION (android/native/CMakeLists.txt)
 #endif
 
 // tools/build-android.ps1 writes this header before every build; BuildConfig.DCP_BUILD_FINGERPRINT holds the same value.
@@ -315,8 +312,8 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeIn
         dcp_log_capture_stdio();
         InstallFaultLogging();
     }
-    dcp_log("native library: Dragon's Crown Pro PC %s (Android %s, experimental), build %s, pid %d", DCP_ANDROID_VERSION,
-            kAbi, DCP_BUILD_FINGERPRINT, static_cast<int>(getpid()));
+    dcp_log("native library: Dragon's Crown Pro PC %s (Android %s, experimental), build %s, pid %d",
+            dcp::net::port_version().c_str(), kAbi, DCP_BUILD_FINGERPRINT, static_cast<int>(getpid()));
     static const std::string build_id = LibraryBuildId();
     dcp_log("native library: BuildId %s", build_id.c_str());
     dcp_log("guest CPU backend: %s", guest_cpu_backend_name());
@@ -332,7 +329,7 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLog(J
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeBuildInfo(JNIEnv* env, jclass) {
-    std::string text = std::string("version: ") + DCP_ANDROID_VERSION + "\nbuild: " + DCP_BUILD_FINGERPRINT +
+    std::string text = std::string("version: ") + dcp::net::port_version() + "\nbuild: " + DCP_BUILD_FINGERPRINT +
                        "\nnative abi: " + kAbi + "\nguest CPU backend: " + guest_cpu_backend_name() + "\n";
 #ifdef DCP_FEX_COMMIT
     text += std::string("FEXCore: ") + DCP_FEX_COMMIT + "\n";
