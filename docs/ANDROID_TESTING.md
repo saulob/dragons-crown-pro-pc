@@ -471,6 +471,13 @@ Needs a `-Fex -Gpu` APK, an imported game and "Boot game".
    then reset it.
 6. While holding the stick, open the menu or press Home: nothing stays pressed afterwards.
 7. Android Back opens the menu instead of stopping the game; Exit Game asks first.
+8. Show Settings Button (game menu): turn it Off. The button at the top disappears at once and a tap there acts on the
+   game's touch surface. Android Back (gesture or button) opens the menu; turn it On again there. Turn it Off, close the
+   game, open the launcher's **Controls** page, check it shows Off, turn it On, start the game: the button is back.
+9. With the gestures navigation mode, no white bar stays over the picture; swipe from the bottom edge and the navigation
+   handle shows for a moment, then hides. Repeat after opening and closing the menu, rotating the phone, Home and back
+   to the app, and connecting or disconnecting a gamepad. If a bar stays, export the log: it names the navigation mode
+   and says `the system bars stayed visible`.
 
 A black screen is a rendering problem: the controls draw independently of it and do not fix it. Report it separately
 with the exported log.

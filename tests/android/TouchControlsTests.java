@@ -38,6 +38,8 @@ final class TouchControlsTests {
         cursorSettings(dir);
         migration(dir);
         onScreenController(dir);
+        settingsButton(dir);
+        immersiveBars();
         safeArea();
     }
 
@@ -366,6 +368,113 @@ final class TouchControlsTests {
         layout.showControls(s.onScreenController);
         layout.down(1, 1120, 545);
         check(layout.pad().buttons == TouchLayout.CROSS, "and On takes it again");
+    }
+
+    /** DCP-LH2J25: the menu button is On unless the player turned it off, and Off leaves no touch area behind. */
+    private static void settingsButton(File dir) throws IOException {
+        File file = new File(dir, "settings-button/controls.properties");
+        check(TouchSettings.load(file).settingsButton, "a new installation shows the settings button");
+        file.getParentFile().mkdirs();
+        String[] on = {"opacity=0.5\n", "settings_button=\n", "settings_button=sideways\n", "settings_button=OFF\n",
+            "settings_button=on\n", "mode=off\n", "# Set from the launcher\nsettings_button = on\n"};
+        for (String text : on) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(TouchSettings.load(file).settingsButton, "On for " + text.trim());
+        }
+        for (String text : new String[] {"settings_button=off\n", "# Set from the launcher\nsettings_button = off\n"}) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(!s.settingsButton && s.onScreenController, "Off stays Off for " + text.trim() + ", the controller untouched");
+            s.save();
+            check(!TouchSettings.load(file).settingsButton, "Off persists");
+        }
+
+        Files.write(file.toPath(), ("defaults_version=3\nmode=off\nsettings_button=off\nopacity=0.7\nopacity_chosen=true\n"
+                + "layout.x.l1=10.0\n").getBytes(StandardCharsets.UTF_8));
+        TouchSettings s = TouchSettings.load(file);
+        check(!s.onScreenController && !s.settingsButton, "each switch has its own key");
+        s.settingsButton = true;
+        s.save();
+        s = TouchSettings.load(file);
+        check(!s.onScreenController && s.settingsButton && s.opacity == 0.7f && s.x("l1", 0) == 10,
+                "changing one switch keeps the other and every other setting");
+        s.onScreenController = true;
+        s.settingsButton = false;
+        s.save();
+        s = TouchSettings.load(file);
+        check(s.onScreenController && !s.settingsButton, "the pair persists in either order");
+        s.resetLayout();
+        check(!s.settingsButton, "Reset controller layout does not bring the button back");
+
+        int[][] screens = {{1280, 720}, {2400, 1080}, {1920, 1200}, {1080, 2400}, {1200, 1920}};
+        for (int[] size : screens) {
+            for (boolean controller : new boolean[] {true, false}) {
+                TouchSettings t = TouchSettings.load(new File(dir, "none"));
+                TouchLayout layout = new TouchLayout(t);
+                layout.viewport(size[0], size[1], 0, 0, 0, 0);
+                layout.showControls(controller);
+                String where = size[0] + "x" + size[1] + (controller ? " with" : " without") + " the controller";
+                float x = layout.menuX() * layout.unit(), y = TouchLayout.MENU_Y * layout.unit();
+                check(layout.menuButtonShown() && TouchLayout.MENU.equals(layout.down(1, x, y)), "the button takes a finger on " + where);
+                layout.showMenuButton(false);
+                check(layout.owner(1) == null && !layout.menuButtonShown(), "hiding it releases a finger that held it, on " + where);
+                check(TouchLayout.SURFACE.equals(layout.down(1, x, y)) && layout.pad().buttons == 0,
+                        "hidden, its place is the game's touch surface on " + where);
+                check(TouchLayout.SURFACE.equals(layout.up(1)), "and lifting there never opens the menu on " + where);
+                layout.showMenuButton(true);
+                check(TouchLayout.MENU.equals(layout.down(1, x, y)), "showing it again restores the touch area on " + where);
+                layout.release();
+            }
+        }
+
+        TouchSettings t = TouchSettings.load(new File(dir, "none"));
+        TouchLayout layout = reference(t);
+        layout.showMenuButton(false);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "the on-screen controller does not depend on the button");
+        layout.release();
+        layout.showControls(false);
+        check(TouchLayout.SURFACE.equals(layout.down(1, 1120, 545)) && TouchLayout.SURFACE.equals(layout.down(2, 640, 46)),
+                "with both Off the whole screen is the touch surface");
+        layout.release();
+        layout.showControls(true);
+        layout.edit();
+        check(layout.editDown(1, 640, 30) == TouchLayout.EditAction.DONE && !layout.editing(),
+                "the layout editor still ends with DONE while the button is hidden");
+    }
+
+    /** DCP-LH2J25: the system bars are hidden again at each event that can bring them back, and only then. */
+    private static void immersiveBars() {
+        ImmersiveBars bars = new ImmersiveBars();
+        check(bars.hide(ImmersiveBars.Event.CREATE), "the bars are hidden when the screen is created");
+        for (ImmersiveBars.Event e : new ImmersiveBars.Event[] {ImmersiveBars.Event.SURFACE, ImmersiveBars.Event.RESUME,
+            ImmersiveBars.Event.ORIENTATION, ImmersiveBars.Event.CONTROLLER}) {
+            check(!bars.hide(e), e + " before the window has focus asks for nothing the system would take");
+        }
+        check(bars.hide(ImmersiveBars.Event.FOCUS_GAINED), "focus arriving hides them");
+        for (ImmersiveBars.Event e : new ImmersiveBars.Event[] {ImmersiveBars.Event.SURFACE, ImmersiveBars.Event.RESUME,
+            ImmersiveBars.Event.ORIENTATION, ImmersiveBars.Event.CONTROLLER}) {
+            check(bars.hide(e), e + " hides them again");
+        }
+        check(bars.insets(false) == 0, "no bar, nothing to watch");
+        check(bars.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS && bars.insets(true) == 0, "a visible bar is looked at once");
+        check(!bars.recheck(false) && bars.stayedVisible() == 0, "a bar the swipe showed and the system hid is left alone");
+        check(bars.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS, "and the next appearance is watched again");
+        check(bars.recheck(true) && bars.stayedVisible() == 1, "a bar still visible after the limit is hidden and counted");
+
+        check(!bars.hide(ImmersiveBars.Event.FOCUS_LOST), "a dialog or another app taking focus asks for nothing");
+        check(bars.insets(true) == 0, "its bars are not fought while it has focus");
+        check(!bars.hide(ImmersiveBars.Event.RESUME) && !bars.hide(ImmersiveBars.Event.SURFACE),
+                "the background or a surface change without focus waits for the focus");
+        check(bars.hide(ImmersiveBars.Event.FOCUS_GAINED), "the dialog closing or the app returning hides them");
+
+        ImmersiveBars lost = new ImmersiveBars();
+        lost.hide(ImmersiveBars.Event.FOCUS_GAINED);
+        check(lost.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS, "a look is waiting");
+        lost.hide(ImmersiveBars.Event.FOCUS_LOST);
+        check(!lost.recheck(true) && lost.stayedVisible() == 0, "a look that finds the focus gone hides nothing");
+        check(lost.hide(ImmersiveBars.Event.FOCUS_GAINED) && lost.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS,
+                "and the watch is free again afterwards");
     }
 
     private static void screens(File file) {

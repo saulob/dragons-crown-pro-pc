@@ -33,6 +33,8 @@ final class TouchSettings {
     private static final String LAYOUT = "layout.";
 
     boolean onScreenController = true;
+    /** The menu button at the top of the screen; Android Back and the launcher open and restore the menu without it. */
+    boolean settingsButton = true;
     /** The file still holds the removed Auto choice; saving rewrites it. */
     boolean upgradedFromAuto;
     float opacity = DEFAULT_OPACITY;
@@ -61,6 +63,7 @@ final class TouchSettings {
         String mode = s.values.getProperty("mode");
         s.onScreenController = !"off".equals(mode);
         s.upgradedFromAuto = "auto".equals(mode);
+        s.settingsButton = !"off".equals(s.values.getProperty("settings_button"));
         s.opacity = range(s.number("opacity", DEFAULT_OPACITY), MIN_OPACITY, MAX_OPACITY);
         s.opacityChosen = "true".equals(s.values.getProperty(OPACITY_CHOSEN));
         s.scale = range(s.number("scale", 1f), MIN_SCALE, MAX_SCALE);
@@ -102,6 +105,7 @@ final class TouchSettings {
 
     void save() throws IOException {
         values.setProperty("mode", onScreenController ? "on" : "off");
+        values.setProperty("settings_button", settingsButton ? "on" : "off");
         values.setProperty("opacity", Float.toString(opacity));
         if (opacityChosen) values.setProperty(OPACITY_CHOSEN, "true");
         else values.remove(OPACITY_CHOSEN);

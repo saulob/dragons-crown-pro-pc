@@ -48,6 +48,7 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 | Setting | Values | Default |
 |---|---|---|
 | On-screen Controller (also on the launcher's **Controls** page) | Off, On | On. It stays on with a physical controller connected; the Auto of 2.0.0 becomes On |
+| Show Settings Button (also on the launcher's **Controls** page) | Off, On | On. Off removes the menu button and its touch area; it does not depend on the on-screen controller, a physical controller, Direct Touch or the screen's orientation |
 | Opacity | 20% to 100% | 60%. An opacity that was never changed (100% or 80% saved by an earlier version) becomes 60%; a value you picked is kept, and Reset Layout returns to 60% |
 | Size (all controls) | 70% to 130% | 100% |
 | Cursor sensitivity (right stick) | 10% to 100%, steps of 5 | 30% (an untouched 50% from an earlier version becomes 30%) |
@@ -57,7 +58,10 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 | Edit controller layout | drag a control; - and + resize it (60% to 200%); RESET; DONE | |
 | Reset controller layout | default places and sizes | |
 
-With the controls Off the menu button remains and the screen is still the touchpad.
+With the controls Off the menu button remains and the screen is still the touchpad. With Show Settings Button Off the whole
+screen is the touchpad; the game menu opens with the Android Back gesture or button, Options opens with L3 + R3 on a
+controller (the virtual one included), and the launcher's **Controls** page turns the button on again. A change in the
+game menu applies at once; the launcher's page reads the file again each time it is opened.
 Controls keep to their screen edge on any aspect ratio and stay clear of display cutouts. Settings and layout are saved
 in app-private storage (`files/touch/controls.properties`).
 
@@ -134,6 +138,11 @@ The desktop's Controller Assignment (`controller_assignments`, `src/dcp_pad_assi
 
 - While the game runs, the Android back gesture or button opens the game menu (and leaves the layout editor);
   stopping requires confirmation.
+- The system bars stay hidden during the game (`GameActivity.immersive`, the platform's insets controller, no permission):
+  a swipe from the screen edge shows them for a moment. They are hidden again when the window gets focus, on resume, when
+  the surface or orientation changes, when a gamepad is added or removed, after any game dialog, and when a bar is still
+  visible 4 seconds after its insets arrive; that case, and the navigation mode (gestures or buttons), are written to the
+  log (`game screen: ... system bars stayed visible`). The safe area and the display cutout mode are not touched.
 - When the game screen is stopped (the app is no longer visible) an offline game waits at its next flip: simulation,
   rendering and audio stop, and the repeat cadence restarts on return. The wait is skipped while a save is not settled
   and in an online session, which keeps running as before. Surface recreation and audio focus follow

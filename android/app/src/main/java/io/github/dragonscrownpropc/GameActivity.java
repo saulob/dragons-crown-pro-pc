@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.system.Os;
 import android.system.OsConstants;
 import android.view.InputDevice;
@@ -29,6 +30,7 @@ import android.view.RoundedCorner;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -105,6 +107,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Dialog menu;
     private String gamepads;
     private boolean onScreenApplied;
+    private boolean settingsButtonApplied;
+    private final ImmersiveBars barState = new ImmersiveBars();
+    private final Runnable recheckBars = this::recheckBars;
     private AudioManager audio;
     private AudioFocusRequest audioFocus;
     /** ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, whose constant is deprecated. */
@@ -158,7 +163,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root.addView(reportScroll, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
-        immersive();
+        immersive(ImmersiveBars.Event.CREATE);
         String error = NativeWorkerService.ensureNative(this, log);
         if (error != null) {
             show(error);
@@ -168,6 +173,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             safeArea = safeAreaOf(insets);
             sendSafeArea(view.getWidth(), view.getHeight());
+            watchBars(insets.isVisible(WindowInsets.Type.statusBars()) || insets.isVisible(WindowInsets.Type.navigationBars()));
             return insets;
         });
         touchSettings = TouchSettings.load(new File(new File(getFilesDir(), "touch"), "controls.properties"));
@@ -186,7 +192,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (input != null) input.registerInputDeviceListener(this, handler);
         watchGameStorage();
         onScreenApplied = touchSettings.onScreenController;
-        NativeWorkerService.mark(log, "game screen: on-screen controller " + onScreenState());
+        settingsButtonApplied = touchSettings.settingsButton;
+        NativeWorkerService.mark(log, "game screen: on-screen controller " + onScreenState() + ", settings button "
+                + settingsButtonState() + ", navigation " + navigationMode());
         if (touchSettings.upgradedFromAuto) {
             NativeWorkerService.mark(log, "game screen: the removed Auto touch control setting is now On");
             saveTouchSettings();
@@ -226,6 +234,24 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private String onScreenState() {
         return touchSettings.onScreenController ? "On (player 1)" : "Off";
+    }
+
+    private String settingsButtonState() {
+        return touchSettings.settingsButton ? "On" : "Off";
+    }
+
+    /** Settings.Secure navigation_mode: 0 three buttons, 1 two buttons, 2 gestures. */
+    private String navigationMode() {
+        try {
+            switch (Settings.Secure.getInt(getContentResolver(), "navigation_mode")) {
+                case 0: return "three buttons";
+                case 1: return "two buttons";
+                case 2: return "gestures";
+                default: return "unknown";
+            }
+        } catch (Settings.SettingNotFoundException | RuntimeException e) {
+            return "unknown";
+        }
     }
 
     static boolean isGamepad(InputDevice device) {
@@ -279,9 +305,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             onScreenApplied = shown;
             NativeWorkerService.mark(log, "game screen: on-screen controller turned " + onScreenState());
         }
+        if (touchSettings.settingsButton != settingsButtonApplied) {
+            settingsButtonApplied = touchSettings.settingsButton;
+            NativeWorkerService.mark(log, "game screen: settings button turned " + settingsButtonState());
+        }
         NativeBridge.nativePadVirtualEnabled(shown);
         NativeBridge.nativePadDirectTouch(touchSettings.directTouch);
-        touch.apply(shown);
+        touch.apply(shown, touchSettings.settingsButton);
     }
 
     private void saveTouchSettings() {
@@ -354,28 +384,65 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
     }
 
-    private void immersive() {
+    private void immersive(ImmersiveBars.Event event) {
+        if (!barState.hide(event)) return;
         drawBehindSystemBars();
-        WindowInsetsController bars = getWindow().getInsetsController();
+        hideBars(getWindow());
+    }
+
+    /** A swipe from the edge still shows the bars for a moment; they never stay. */
+    static void hideBars(Window window) {
+        WindowInsetsController bars = window.getInsetsController();
         if (bars == null) return;
         bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         bars.hide(WindowInsets.Type.systemBars());
     }
 
+    /** A dialog is a window of its own, with bars of its own. */
+    static void showImmersive(Dialog dialog) {
+        dialog.show();
+        hideBars(dialog.getWindow());
+    }
+
+    private void watchBars(boolean visible) {
+        long wait = barState.insets(visible);
+        if (wait > 0) handler.postDelayed(recheckBars, wait);
+    }
+
+    private void recheckBars() {
+        WindowInsets now = getWindow().getDecorView().getRootWindowInsets();
+        boolean visible = now != null && (now.isVisible(WindowInsets.Type.statusBars())
+                || now.isVisible(WindowInsets.Type.navigationBars()));
+        if (!barState.recheck(visible)) return;
+        if (barState.stayedVisible() <= 3) {
+            NativeWorkerService.mark(log, "game screen: the system bars stayed visible; hidden again ("
+                    + barState.stayedVisible() + ")");
+        }
+        immersive(ImmersiveBars.Event.RESUME);
+    }
+
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) immersive();
-        else releaseInput();
+        immersive(focus ? ImmersiveBars.Event.FOCUS_GAINED : ImmersiveBars.Event.FOCUS_LOST);
+        if (!focus) releaseInput();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        immersive(ImmersiveBars.Event.ORIENTATION);
     }
 
     @Override
     public void onInputDeviceAdded(int deviceId) {
+        immersive(ImmersiveBars.Event.CONTROLLER);
         if (ready) updatePads();
     }
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
+        immersive(ImmersiveBars.Event.CONTROLLER);
         if (ready) updatePads();
     }
 
@@ -494,7 +561,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return true;
         });
         textEntry.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        textEntry.show();
+        showImmersive(textEntry);
         field.requestFocus();
     }
 
@@ -643,6 +710,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         publish(holder);
         sendSafeArea(width, height);
+        immersive(ImmersiveBars.Event.SURFACE);
         boot();
     }
 
@@ -688,6 +756,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     protected void onResume() {
         super.onResume();
         foreground = true;
+        immersive(ImmersiveBars.Event.RESUME);
         if (booting) writeStats(SystemClock.elapsedRealtime());
         if (!ready) return;
         touch.language(AndroidText.of(game));
@@ -760,6 +829,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         handler.removeCallbacks(watch);
         handler.removeCallbacks(textPoll);
         handler.removeCallbacks(rumblePoll);
+        handler.removeCallbacks(recheckBars);
         rumble.stop();
         if (menu != null) menu.dismiss();
         if (textEntry != null) textEntry.dismiss();

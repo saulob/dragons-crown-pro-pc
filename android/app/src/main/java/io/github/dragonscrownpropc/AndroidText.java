@@ -33,6 +33,9 @@ final class AndroidText {
         m.put("On-screen Controller", "Controle na tela");
         m.put("Show virtual controls during gameplay, even when a physical controller is connected",
                 "Mostra os controles virtuais durante o jogo, mesmo com um controle físico conectado");
+        m.put("Show Settings Button", "Mostrar botão de configurações");
+        m.put("The ≡ button at the top of the screen. When Off, open this menu with the Android Back gesture or button; the launcher's Controls page turns it back on",
+                "O botão ≡ no alto da tela. Desligado, abra este menu com o gesto ou o botão Voltar do Android; a página Controles do launcher o liga de novo");
         m.put("On", "Ligado");
         m.put("Off", "Desligado");
         m.put("Opacity", "Opacidade");

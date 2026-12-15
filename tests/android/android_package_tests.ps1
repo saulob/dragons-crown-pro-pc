@@ -428,6 +428,41 @@ Test-Case ($padScan.Contains('nativePadDevices(') -and $padScan -notmatch 'apply
     $onScreenGame.Contains('if (touchSettings.upgradedFromAuto) {') -and $onScreenMenu.Contains('{t.t("Off"), t.t("On")}') -and
     $onScreenMenu -notmatch '"Auto"') 'Android touch: the on-screen controller follows only the Off | On choice, never the gamepads'
 
+# DCP-LH2J25: Show Settings Button hides the menu button and its touch area, whatever the controller, and never the way back.
+$onScreenOverlay = Get-Content -LiteralPath (Join-Path $touchJava 'TouchControllerOverlay.java') -Raw
+$onScreenLayout = Get-Content -LiteralPath (Join-Path $touchJava 'TouchLayout.java') -Raw
+$backScan = [regex]::Match($onScreenGame, '(?s)public void onBackPressed\(\) \{.*?\r?\n    \}').Value
+$padSource = Get-Content -LiteralPath (Join-Path $root 'src\runtime_pad.c') -Raw
+$launcherController = Get-Content -LiteralPath (Join-Path $root 'launcher\on_screen_controller.h') -Raw
+Test-Case ($onScreenGame.Contains('touch.apply(shown, touchSettings.settingsButton);') -and $padScan -notmatch 'settingsButton' -and
+    $onScreenOverlay.Contains('} else if (layout.menuButtonShown()) {') -and
+    $onScreenLayout.Contains('if (menuButton && distance(x, y, menuX(), MENU_Y) < MENU_RADIUS + 10) {') -and
+    $onScreenMenu.Contains('t.t("Show Settings Button")') -and $onScreenMenu.Contains('settings.settingsButton = on;')) 'Android touch: the settings button follows its own Off | On choice, drawn and touchable only while On, never the gamepads'
+Test-Case ($backScan.Contains('else showMenu();') -and $backScan.Contains('NativeBridge.nativeGameMenuKey(NativeBridge.UI_KEY_BACK)') -and
+    $padSource.Contains('L3 and R3 together belong to the Options menu') -and
+    $launcherController.Contains('kSettingsButtonName[] = "Show Settings Button"') -and $launcherController.Contains('"settings_button"') -and
+    (Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw).Contains('dcp::SettingsButtonRow(ui, *on_screen_controller_);')) 'Android touch: with the settings button Off the menu opens with Android Back, Options with L3 + R3, and the launcher turns the button on again'
+
+# DCP-LH2J25: the game screen hides the system bars with the platform's insets controller only, again at every event that can
+# bring them back, dialogs included, and never touches the safe area, the cutout mode or the insets the overlay reads.
+$immersiveSource = Get-Content -LiteralPath (Join-Path $touchJava 'ImmersiveBars.java') -Raw
+$focusScan = [regex]::Match($onScreenGame, '(?s)public void onWindowFocusChanged\(boolean focus\) \{.*?\r?\n    \}').Value
+Test-Case ($focusScan.Contains('ImmersiveBars.Event.FOCUS_GAINED') -and $focusScan.Contains('ImmersiveBars.Event.FOCUS_LOST') -and
+    $onScreenGame.Contains('immersive(ImmersiveBars.Event.CREATE);') -and $onScreenGame.Contains('immersive(ImmersiveBars.Event.RESUME);') -and
+    $onScreenGame.Contains('immersive(ImmersiveBars.Event.SURFACE);') -and $onScreenGame.Contains('immersive(ImmersiveBars.Event.ORIENTATION);') -and
+    ([regex]::Matches($onScreenGame, 'immersive\(ImmersiveBars\.Event\.CONTROLLER\);')).Count -eq 2 -and
+    $onScreenGame.Contains('bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);') -and
+    $onScreenGame.Contains('bars.hide(WindowInsets.Type.systemBars());') -and $onScreenGame -notmatch 'SYSTEM_UI_FLAG|setSystemUiVisibility|BEHAVIOR_DEFAULT') 'Android immersive: bars hidden by the insets controller at creation, focus, resume, surface, rotation and controller changes, a swipe still reveals them'
+Test-Case ($onScreenGame.Contains('handler.removeCallbacks(recheckBars);') -and $onScreenGame.Contains('barState.insets(visible)') -and
+    $onScreenGame.Contains('NativeWorkerService.mark(log, "game screen: the system bars stayed visible; hidden again (') -and
+    $onScreenGame.Contains('navigation " + navigationMode()') -and $immersiveSource -notmatch 'import android') 'Android immersive: a bar that stays visible is hidden again and logged, with the navigation mode, by a policy free of Android types'
+Test-Case ($onScreenGame.Contains('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES') -and $onScreenGame.Contains('safeArea = safeAreaOf(insets);') -and
+    $onScreenGame.Contains('sendSafeArea(view.getWidth(), view.getHeight());') -and $onScreenGame -notmatch 'consumeSystemWindowInsets|setDecorFitsSystemWindows\(true\)' -and
+    $onScreenOverlay.Contains('return super.onApplyWindowInsets(insets);') -and
+    $onScreenMenu -notmatch '\.show\(\)' -and $onScreenOverlay -notmatch '\.show\(\)' -and $onScreenMenu.Contains('GameActivity.showImmersive(dialog);') -and
+    $onScreenGame.Contains('showImmersive(textEntry);')) 'Android immersive: the safe area and cutout mode are unchanged and every game dialog hides the bars of its own window'
+
+
 # Source choices are one modal on Android only: the desktop keeps its popup menus.
 $mobileHeader = Get-Content -LiteralPath (Join-Path $root 'launcher\mobile_dialog.h') -Raw
 $launcherSource = Get-Content -LiteralPath (Join-Path $root 'launcher\launcher.cpp') -Raw

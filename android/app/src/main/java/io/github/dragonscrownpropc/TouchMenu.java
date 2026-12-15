@@ -67,23 +67,17 @@ final class TouchMenu {
 
         label(activity, column, t.t("On-screen Controller"));
         label(activity, column, t.t("Show virtual controls during gameplay, even when a physical controller is connected"));
-        RadioGroup modes = new RadioGroup(activity);
-        modes.setOrientation(RadioGroup.HORIZONTAL);
-        String[] names = {t.t("Off"), t.t("On")};
-        for (int i = 0; i < names.length; i++) {
-            RadioButton choice = new RadioButton(activity);
-            choice.setText(names[i]);
-            choice.setId(View.generateViewId());
-            choice.setTag(i);
-            choice.setMinHeight(dp(activity, TARGET_DP));
-            modes.addView(choice);
-            if (settings.onScreenController == (i == 1)) modes.check(choice.getId());
-        }
-        modes.setOnCheckedChangeListener((group, id) -> {
-            settings.onScreenController = (Integer) group.findViewById(id).getTag() == 1;
+        offOn(activity, column, t, settings.onScreenController, on -> {
+            settings.onScreenController = on;
             host.changed();
         });
-        column.addView(modes);
+
+        label(activity, column, t.t("Show Settings Button"));
+        label(activity, column, t.t("The ≡ button at the top of the screen. When Off, open this menu with the Android Back gesture or button; the launcher's Controls page turns it back on"));
+        offOn(activity, column, t, settings.settingsButton, on -> {
+            settings.settingsButton = on;
+            host.changed();
+        });
 
         slider(activity, column, t.t("Opacity"), TouchSettings.MIN_OPACITY, TouchSettings.MAX_OPACITY, settings.opacity,
                 percent -> {
@@ -121,13 +115,13 @@ final class TouchMenu {
             dialog.dismiss();
             host.editLayout();
         });
-        button(activity, column, t.t("Reset controller layout"), () -> new AlertDialog.Builder(activity)
+        button(activity, column, t.t("Reset controller layout"), () -> GameActivity.showImmersive(new AlertDialog.Builder(activity)
                 .setTitle(t.t("Reset controller layout?"))
                 .setMessage(t.t("All buttons go back to their default places, sizes and opacity."))
                 .setNegativeButton(t.t("Cancel"), null).setPositiveButton(t.t("Reset"), (d, which) -> {
                     dialog.dismiss();
                     host.resetLayout();
-                }).show());
+                }).create()));
 
         TextView title = new TextView(activity);
         title.setText(t.t("Game menu"));
@@ -147,13 +141,13 @@ final class TouchMenu {
         Button exit = new Button(activity);
         exit.setText(t.t("Exit Game"));
         exit.setMinHeight(dp(activity, TARGET_DP));
-        exit.setOnClickListener(v -> new AlertDialog.Builder(activity)
+        exit.setOnClickListener(v -> GameActivity.showImmersive(new AlertDialog.Builder(activity)
                 .setTitle(t.t("Exit the game?"))
                 .setMessage(t.t("The game closes after any save in progress, as the title menu's Exit Game."))
                 .setNegativeButton(t.t("Cancel"), null).setPositiveButton(t.t("Exit"), (d, which) -> {
                     dialog.dismiss();
                     host.exitGame();
-                }).show());
+                }).create()));
         footer.addView(exit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
         LinearLayout root = new LinearLayout(activity);
@@ -162,12 +156,29 @@ final class TouchMenu {
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         root.addView(footer);
         dialog.setContentView(root);
-        dialog.show();
+        GameActivity.showImmersive(dialog);
 
         Rect screen = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
         dialog.getWindow().setLayout(Math.min(Math.round(screen.width() * 0.9f), dp(activity, 640)),
                 Math.round(screen.height() * 0.92f));
         return dialog;
+    }
+
+    private static void offOn(Activity activity, LinearLayout column, AndroidText t, boolean on, Consumer<Boolean> changed) {
+        RadioGroup modes = new RadioGroup(activity);
+        modes.setOrientation(RadioGroup.HORIZONTAL);
+        String[] names = {t.t("Off"), t.t("On")};
+        for (int i = 0; i < names.length; i++) {
+            RadioButton choice = new RadioButton(activity);
+            choice.setText(names[i]);
+            choice.setId(View.generateViewId());
+            choice.setTag(i);
+            choice.setMinHeight(dp(activity, TARGET_DP));
+            modes.addView(choice);
+            if (on == (i == 1)) modes.check(choice.getId());
+        }
+        modes.setOnCheckedChangeListener((group, id) -> changed.accept((Integer) group.findViewById(id).getTag() == 1));
+        column.addView(modes);
     }
 
     private static void label(Activity activity, LinearLayout column, String text) {

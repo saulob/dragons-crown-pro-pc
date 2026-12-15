@@ -6848,6 +6848,78 @@ void TestOnScreenControllerRow() {
     }
 }
 
+// DCP-LH2J25: Show Settings Button shares the game screen's file with the On-screen Controller and never touches it.
+void TestSettingsButtonRow() {
+    const fs::path base = fs::temp_directory_path() / ("dcp_settings_button_" + std::to_string(getpid()));
+    const fs::path file = dcp::OnScreenControllerFile(base / "game" / "user");
+    const struct { const char* saved; bool on; } cases[] = {
+        {nullptr, true},
+        {"opacity=0.5\n", true},
+        {"settings_button=on\n", true},
+        {"settings_button=off\n", false},
+        {"settings_button=sideways\n", true},
+        {"mode=off\n", true},
+        {"mode=off\nsettings_button=off\n", false}};
+    for (const auto& entry : cases) {
+        fs::remove_all(base);
+        if (entry.saved) {
+            fs::create_directories(file.parent_path());
+            WriteAll(file, entry.saved);
+        }
+        CHECK(dcp::SettingsButtonOn(trg::TextFileSettings(dcp::Utf8(file))) == entry.on);
+    }
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        fs::remove_all(base);
+        trg::TextFileSettings touch(dcp::Utf8(file));
+        ImRect on;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& page) {
+            dcp::SettingsButtonRow(page, touch);
+            on = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        });
+        ui->Frames(3);
+        ui->Click(on.GetCenter());
+        CHECK(!fs::exists(file));
+        const ImVec2 off(on.Min.x - 6.0f - on.GetWidth() * 0.5f, on.GetCenter().y);
+        ui->Click(off);
+        CHECK(ReadAll(file).find("settings_button = off\n") != std::string::npos && ReadAll(file).find("mode") == std::string::npos);
+        ui->Click(on.GetCenter());
+        CHECK(ReadAll(file).find("settings_button = on\n") != std::string::npos);
+    }
+
+    fs::remove_all(base);
+    fs::create_directories(file.parent_path());
+    WriteAll(file, "#saved by the game\nmode=off\nsettings_button=on\nopacity=0.7\nlayout.x.l1=10.0\n");
+    trg::TextFileSettings touch(dcp::Utf8(file));
+    touch.Set("settings_button", "off");
+    CHECK(touch.Save() && ReadAll(file) == "#saved by the game\nmode=off\nsettings_button = off\nopacity=0.7\nlayout.x.l1=10.0\n");
+    CHECK(!dcp::OnScreenControllerOn(touch) && !dcp::SettingsButtonOn(touch));
+
+    WriteAll(file, "settings_button=on\nopacity=0.7\n");
+    trg::TextFileSettings stale(dcp::Utf8(file));
+    int drawn = 5;
+    WriteAll(file, "settings_button=off\nopacity=0.9\n");
+    dcp::ReloadTouchSettingsOnEntry(stale, 6, drawn);
+    CHECK(dcp::SettingsButtonOn(stale) && drawn == 6);
+    dcp::ReloadTouchSettingsOnEntry(stale, 40, drawn);
+    CHECK(!dcp::SettingsButtonOn(stale) && drawn == 40);
+    stale.Set("mode", "off");
+    CHECK(stale.Save() && ReadAll(file).find("opacity=0.9") != std::string::npos &&
+          ReadAll(file).find("settings_button=off") != std::string::npos);
+    fs::remove_all(base);
+
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    const std::string controls = Between(launcher, "void PageControls(trg::Ui& ui) {", "ui.Toggle(\"Controller Rumble\"");
+    const size_t row = controls.find("dcp::SettingsButtonRow(ui, *on_screen_controller_);");
+    CHECK(row != std::string::npos && controls.find("#ifdef __ANDROID__") < row && row < controls.find("#endif") &&
+          controls.find("dcp::OnScreenControllerRow(ui, *on_screen_controller_);") < row &&
+          controls.find("dcp::ReloadTouchSettingsOnEntry(") < controls.find("dcp::OnScreenControllerRow("));
+    const std::string portuguese = ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* text : {dcp::kSettingsButtonName, dcp::kSettingsButtonHelp, dcp::kSettingsButtonNotSaved}) {
+        CHECK(portuguese.find(std::string("\n") + text + "\t") != std::string::npos);
+    }
+}
+
 void TestTouchSponsorCard() {
     for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
         HeadlessLauncher ui(window, 1.0f, 0, [&](trg::LauncherConfig& config) {
@@ -15547,6 +15619,7 @@ int main(int argc, char** argv) {
     InGroup("mobile-ui", TestPlayLabelCentred);
     InGroup("mobile-ui", TestTouchSponsorCard);
     InGroup("mobile-ui", TestOnScreenControllerRow);
+    InGroup("mobile-ui", TestSettingsButtonRow);
     InGroup("mobile-ui", TestNoSidewaysPageScroll);
     InGroup("mobile-ui", TestLobbyAndFriendRows);
     InGroup("mobile-ui", TestLobbyHeading);

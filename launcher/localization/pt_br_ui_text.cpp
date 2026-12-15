@@ -768,6 +768,9 @@ Nintendo Controls	Controles Nintendo
 On-screen Controller	Controle na tela
 Show virtual controls during gameplay, even when a physical controller is connected.	Mostra os controles virtuais durante o jogo, mesmo com um controle físico conectado.
 The On-screen Controller setting could not be saved.	Não foi possível salvar a opção Controle na tela.
+Show Settings Button	Mostrar botão de configurações
+The button at the top of the game screen that opens the game menu. When Off, the Android Back gesture or button opens it.	O botão no alto da tela do jogo que abre o menu do jogo. Desligado, o gesto ou o botão Voltar do Android o abre.
+The Show Settings Button setting could not be saved.	Não foi possível salvar a opção Mostrar botão de configurações.
 Swaps Cross with Circle and Square with Triangle on every controller. Menu buttons and button pictures are separate settings.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Os botões dos menus e as imagens dos botões são opções separadas.
 Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Botões de menu japoneses e Ícones do controle são opções separadas. Vale a partir do próximo início do jogo.
 Skip startup logos and the opening movie and go straight to the title screen	Pula os logos iniciais e o vídeo de abertura e vai direto para a tela de título

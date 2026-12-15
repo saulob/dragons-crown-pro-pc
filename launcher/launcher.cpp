@@ -2499,7 +2499,9 @@ private:
         ui.Info("Controller", "Automatic: Xbox controllers work without setup.");
 #ifdef __ANDROID__
         if (!on_screen_controller_) on_screen_controller_.emplace(Utf8(dcp::OnScreenControllerFile(UserDir())));
+        dcp::ReloadTouchSettingsOnEntry(*on_screen_controller_, ImGui::GetFrameCount(), touch_page_frame_);
         dcp::OnScreenControllerRow(ui, *on_screen_controller_);
+        dcp::SettingsButtonRow(ui, *on_screen_controller_);
 #endif
         ui.Row("Controller prompts", kControllerPromptsHelp);
         ControllerPromptsCombo(ui);
@@ -3163,6 +3165,7 @@ private:
     std::unique_ptr<IncidentPage> incident_page_;
 #ifdef __ANDROID__
     std::optional<trg::TextFileSettings> on_screen_controller_;
+    int touch_page_frame_ = 0;
 #endif
     PlayAttemptDetector play_attempts_;
     PlayGate play_;

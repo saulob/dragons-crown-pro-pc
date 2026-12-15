@@ -60,6 +60,7 @@ final class TouchLayout {
     private final TouchSettings settings;
     private float unit = 1, originX, originY, width = 1280, height = 720;
     private boolean controls = true;
+    private boolean menuButton = true;
     private boolean editing;
     private int editPointer = -1;
     private String dragged, selected;
@@ -165,6 +166,15 @@ final class TouchLayout {
         release();
     }
 
+    boolean menuButtonShown() { return menuButton; }
+
+    /** A hidden menu button has no touch area: a finger over it belongs to the control or the game's surface below. */
+    void showMenuButton(boolean shown) {
+        if (menuButton == shown) return;
+        menuButton = shown;
+        release();
+    }
+
     /**
      * A finger lands (view pixels). Returns what it owns until it lifts: a control, the menu button, or the game's touch
      * surface when it misses every control.
@@ -174,7 +184,7 @@ final class TouchLayout {
         Finger f = new Finger();
         f.x = f.anchorX = x;
         f.y = f.anchorY = y;
-        if (distance(x, y, menuX(), MENU_Y) < MENU_RADIUS + 10) {
+        if (menuButton && distance(x, y, menuX(), MENU_Y) < MENU_RADIUS + 10) {
             f.control = MENU;
         } else {
             f.control = controls ? hit(x, y) : null;

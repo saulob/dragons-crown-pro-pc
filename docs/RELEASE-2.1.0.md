@@ -36,6 +36,10 @@
 - **On-screen Controller: Off or On**: On by default, on the launcher's **Controls** page and in the game menu, and it
   stays on with a physical controller connected. The **Auto** choice of 2.0.0, which could hide the virtual controls,
   is gone and becomes On; Off stays Off.
+- **Show Settings Button: Off or On**: On by default, on the launcher's **Controls** page and in the game menu. Off removes
+  the menu button at the top of the game screen and its touch area; Android Back still opens the game menu, L3 + R3
+  opens Options on a controller, and the launcher turns the button on again. The game screen also hides the system bars
+  again after dialogs, rotation, returning to the app and controller changes, and notes in the log when a bar stays visible.
 
 ## Highlights (all platforms)
 

@@ -78,11 +78,12 @@ final class TouchControllerOverlay extends View {
         fit();
     }
 
-    /** Applies changed settings and whether the controls are shown. */
-    void apply(boolean controlsShown) {
+    /** Applies changed settings, and whether the controls and the menu button are shown. */
+    void apply(boolean controlsShown, boolean menuButtonShown) {
         release();
         fit();
         layout.showControls(controlsShown);
+        layout.showMenuButton(menuButtonShown);
         invalidate();
     }
 
@@ -134,10 +135,10 @@ final class TouchControllerOverlay extends View {
     }
 
     private void confirmReset() {
-        new AlertDialog.Builder(getContext()).setTitle(text.t("Reset controller layout?"))
+        GameActivity.showImmersive(new AlertDialog.Builder(getContext()).setTitle(text.t("Reset controller layout?"))
                 .setMessage(text.t("All buttons go back to their default places and sizes."))
                 .setNegativeButton(text.t("Cancel"), null)
-                .setPositiveButton(text.t("Reset"), (dialog, which) -> resetLayout()).show();
+                .setPositiveButton(text.t("Reset"), (dialog, which) -> resetLayout()).create());
     }
 
     private boolean onEditTouch(MotionEvent event) {
@@ -326,8 +327,8 @@ final class TouchControllerOverlay extends View {
             paint.setColor(0xffe8dfc9);
             label(c, text.t(layout.selected() == null ? "Drag a button to move and select it"
                     : "Drag to move · −/+ to resize · DONE when finished"), 640, TouchLayout.BAR_BOTTOM + 110, 17);
-        } else {
-            /* Always drawn: the menu stays reachable by touch when the controls are hidden. */
+        } else if (layout.menuButtonShown()) {
+            /* Drawn with the controls hidden too: the menu stays reachable by touch. */
             float x = layout.menuX(), y = TouchLayout.MENU_Y;
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0x5530394c);
