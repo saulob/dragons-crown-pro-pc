@@ -1511,11 +1511,13 @@ void TestFriendStatus(const std::string& page) {
         " \"version\": \"0.9.0\", \"online_protocol\": " + std::to_string(other) + "},"
         " {\"account\": \"17\", \"name\": \"Old\", \"online\": true},"
         " {\"account\": \"18\", \"name\": \"OldHost\", \"online\": true, \"room\": \"4100\"},"
-        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"}]");
+        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"},"
+        " {\"account\": \"20\", \"name\": \"Other\", \"online\": true, \"platform\": \"Linux\", \"version\": \"1.4.0\","
+        " \"client\": \"OpenCrown\", \"online_protocol\": " + std::to_string(current) + "}]");
     CHECK(parsed.has_value());
     const std::vector<OnlinePlayer> f = ReadOnlinePlayers(parsed ? *parsed : net::Json::Array());
-    CHECK(f.size() == 9);
-    if (f.size() != 9) return;
+    CHECK(f.size() == 10);
+    if (f.size() != 10) return;
     const std::string dot = " \xC2\xB7 ";
     CHECK(FriendStatusOf(f[0]).text == "Online" + dot + "Windows" + dot + "v" + v && !FriendStatusOf(f[0]).incompatible);
     CHECK(FriendStatusOf(f[1]).text == "Online" + dot + "Linux" + dot + "v" + v);
@@ -1526,6 +1528,8 @@ void TestFriendStatus(const std::string& page) {
     CHECK(FriendStatusOf(f[6]).text == "Online" && !FriendStatusOf(f[6]).incompatible);
     CHECK(FriendStatusOf(f[7]).text == "Online, in a room" && FriendStatusOf(f[7]).incompatible);
     CHECK(FriendStatusOf(f[8]).text == "Offline" && !FriendStatusOf(f[8]).incompatible);
+    CHECK(f[9].client == "OpenCrown" && f[0].client.empty());
+    CHECK(FriendStatusOf(f[9]).text == "Online" + dot + "OpenCrown" + dot + "Linux" + dot + "v1.4.0");
     for (const OnlinePlayer& player : f) {
         const std::string text = FriendStatusOf(player).text;
         for (const char* hidden : {"rotocol", "unknown", "missing", "PlayStation", "Incompatible", "("}) {

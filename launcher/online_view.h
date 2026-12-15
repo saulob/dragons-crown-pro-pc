@@ -78,6 +78,8 @@ struct OnlinePlayer {
     std::string platform;
     std::string version;
     int online_protocol = 0;
+    // The name a third-party client gave in hello (docs/ONLINE.md, Third-party clients); empty for official builds.
+    std::string client;
 };
 
 // The rows of friends.list "friends" or friends.requests "incoming"/"outgoing".

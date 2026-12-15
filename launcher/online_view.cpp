@@ -80,7 +80,7 @@ std::vector<OnlinePlayer> ReadOnlinePlayers(const net::Json& rows) {
         const std::string& shown = row["display_name"].as_string();
         OnlinePlayer player{row["account"].as_string(), shown.empty() ? row["name"].as_string() : shown, row["online"].as_bool(),
                             row["room"].as_u64() != 0, row["platform"].as_string(), row["version"].as_string(),
-                            int(row["online_protocol"].as_int())};
+                            int(row["online_protocol"].as_int()), row["client"].as_string()};
         if (player.name.empty()) {
             player.name = net::kDefaultOnlineName;
         }
@@ -97,6 +97,9 @@ FriendStatus FriendStatusOf(const OnlinePlayer& player) {
     FriendStatus status{FriendPresence(player)};
     if (!player.online) {
         return status;
+    }
+    if (!player.client.empty()) {
+        status.text += " \xC2\xB7 " + player.client;
     }
     if (!player.platform.empty()) {
         status.text += " \xC2\xB7 " + player.platform;
