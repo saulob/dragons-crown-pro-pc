@@ -293,6 +293,10 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         return new File(getFilesDir(), "logs");
     }
 
+    private void copyLogsInBackground() {
+        new Thread(() -> LogCopies.all(this), "dcp-log-copy").start();
+    }
+
     private String gamePath() {
         return GameImporter.gameDir(getFilesDir()).getAbsolutePath();
     }
@@ -411,6 +415,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         super.onActivityResult(request, result, data);
         if (request == REQUEST_TOOLS) {
             toolsClosed();
+            copyLogsInBackground();
             return;
         }
         if (request == REQUEST_PICK_DRIVER) {
@@ -469,6 +474,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
             queueReport(game, started, exit, clean, gameResult, seconds, display);
             sendReports();
         }
+        LogCopies.all(this);
     }
 
     private static String endingText(String gameResult, SessionOutcome.Exit exit) {
@@ -590,6 +596,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
             }
             settleDriver(null);
             sendReports();
+            LogCopies.all(this);
         }, "dcp-session-recovery").start();
     }
 
@@ -1017,6 +1024,12 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        copyLogsInBackground();
     }
 
     @Override

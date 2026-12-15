@@ -353,6 +353,7 @@ void TestSecrets() {
 
 void TestOtherPlayers() {
     CHECK(Scrub("Chat: Bob: meet me at 203.0.113.7") == "Chat: <message removed>");
+    CHECK(Scrub("12:00:00.000 [native] Chat: Bob: hi") == "12:00:00.000 [native] Chat: <message removed>");
     CHECK(Scrub("P2P: peer 1234567890123 at 203.0.113.7:3658") == "P2P: peer <player> at <ipv4>:3658");
     CHECK(Scrub("P2P: link 2 to peer 1234567890123 connected") == "P2P: link 2 to peer <player> connected");
     CHECK(Scrub("Rudp: context 1 -> peer 987654321, link 2") == "Rudp: context 1 -> peer <player>, link 2");

@@ -103,7 +103,7 @@ std::filesystem::path TemporaryFor(const std::filesystem::path& path) {
     return path.string() + ".tmp" + std::to_string(stamp ^ (counter.fetch_add(1) << 48));
 }
 
-bool WriteAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+bool WriteAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& bytes, std::string& why) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     const std::filesystem::path temporary = TemporaryFor(path);
@@ -113,12 +113,15 @@ bool WriteAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& 
         if (!out.flush()) {
             out.close();
             std::filesystem::remove(temporary, ec);
+            why = "the online integrity file could not be written: the temporary file cannot be created or filled";
             return false;
         }
     }
     std::filesystem::rename(temporary, path, ec);
-    if (ec) std::filesystem::remove(temporary, ec);
-    return !ec;
+    if (!ec) return true;
+    why = "the online integrity file could not be replaced: " + ec.message() + " (" + std::to_string(ec.value()) + ")";
+    std::filesystem::remove(temporary, ec);
+    return false;
 }
 
 // The launcher and every game process hold this OS lock around a read-modify-write of the file, so a rename never
@@ -412,7 +415,11 @@ bool CharacterIntegrityStore::Load() {
 }
 
 bool CharacterIntegrityStore::Save() const {
-    return error_.empty() && WriteAtomic(path_, Serialize());
+    if (!error_.empty()) return false;
+    std::string why;
+    if (WriteAtomic(path_, Serialize(), why)) return true;
+    error_ = std::move(why);
+    return false;
 }
 
 MarkResult MarkSaveIntegrity(const std::filesystem::path& user_dir, const SaveKey& key, uint32_t bits, std::string* error) {

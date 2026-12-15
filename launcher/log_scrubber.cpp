@@ -616,6 +616,11 @@ std::vector<KnownName> KnownNames(const PrivateFacts& facts) {
 std::string ScrubLine(std::string_view raw, const PrivateFacts& facts, const std::vector<KnownFolder>& folders,
                       const std::vector<KnownName>& names) {
     if (raw.starts_with("Chat:")) return std::string(kChatLine);
+    // Android session logs put the time and the source before the text.
+    constexpr std::string_view kSource = "[native] ";
+    if (const size_t chat = raw.find("[native] Chat:"); chat != std::string_view::npos) {
+        return std::string(raw.substr(0, chat + kSource.size())) + std::string(kChatLine);
+    }
     std::string line(raw);
     for (const std::string& secret : facts.secrets) {
         if (!secret.empty()) line = ReplaceWord(line, secret, kSecret);

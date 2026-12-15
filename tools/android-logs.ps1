@@ -1,20 +1,18 @@
 <#
 .SYNOPSIS
-Collects the Android development package's diagnostics from a connected device into build\logs\android\android_NNN.
+Collects the Android package's diagnostics (Release or Debug) from a connected device into build\logs\android\android_NNN.
 
 .DESCRIPTION
-Read-only on the device: never installs, starts, stops or uninstalls anything, never clears logcat, needs no root.
-Collected for each installed development package (io.github.dragonscrownpropc.dev and .dev.x86_64):
-  - every numbered session log (files/logs/dcp_android_NNN.log, read with run-as: debug packages only);
-  - the package's own logcat (all of its processes, including restarted ones, selected by its uid);
-  - crash-buffer entries (tombstones) and system and event lines that name the package;
-  - the system's record of the package's process exits (dumpsys activity exit-info: crashes, ANRs, kills) and the
-    crash reports it keeps for the package (dumpsys dropbox);
-  - the GPU driver choice, crash recovery record and reported GPU (files/vulkan-driver), and diagnostic images.
-Nothing else: no other application's logs, no other files of the package, no serial number; other
-packages named inside system lines are redacted.
-Each run writes a new numbered directory and an archive of it next to it (android_NNN.zip), never replacing either,
-and prints the paths it wrote.
+Read-only on the device: never installs, starts, stops or uninstalls anything, never clears logcat, needs no root, and
+works whether or not the game is running. Collected for the installed package (a numbered choice when several are):
+  - numbered session logs: with run-as (Debug), or from the adb-readable copy under Android/data (Release);
+  - diagnostic logs the player exported to Download with "Export diagnostic log";
+  - the package's own logcat (all of its processes, selected by its uid), crash-buffer entries (tombstones) and system
+    and event lines that name the package;
+  - the system's process exit history (dumpsys activity exit-info) and kept crash reports (dumpsys dropbox);
+  - Debug only: the GPU driver records (files/vulkan-driver) and diagnostic images.
+No other application's logs and no serial number; credentials and other packages named in system lines are redacted.
+Each run writes a new numbered directory and an archive of it (android_NNN.zip), never replacing either.
 
 .PARAMETER Serial
 The device to read when several are connected (as listed by adb devices).
@@ -23,12 +21,12 @@ The device to read when several are connected (as listed by adb devices).
 Read the single connected emulator (Android Emulator, BlueStacks or another adb-over-TCP device).
 
 .PARAMETER Package
-Only this package instead of every installed development package.
+Read this application ID without asking.
 
 .EXAMPLE
 .\tools\android-logs.ps1
 .EXAMPLE
-.\tools\android-logs.ps1 -Emulator
+.\tools\android-logs.ps1 -Package io.github.dragonscrownpropc
 .EXAMPLE
 .\tools\android-logs.ps1 -Serial emulator-5554
 #>
@@ -71,49 +69,15 @@ $socText = "$(Get-Property 'ro.soc.manufacturer') $(Get-Property 'ro.soc.model')
 $androidText = "$(Get-Property 'ro.build.version.release') (API $(Get-Property 'ro.build.version.sdk')), abis $(Get-Property 'ro.product.cpu.abilist')"
 Write-Step "Device: $deviceText, Android $androidText"
 
-$installed = @(Get-InstalledDevPackages (Get-AdbText @('shell', 'pm', 'list', 'packages', 'io.github.dragonscrownpropc')).Text)
-$targets = @(Get-CollectionTargets $installed $Package)
-if (-not $targets.Count) {
-    Stop-Tool "no Dragon's Crown Pro PC development package is installed ($($script:AndroidDevPackages -join ', '))"
-}
-if ($Package -and $installed -notcontains $Package) { Write-Warn "$Package is not listed as installed; trying anyway" }
-
-$out = New-NumberedCollection (Join-Path $script:RepoRoot 'build\logs\android')
-if (-not $out) { Stop-Tool 'no free collection number under build\logs\android' }
-$report = @("Dragon's Crown Pro PC Android diagnostics", "collected: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))",
-    "device: $deviceText", "soc: $socText", "android: $androidText", '')
-$aborted = $false
-foreach ($name in $targets) {
-    Write-Step "Collecting $name"
-    try { $report += Save-Package $name $out }
+$header = @("device: $deviceText", "soc: $socText", "android: $androidText")
+$choose = {
+    param($labels)
+    Write-Host 'Several packages are installed:'
+    for ($i = 0; $i -lt $labels.Count; $i++) { Write-Host "  $($i + 1). $($labels[$i])" }
+    try { ConvertFrom-ChoiceText (Read-Host "Package (1-$($labels.Count), Enter for all)") $labels.Count }
     catch {
-        # What was already read stays in the summary and the archive.
-        $aborted = $true
-        Add-Problem 'collection failed' "$name stopped at $($_.InvocationInfo.ScriptName | Split-Path -Leaf):$($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+        Write-Warn 'no interactive input: collecting all of them (-Package picks one)'
+        -1
     }
-    $report += ''
 }
-$sessionsSaved = @($script:Written | Where-Object {
-        @(Get-SessionLogNames (Split-Path -Leaf $_)).Count -and (Get-Item -LiteralPath $_).Length -gt 0 })
-if (-not $sessionsSaved.Count) { Add-Problem 'missing' 'no session log was collected' }
-$report += 'files:'
-foreach ($path in $script:Written) {
-    $report += ('  {0}  {1} bytes  sha256 {2}' -f $path.Substring($out.Length + 1), (Get-Item -LiteralPath $path).Length,
-        (Get-FileSha256 $path))
-}
-if ($script:Notes.Count) { $report += @('', 'notes:') + @($script:Notes | ForEach-Object { "  $_" }) }
-$report += @('', $(if ($script:Problems.Count) { 'problems:' } else { 'problems: none' }))
-if ($script:Problems.Count) { $report += @($script:Problems | ForEach-Object { "  $_" }) }
-$summaryPath = Join-Path $out 'summary.txt'
-[IO.File]::WriteAllText($summaryPath, (($report -join "`n") + "`n"), $Utf8)
-$archive = $null
-try { $archive = New-DiagnosticsArchive $out }
-catch { Write-Warn "collection failed: the archive was not written: $($_.Exception.Message)" }
-if (-not $archive) { Write-Warn "no archive written next to $out (the name is taken or archiving failed)" }
-
-Write-Host ''
-Write-Host 'Collected:'
-foreach ($path in @($script:Written) + @($summaryPath)) { Write-Host "  $path" }
-if ($archive) { Write-Host "Archive: $archive" }
-if ($aborted -or -not $sessionsSaved.Count) { exit 1 }
-exit 0
+exit (Invoke-LogCollection $Package $choose $header).Code

@@ -174,18 +174,34 @@ From the repository, with the phone connected and USB debugging allowed:
 ```
 
 - `adb` is found through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the default SDK folder or `PATH`. A physical USB device
-  is preferred; `-Serial <serial>` picks one of several, `-Emulator` picks an emulator, `-Package <id>` limits the
-  collection to one development package (both are collected by default when installed).
-- Per package: every session log in the app's private `files/logs` folder (listed first, then read one by one through
-  `run-as`; only `dcp_android_NNN.log` names), diagnostic images, the GPU driver choice, recovery record and GPU
-  identity, the system's saved crash reports for the package, the app's own logcat lines (`--uid`), crash-buffer entries of the app's
-  processes, system and event lines naming the package, and the system's recorded exits for the package.
+  is preferred; `-Serial <serial>` picks one of several, `-Emulator` picks an emulator.
+- Release (`io.github.dragonscrownpropc`), Debug (`.dev`) and x86-64 (`.dev.x86_64`) packages are detected. One
+  installed package is selected automatically; several are offered as a numbered list with configuration, version, ABI
+  and running processes (Enter collects all). `-Package <id>` names one without asking. The game does not have to be
+  running.
+- Persistent session logs are read from the first of these that has them: `run-as` (Debug packages),
+  `Android/data/<package>/files/logs`, and `Download/DragonsCrownProPC/Logs/<package>/`.
+- Release packages are not debuggable, so the app keeps copies for collection: the newest 10 session logs and the GPU
+  driver records. The copies are updated every few seconds while the app runs and completed after a game or at the next
+  launcher start, so a crash loses at most the last seconds until then. They pass the Bug Report's privacy filter; the
+  private originals are not changed.
+  - The `Android/data` copy is automatic. Some devices may still deny it to adb.
+  - The `Download` copy is off by default: launcher Settings, "Open recovery tools", "Log copy for USB (Download)",
+    then return to the launcher. Other apps that open Downloads can read it. Turning it off removes the copy.
+- A file is counted as recovered only when it was read whole. A refused read is reported as unavailable or failed; what
+  arrived of a broken read is saved as `.partial` and not counted.
+- Exported logs: `Download/dcp-android-diagnostics*.txt` written by "Export diagnostic log" (same recovery tools), only
+  when the file names the selected package. It is the way to get the session logs of an APK built before these copies.
+- Also collected for every package: the app's own logcat lines (`--uid`), crash-buffer entries of its processes,
+  system and event lines naming it, the system's recorded exits and saved crash reports. Diagnostic images are copied
+  from Debug packages only.
 - Output: `build\logs\android\android_NNN\<package>\`, a new numbered folder each time (earlier collections are never
-  overwritten), plus `summary.txt` with the manufacturer, model, Android version and ABIs (no serial number or
-  account), and the size and SHA-256 of every file. Files are UTF-8. The script prints the folder and exits with an
-  error if no session log could be collected.
+  overwritten), plus `summary.txt` with the device, the package's version, configuration and build fingerprint, what
+  was recovered, what was unavailable and why, and the size and SHA-256 of every file. Credential-like values are
+  redacted. The script prints the paths and exits with an error only when no log of the app could be collected.
 - It reads only. It does not clear logcat, install, uninstall, start, stop or restart anything, does not request
-  root, does not read shared storage such as `Download`, and uploads nothing.
+  root, reads nothing in `Download` except the log copy and the exports above, and uploads nothing.
+- Logcat is a ring buffer: collect soon after a problem.
 - **Archive (AND-06).** After `summary.txt` is written, the collection is also packed into
   `build\logs\android\android_NNN.zip` next to its folder, and the script prints `Archive: <path>`. A number whose
   folder or archive already exists is skipped, and an existing archive is never replaced.

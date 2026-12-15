@@ -288,6 +288,7 @@ public final class NativeWorkerService extends Service {
         }
         NativeBridge.nativeInit(log);
         attachedLog = log;
+        LogCopies.follow(context, log);
         mark(log, "END native library load: ok");
         mark(log, buildCheck());
         mark(log, "Vulkan driver: " + VulkanDriverStore.apply(context));

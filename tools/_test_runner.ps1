@@ -18,6 +18,12 @@ function Format-ExitCode([long]$Code) {
     'exit code {0}, 0x{1:X8}' -f $Code, [uint32]($Code -band 0xFFFFFFFFL)
 }
 
+# A failed row of a suite's own report is detail of that suite's failure; only a row with no failed owner is a failure of its own.
+function Add-FailedRow([System.Collections.Generic.List[string]]$Failed, [System.Collections.Generic.List[string]]$Rows, [string]$Row, [string[]]$Owners) {
+    if (@($Owners | Where-Object { $Failed.Contains($_) }).Count -gt 0) { if (-not $Rows.Contains($Row)) { $Rows.Add($Row) } }
+    elseif (-not $Failed.Contains($Row)) { $Failed.Add($Row) }
+}
+
 function Get-TestName($Test) { if ($Test.Key) { $Test.Key } elseif ($Test.Exe) { $Test.Exe } elseif ($Test.Script) { $Test.Script } else { $Test.Title } }
 
 function Skipped([string]$Reason) { [pscustomobject]@{ Code = 0; Skip = $Reason; Lines = @() } }

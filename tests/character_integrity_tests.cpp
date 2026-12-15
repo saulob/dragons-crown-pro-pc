@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -673,6 +674,29 @@ std::string NumberedScope(int n) {
     return id;
 }
 
+// A writer that cannot take the lock reports the failure and leaves the stored flags exactly as they were.
+void TestBusyStoreKeepsItsFlags(const fs::path& root) {
+    const fs::path user = root / "busy";
+    fs::remove_all(user);
+    const std::string fighter = NumberedScope(1), wizard = NumberedScope(2);
+    CHECK(MarkIntegrityScopes(user, kUsa, std::vector<std::string>{wizard}, kEditor) == MarkResult::kMarked);
+    const std::vector<uint8_t> before = ReadFile(CharacterIntegrityStorePath(user));
+    std::string scope_error, save_error;
+    MarkResult scope_result = MarkResult::kMarked, save_result = MarkResult::kMarked;
+    CHECK(WithCharacterFileLock(CharacterIntegrityStorePath(user), [&] {
+        scope_result = MarkIntegrityScopes(user, kUsa, std::vector<std::string>{fighter}, kCheat, &scope_error);
+        save_result = MarkSaveIntegrity(user, kUsa, kCheat, &save_error);
+        return true;
+    }));
+    CHECK(scope_result == MarkResult::kFailed && scope_error.find("busy") != std::string::npos);
+    CHECK(save_result == MarkResult::kFailed && save_error.find("busy") != std::string::npos);
+    CHECK(ReadFile(CharacterIntegrityStorePath(user)) == before);
+    CharacterIntegrityStore kept(CharacterIntegrityStorePath(user));
+    CHECK(kept.Load() && kept.ScopeFlags(kUsa, wizard) == kEditor && kept.ScopeFlags(kUsa, fighter) == 0);
+    CHECK(MarkIntegrityScopes(user, kUsa, std::vector<std::string>{fighter}, kCheat) == MarkResult::kMarked);
+    CHECK(kept.Load() && kept.ScopeFlags(kUsa, wizard) == kEditor && kept.ScopeFlags(kUsa, fighter) == kCheat);
+}
+
 // The launcher, the game and a second game instance write the same file: every writer's marks survive, and an Editor
 // rollback takes back only its own bits.
 void TestConcurrentWriters(const fs::path& root) {
@@ -681,18 +705,27 @@ void TestConcurrentWriters(const fs::path& root) {
     constexpr int kWriters = 6, kEach = 12;
     std::vector<std::thread> writers;
     std::vector<int> failed(kWriters, 0);
+    std::vector<std::string> first_failure(kWriters);
     for (int w = 0; w < kWriters; ++w) {
         writers.emplace_back([&, w] {
             for (int i = 0; i < kEach; ++i) {
                 const std::vector<std::string> scope{NumberedScope(w * kEach + i)};
-                if (w % 2 ? MarkSaveIntegrity(user, {"CUSA1000" + std::to_string(w), "SAVEDATA0" + std::to_string(i % 10)},
-                                              kCheat) == MarkResult::kFailed
-                          : MarkIntegrityScopes(user, kUsa, scope, kCheat) == MarkResult::kFailed)
-                    ++failed[w];
+                std::string error;
+                const auto started = std::chrono::steady_clock::now();
+                const MarkResult result =
+                    w % 2 ? MarkSaveIntegrity(user, {"CUSA1000" + std::to_string(w), "SAVEDATA0" + std::to_string(i % 10)}, kCheat, &error)
+                          : MarkIntegrityScopes(user, kUsa, scope, kCheat, &error);
+                if (result != MarkResult::kFailed) continue;
+                if (!failed[w]++)
+                    first_failure[w] = std::string(w % 2 ? "MarkSaveIntegrity" : "MarkIntegrityScopes") + " #" + std::to_string(i) + " after " +
+                                       std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()) +
+                                       " ms: " + error;
             }
         });
     }
     for (std::thread& writer : writers) writer.join();
+    for (int w = 0; w < kWriters; ++w)
+        if (failed[w]) std::fprintf(stderr, "writer %d: %d failed marks, first: %s\n", w, failed[w], first_failure[w].c_str());
     CHECK(std::ranges::all_of(failed, [](int n) { return n == 0; }));
     CharacterIntegrityStore store(CharacterIntegrityStorePath(user));
     CHECK(store.Load());
@@ -721,6 +754,7 @@ void TestConcurrentWriters(const fs::path& root) {
     CHECK(after.Load() && after.ScopeFlags(kUsa, fighter) == kCheat && after.ScopeFlags(kUsa, wizard) == kEditor &&
           after.ScopeFlags(kUsa, kSharedScope) == kCheat);
     CHECK(UnmarkIntegrityScopes(rollback, kUsa, {}));
+    TestBusyStoreKeepsItsFlags(root);
 }
 
 void TestSaveWideMigration(const fs::path& root) {

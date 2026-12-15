@@ -59,7 +59,7 @@ Test-Case ((Get-PackageUid $uids 'io.github.dragonscrownpropc.dev') -eq '10345')
 Test-Case ((Get-PackageUid $uids 'io.github.dragonscrownpropc.dev.x86_64') -eq '10400') 'uid of the x86-64 package'
 Test-Case ($null -eq (Get-PackageUid $uids 'io.github.other')) 'uid of a missing package'
 
-$installed = @(Get-InstalledDevPackages "package:io.github.dragonscrownpropc.dev`npackage:io.github.dragonscrownpropc.devtools`npackage:io.github.dragonscrownpropc.dev.x86_64`n")
+$installed = @(Get-InstalledPackages "package:io.github.dragonscrownpropc.dev`npackage:io.github.dragonscrownpropc.devtools`npackage:io.github.dragonscrownpropc.dev.x86_64`n")
 Test-Case (($installed -join ',') -eq 'io.github.dragonscrownpropc.dev,io.github.dragonscrownpropc.dev.x86_64') 'installed packages: the two development packages only'
 
 $crash = @(
@@ -138,7 +138,7 @@ Test-Case (Test-CountAccess { Get-DiagImageNames '' } 0) 'diag images: empty lis
 
 Test-Case (Test-CountAccess { Select-ProcessGroups @() 'io.github.dragonscrownpropc.dev' } 0) 'no crash-buffer lines: empty and countable'
 Test-Case (Test-CountAccess { Select-ProcessGroups @('12-06 17:36:40.300  4900  4900 F DEBUG   : Cmdline: io.github.dragonscrownpropc.dev') 'io.github.dragonscrownpropc.dev' } 1) 'one crash-buffer line naming the package: .Count is 1'
-Test-Case (Test-CountAccess { Get-InstalledDevPackages '' } 0) 'no installed packages listed: empty and countable'
+Test-Case (Test-CountAccess { Get-InstalledPackages '' } 0) 'no installed packages listed: empty and countable'
 
 $line = '12-06 17:36:43.327  1500  2100 I ActivityTaskManager: START u0 {cmp=com.coloros.securitypermission/.SecurityCheckActivity} from io.github.dragonscrownpropc.dev/io.github.dragonscrownpropc.VulkanSmokeActivity (android.app.Activity, com.android.server.wm)'
 $protected = Protect-SystemLine $line
@@ -209,24 +209,63 @@ $next = New-NumberedCollection $zipBase
 Test-Case ((Split-Path $next -Leaf) -eq 'android_002') 'collection: a number whose archive remains is not reused'
 
 # The whole collection of a package against a device that answers from a table.
+# adb as a device answers it: exec-out exits 0 whatever happens and carries stderr in its output, so the remote exit code
+# is only in the marker. Answers are keyed by the adb command without the marker and the quotes.
+$script:Calls = $null
+function New-AdbResult([int]$Code, $Content, [string]$ErrorText) {
+    [byte[]]$bytes = @()
+    if ($Content -is [byte[]]) { $bytes = $Content } else { $bytes = $Utf8.GetBytes([string]$Content) }
+    return [pscustomobject]@{ Code = $Code; Bytes = $bytes; Error = $ErrorText }
+}
 function Invoke-Adb([string[]]$Arguments) {
+    $answers = $script:Device.Answers
     $key = $Arguments -join ' '
-    if ($script:Device.Fail -contains $key) { return [pscustomobject]@{ Code = 1; Bytes = [byte[]]@(); Error = 'Permission denied' } }
-    $text = if ($script:Device.Answers.ContainsKey($key)) { $script:Device.Answers[$key] } else { '' }
-    return [pscustomobject]@{ Code = 0; Bytes = [byte[]]$Utf8.GetBytes($text); Error = '' }
+    $remote = 0
+    $verb = ''
+    if ($Arguments.Count -eq 2 -and $Arguments[0] -eq 'exec-out') {
+        if ($Arguments[1] -notmatch "^(?:run-as (\S+) )?(stat -c %s|cat|ls -1) '(.*)'; echo :dcp-exit:\`$\?$") { throw "unexpected device command: $($Arguments[1])" }
+        $prefix = if ($Matches[1]) { "exec-out run-as $($Matches[1])" } else { 'exec-out' }
+        $verb = $Matches[2]
+        $path = $Matches[3]
+        $key = "$prefix $(if ($verb -eq 'ls -1') { 'ls -1' } else { 'cat' }) $path"
+        if ($null -ne $script:Calls) { $script:Calls.Add("$prefix $verb $path") }
+    }
+    elseif ($null -ne $script:Calls) { $script:Calls.Add($key) }
+    if ($verb -eq 'stat -c %s') {
+        $length = if ($answers.ContainsKey("stat $path")) { $answers["stat $path"] } elseif ($answers.ContainsKey($key)) { (New-AdbResult 0 $answers[$key] '').Bytes.Length } else { 0 }
+        return New-AdbResult 0 "$length`n:dcp-exit:0`n" ''
+    }
+    if ($answers.ContainsKey("adb $key")) { return New-AdbResult 1 '' $answers["adb $key"] }
+    $content = ''
+    if ($answers.ContainsKey($key)) { $content = $answers[$key] }
+    if ($script:Device.Fail -contains $key) {
+        if (-not $verb) { return New-AdbResult 1 '' 'Permission denied' }
+        $content = "$($verb.Split(' ')[0]): ${path}: Permission denied`n"
+        $remote = 1
+    }
+    elseif ($answers.ContainsKey("code $key")) { $remote = $answers["code $key"] }
+    if (-not $verb -or $answers.ContainsKey("cut $key")) { return New-AdbResult 0 $content '' }
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    $bytes.AddRange((New-AdbResult 0 $content '').Bytes)
+    $bytes.AddRange([Text.Encoding]::ASCII.GetBytes(":dcp-exit:$remote`n"))
+    return New-AdbResult 0 $bytes.ToArray() ''
 }
 
 $app = 'io.github.dragonscrownpropc.dev'
 $script:RepoRoot = $Scratch
+function Reset-Collection {
+    foreach ($list in 'Written', 'Problems', 'Notes', 'Recovered', 'Unavailable') {
+        Set-Variable -Scope Script -Name $list -Value (New-Object System.Collections.Generic.List[string])
+    }
+}
 function Invoke-Collection([string]$Case, [hashtable]$Answers, [string[]]$Fail = @()) {
     $script:Device = @{ Answers = $Answers; Fail = $Fail }
-    $script:Written = New-Object System.Collections.Generic.List[string]
-    $script:Problems = New-Object System.Collections.Generic.List[string]
-    $script:Notes = New-Object System.Collections.Generic.List[string]
+    Reset-Collection
     $out = Join-Path $Scratch "collect-$Case"
     New-Item -ItemType Directory -Path $out | Out-Null
     $summary = @(); $threw = ''
-    try { $summary = @(Save-Package $app $out) } catch { $threw = $_.Exception.Message }
+    $info = Get-PackageInfo $app "  versionName=2.0.0-android-dev`n  pkgFlags=[ DEBUGGABLE HAS_CODE ]" ''
+    try { $summary = @(Save-Package $info $out) } catch { $threw = $_.Exception.Message }
     return [pscustomobject]@{ Dir = Join-Path $out $app; Summary = $summary; Threw = $threw; Problems = @($script:Problems) }
 }
 
@@ -272,6 +311,203 @@ Test-Case ($crashes.Contains('signal 11') -and -not $crashes.Contains('com.examp
 $run = Invoke-Collection 'denied' (Get-Answers @($images[0])) @("exec-out run-as $app cat files/logs/diag/$($images[0])", 'shell dumpsys dropbox --print data_app_crash')
 Test-Case (-not $run.Threw -and @($run.Problems | Where-Object { $_ -like '*dropbox data_app_crash*' }).Count -eq 1 -and
     (Test-Path -LiteralPath (Join-Path $run.Dir 'dcp_android_001.log'))) 'a refused read is reported and the rest is still collected'
+
+# The whole run of tools\android-logs.ps1 after the device choice, over simulated installations.
+$release = 'io.github.dragonscrownpropc'
+$x86 = 'io.github.dragonscrownpropc.dev.x86_64'
+$releaseDump = "  primaryCpuAbi=arm64-v8a`n  versionName=2.0.0`n  flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]`n  pkgFlags=[ HAS_CODE ]`n      android.permission.INTERNET: granted=true, flags=[ DEBUGGABLE]"
+$debugDump = "  primaryCpuAbi=arm64-v8a`n  versionName=2.0.0-android-dev`n  flags=[ DEBUGGABLE HAS_CODE ]"
+$publicLogs = "/sdcard/Android/data/$release/files/logs"
+
+$info = Get-PackageInfo $release $releaseDump "  101 $($release):launcher`n  102 $($release):native`n  103 $app`n  104 $($release)x"
+Test-Case ($info.Debuggable -eq $false -and $info.Version -eq '2.0.0' -and $info.Abi -eq 'arm64-v8a' -and ($info.Pids -join ',') -eq '101,102') 'package info: Release, version, ABI and its own processes only'
+Test-Case ((Get-PackageLabel $info) -eq "$release - Release, version 2.0.0, arm64-v8a, running, pid 101 102") 'package label'
+Test-Case ((Get-PackageLabel (Get-PackageInfo $app $debugDump '')) -like '*- Debug, version 2.0.0-android-dev, arm64-v8a, not running') 'package label: Debug, not running'
+Test-Case ($null -eq (Get-PackageInfo $app '' '').Debuggable) 'package info: unknown configuration without flags'
+Test-Case ((ConvertFrom-ChoiceText ' 2 ' 3) -eq 1 -and (ConvertFrom-ChoiceText '' 3) -eq -1 -and (ConvertFrom-ChoiceText '4' 3) -eq -1) 'numbered choice'
+
+$mixed = @(
+    "12-14 10:00:00.000  10  10 F DEBUG   : Cmdline: $($app):native",
+    "12-14 10:00:00.000  11  11 F DEBUG   : Cmdline: $($release):native",
+    "12-14 10:00:00.000  12  12 E AndroidRuntime: Process: $release, PID: 9",
+    "12-14 10:00:00.000  13  13 I am: $app/$release.GameActivity")
+$own = @(Select-ProcessGroups $mixed $release)
+Test-Case ($own.Count -eq 2 -and ($own -join "`n") -notmatch '\.dev') 'the Release filter never takes the development package''s lines'
+
+$secret = Protect-Secrets "Authorization: Bearer abcdefgh12345678`npassword=hunter2 ok`n{`"token`": `"a1b2c3`"}`n-----BEGIN PRIVATE KEY-----`nMIIE`n-----END PRIVATE KEY-----"
+Test-Case ($secret -notmatch 'abcdefgh|hunter2|a1b2c3|MIIE' -and $secret.Contains(' ok')) 'credentials are redacted'
+$plain = [byte[]](0xEF, 0xBB, 0xBF, 0x41, 0x0D, 0x0A)
+Test-Case ([Convert]::ToBase64String((Protect-LogBytes $plain)) -eq [Convert]::ToBase64String($plain)) 'a log without credentials keeps its bytes'
+Test-Case (@(Get-ExportPaths "/sdcard/Download/dcp-android-diagnostics.txt`n/sdcard/Download/dcp-android-diagnostics (2).txt`n/sdcard/Download/dcp-android-diagnostics'; rm x.txt`n/sdcard/Download/other.txt`nls: /sdcard/Download/dcp-android-diagnostics*: No such file or directory").Count -eq 2) 'exports: the picker''s names only'
+
+function Invoke-Run([string]$Case, [hashtable]$Answers, [string]$Package = '', [scriptblock]$Choose = $null, [string[]]$Fail = @()) {
+    $script:Device = @{ Answers = $Answers; Fail = $Fail }
+    Reset-Collection
+    $script:RepoRoot = Join-Path $Scratch "run-$Case"
+    $script:Calls = New-Object System.Collections.Generic.List[string]
+    $result = Invoke-LogCollection $Package $Choose @('device: test')
+    $summary = if ($result.Out) { [IO.File]::ReadAllText((Join-Path $result.Out 'summary.txt')) } else { '' }
+    return [pscustomobject]@{ Result = $result; Summary = $summary; Calls = @($script:Calls) }
+}
+function Get-Installation([string[]]$Names, [string]$Processes = '') {
+    $answers = @{
+        'shell pm list packages io.github.dragonscrownpropc' = (($Names | ForEach-Object { "package:$_" }) -join "`n")
+        'shell ps -A -o PID,NAME'                            = $Processes
+    }
+    $uid = 10400
+    foreach ($name in $Names) {
+        $answers["shell dumpsys package $name"] = if ($name -eq $release) { $releaseDump } else { $debugDump }
+        $answers["shell pm list packages -U $name"] = "package:$name uid:$uid"
+        $answers["logcat -d -v threadtime -b main -b system -b crash --uid=$uid"] = "12-14 10:00:00.000  7  7 I DCP     : native library: Dragon's Crown Pro PC 2.0.0 (Android arm64-v8a, experimental), build 20261214-1-abcdef0, pid 7"
+        $uid++
+    }
+    return $answers
+}
+function Test-RunAs($Run) { @($Run.Calls | Where-Object { $_ -like '*run-as*' }).Count -gt 0 }
+
+$run = Invoke-Run 'release' (Get-Installation @($release))
+Test-Case ($run.Result.Code -eq 0 -and ($run.Result.Targets -join ',') -eq $release) 'only Release installed: selected automatically'
+Test-Case (-not (Test-RunAs $run)) 'Release: run-as is never used'
+Test-Case ($run.Summary.Contains('configuration: Release') -and $run.Summary.Contains('process: not running') -and $run.Summary.Contains('build fingerprint: 20261214-1-abcdef0')) 'Release, app closed: logcat and fingerprint without a pid'
+Test-Case ($run.Summary.Contains('persistent session logs: no adb-readable copy') -and $run.Summary.Contains('Log copy for USB (Download)') -and $run.Summary.Contains('  logcat (1 lines)')) 'no persistent log: the reason is given and the rest collected'
+
+$answers = Get-Installation @($release) "  4242 $($release):native"
+$answers["exec-out ls -1 $publicLogs"] = "dcp_android_001.log`ndcp_android_002.log`n"
+$answers["exec-out cat $publicLogs/dcp_android_001.log"] = "12:00:00.000 [launcher] build: old`n"
+$answers["exec-out cat $publicLogs/dcp_android_002.log"] = "12:00:00.000 [launcher] build: 20261214-2-abcdef0`n12:00:01.000 [native] token=abc123def`n"
+$run = Invoke-Run 'copy' $answers
+$saved = Join-Path $run.Result.Out "$release\dcp_android_002.log"
+Test-Case ((Test-Path -LiteralPath $saved) -and $run.Summary.Contains('persistent session logs (2: 2 from Android/data copy)') -and $run.Summary.Contains('running, pid 4242')) 'Release with the adb copy: persistent logs without run-as'
+Test-Case ($run.Summary.Contains('build fingerprint: 20261214-2-abcdef0') -and -not [IO.File]::ReadAllText($saved).Contains('abc123def')) 'newest session log gives the fingerprint; no credential is stored'
+
+$export = "/sdcard/Download/dcp-android-diagnostics.txt"
+$answers = Get-Installation @($release)
+$answers['shell ls -1 /sdcard/Download/dcp-android-diagnostics*'] = "$export`n/sdcard/Download/dcp-android-diagnostics (1).txt`n"
+$answers["exec-out cat $export"] = "== Dragon's Crown Pro PC Android diagnostics ==`nbuild: e1`npackage: $release`n"
+$answers["exec-out cat /sdcard/Download/dcp-android-diagnostics (1).txt"] = "== Dragon's Crown Pro PC Android diagnostics ==`nbuild: e2`npackage: $app`n"
+$run = Invoke-Run 'export' $answers
+$exported = @(Get-ChildItem -LiteralPath (Join-Path $run.Result.Out $release) -Filter 'export_*.txt')
+Test-Case ($exported.Count -eq 1 -and $run.Summary.Contains('exported diagnostic logs (1, from Download)')) 'exported log: only the one of this package'
+
+$answers = Get-Installation @($release)
+$answers['logcat -d -v threadtime -b crash'] = "12-14 10:00:00.000  50  50 F libc    : Fatal signal 11`n12-14 10:00:00.000  60  60 F DEBUG   : Cmdline: $($release):native`n12-14 10:00:00.000  61  61 F DEBUG   : Cmdline: com.example.other"
+$answers['logcat -d -v threadtime -b main -b system -b crash --uid=10400'] = "12-14 09:59:00.000  40  40 I DCP     : before the crash`n12-14 10:00:05.000  41  41 I DCP     : restarted"
+$run = Invoke-Run 'crash' $answers
+$crash = [IO.File]::ReadAllText((Join-Path $run.Result.Out "$release\logcat_crash.txt"))
+$appLog = [IO.File]::ReadAllText((Join-Path $run.Result.Out "$release\logcat_app.txt"))
+Test-Case ($crash.Contains("$($release):native") -and -not $crash.Contains('com.example') -and $appLog.Contains('before the crash') -and $appLog.Contains('restarted')) 'after a crash: the crash buffer and both pids, no other app'
+
+$run = Invoke-Run 'debug' (Get-Installation @($app))
+Test-Case ($run.Result.Code -eq 0 -and ($run.Result.Targets -join ',') -eq $app -and (Test-RunAs $run) -and $run.Summary.Contains('configuration: Debug')) 'only Debug installed: run-as is used'
+$run = Invoke-Run 'x86' (Get-Installation @($x86))
+Test-Case (($run.Result.Targets -join ',') -eq $x86) 'only the x86-64 package installed'
+
+$all = Get-Installation @($release, $app, $x86)
+$script:Offered = @()
+$run = Invoke-Run 'choice' $all '' { param($labels) $script:Offered = @($labels); 1 }
+Test-Case (($run.Result.Targets -join ',') -eq $app -and $script:Offered.Count -eq 3 -and $script:Offered[0] -like "$release - Release, version 2.0.0*") 'several packages: a numbered choice with configuration and version'
+Test-Case (-not (Test-Path -LiteralPath (Join-Path $run.Result.Out $release))) 'several packages: only the chosen one is read'
+$run = Invoke-Run 'every' $all '' { -1 }
+Test-Case (@($run.Result.Targets).Count -eq 3) 'several packages: all of them on request'
+$run = Invoke-Run 'named' $all $x86 { throw 'must not ask' }
+Test-Case (($run.Result.Targets -join ',') -eq $x86) '-Package: no question'
+$run = Invoke-Run 'none' (Get-Installation @())
+Test-Case ($run.Result.Code -eq 1 -and -not $run.Result.Out) 'no package installed: nothing is written'
+
+$answers = Get-Installation @($release)
+$run = Invoke-Run 'partial' $answers '' $null @('logcat -d -v threadtime -b crash')
+Test-Case ($run.Result.Code -eq 0 -and $run.Summary.Contains('crash buffer: Permission denied') -and $run.Result.Archive) 'a refused source is named and the rest is still collected'
+
+$first = Invoke-Run 'numbers' (Get-Installation @($release))
+$kept = Join-Path $first.Result.Out "$release\logcat_app.txt"
+$before = [IO.File]::ReadAllText($kept)
+$second = Invoke-Run 'numbers' (Get-Installation @($release))
+Test-Case ((Split-Path $first.Result.Out -Leaf) -eq 'android_001' -and (Split-Path $second.Result.Out -Leaf) -eq 'android_002' -and [IO.File]::ReadAllText($kept) -eq $before) 'earlier collections are kept, numbered in order'
+
+# Release log copies: what was read whole is kept, a refused or broken read is never a log.
+function Get-Sessions($Run) {
+    @(Get-ChildItem -LiteralPath (Join-Path $Run.Result.Out $release) | Where-Object { $_.Name -like 'dcp_android_*' } | ForEach-Object { $_.Name } | Sort-Object) -join ','
+}
+function Get-CopyAnswers([int]$Count) {
+    $answers = Get-Installation @($release)
+    $names = @(1..$Count | ForEach-Object { 'dcp_android_{0:D3}.log' -f $_ })
+    $answers["exec-out ls -1 $publicLogs"] = ($names -join "`n") + "`n"
+    for ($i = 1; $i -le $Count; $i++) { $answers["exec-out cat $publicLogs/$($names[$i - 1])"] = "12:00:00.000 [launcher] log $i`n" }
+    return $answers
+}
+function Set-Denied([hashtable]$Answers, [int]$Number, [int]$Code) {
+    $path = "$publicLogs/dcp_android_{0:D3}.log" -f $Number
+    $Answers["exec-out cat $path"] = "cat: ${path}: Permission denied`n"
+    $Answers["code exec-out cat $path"] = $Code
+    $Answers["stat $path"] = 6217
+}
+
+# The Motorola Edge 30 (build 719): six copies listed, every cat refused.
+foreach ($code in 1, 0) {
+    $answers = Get-CopyAnswers 6
+    foreach ($n in 1..6) { Set-Denied $answers $n $code }
+    $run = Invoke-Run "motorola-$code" $answers
+    $folder = Join-Path $run.Result.Out $release
+    $held = @(Get-ChildItem -LiteralPath $folder -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains('Permission denied') })
+    Test-Case ((Get-Sessions $run) -eq '' -and $held.Count -eq 0) "refused copies (remote exit $code): no .log or .partial holds the error"
+    Test-Case ($run.Summary.Contains('permission denied: io.github.dragonscrownpropc Android/data copy: 6 of 6 session logs not read (cat: ') -and
+        -not $run.Summary.Contains('persistent session logs (') -and -not $run.Summary.Contains('problems: none')) "refused copies (remote exit $code): reported, never counted"
+    Test-Case ($run.Result.Code -eq 0 -and (Test-Path -LiteralPath (Join-Path $folder 'logcat_app.txt'))) "refused copies (remote exit $code): the other sources are still collected"
+}
+
+$answers = Get-CopyAnswers 3
+Set-Denied $answers 2 1
+$run = Invoke-Run 'mixed' $answers
+Test-Case ((Get-Sessions $run) -eq 'dcp_android_001.log,dcp_android_003.log' -and $run.Summary.Contains('persistent session logs (2: 2 from Android/data copy)') -and
+    $run.Summary.Contains('other session logs: Android/data copy: 1 of 3')) 'partial success: the logs that arrived are kept and the refused one is named'
+
+$answers = Get-CopyAnswers 1
+$answers["adb exec-out cat $publicLogs/dcp_android_001.log"] = 'error: closed'
+$run = Invoke-Run 'stderr' $answers
+Test-Case ((Get-Sessions $run) -eq '' -and $run.Summary.Contains('1 of 1 session logs not read (error: closed)')) 'an adb error on stderr is a failure'
+
+$answers = Get-CopyAnswers 1
+$answers["cut exec-out cat $publicLogs/dcp_android_001.log"] = $true
+$run = Invoke-Run 'cut' $answers
+Test-Case ((Get-Sessions $run) -eq 'dcp_android_001.log.partial' -and $run.Summary.Contains('adb ended before the command did')) 'a command that never reported its exit code is a failure'
+
+$answers = Get-CopyAnswers 2
+$answers["code exec-out cat $publicLogs/dcp_android_001.log"] = 1
+$answers["stat $publicLogs/dcp_android_002.log"] = 9000
+$run = Invoke-Run 'broken' $answers
+Test-Case ((Get-Sessions $run) -eq 'dcp_android_001.log.partial,dcp_android_002.log.partial' -and -not $run.Summary.Contains('persistent session logs (')) 'partial files: a non-zero exit or a short read is kept apart and not counted'
+
+$answers = Get-CopyAnswers 1
+$answers["exec-out cat $publicLogs/dcp_android_001.log"] = "12:00:00.000 [native] cat: /x: Permission denied`n"
+$run = Invoke-Run 'legit' $answers
+Test-Case ((Get-Sessions $run) -eq 'dcp_android_001.log') 'a real log that mentions a refused file is a log'
+
+$downloadRoot = "/sdcard/Download/DragonsCrownProPC/Logs/$release"
+$answers = Get-CopyAnswers 2
+Set-Denied $answers 1 1
+Set-Denied $answers 2 1
+$answers["exec-out ls -1 $downloadRoot"] = "1765700000`n999`nnotes`n"
+$answers["exec-out ls -1 $downloadRoot/1765700000"] = "dcp_android_001.log`ndcp_android_002.log`ndcp_android_002 (1).log`ndriver`n"
+$answers["exec-out cat $downloadRoot/1765700000/dcp_android_001.log"] = "first`n"
+$answers["exec-out cat $downloadRoot/1765700000/dcp_android_002.log"] = "stale`n"
+$answers["exec-out cat $downloadRoot/1765700000/dcp_android_002 (1).log"] = "latest`n"
+$answers["exec-out ls -1 $downloadRoot/1765700000/driver"] = "health`nselection`n"
+$answers["exec-out cat $downloadRoot/1765700000/driver/health"] = "ok`n"
+$run = Invoke-Run 'download' $answers
+$second = Join-Path $run.Result.Out "$release\dcp_android_002.log"
+Test-Case ((Get-Sessions $run) -eq 'dcp_android_001.log,dcp_android_002.log' -and [IO.File]::ReadAllText($second) -eq "latest`n" -and
+    $run.Summary.Contains('persistent session logs (2: 2 from Download copy)')) 'Android/data refused: the Download copy is read'
+Test-Case ($run.Summary.Contains('problems: none') -and $run.Summary.Contains('Android/data copy: 2 of 2 session logs not read')) 'a failure made up for by another source is a note'
+Test-Case ($run.Summary.Contains('GPU driver records (2)') -and (Test-Path -LiteralPath (Join-Path $run.Result.Out "$release\driver\health"))) 'Release: driver records come from the copy'
+Test-Case ($run.Summary.Contains('diagnostic images: pictures of the game') -and -not (Test-RunAs $run)) 'Release: diagnostic images stay private'
+
+$script:Device = @{ Answers = @{}; Fail = @() }
+$binary = [byte[]](0, 13, 10, 10, 255, 58)
+$script:Device.Answers['exec-out cat /sdcard/x.bin'] = $binary
+$file = Read-DeviceFile '/sdcard/x.bin' ''
+Test-Case (-not $file.Error -and [Convert]::ToBase64String($file.Bytes) -eq [Convert]::ToBase64String($binary)) 'a device file keeps its bytes'
+Test-Case ((Test-ToolError "run-as: package not debuggable: x`n") -and (Test-ToolError "adb: error: failed to stat`n") -and
+    -not (Test-ToolError "12:00:00.000 [native] ls: x: Permission denied`n") -and -not (Test-ToolError '')) 'tool errors are told apart from log lines'
 
 if ($script:Failures) { Write-Output "$($script:Failures) failed"; exit 1 }
 Write-Output 'all Android log collection tests passed'

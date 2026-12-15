@@ -54,6 +54,8 @@ public final class AndroidDiagnosticsTests {
         sessionOutcomes();
         tombstones();
         appendAndExport(new File(scratch, "export"));
+        logCopies(new File(scratch, "copy"));
+        logCopyRotation(new File(scratch, "copy-rotation"));
         exportWithoutSession(new File(scratch, "missing"));
         environment(scratch);
         operationDeadlines();
@@ -76,6 +78,125 @@ public final class AndroidDiagnosticsTests {
         GameStorageTests.run();
         System.out.println("Android diagnostics tests: " + (checks - failures) + "/" + checks + " passed");
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    private static void logCopies(File root) throws Exception {
+        File logs = new File(root, "private");
+        File records = new File(root, "driver");
+        File state = new File(root, "state");
+        File to = new File(root, "external/logs");
+        StringBuilder filtered = new StringBuilder();
+        LogCopy.Filter filter = lines -> {
+            String text = new String(lines, StandardCharsets.UTF_8);
+            filtered.append(text);
+            return text.replace("secret-value", "<secret>").getBytes(StandardCharsets.UTF_8);
+        };
+        LogCopy.FileTarget target = new LogCopy.FileTarget(to);
+
+        File log = DiagnosticLog.openSession(logs);
+        DiagnosticLog.append(log, "launcher", "first secret-value");
+        records.mkdirs();
+        Files.write(new File(records, "selection").toPath(), "auto\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(logs, "other.txt").toPath(), new byte[] {1});
+        File copy = new File(to, log.getName());
+        // A copy left by an earlier build, unreadable to adb: it is replaced, never appended to.
+        to.mkdirs();
+        Files.write(copy.toPath(), "stale".getBytes(StandardCharsets.UTF_8));
+        copy.setReadable(false, false);
+        copy.setReadable(true, true);
+        byte[] original = Files.readAllBytes(log.toPath());
+        LogCopy.all(state, target, filter, logs, records, "selection", "health");
+        check(text(copy).endsWith("first <secret>\n") && !text(copy).contains("stale") && !text(copy).contains("secret-value"),
+                "log copy: filtered content replaces a stale copy");
+        check(Arrays.equals(original, Files.readAllBytes(log.toPath())), "log copy: the private log is not changed");
+        check(!new File(to, "other.txt").exists() && text(new File(to, "driver/selection")).equals("auto\n")
+                && !new File(to, "driver/health").exists(), "log copy: session logs and driver records only");
+        java.nio.file.attribute.PosixFileAttributeView posix = Files.getFileAttributeView(copy.toPath(),
+                java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posix != null) {
+            check(posix.readAttributes().permissions().contains(java.nio.file.attribute.PosixFilePermission.GROUP_READ),
+                    "log copy: the adb shell's group can read it");
+        }
+
+        filtered.setLength(0);
+        DiagnosticLog.append(log, "native", "second");
+        append(log, "half a li");
+        LogCopy.session(state, target, filter, log);
+        check(filtered.toString().endsWith("second\n") && !filtered.toString().contains("first")
+                && text(copy).endsWith("second\n"), "log copy: only the new whole lines are added");
+        append(log, "ne\n");
+        LogCopy.session(state, target, filter, log);
+        check(text(copy).endsWith("half a line\n"), "log copy: a line is copied once it is complete");
+
+        LogCopy.Filter broken = lines -> {
+            throw new IOException("no filter");
+        };
+        DiagnosticLog.append(log, "native", "third");
+        String before = text(copy);
+        boolean threw = false;
+        try {
+            LogCopy.session(state, target, broken, log);
+        } catch (IOException e) {
+            threw = true;
+        }
+        check(threw && text(copy).equals(before), "log copy: nothing is copied without the privacy filter");
+        LogCopy.session(state, target, filter, log);
+        check(text(copy).endsWith("third\n") && lines(copy) == 4, "log copy: it continues where it stopped");
+
+        check(copy.delete(), "log copy: the copy is removed outside the app");
+        LogCopy.session(state, target, filter, log);
+        check(lines(copy) == 4 && text(copy).contains("first"), "log copy: a lost copy is rewritten from the start");
+
+        Files.write(new File(records, "selection").toPath(), "system\n".getBytes(StandardCharsets.UTF_8));
+        LogCopy.all(state, target, filter, logs, records, "selection");
+        check(text(new File(to, "driver/selection")).equals("system\n") && lines(copy) == 4,
+                "log copy: a changed record is rewritten, an unchanged log is not repeated");
+
+        LogCopy.clear(state, target);
+        check(!copy.exists() && !new File(to, "driver/selection").exists() && log.isFile(),
+                "log copy: off removes the copies only");
+    }
+
+    private static void logCopyRotation(File root) throws Exception {
+        File logs = new File(root, "private");
+        File state = new File(root, "state");
+        File to = new File(root, "logs");
+        LogCopy.Filter filter = lines -> lines;
+        LogCopy.FileTarget target = new LogCopy.FileTarget(to);
+        File first = DiagnosticLog.openSession(logs);
+        DiagnosticLog.append(first, "launcher", "one");
+        LogCopy.all(state, target, filter, logs, new File(root, "driver"));
+        File unrelated = new File(to, "notes.txt");
+        Files.write(unrelated.toPath(), new byte[] {2});
+        for (int i = 0; i < LogCopy.KEEP; ++i) DiagnosticLog.append(DiagnosticLog.openSession(logs), "launcher", "more");
+        LogCopy.all(state, target, filter, logs, new File(root, "driver"));
+        check(!new File(to, first.getName()).exists() && first.isFile() && unrelated.isFile()
+                && DiagnosticLog.sessions(to).size() == LogCopy.KEEP, "log copy: the newest sessions are kept");
+
+        File big = DiagnosticLog.openSession(logs);
+        byte[] line = new byte[1000];
+        Arrays.fill(line, (byte) 'x');
+        line[999] = '\n';
+        try (OutputStream out = new FileOutputStream(big)) {
+            for (int i = 0; i < 1500; ++i) out.write(line);
+        }
+        LogCopy.all(state, target, filter, logs, new File(root, "driver"));
+        check(Arrays.equals(Files.readAllBytes(big.toPath()), Files.readAllBytes(new File(to, big.getName()).toPath())),
+                "log copy: a log larger than a block arrives whole");
+    }
+
+    private static void append(File file, String text) throws IOException {
+        try (OutputStream out = new FileOutputStream(file, true)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static String text(File file) throws IOException {
+        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    private static long lines(File file) throws IOException {
+        return text(file).chars().filter(c -> c == '\n').count();
     }
 
     private static void launcherPadSteps() {

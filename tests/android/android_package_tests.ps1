@@ -554,6 +554,11 @@ Test-Case (-not $launcherCpp.Contains('AndroidPickerRow') -and -not $launcherCpp
     -not $launcherActivity.Contains('askAllFilesAccess') -and -not $launcherActivity.Contains('ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION') -and
     -not $launcherActivity.Contains('DevLauncherActivity.ACTION_IMPORT') -and -not $devLauncher.Contains('EXTRA_ACTION') -and
     -not $recovery.Contains('pickPackage') -and -not $recovery.Contains('pickFolder')) 'Android launcher: every Game files install uses the system picker; the recovery tools install nothing'
+$logCopy = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\LogCopy.java') -Raw
+$service = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\NativeWorkerService.java') -Raw
+# Files.copy keeps the private log's owner-only mode, which adb cannot read.
+Test-Case ($logCopy.Contains('file.setReadable(true, false)') -and -not $logCopy.Contains('Files.copy(') -and
+    $service.Contains('LogCopies.follow(context, log)') -and $launcherHost.Contains('dcp::ScrubText(')) 'Android log copies: readable by adb, filtered, followed in every native process'
 function Get-MethodBody([string]$Text, [string]$Signature) {
     [regex]::Match($Text, '(?s)' + [regex]::Escape($Signature) + '.*?\r?\n    }\r?\n').Value
 }

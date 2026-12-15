@@ -141,9 +141,39 @@ public final class DevLauncherActivity extends Activity {
         addAction(column, text.t("Device diagnostics"), v -> runNative(NativeOperation.OP_DEVICE, getFilesDir().getAbsolutePath()));
         addAction(column, text.t("Vulkan capability report"), v -> runNative(NativeOperation.OP_VULKAN, ""));
         addButton(column, text.t("Export diagnostic log"), v -> exportLog());
+        addLogCopySwitch(column);
         addButton(column, text.t("Back to the launcher"), v -> finish());
         details = monospace(column);
         monospace(column).setText(facts);
+    }
+
+    /** Off by default: other apps that open Downloads can read the copy. */
+    private void addLogCopySwitch(LinearLayout column) {
+        Button button = addButton(column, "", null);
+        showLogCopy(button);
+        button.setOnClickListener(v -> {
+            boolean on = !LogCopies.downloadEnabled(this);
+            button.setEnabled(false);
+            exporter.execute(() -> {
+                try {
+                    LogCopies.setDownload(getApplicationContext(), on);
+                } catch (IOException | RuntimeException e) {
+                    Log.w("DCP", "log copy switch", e);
+                }
+                main.post(() -> {
+                    showLogCopy(button);
+                    button.setEnabled(true);
+                });
+            });
+        });
+        TextView note = new TextView(this);
+        note.setText(text.t("While on, a filtered copy of the session logs is kept in Download/DragonsCrownProPC/Logs "
+                + "for collecting over USB; return to the launcher to fill it. Other apps that open Downloads can read it."));
+        column.addView(note);
+    }
+
+    private void showLogCopy(Button button) {
+        button.setText(text.t("Log copy for USB (Download)") + ": " + text.t(LogCopies.downloadEnabled(this) ? "On" : "Off"));
     }
 
     /** Packages without the video core: the development screen, the only one they have. */

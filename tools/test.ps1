@@ -13,6 +13,10 @@
   of -AndroidAll, with one report.
 .PARAMETER ValidationReport
   Only the tests of the validation reports, in this PowerShell, in Windows PowerShell 5.1 and in WSL. Nothing is compiled.
+.PARAMETER FullValidationFix
+  Only the suites of the A7C9E4 regression fix: the launcher static gate (TRG patch chain), the Character Integrity tests, the
+  ANGLE dependency tests, the bug report tests (log scrubber privacy), the test runner tests (failure accounting) and the
+  validation report tests. Builds only the two C++ test executables. No game, no window, no Android build.
 .PARAMETER AndroidTests
   The Android test groups on their own (part of -AndroidAll).
 .PARAMETER Verbose
@@ -231,7 +235,7 @@
 #>
 [CmdletBinding()]
 param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
-      [switch]$RecompLauncher, [string]$RecompLauncherBuildDir, [switch]$AndroidAll, [switch]$All, [switch]$AndroidTests, [switch]$ValidationReport)
+      [switch]$RecompLauncher, [string]$RecompLauncherBuildDir, [switch]$AndroidAll, [switch]$All, [switch]$AndroidTests, [switch]$ValidationReport, [switch]$FullValidationFix)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
 $script:StartClock = [datetime]::Now
@@ -597,7 +601,7 @@ function Invoke-AndroidDiagnosticsTests {
     New-Item -ItemType Directory -Path $classes, $scratch | Out-Null
     try {
         $src = Join-Path $script:RepoRoot 'android\app\src\main\java\io\github\dragonscrownpropc'
-        $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'),
+        $r = Invoke-Native $javac @('-encoding', 'UTF-8', '-d', $classes, (Join-Path $src 'DiagnosticLog.java'), (Join-Path $src 'LogCopy.java'),
             (Join-Path $src 'ExecutionEnvironment.java'), (Join-Path $src 'NativeOperation.java'), (Join-Path $src 'InstallProgress.java'), (Join-Path $src 'InstallSource.java'), (Join-Path $src 'DriverPackage.java'), (Join-Path $src 'DriverHealth.java'), (Join-Path $src 'DriverSelection.java'), (Join-Path $src 'DriverCatalog.java'), (Join-Path $src 'DriverRecommendation.java'), (Join-Path $src 'TouchLayout.java'), (Join-Path $src 'TouchSettings.java'), (Join-Path $src 'SessionOutcome.java'), (Join-Path $src 'SessionStats.java'), (Join-Path $src 'DeviceReport.java'), (Join-Path $src 'AndroidText.java'), (Join-Path $src 'SafeArea.java'), (Join-Path $src 'LinkTarget.java'), (Join-Path $src 'InstallCancel.java'), (Join-Path $src 'PadAxis.java'), (Join-Path $src 'StorageVolumes.java'),
             (Join-Path $script:RepoRoot 'tests\android\TouchControlsTests.java'), (Join-Path $script:RepoRoot 'tests\android\DeviceDiagnosticsTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidTextTests.java'), (Join-Path $script:RepoRoot 'tests\android\DriverStoreTests.java'), (Join-Path $script:RepoRoot 'tests\android\GameStorageTests.java'), (Join-Path $script:RepoRoot 'tests\android\AndroidDiagnosticsTests.java')) $true $script:RepoRoot
         if ($r.Code -eq 0) {
@@ -649,19 +653,27 @@ function Invoke-AndroidJavaCompile {
 
 function Invoke-AndroidLogsTests {
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
-    $work = Join-Path $temp ('dcp-android-logs-tests-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $work | Out-Null
-    try {
-        $shell = (Get-Process -Id $PID).Path
-        $r = Invoke-Native $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            (Join-Path $script:RepoRoot 'tests\android\android_logs_tests.ps1'), $work) $true $script:RepoRoot
-        @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
-    } finally {
-        $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
-        if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-logs-tests-?*') {
-            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+    $shells = @((Get-Process -Id $PID).Path)
+    $legacy = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and (Test-Path -LiteralPath $legacy)) { $shells += $legacy }
+    $lines = @()
+    $code = 0
+    foreach ($shell in $shells) {
+        $work = Join-Path $temp ('dcp-android-logs-tests-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $work | Out-Null
+        try {
+            $r = Invoke-Native $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                (Join-Path $script:RepoRoot 'tests\android\android_logs_tests.ps1'), $work) $true $script:RepoRoot
+            $lines += @("shell: $shell") + @($r.Lines) + @($r.Hidden)
+            if ($r.Code -ne 0) { $code = $r.Code }
+        } finally {
+            $full = [IO.Path]::GetFullPath($work).TrimEnd('\')
+            if ($full.StartsWith($temp + '\', [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $full -Leaf) -like 'dcp-android-logs-tests-?*') {
+                Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
     }
+    @{ Code = $code; Lines = $lines; Hidden = @(); Skip = '' }
 }
 
 function Invoke-AndroidPackageTests {
@@ -942,7 +954,7 @@ $defaultFocusGroups = [ordered]@{
                                          'PASS  FEX notices: Windows PowerShell 5.1 collects the same SoftFloat-3e banners',
                                          'PASS  FEX notices: a source without license terms, or a tree without sources, still fails')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -952,6 +964,9 @@ $leaderboardsSuites = @('dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-test
 $earlyStorySessionSuites = 'dcp-net-tests', 'dcp-early-story-tests'
 $launcherRendererSuites = @('dcp-launcher-tests', 'dcp-launcher-startup-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
+$fullValidationFixSuites = @('dcp-character-integrity-tests', 'dcp-incident-tests')
+$fullValidationFixTests = @('dcp-character-integrity-tests', 'dcp-incident-tests', 'tests\launcher_gate_tests.ps1', 'tests\angle_dependency_tests.ps1',
+                            'tests\test_runner_tests.ps1', 'validation report tests')
 $startupBootsBuildTargets = @('dragons_crown_pro')
 $gameInstallBuildTargets = @('dcp-game-install-tests', 'dcp-executable-identity-tests', 'launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj')
 $editorTranslationSuites = @('dcp-save-editor-tests')
@@ -1208,6 +1223,9 @@ if ($VoiceLanguage) {
 } elseif ($StartupBoots) {
     $tests = @($tests | Where-Object { $_.Key -like 'DCP-YE8YUH*' -or $_.Key -like 'headless boot*' })
     $requiredSuites = @()
+} elseif ($FullValidationFix) {
+    $tests = @($tests | Where-Object { $fullValidationFixTests -contains (Get-TestName $_) })
+    $requiredSuites = $fullValidationFixSuites
 } elseif ($AndroidTests) {
     $tests = @(
         ($tests | Where-Object { $androidTestSuites -contains $_.Exe -and -not $_.Key })
@@ -1236,7 +1254,7 @@ if ($tests.Exe -contains 'dcp-launcher-tests') {
 if ($AiCooking) {
     foreach ($suite in $aiCookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
 & ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
@@ -1670,6 +1688,15 @@ if ($EditorTranslation -or $EditorRelease) {
     Write-Host 'Character Editor tests passed.' -ForegroundColor Green
     exit 0
 }
+if ($FullValidationFix) {
+    Write-Host ''
+    if ($failed.Count -gt 0) {
+        Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host 'Full validation regression tests passed.' -ForegroundColor Green
+    exit 0
+}
 if ($AndroidTests) {
     Write-Host ''
     foreach ($name in $skipped.Keys) { Write-Host "SKIPPED: $name ($($skipped[$name]))" -ForegroundColor Yellow }
@@ -1964,6 +1991,7 @@ foreach ($line in @($captured[$launcherCore]) + @($captured[$launcherGate])) {
         if ($parts.Count -ge 4) { $launcherReason[$parts[1]] = $parts[3] }
     }
 }
+$failedRows = New-Object System.Collections.Generic.List[string]
 $launcherGateGroups = 'launcher-patches', 'launcher-warnings', 'launcher-hygiene', 'launcher-parity-windows', 'launcher-parity-linux'
 # A group that printed nothing is a failure, never "not run": the executable crashed or lost the group.
 function Get-LauncherRow([string[]]$Groups) {
@@ -2015,7 +2043,10 @@ Write-Host 'Launcher UI (structural and geometric invariants; the look itself is
 foreach ($entry in $launcherSummary.GetEnumerator()) {
     $color = if ($entry.Value -like 'FAIL*') { 'Red' } elseif ($entry.Value -eq 'PASS' -or $entry.Value -like 'PASS (*checks*') { 'Green' } else { 'Yellow' }
     Write-Host ('  {0,-28} {1}' -f ($entry.Key + ':'), $entry.Value) -ForegroundColor $color
-    if ($entry.Value -like 'FAIL*' -and -not $failed.Contains("launcher: $($entry.Key)")) { $failed.Add("launcher: $($entry.Key)") }
+    if ($entry.Value -like 'FAIL*') {
+        $row = "launcher: $($entry.Key)"
+        Add-FailedRow $failed $failedRows $row @($launcherCore, $launcherGate)
+    }
 }
 $ranCount = $tests.Count - $skipped.Count
 Write-Host ''
@@ -2023,6 +2054,7 @@ Write-Host ('Result: {0} PASS, {1} FAIL, {2} SKIPPED, {3} BLOCKED' -f ($ranCount
 foreach ($name in $skipped.Keys) { Write-Host "  SKIPPED: $name ($($skipped[$name]))" -ForegroundColor Yellow }
 if ($failed.Count -gt 0) {
     Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+    if ($failedRows.Count -gt 0) { Write-Host ('  Failed rows inside those suites: ' + ($failedRows -join ', ')) -ForegroundColor Red }
     exit 1
 }
 Write-Host 'All tests passed. Every supported build passes the automated parity contract.' -ForegroundColor Green

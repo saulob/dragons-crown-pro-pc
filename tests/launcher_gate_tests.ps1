@@ -131,6 +131,13 @@ if (-not $trgLine) {
         if ([IO.File]::ReadAllBytes($patch.FullName) -contains 13) { Fail $patches "$($patch.Name) has CR line endings" }
     }
 
+    foreach ($fetcher in 'tools\_common.ps1', 'tools\build.sh') {
+        $fetchText = [IO.File]::ReadAllText((Join-Path $root $fetcher))
+        if ($fetchText -notmatch 'core\.autocrlf=false[^\r\n]*checkout' -or $fetchText -notmatch 'core\.autocrlf=false[^\r\n]*apply') {
+            Fail $patches "$fetcher must checkout and apply dependencies with core.autocrlf=false: the fetched sources would differ per machine and tool"
+        }
+    }
+
     $stamp = Join-Path $trgDir '.dcp_commit'
     $fingerprint = Get-PatchFingerprint $series
     $expected = if ($fingerprint) { "$commit`n$fingerprint" } else { $commit }
@@ -142,16 +149,16 @@ if (-not $trgLine) {
     try {
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
         $ready = $false
-        & git clone --quiet --no-checkout --local $trgDir $work 2>&1 | Out-Null
+        & git -c core.autocrlf=false clone --quiet --no-checkout --local $trgDir $work 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail $patches "cannot clone third_party\trg-launcher" }
         else {
-            & git -C $work -c advice.detachedHead=false checkout --quiet $commit 2>&1 | Out-Null
+            & git -C $work -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet $commit 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail $patches "the pinned revision $commit is not in third_party\trg-launcher" } else { $ready = $true }
         }
         if ($ready) {
             $applied = 0
             foreach ($patch in $series) {
-                $output = @(& git -C $work apply $patch.FullName 2>&1 | ForEach-Object { "$_" })
+                $output = @(& git -C $work -c core.autocrlf=false apply $patch.FullName 2>&1 | ForEach-Object { "$_" })
                 if ($LASTEXITCODE -ne 0) { Fail $patches "$($patch.Name) does not apply on top of $($applied) earlier patches to $($commit.Substring(0, 7)): $($output -join ' ')"; break }
                 $applied++
             }
@@ -167,7 +174,12 @@ if (-not $trgLine) {
                         $same = [IO.File]::ReadAllBytes($mine).Length -eq [IO.File]::ReadAllBytes($theirs).Length -and
                                 (Get-FileSha256 $mine) -eq (Get-FileSha256 $theirs)
                     }
-                    if (-not $same) { Fail $patches "third_party\trg-launcher\$file differs from the patch chain (edited by hand?)" }
+                    if (-not $same) {
+                        $lineEndingsOnly = (Test-Path -LiteralPath $mine) -and (Test-Path -LiteralPath $theirs) -and
+                            ([IO.File]::ReadAllText($mine) -replace "`r`n", "`n") -ceq ([IO.File]::ReadAllText($theirs) -replace "`r`n", "`n")
+                        $why = if ($lineEndingsOnly) { 'differs only in line endings: it was fetched with core.autocrlf (remove its .dcp_commit to refetch as LF)' } else { 'differs from the patch chain (edited by hand?)' }
+                        Fail $patches "third_party\trg-launcher\$file $why"
+                    }
                 }
             }
         }

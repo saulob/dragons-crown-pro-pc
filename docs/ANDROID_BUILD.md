@@ -554,7 +554,7 @@ folder under `build\logs\android` (see
 On the phone itself, the in-app "Export diagnostic log" button writes the same session log with its header (see
 [ANDROID_TESTING.md](ANDROID_TESTING.md#diagnostic-log-and-export)).
 
-`run-as` works on debug builds only. The emulator setup and what it can and cannot validate are in
+`run-as` works on debug builds only; `android-logs.ps1` reads Release packages too. The emulator setup and what it can and cannot validate are in
 [ANDROID_TESTING.md](ANDROID_TESTING.md).
 
 ## Native dependencies of later phases (proposed)

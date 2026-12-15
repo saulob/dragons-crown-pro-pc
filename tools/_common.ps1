@@ -453,13 +453,13 @@ function Sync-GpuDependencies([string]$Descriptor = (Join-Path $script:RepoRoot 
         & git -C $dir init --quiet
         & git -C $dir fetch --quiet --depth 1 $url $commit
         if ($LASTEXITCODE -ne 0) { Stop-Tool "git fetch failed for $url" }
-        & git -C $dir -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+        & git -C $dir -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD
         if (Test-Path -LiteralPath (Join-Path $dir '.gitmodules')) {
             & git -C $dir submodule update --quiet --init --recursive --depth 1
             if ($LASTEXITCODE -ne 0) { Stop-Tool "submodules of $path failed" }
         }
         foreach ($patch in $patches) {
-            & git -C $dir apply $patch.FullName
+            & git -C $dir -c core.autocrlf=false apply $patch.FullName
             if ($LASTEXITCODE -ne 0) { Stop-Tool "patch $($patch.Name) does not apply to $path" }
         }
         [System.IO.File]::WriteAllText($stamp, $expected, [System.Text.Encoding]::ASCII)

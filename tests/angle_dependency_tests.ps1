@@ -290,7 +290,10 @@ function Test-Boundaries {
 function Test-NothingStartsTheGame {
     $build = Read-Source 'tools/build.ps1'
     $install = $build.IndexOf('Install-GameRuntime $loader')
-    Check ($install -ge 0 -and $install -lt $build.IndexOf('if (-not $Run) { return }')) 'a plain build stages everything before the run option is even read'
+    $gate = [regex]::Match($build, 'if \(-not \$Run\) \{ (return|exit 0) \}')
+    Check ($install -ge 0 -and $gate.Success -and $install -lt $gate.Index) 'a plain build stages everything before the run option is even read'
+    $beforeInstall = if ($install -gt 0) { $build.Substring(0, $install) } else { '' }
+    Check ($beforeInstall -notmatch 'if \s*\(\s*\$Run\b(?!\s*-or)' -and $beforeInstall -notmatch 'if \s*\(\s*-not\s+\$Run\b[^\r\n]*\)\s*\{[^\r\n]*(Install-GameRuntime|Sync-)') 'no run-only branch precedes the staging'
     foreach ($source in 'README.md', 'docs/d3d11-renderer.md', 'docs/GRAPHICS.md', 'docs/LAUNCHER.md', 'docs/FIRST_BOOT.md', 'packaging/README.txt', 'gpu/angle-runtime.txt') {
         Check ((Read-Source $source) -notmatch 'build\.ps1 -Run(?! -CheckImports)|tools\\run\.ps1') "$source does not tell anyone to build and launch in one step"
     }

@@ -163,6 +163,8 @@ final class NativeBridge {
     static native boolean nativeShareDeviceDiagnostics(String gameDir);
     /** Sends the queued {@link DeviceReport}s in the background, or discards them with sharing off. */
     static native void nativeSendDeviceReports(String gameDir);
+    /** The Bug Report's privacy filter over whole log lines; null when it failed. */
+    static native byte[] nativeScrubLog(byte[] lines, String gameDir);
     /** The launcher's surface, or null after surfaceDestroyed; false when it did not let go in time. */
     static native boolean nativeLauncherSurface(Surface surface);
     /** action 0 down, 1 move, 2 up, 3 cancel; x and y from 0 to 1 across the surface. */

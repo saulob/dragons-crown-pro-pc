@@ -88,6 +88,11 @@ final class AndroidText {
         m.put("Device diagnostics", "Diagnóstico do dispositivo");
         m.put("Vulkan capability report", "Relatório de recursos do Vulkan");
         m.put("Export diagnostic log", "Exportar registro de diagnóstico");
+        m.put("Log copy for USB (Download)", "Cópia dos registros para USB (Download)");
+        m.put("While on, a filtered copy of the session logs is kept in Download/DragonsCrownProPC/Logs "
+                + "for collecting over USB; return to the launcher to fill it. Other apps that open Downloads can read it.",
+                "Enquanto ligada, uma cópia filtrada dos registros das sessões fica em Download/DragonsCrownProPC/Logs "
+                + "para ser coletada por USB; volte ao launcher para preenchê-la. Outros apps que abrem Downloads podem lê-la.");
         m.put("Back to the launcher", "Voltar ao launcher");
         m.put("Cancel the running operation", "Cancelar a operação em andamento");
         m.put("Stop the operation now", "Parar a operação agora");

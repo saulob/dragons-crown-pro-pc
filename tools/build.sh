@@ -149,7 +149,7 @@ android_diagnostics_tests() {
     work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-tests-XXXXXX")
     src=$root/android/app/src/main/java/io/github/dragonscrownpropc
     mkdir "$work/classes" "$work/scratch"
-    javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
+    javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/LogCopy.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
         "$src/DriverHealth.java" "$src/DriverSelection.java" "$src/DriverCatalog.java" "$src/DriverRecommendation.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
@@ -426,10 +426,10 @@ while read -r path url commit; do
     mkdir -p "$dir"
     git -C "$dir" init --quiet
     git -C "$dir" fetch --quiet --depth 1 "$url" "$commit"
-    git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    git -C "$dir" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD
     [[ -f $dir/.gitmodules ]] && git -C "$dir" submodule update --quiet --init --recursive --depth 1
     for patch in "${PATCHES[@]}"; do
-        git -C "$dir" apply "$patch"
+        git -C "$dir" -c core.autocrlf=false apply "$patch"
     done
     printf '%s' "$expected" > "$dir/.dcp_commit"
 done < "$root/gpu/deps.txt"

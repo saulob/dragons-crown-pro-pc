@@ -36,6 +36,7 @@
 #include "game_process.h"
 #include "game_storage.h"
 #include "imgui_impl_opengl3.h"
+#include "log_scrubber.h"
 #include "trg/platform.h"
 #include "vulkan_driver.h"
 
@@ -833,6 +834,25 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeSendD
     if (game_path.empty()) return;
     dcp::device_reports::StartDelivery(std::filesystem::path(game_path).parent_path(), game_path + "/user/dcp.ini",
                                        game_path + "/user");
+}
+
+JNIEXPORT jbyteArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeScrubLog(JNIEnv* env, jclass, jbyteArray lines,
+                                                                                          jstring game_dir) {
+    // An exception must not cross the C ABI; nullptr makes the caller copy nothing.
+    try {
+        const char* game = env->GetStringUTFChars(game_dir, nullptr);
+        const std::filesystem::path game_path(game ? game : "");
+        if (game) env->ReleaseStringUTFChars(game_dir, game);
+        std::string text(static_cast<size_t>(env->GetArrayLength(lines)), '\0');
+        env->GetByteArrayRegion(lines, 0, static_cast<jsize>(text.size()), reinterpret_cast<jbyte*>(text.data()));
+        const std::string clean = dcp::ScrubText(
+            text, dcp::GatherPrivateFacts({game_path, game_path.parent_path()}, game_path / "user"));
+        jbyteArray out = env->NewByteArray(static_cast<jsize>(clean.size()));
+        if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(clean.size()), reinterpret_cast<const jbyte*>(clean.data()));
+        return out;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 } // extern "C"
