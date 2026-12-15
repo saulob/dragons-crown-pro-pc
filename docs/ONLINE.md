@@ -20,7 +20,8 @@ becomes a CPU ally). Play between PCs on different Internet connections (NAT tra
    **Decline** it there. The list updates by itself and shows each friend's Online name and whether they are online:
    Online while their launcher or game is connected, "Online, in a room" while they are in a game room. Under the
    name, an online friend also shows the platform and port version their own client reported
-   (`Online · Windows · v0.9.0`), and **Incompatible** when their room uses another online protocol.
+   (`Online · Windows · v0.9.0`; a friend on a third-party client also shows its name, `Online · OpenCrown · Linux ·
+   v1.4.0`), and **Incompatible** when their room uses another online protocol.
 5. **Connection test** > **Run test**. PLAY waits for one finished test while Online play is On, whatever its result;
    until then the section is outlined in gold with **Connection test required** and a gold Run test button, and pressing
    PLAY opens the Online page at it;
@@ -915,3 +916,99 @@ New looks and stat overrides store the persistent ID of their owner. The runtime
 or override when it can identify the owner. If the running game presents the same native ID for several characters in
 one save, it uses the native appearance and stats until the owner can be told apart. Legacy entries remain stored and
 are only used while their original binding still matches.
+
+## Third-party clients
+
+Other programs may use this lobby and play with this port's players, as long as they speak the protocol below and behave
+like a good neighbour. This section says what such a client sends, what it leaves alone and how the wire looks. The code is
+the reference: `server/lobby/src/lobby.js` and `relay.js` for the lobby, `src/net/peer_socket.cpp` for the peer transport,
+`src/net/relay_frame.cpp` for relay frames.
+
+### Signing in
+
+Send one `hello` per connection:
+
+| Field | What to send |
+|---|---|
+| `proto` | `1` |
+| `game` | `DragonsCrownPro` to share rooms with this port's players. Rooms are only found and joined within one `game` value, so another value gives a separate room pool (friends still work across). |
+| `account`, `secret` | A 64-bit account id as a decimal string and 64 lower-case hex characters, made once per install and kept. Use a secret made for this lobby, not one used elsewhere. |
+| `name` | 1 to 16 letters, digits, `-` or `_`, like the launcher's Online name. |
+| `online_protocol` | `1` (`src/net/online_version.h`). Rooms of another value are not offered and cannot be joined. |
+| `client` | Your client's name, for example `OpenCrown`: up to 16 letters, digits, spaces, dots, underscores or dashes. Official builds send none. The lobby passes it to other players with the version and platform (the launcher's Friends tab shows it), and the dashboard lists it. |
+| `version`, `platform` | Your own version and platform. Players see `version` only as `MAJOR.MINOR.PATCH` and `platform` only as `Windows`, `Linux`, `Steam Deck` or `Android`; `client` is what tells your players apart from this port's. |
+| Feature flags | Only what you implement: `relay: true` only with a working relay path, and `story_session`, `boss_battle_session`, `appearance`, `combat_room` only with those features. `integrity_flags` only when it is true for your client (see Character integrity). |
+
+Unknown fields are ignored, and so should be unknown fields and events the lobby sends you. A refused `hello` is final for
+that connection: do not retry it in a loop.
+
+### Operations to leave alone
+
+Unless agreed with the maintainers, do not send `incident.*` (bug reports and crash dumps go to this port's tracker),
+`party.report`, `comms.report`, `boss.report`, `device.report` (they feed this port's statistics) or `leaderboards.*`
+(its boards). Nothing in the lobby or in the official clients depends on them, so leaving them out breaks nothing: your
+rooms are simply not counted.
+
+### Rate limits
+
+The lobby is shared and runs on a quota. Keep well inside its limits:
+- Keep the connection with a text `ping` every 20 s; after a drop, reconnect at most once a second and give up after about
+  25 s. Send `room.resume` first after a reconnect.
+- Stay far below 20 requests a second per connection, and below one room operation (`room.create/join/leave/search/
+  resume`) a second.
+- The game repeats `SetRoomDataExternal` and `SetRoomDataInternal` every few frames: answer repeats that change nothing
+  locally instead of sending them. A real attribute change more than once a second for long is refused.
+- Send `udp` after binding the game socket and after each reconnect; send `endpoint` only with a real STUN or UPnP result,
+  and only when it changes.
+- A `limit` answer, an unknown op or an oversized frame is a strike; 30 strikes close the connection. Back off on `limit`
+  and honour `retry_ms`.
+- Relay: under 300 frames and 96 KiB a second per connection, nothing while not seated, and stop when `relay.closed` arrives.
+
+### Reserved 'DN' types
+
+Peer datagram types `0x40` to `0x7f` are reserved for third-party extensions and are never assigned by this port. Official
+clients drop them on receipt before looking at the link: they do not keep a link alive, do not move its address and get
+no answer. Use them for traffic only your own clients understand, and never reuse an assigned type (1 to 9; type 7 always
+closes the link).
+
+### Protocol overview
+
+**Lobby envelope.** A WebSocket (`wss`) carrying one JSON object per text frame, at most 32768 characters. A request is
+`{"op": name, "seq": n, ...}` with `seq` from 0 to 2^31-1; its reply is `{"re": n, "code": "ok", ...}` or
+`{"re": n, "code": error, ...}`. An event is `{"ev": name, ...}`; events caused by a request come after its reply. A
+connection gets 3 frames before it must have signed in, so send `hello` first. Binary frames are relay frames (below).
+
+**Requests.** `hello`, `worlds`, `udp`, `room.create`, `room.search`, `room.join`, `room.leave`, `room.resume`,
+`room.set_internal`, `room.set_external`, `room.kick`, `room.appearance`, `chat`, `presence.set`, `friends.list`,
+`friends.requests`, `friends.add`, `friends.accept`, `friends.decline`, `friends.remove`, `lobby.publish`, `lobby.list`,
+`session.integrity`, plus the ones to leave alone above. Rooms come back as a full room (create, join, resume: members,
+attributes, the room `key`) or a brief one (search). Members, search owners and friend rows carry `version`, `platform` and
+`client` as described under Signing in.
+
+**Events.** `room.member_joined`, `room.member_left`, `room.owner`, `room.internal`, `room.kicked`, `room.appearance`,
+`peer` (a member's address and port, and LAN candidates when both sides share the observed address), `peer.gone`,
+`relay.closed`, `chat`, `friend.online`, `friend.offline`, `friend.request`, `friend.added`, `friend.removed`. Events for a
+member whose connection dropped are held for 30 s (at most 32) and delivered after `room.resume`.
+
+**'DN' peer datagrams.** One UDP socket per game (port 3658 by default). Every datagram starts with 12 bytes, little
+endian: `'D' 'N'`, version `1`, type, the receiver's link tag (u32) and the sender's link tag (u32). Types: 1 HELLO,
+2 HELLO_ACK, 3 DATA, 4 ACK, 5 PING, 6 PONG, 7 CLOSE, 8 PUNCH, 9 COMMS; 0x40 to 0x7f reserved (above). Anything that is not
+HELLO, HELLO_ACK or PUNCH is accepted only on a connected link whose two tags match.
+
+**Handshake.** HELLO and HELLO_ACK are exactly 48 bytes: the header (a HELLO has receiver tag 0), the sender's account
+(u64), the target's account (u64), the sender's link nonce (u32) and the first 16 bytes of HMAC-SHA-256 over bytes 0 to 31,
+keyed with the 16 bytes of the room `key`. A receiver accepts it only for its own account, from an account the lobby
+introduced with `peer`. Either side's valid HELLO or HELLO_ACK connects the link, at the address it came from; every valid
+HELLO is answered with a HELLO_ACK. The caller sends HELLO to every candidate address every 100 ms (250 ms after 3 s), also
+through the relay after 2.5 s, and gives up after 15 s.
+
+**Reliable messages.** DATA carries `seq`, cumulative `ack`, a 32-bit `sack` and a first/last fragment flag byte, then up to
+1150 bytes of payload; messages are up to 0x40000 bytes, delivered whole and in order. ACK is the header plus `ack` and
+`sack`. PING carries 4 bytes that PONG echoes, once a second. A link that hears nothing for 10 s closes. CLOSE has one
+reason byte (0 unspecified, 1 the game closed it, 2 the socket is closing, 3 protocol error) and is sent three times.
+PUNCH is the bare header, sent to open a NAT and ignored. COMMS carries the Comms Wheel (see Comms Wheel).
+
+**Relay ('DR' frames).** A client that declared `relay: true` may send a peer datagram through the lobby as one binary
+WebSocket message: 16 bytes, big endian, `'D' 'R'`, version `1`, type `1`, the room token (the first 4 bytes of the room
+`key`), the member id (the destination when sending, the sender when receiving), a sequence number and the payload length
+(1 to 1200), then one whole 'DN' datagram, unchanged. Both members must have declared `relay`.
