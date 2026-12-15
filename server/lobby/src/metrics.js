@@ -86,6 +86,12 @@ const PORT_VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 export const reportedVersion = (text) => (typeof text === 'string' && PORT_VERSION.test(text) ? text : '');
 export const reportedPlatform = (text) => (PLATFORMS.includes(text) ? text : '');
 
+// A third-party client names itself in hello (docs/ONLINE.md, Third-party clients); official builds send none. Shown to
+// players only as plain letters, digits, spaces, dots, underscores and dashes, starting with a letter or digit.
+const CLIENT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,15}$/;
+
+export const reportedClient = (text) => (typeof text === 'string' && CLIENT_NAME.test(text) ? text : '');
+
 export function versionCategory(text) {
   if (!text) return 'Unknown';
   return /^\d{1,4}(\.\d{1,4}){1,3}$/.test(text) ? text : 'Other';

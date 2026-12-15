@@ -176,9 +176,49 @@ test('rooms of a database made before the protocol columns read as protocol 0', 
   const host = new LocalHost(store, { now: () => 1_700_000_000_000, log: (text) => { throw new Error(text); } });
   const lobby = new Lobby(host);
   assert.equal(lobby.roomRow(4096).online_protocol, 0);
-  assert.equal(lobby.meta('schema'), '8');
+  assert.equal(lobby.meta('schema'), '9');
   assert.equal(lobby.roomRow(4096).platforms, 0);
   assert.equal(lobby.roomRow(4096).difficulty, '');
   const again = new Lobby(host);
-  assert.equal(again.meta('schema'), '8');
+  assert.equal(again.meta('schema'), '9');
+});
+
+test('a third-party client name is optional; members, search owners and friends carry it, official builds send none', () => {
+  const env = makeLobby();
+  const host = greetedWithCode(env, { ...CURRENT, client: 'OpenCrown', name: 'Host' });
+  const room = host.call('room.create', ROOM).room;
+  assert.equal(room.members[0].client, 'OpenCrown');
+  const guest = greetedWithCode(env, { ...CURRENT, platform: 'Linux', name: 'Guest' });
+  const [brief] = searchAll(guest).rooms;
+  assert.deepEqual([brief.version, brief.platform, brief.client], ['0.8.0', 'Windows', 'OpenCrown']);
+  const joined = guest.call('room.join', { room: room.id });
+  assert.deepEqual(joined.room.members.map((m) => m.client), ['OpenCrown', '']);
+  const [event] = host.events('room.member_joined');
+  assert.equal(event.member.client, '');
+  befriend(host, guest);
+  const [friend] = guest.call('friends.list').friends;
+  assert.deepEqual([friend.online, friend.client], [true, 'OpenCrown']);
+  const [back] = host.call('friends.list').friends;
+  assert.equal(back.client, '');
+});
+
+test('a client name is cleaned like the version, cut to 16 characters and shown only as plain text', () => {
+  const env = makeLobby();
+  assert.equal(env.connect().hello({ ...CURRENT, client: 7 }).code, 'bad_request');
+  const show = (client, ip) => greeted(env, { ...CURRENT, client }, ip).call('room.create', ROOM).room.members[0].client;
+  assert.equal(show('  Open\u0007Crown 1_4.b-  ', '198.51.100.1'), 'OpenCrown 1_4.b-');
+  assert.equal(show('C'.repeat(40), '198.51.100.2'), 'C'.repeat(16));
+  assert.equal(show('<b>x</b>', '198.51.100.3'), '');
+  assert.equal(show('Crown\u00e9', '198.51.100.4'), '');
+  assert.equal(show('.hidden', '198.51.100.5'), '');
+  const stored = env.host.sql.all('SELECT client FROM members ORDER BY room').map((r) => r.client);
+  assert.deepEqual(stored, ['OpenCrown 1_4.b-', 'C'.repeat(16), '<b>x</b>', 'Crown\u00e9', '.hidden']);
+});
+
+test('the dashboard client breakdown keeps the client name as sent, apart from official builds', () => {
+  const env = makeLobby();
+  greeted(env, { ...CURRENT, client: 'OpenCrown' }, '198.51.100.1');
+  greeted(env, CURRENT, '198.51.100.2');
+  const rows = env.lobby.metricsSummary().clients.rows;
+  assert.deepEqual(rows.map((r) => r.client).sort(), ['', 'OpenCrown']);
 });

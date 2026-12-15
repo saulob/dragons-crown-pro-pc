@@ -232,8 +232,8 @@ test('the dashboard groups connections by their hello as sent, with counts and n
   const clients = env.lobby.metricsSummary().clients;
   assert.deepEqual([clients.connections, clients.accounts, clients.online], [5, 4, 3]);
   const row = (version, kind) => clients.rows.find((c) => c.version === version && c.kind === kind);
-  assert.deepEqual(row('1.7.0', 'game'), { version: '1.7.0', platform: 'Windows', online_protocol: 1, game: 'CUSA10454-1.00',
-    kind: 'game', listed: true, in_room: true, flags: ['story_session', 'boss_battle_session', 'appearance_sync', 'combat_room',
+  assert.deepEqual(row('1.7.0', 'game'), { version: '1.7.0', platform: 'Windows', client: '', online_protocol: 1,
+    game: 'CUSA10454-1.00', kind: 'game', listed: true, in_room: true, flags: ['story_session', 'boss_battle_session', 'appearance_sync', 'combat_room',
       'integrity_flags'], connections: 1, accounts: 1, online: 0 });
   assert.deepEqual([row('1.7.0', 'launcher').listed, row('1.7.0', 'launcher').flags, row('1.7.0', 'launcher').online],
     [true, [], 1]);
@@ -278,8 +278,8 @@ test('attachments made by older code are listed with what they lack shown as not
   old.conn.setAttachment(stored);
   env.lobby.index = null;
   const [row] = clientRows(env);
-  assert.deepEqual(row, { version: '7.4', platform: '', online_protocol: null, game: '', kind: 'not stated', listed: false,
-    in_room: false, flags: [], connections: 1, accounts: 1, online: 1 });
+  assert.deepEqual(row, { version: '7.4', platform: '', client: '', online_protocol: null, game: '', kind: 'not stated',
+    listed: false, in_room: false, flags: [], connections: 1, accounts: 1, online: 1 });
   reconciles(env);
 });
 

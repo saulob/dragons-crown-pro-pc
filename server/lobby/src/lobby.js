@@ -9,8 +9,8 @@ import { CAPABILITIES, Relay } from './relay.js';
 import { DIFFICULTIES, difficultyCategory } from './difficulty.js';
 import { parsePartyReport } from './party.js';
 import { CommsUsage, commsSummary, parseCommsReport } from './comms_usage.js';
-import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, reportedPlatform, reportedVersion,
-  sampleBucket, versionCategory, SAMPLE_MS }
+import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, reportedClient, reportedPlatform,
+  reportedVersion, sampleBucket, versionCategory, SAMPLE_MS }
   from './metrics.js';
 import { sha256Hex, toHex } from './sha256.js';
 import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
@@ -49,6 +49,7 @@ export const LIMITS = {
   graceMs: 30000,
   versionChars: 16,
   platformChars: 16,
+  clientChars: 16,
   lobbyPlayers: 100,
   // Three missed keepalives (LobbyLink::Options::keepalive_ms) and a margin.
   lobbyStaleMs: 75000,
@@ -146,6 +147,7 @@ const MIGRATIONS = [
   [`ALTER TABLE rooms ADD COLUMN story_seen TEXT NOT NULL DEFAULT '[]'`],
   [`ALTER TABLE members ADD COLUMN appearance TEXT NOT NULL DEFAULT ''`],
   [`ALTER TABLE rooms ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''`],
+  [`ALTER TABLE members ADD COLUMN client TEXT NOT NULL DEFAULT ''`],
 ];
 
 // ---- input validation ----
@@ -218,19 +220,21 @@ function clientRow(att) {
     : att.presence === true && att.launcher === true ? 'launcher' : 'not stated';
   const flags = HELLO_FLAGS.filter(([key]) => att[key] === true).map(([, label]) => label);
   if (Number.isInteger(att.integrity_flags)) flags.push('integrity_flags');
-  return { version: text(att.version), platform: text(att.platform),
+  return { version: text(att.version), platform: text(att.platform), client: text(att.client),
     online_protocol: Number.isInteger(att.online_protocol) ? att.online_protocol : null, game: text(att.game), kind,
     listed: Boolean(att.lobby), in_room: Number.isInteger(att.room) && att.room > 0, flags };
 }
 
-// The port version and platform a client reported, for players to read: empty when not in an official build's form.
+// The port version, platform and third-party client name a client reported, for players to read: empty when not in an
+// official build's form (version, platform) or not plain text (client).
 function clientOf(v) {
-  return { version: reportedVersion(v?.version), platform: reportedPlatform(v?.platform) };
+  return { version: reportedVersion(v?.version), platform: reportedPlatform(v?.platform), client: reportedClient(v?.client) };
 }
 
 // A lobby row's client: a version that was sent but is not in an official form is flagged, never shown or rewritten.
 function lobbyClientOf(att) {
-  const client = clientOf(att);
+  const { version, platform } = clientOf(att);
+  const client = { version, platform };
   return att.version && !client.version ? { ...client, version_unrecognized: true } : client;
 }
 
@@ -1117,8 +1121,9 @@ export class Lobby {
   insertMember(att, roomId, memberId, bin) {
     const udp = memberEndpoint(att);
     this.host.sql.run(`INSERT INTO members (room, member, account, name, joined, bin, conn, ip, public_ip, port, lan, version,
-      platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, roomId, memberId, att.account, att.name, this.host.now(),
-      JSON.stringify(bin), att.cid, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan), att.version ?? '', att.platform ?? '');
+      platform, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, roomId, memberId, att.account, att.name,
+      this.host.now(), JSON.stringify(bin), att.cid, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan), att.version ?? '',
+      att.platform ?? '', att.client ?? '');
     att.room = roomId;
     att.member = memberId;
   }
@@ -1666,8 +1671,9 @@ const HANDLERS = {
     const online = isInt(msg.online_protocol, 1, 0xffff) ? msg.online_protocol : 0;
     const version = cleanText(msg.version ?? '', LIMITS.versionChars);
     const platform = cleanText(msg.platform ?? '', LIMITS.platformChars);
+    const client = cleanText(msg.client ?? '', LIMITS.clientChars);
     Object.assign(att, { hello: true, account, name, presence, game: msg.game, room: 0, member: 0, online_protocol: online,
-      version, platform, relay: msg.relay === true, story_session: msg.story_session === true,
+      version, platform, client, relay: msg.relay === true, story_session: msg.story_session === true,
       boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true,
       combat_room: msg.combat_room === true, integrity_flags: integrity,
       launcher: typeof msg.leaderboard_participation === 'boolean' });

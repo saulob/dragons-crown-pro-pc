@@ -808,8 +808,9 @@ test('the whole dashboard script lists every reported version with counts that m
   const page = await dashboard(env, 30);
   assert.match(page.get('status').textContent, /^Updated /);
   const cells = clientsRows(page);
-  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[8], c[10]]).sort(),
-    [['1.7.0', 'Windows', '1', '1', '1'], ['7.5', 'Windows', '1', '2', '2'], ['7.6', 'Windows', '1', '1', '1']]);
+  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[3], c[9], c[11]]).sort(),
+    [['1.7.0', 'Windows', '(not stated)', '1', '1', '1'], ['7.5', 'Windows', '(not stated)', '1', '2', '2'],
+      ['7.6', 'Windows', '(not stated)', '1', '1', '1']]);
   assert.equal(page.get('d-clients-note').textContent, '4 connections · 4 accounts · 4 counted online · format 2');
   const chart = page.get('d-version').textContent;
   for (const v of ['v1.7.0', 'v7.5', 'v7.6']) assert.ok(chart.includes(v), v);
@@ -843,7 +844,8 @@ test('an older lobby\'s list of rows is still shown, with the columns it lacks m
   connectVersions(env, ['7.5']);
   const page = await dashboardWithClients(env, [{ version: '7.5', platform: 'Windows', online_protocol: 1, game: 'g', kind: 'game',
     listed: false, in_room: false, flags: ['combat_room'], connections: 2, accounts: 1 }]);
-  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1', '(not stated)']]);
+  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '(not stated)', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1',
+    '(not stated)']]);
 });
 
 test('the panel never starts blank, and a summary that cannot load leaves the first message in place', () => {

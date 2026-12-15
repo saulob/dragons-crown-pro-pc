@@ -1412,7 +1412,7 @@ export const ADMIN_JS = String.raw`(function () {
   function stated(v) { return v === '' || v === null || v === undefined ? '(not stated)' : String(v); }
 
   function clientCells(c) {
-    return [stated(c.version), stated(c.platform), stated(c.online_protocol), stated(c.game), stated(c.kind),
+    return [stated(c.version), stated(c.platform), stated(c.client), stated(c.online_protocol), stated(c.game), stated(c.kind),
       c.listed ? 'yes' : 'no', c.in_room ? 'yes' : 'no', Array.isArray(c.flags) && c.flags.length ? c.flags.join(', ') : '(none)',
       stated(c.connections), stated(c.accounts), stated(c.online)];
   }
@@ -1425,7 +1425,7 @@ export const ADMIN_JS = String.raw`(function () {
       $('d-clients-note').textContent = clientsNote(clients, online);
       var view = clientRows(clients);
       if (!view || !view.rows.length) return;
-      table(node, ['Version', 'Platform', 'Protocol', 'Game', 'Connection', 'Listed', 'In room', 'Hello flags',
+      table(node, ['Version', 'Platform', 'Client', 'Protocol', 'Game', 'Connection', 'Listed', 'In room', 'Hello flags',
         'Connections', 'Accounts', 'Counted online'], view.rows.map(clientCells));
     } catch (error) {
       clear(node);

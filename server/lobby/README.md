@@ -103,7 +103,7 @@ connection's attachment and is never sent to another player.
   `clean_online_required`; `/admin/api/history` the `integrity` dimension, sessions started per category, one row write
   per counted session beside the platform one. `/stats` has none of it.
 - `/admin/api/summary` carries `clients`: `format` (2; an earlier revision sent a bare list of rows), `connections`, `accounts` and `online` totals and `rows`, the signed-in
-  connections grouped by their hello as sent (version and platform verbatim, `online_protocol`, `game`, `kind`
+  connections grouped by their hello as sent (version, platform and third-party `client` name verbatim, `online_protocol`, `game`, `kind`
   `game`/`launcher`/`background`/`not stated`, `listed`, `in_room`, and the hello `flags` `story_session`,
   `boss_battle_session`, `appearance_sync`, `combat_room`, `integrity_flags`), each with `connections`, `accounts` and
   `online`, the accounts it adds to the live figures, so a version's rows add up to its Port version count. A field an
@@ -333,7 +333,10 @@ Every protection below is invisible to a client that behaves, and none changes t
   list is not sent again. Refusals are counted as `public_lobby_limited`. A row holds the handle, the name, the relation and
   the client as reported: `version` only in an official build's `MAJOR.MINOR.PATCH` form (otherwise empty, with
   `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck or
-  Android (otherwise empty). Friend rows, room members and search owners apply the same rule. See `docs/ONLINE.md`.
+  Android (otherwise empty). Friend rows, room members and search owners apply the same rule.
+  Friend rows, room members and search owners also carry `client`, the name a third-party client sent in `hello` (empty
+  for official builds, and shown only when it is 1 to 16 letters, digits, spaces, dots, underscores or dashes starting
+  with a letter or digit); Lobby rows do not. See `docs/ONLINE.md`, Third-party clients.
 - **Established sockets**: a frame costs an invocation before any code can refuse it, so the lobby bounds how many an abusive
   socket gets and keeps that state in the socket's attachment, which a rebuilt object still has. Before sign-in a socket
   is handled for 3 frames, text and binary together (the client sends one), and the 4th closes it with 1008 (`sign in first`).
