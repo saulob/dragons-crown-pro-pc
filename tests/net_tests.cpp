@@ -2583,6 +2583,30 @@ void TestCommsIsIgnoredByTheLinkState() {
     CHECK(pair.socket[1]->state(pair.socket[1]->connect(TappedPair::kAccount[0])) == LinkState::kConnected);
 }
 
+// 'DN' types 0x40..0x7f belong to third-party clients: dropped on receipt, so a peer that sends only those is silent to
+// the link and the idle rule still ends it.
+void TestThirdPartyTypesDoNotKeepTheLink() {
+    TappedPair pair;
+    CHECK(pair.Connect());
+    CHECK(pair.socket[0]->send_comms(TappedPair::kAccount[1], kCommsBody, 4));
+    pair.Run(10);
+    CHECK(pair.comms_sent[0].size() == 1);
+    if (pair.comms_sent[0].empty()) return;
+    std::vector<uint8_t> extension = pair.comms_sent[0][0]; // the link's real tags
+    const int link = pair.socket[1]->connect(TappedPair::kAccount[0]);
+    int steps = 0;
+    for (; steps < 2400 && pair.socket[1]->state(link) == LinkState::kConnected; ++steps) {
+        std::erase_if(pair.flight, [](const auto& f) { return f.first == 1; });
+        for (const uint8_t type : {0x40, 0x5a, 0x7f}) {
+            extension[3] = type;
+            pair.Inject(1, extension);
+        }
+        pair.Step();
+    }
+    CHECK(pair.socket[1]->state(link) == LinkState::kClosed && steps >= 1900);
+    CHECK(pair.socket[1]->stats(link).end == LinkEnd::kIdleTimeout);
+}
+
 // A game busy in a cutscene, a loading screen or a save neither reads nor writes for 30 s: the socket's own loop keeps
 // acknowledging and pinging, so the other end never sees silence and nothing is lost.
 void TestPausedGameKeepsTheLink() {
@@ -3334,6 +3358,7 @@ int main(int argc, char** argv) {
         TestCommsOverTheRelay();
         TestCommsRejectsDamagedDatagrams();
         TestCommsIsIgnoredByTheLinkState();
+        TestThirdPartyTypesDoNotKeepTheLink();
     });
     Group("linux-parity", [&] {
         TestSystemCaBundle();

@@ -27,6 +27,9 @@ namespace {
 // Datagram: 'D' 'N' version type, u32 destination link tag, u32 source link tag (little endian), then the body.
 constexpr uint8_t kVersion = 1;
 enum : uint8_t { kHello = 1, kHelloAck = 2, kData = 3, kAck = 4, kPing = 5, kPong = 6, kClose = 7, kPunch = 8, kComms = 9 };
+// Reserved for third-party clients' own extensions (docs/ONLINE.md, Third-party clients): never assigned here, dropped on
+// receipt before any link state is touched, so they neither keep a link alive nor move its address.
+constexpr uint8_t kThirdPartyFirst = 0x40, kThirdPartyLast = 0x7f;
 enum : uint8_t { kFirst = 1, kLast = 2 };
 constexpr size_t kHeader = 12;
 constexpr size_t kHelloSize = kHeader + 20 + 16; // accounts, nonce, MAC
@@ -860,7 +863,7 @@ void PeerSocket::Receive(const uint8_t* data, size_t size, const Endpoint& from,
     if (size < kHeader || data[0] != 'D' || data[1] != 'N' || data[2] != kVersion) return;
     const uint8_t type = data[3];
     if (type == kHello || type == kHelloAck) return Handshake(data, size, from, now, type == kHelloAck);
-    if (type == kPunch) return;
+    if (type == kPunch || (type >= kThirdPartyFirst && type <= kThirdPartyLast)) return;
     Link* link = ByTag(Get32(data + 4));
     if (!link || link->state != LinkState::kConnected || link->peer_tag != Get32(data + 8)) return;
     const uint64_t silent_ms = now - link->last_rx_ms;
