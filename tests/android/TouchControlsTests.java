@@ -39,6 +39,7 @@ final class TouchControlsTests {
         migration(dir);
         onScreenController(dir);
         settingsButton(dir);
+        controllerPrompts(dir);
         immersiveBars();
         safeArea();
     }
@@ -371,6 +372,90 @@ final class TouchControlsTests {
     }
 
     /** DCP-LH2J25: the menu button is On unless the player turned it off, and Off leaves no touch area behind. */
+    private static void controllerPrompts(File dir) throws IOException {
+        File game = new File(dir, "prompts-game");
+        File ini = new File(game, "user/dcp.ini");
+        check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "no dcp.ini is PlayStation");
+        check(ControllerPrompts.of("") == ControllerPrompts.PLAYSTATION && ControllerPrompts.of((String) null)
+                == ControllerPrompts.PLAYSTATION, "no game folder is PlayStation");
+        check(ControllerPrompts.KEY.equals("controller_prompts"), "the launcher's own key is the only source");
+        ini.getParentFile().mkdirs();
+        String[] playstation = {"", "controller_prompts = playstation\n", "controller_prompts = Xbox\n",
+            "controller_prompts = auto\n", "controller_prompts =\n", "xbox_prompts = xbox\n"};
+        for (String text : playstation) {
+            Files.write(ini.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "PlayStation for " + text.trim());
+        }
+        for (String text : new String[] {"controller_prompts = xbox\n", "text_language = en\ncontroller_prompts=xbox\r\n"}) {
+            Files.write(ini.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(ControllerPrompts.of(game) == ControllerPrompts.XBOX, "Xbox for " + text.trim());
+        }
+        Files.write(ini.toPath(), "controller_prompts = playstation\n".getBytes(StandardCharsets.UTF_8));
+        check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "a changed setting applies on the next read");
+
+        String[][] playstationLabels = {{"cross", "×"}, {"circle", "○"}, {"square", "□"}, {"triangle", "△"}, {"l1", "L1"},
+            {"r1", "R1"}, {"l2", "L2"}, {"r2", "R2"}, {"l3", "L3"}, {"r3", "R3"}, {"start", "START"}, {"padmenu", "MENU"},
+            {"up", "▲"}, {"left", "◀"}, {"right", "▶"}, {"down", "▼"}};
+        String[] xboxLabels = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "MENU", "VIEW", "▲", "◀", "▶", "▼"};
+        int[] playstationAccents = {0xff88aaff, 0xffe38288, 0xffd6a0ce, 0xff83cdaa};
+        int[] xboxAccents = {0xff6fcf4a, 0xffe5524b, 0xff4a8fe8, 0xffeccb3a};
+        for (int i = 0; i < playstationLabels.length; i++) {
+            String control = playstationLabels[i][0];
+            check(ControllerPrompts.PLAYSTATION.label(control).equals(playstationLabels[i][1]), "PlayStation label of " + control);
+            check(ControllerPrompts.XBOX.label(control).equals(xboxLabels[i]), "Xbox label of " + control);
+            if (i < 4) {
+                check(ControllerPrompts.PLAYSTATION.accent(control) == playstationAccents[i], "PlayStation colour of " + control);
+                check(ControllerPrompts.XBOX.accent(control) == xboxAccents[i], "Xbox colour of " + control);
+                check((ControllerPrompts.XBOX.accent(control) >>> 24) == 0xff, "Xbox colour of " + control
+                        + " is opaque, so the opacity setting scales it");
+            }
+        }
+        check(ControllerPrompts.XBOX.accent("cross") != ControllerPrompts.XBOX.accent("circle")
+                && ControllerPrompts.XBOX.accent("square") != ControllerPrompts.XBOX.accent("triangle"),
+                "the Xbox face buttons have four colours: green A, red B, blue X, yellow Y");
+        for (String name : TouchLayout.NAMES) {
+            if (name.endsWith("stick")) continue;
+            check(!ControllerPrompts.XBOX.label(name).isEmpty() || name.equals("dpad"), "Xbox labels " + name);
+            check(ControllerPrompts.XBOX.label(name).length() <= 4 && ControllerPrompts.PLAYSTATION.label(name).length() <= 5,
+                    "the label of " + name + " fits its button");
+        }
+
+        int[][] bits = {{TouchLayout.CROSS}, {TouchLayout.CIRCLE}, {TouchLayout.SQUARE}, {TouchLayout.TRIANGLE},
+            {TouchLayout.L1}, {TouchLayout.R1}, {TouchLayout.L2}, {TouchLayout.R2}, {TouchLayout.L3}, {TouchLayout.R3},
+            {TouchLayout.OPTIONS}, {0}};
+        for (int[] screen : new int[][] {{1280, 720}, {720, 1280}}) {
+            TouchLayout layout = new TouchLayout(TouchSettings.load(new File(dir, "none")));
+            layout.viewport(screen[0], screen[1], 0, 0, 0, 0);
+            for (int i = 0; i < bits.length; i++) {
+                String name = playstationLabels[i][0];
+                layout.release();
+                layout.down(1, layout.originX() + layout.x(name) * layout.unit(), layout.originY() + layout.y(name) * layout.unit());
+                TouchLayout.Pad pad = layout.pad();
+                boolean touchpad = name.equals("padmenu");
+                check(pad.buttons == bits[i][0], name + " sends its own button at " + screen[0] + "x" + screen[1]);
+                check(touchpad == (pad.touchpad == TouchLayout.TOUCHPAD_LEFT), name + " touchpad click at " + screen[0] + "x" + screen[1]);
+                String xbox = ControllerPrompts.XBOX.label(name), classic = ControllerPrompts.PLAYSTATION.label(name);
+                check(!xbox.isEmpty() && !classic.isEmpty(), name + " is labelled in both styles");
+            }
+            layout.release();
+        }
+
+        File settings = new File(dir, "prompts-settings/controls.properties");
+        settings.getParentFile().mkdirs();
+        TouchSettings saved = TouchSettings.load(settings);
+        saved.settingsButton = false;
+        saved.onScreenController = false;
+        saved.save();
+        check(!new String(Files.readAllBytes(settings.toPath()), StandardCharsets.UTF_8).contains("prompt"),
+                "the touch settings file holds no second prompts setting");
+        Files.write(ini.toPath(), "controller_prompts = xbox\n".getBytes(StandardCharsets.UTF_8));
+        TouchSettings again = TouchSettings.load(settings);
+        check(ControllerPrompts.of(game) == ControllerPrompts.XBOX && !again.settingsButton && !again.onScreenController,
+                "the style does not depend on the settings button or the on-screen controller switch");
+        check(ControllerPrompts.XBOX.family.equals("Xbox") && ControllerPrompts.PLAYSTATION.family.equals("PlayStation"),
+                "the overlay is described by its style");
+    }
+
     private static void settingsButton(File dir) throws IOException {
         File file = new File(dir, "settings-button/controls.properties");
         check(TouchSettings.load(file).settingsButton, "a new installation shows the settings button");

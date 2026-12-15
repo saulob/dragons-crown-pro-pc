@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The controller buttons the port's own overlays name, in the family the game's prompts show: the launcher's Controller
-// prompts setting, and PlayStation while Android's on-screen controller is player 1's only controller.
+// prompts setting.
 #pragma once
 
 #include <array>
@@ -24,8 +24,8 @@ inline constexpr std::array<const char*, 12> kPlayStationNames = {
 inline constexpr std::array<const char*, 12> kXboxNames = {
     "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "Menu", "View"};
 
-constexpr Family Resolve(bool xbox_prompts, bool on_screen_controller_only) {
-    return xbox_prompts && !on_screen_controller_only ? Family::kXbox : Family::kPlayStation;
+constexpr Family Resolve(bool xbox_prompts) {
+    return xbox_prompts ? Family::kXbox : Family::kPlayStation;
 }
 
 constexpr const char* Name(Family family, Button button) {

@@ -813,7 +813,8 @@ Test-Case ($directGuestCalls.Count -eq 0) "Android parity: shared handlers call 
 
 # Shortcuts: the Comms Wheel and Exit Game from a gamepad and from the touch menu, through the desktop actions.
 $touchMenu = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\TouchMenu.java') -Raw
-Test-Case ($padSource.Contains('dcpgpu_comms_wheel_step(&in, &wheel)') -and $padSource.Contains('comms_session_send(wheel.send)') -and
+$androidPadSource = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_pad_android.c') -Raw
+Test-Case ($androidPadSource.Contains('dcpgpu_comms_wheel_step(&in, &wheel)') -and $androidPadSource.Contains('comms_session_send(wheel.send)') -and
     (Get-Content -LiteralPath (Join-Path $root 'src\dcp_comms.h') -Raw).Contains('in.open_request')) 'Android shortcuts: player 1''s pad steps the shared Comms Wheel'
 Test-Case ($windowSource.Contains('dcp_exit_chord_update(&exit_chord,') -and $windowSource.Contains('DcpSettings::Get().controller_exit_shortcut') -and
     $windowSource.Contains('if (dcpgpu_request_close()) NoteExit(DCP_EXIT_EVENT_CONTROLLER_USED, held_ms);')) 'Android shortcuts: the controller exit chord is the desktop rule'

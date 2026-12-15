@@ -153,7 +153,7 @@ android_diagnostics_tests() {
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
         "$src/DriverHealth.java" "$src/DriverSelection.java" "$src/DriverCatalog.java" "$src/DriverRecommendation.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
-        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/ImmersiveBars.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$src/StorageVolumes.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/ControllerPrompts.java" "$src/SafeArea.java" "$src/ImmersiveBars.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$src/StorageVolumes.java" "$root/tests/android/TouchControlsTests.java" \
         "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
         "$root/tests/android/DriverStoreTests.java" "$root/tests/android/GameStorageTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&

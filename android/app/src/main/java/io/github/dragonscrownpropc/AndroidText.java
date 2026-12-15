@@ -67,6 +67,7 @@ final class AndroidText {
         m.put("Drag to move · −/+ to resize · DONE when finished",
                 "Arraste para mover · −/+ para redimensionar · CONCLUIR ao terminar");
         m.put("On-screen PlayStation controller", "Controle PlayStation na tela");
+        m.put("On-screen Xbox controller", "Controle Xbox na tela");
         m.put("Enter text", "Digite o texto");
         m.put("OK", "OK");
         m.put("Back returns to the launcher.", "Voltar retorna ao launcher.");
@@ -184,7 +185,7 @@ final class AndroidText {
         return game == null || game.isEmpty() ? ENGLISH : of(new File(game));
     }
 
-    private static String value(String ini, String key) {
+    static String value(String ini, String key) {
         if (ini == null) return "";
         for (String line : ini.split("\n")) {
             int equals = line.indexOf('=');

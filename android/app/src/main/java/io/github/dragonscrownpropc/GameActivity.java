@@ -178,6 +178,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         });
         touchSettings = TouchSettings.load(new File(new File(getFilesDir(), "touch"), "controls.properties"));
         touch = new TouchControllerOverlay(this, touchSettings, touchHost);
+        touch.prompts(ControllerPrompts.of(game));
         root.addView(touch, root.indexOfChild(reportScroll), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         surface.getHolder().addCallback(this);
@@ -334,6 +335,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         releaseInput();
         AndroidText text = AndroidText.of(game);
         touch.language(text);
+        touch.prompts(ControllerPrompts.of(game));
         menu = TouchMenu.show(this, touchSettings, text, new TouchMenu.Host() {
             @Override
             public void options() {
@@ -760,6 +762,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (booting) writeStats(SystemClock.elapsedRealtime());
         if (!ready) return;
         touch.language(AndroidText.of(game));
+        touch.prompts(ControllerPrompts.of(game));
         NativeBridge.nativeGameSurfaceVisible(true);
         boolean focus = audio == null
                 || audio.requestAudioFocus(audioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;

@@ -31,6 +31,11 @@ game's menu action. There is no PS Home button. The touchpad's right-side click 
 click" button. L2 and R2 are full-travel buttons. START and MENU are wide buttons; layouts saved before them lose the
 obsolete SHARE, TOUCH and Options controls and keep every other place and size.
 
+The button pictures follow the launcher's Controller prompts setting (`controller_prompts` in `dcp.ini`, read again when the
+game screen resumes or its menu opens; there is no separate setting). PlayStation keeps the shapes; Xbox shows A (green,
+bottom), B (red), X (blue), Y (yellow), LB, RB, LT, RT, LS, RS, MENU (the Options button) and VIEW (the touchpad click).
+Only the pictures change: positions, sizes, opacity, hit areas and the buttons sent to the game stay the same.
+
 Fingers are followed by id, so a stick and several buttons work together. A finger keeps the control it landed on until
 it lifts. A finger that lands on no control belongs to the game's touch surface. A tap shorter than a frame is held
 until the game has read it, and is dropped when nothing reads the pad within half a second.
@@ -79,8 +84,7 @@ own actions.
 The port's overlays (Options, its Online page, dialogs, the Comms Wheel) are drawn about 25% larger than on the desktop
 and the frame counter about 30% larger, kept inside the screen's cutout and rounded corners. While Options is open the
 game is dimmed and the menu stays below the top row of virtual buttons; online play keeps running. Button names follow
-the launcher's Controller prompts setting, and are PlayStation names while the on-screen controller is player 1's only
-controller; keyboard keys are not listed.
+the launcher's Controller prompts setting; keyboard keys are not listed.
 
 The launcher takes touch (a tap activates; a finger drag scrolls the page, lists, tables and dialogs, vertically and
 horizontally, and keeps scrolling briefly after a lift; a drag that starts on a slider, a scrollbar or a text field being

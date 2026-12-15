@@ -1720,10 +1720,8 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     Check(Contains(menu, "or_off(DcpOptions::CommsWheelHotkeyText(KeyText(settings.comms_key), settings.comms_wheel_chord, family))"),
           "DCP-TWGQWK Options menu shows Comms Wheel key and controller shortcut");
 
-    Check(DcpControllerLabels::Resolve(true, false) == Family::kXbox &&
-              DcpControllerLabels::Resolve(true, true) == Family::kPlayStation &&
-              DcpControllerLabels::Resolve(false, false) == Family::kPlayStation,
-          "Xbox prompts follow the setting, and the on-screen controller alone is always PlayStation");
+    Check(DcpControllerLabels::Resolve(true) == Family::kXbox && DcpControllerLabels::Resolve(false) == Family::kPlayStation,
+          "button names follow the Controller prompts setting, on-screen controller included");
     Check(DcpControllerLabels::Shortcut(Family::kXbox, "L1 + R1 + Options") == "LB + RB + Menu" &&
               DcpControllerLabels::Shortcut(Family::kXbox, "Cross") == "A" &&
               DcpControllerLabels::Shortcut(Family::kXbox, "D-pad Up") == "D-pad Up",

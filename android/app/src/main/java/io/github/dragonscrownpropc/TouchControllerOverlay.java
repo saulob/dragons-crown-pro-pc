@@ -13,7 +13,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 
-/** Translucent PlayStation-style controls above the game surface; transparent everywhere else. */
+/** Translucent controls in the launcher's Controller prompts style above the game surface; transparent everywhere else. */
 final class TouchControllerOverlay extends View {
     interface Host {
         void pad(TouchLayout.Pad pad);
@@ -31,19 +31,32 @@ final class TouchControllerOverlay extends View {
     private static final long TAP_MS = 160;
     private Runnable onEditDone;
     private AndroidText text = AndroidText.ENGLISH;
+    private ControllerPrompts prompts = ControllerPrompts.PLAYSTATION;
 
     TouchControllerOverlay(Context context, TouchSettings settings, Host host) {
         super(context);
         this.settings = settings;
         this.host = host;
         layout = new TouchLayout(settings);
-        setContentDescription(text.t("On-screen PlayStation controller"));
+        describe();
+    }
+
+    private void describe() {
+        setContentDescription(text.t("On-screen " + prompts.family + " controller"));
     }
 
     /** The launcher's language, read again by the game screen as it resumes. */
     void language(AndroidText language) {
         text = language;
-        setContentDescription(text.t("On-screen PlayStation controller"));
+        describe();
+        invalidate();
+    }
+
+    /** The launcher's Controller prompts, read again with the language; only what is drawn changes. */
+    void prompts(ControllerPrompts style) {
+        if (style == prompts) return;
+        prompts = style;
+        describe();
         invalidate();
     }
 
@@ -289,24 +302,15 @@ final class TouchControllerOverlay extends View {
     }
 
     private void drawControls(Canvas c) {
-        rectangle(c, "l2", 108, "L2");
-        rectangle(c, "l1", 108, "L1");
-        rectangle(c, "r1", 108, "R1");
-        rectangle(c, "r2", 108, "R2");
-        rectangle(c, "padmenu", 144, "MENU");
-        rectangle(c, "start", 144, "START");
-        circle(c, "up", 39, "▲", 0xffc6ad76);
-        circle(c, "left", 39, "◀", 0xffc6ad76);
-        circle(c, "right", 39, "▶", 0xffc6ad76);
-        circle(c, "down", 39, "▼", 0xffc6ad76);
-        circle(c, "triangle", 39, "△", 0xff83cdaa);
-        circle(c, "circle", 39, "○", 0xffe38288);
-        circle(c, "cross", 39, "×", 0xff88aaff);
-        circle(c, "square", 39, "□", 0xffd6a0ce);
+        for (String name : new String[] {"l2", "l1", "r1", "r2"}) rectangle(c, name, 108, prompts.label(name));
+        rectangle(c, "padmenu", 144, prompts.label("padmenu"));
+        rectangle(c, "start", 144, prompts.label("start"));
+        for (String name : new String[] {"up", "left", "right", "down", "triangle", "circle", "cross", "square"}) {
+            circle(c, name, 39, prompts.label(name), prompts.accent(name));
+        }
         drawStick(c, "leftstick");
         drawStick(c, "rightstick");
-        circle(c, "l3", 29, "L3", 0xffa0aec0);
-        circle(c, "r3", 29, "R3", 0xffa0aec0);
+        for (String name : new String[] {"l3", "r3"}) circle(c, name, 29, prompts.label(name), prompts.accent(name));
     }
 
     @Override
