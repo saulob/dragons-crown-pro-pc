@@ -783,6 +783,14 @@ Unlocks all Gallery content while enabled without changing save progress.	Desblo
 Enable Boss Battle	Ativar Batalha de Chefes
 Share Boss Battle Statistics	Compartilhar estatísticas da Batalha de Chefes
 Share Device Diagnostics	Compartilhar diagnósticos do dispositivo
+Quad Rendering	Renderização de quads
+Tessellation	Tesselação
+Geometry Shader	Geometry Shader
+Indexed Triangles (Experimental)	Triângulos indexados (experimental)
+How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.	Como o Vulkan desenha as formas de quatro cantos do jogo. Padrão usa tesselação. Geometry Shader e Triângulos indexados são rotas experimentais para GPUs que desenham alguns sprites ou sobreposições incorretamente. Aplica no próximo início do jogo.
+Android Performance Hints	Dicas de desempenho do Android
+Tells Android how much CPU time the game's simulation and rendering threads need each frame, so it can raise or lower CPU clocks. It may reduce stutter or heat on some devices. Applies at the next game start.	Informa ao Android quanto tempo de CPU as threads de simulação e renderização do jogo precisam a cada quadro, para que ele aumente ou reduza a frequência da CPU. Pode reduzir travadas ou aquecimento em alguns dispositivos. Aplica no próximo início do jogo.
+Needs Android 13 or newer.	Requer Android 13 ou mais recente.
 Sends one anonymous report after each game run: Android version, device and SoC model, GPU, graphics driver, RAM size group, display, render resolution, game and app version, frame rate and frame times, memory use, and how the run ended (normal exit, crash, freeze). No account, name, save, log, serial number or other device identifier is sent. Off discards reports not sent yet. Bug reports are separate and always ask first.	Envia um relatório anônimo após cada sessão de jogo: versão do Android, modelo do aparelho e do SoC, GPU, driver gráfico, faixa de RAM, tela, resolução de renderização, versão do jogo e do app, taxa de quadros e tempos de quadro, uso de memória e como a sessão terminou (saída normal, travamento, congelamento). Nenhuma conta, nome, save, log, número de série ou outro identificador do aparelho é enviado. Desligado descarta os relatórios ainda não enviados. Os relatórios de bug são separados e sempre perguntam antes.
 Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the community server, also without Online Play. No save, inventory or name is sent, and these statistics are never shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at the next game start.	Envia seus resultados da Batalha de Chefes (chefe, classe, nível, dificuldade, resultado, tempo de luta e integridade) ao servidor da comunidade, também sem Jogo Online. Nenhum save, inventário ou nome é enviado, e estas estatísticas nunca aparecem em rankings públicos: os rankings vêm do Jogo Online. Desligado descarta os resultados ainda não enviados. Vale a partir do próximo início do jogo.
 Not available for this build yet: its executable has not been checked.	Ainda não disponível nesta versão: o executável dela ainda não foi verificado.
@@ -1807,8 +1815,8 @@ GPU Driver	Driver de GPU
 Drivers are third-party native code that runs with the game. Import a driver package from a source you trust?	Drivers são código nativo de terceiros executado junto com o jogo. Importar um pacote de driver de uma fonte confiável?
 Automatic (Recommended)	Automático (Recomendado)
 System Driver	Driver do Sistema
-Mesa Turnip	Mesa Turnip
-Mesa Turnip Legacy	Mesa Turnip Legacy
+Turnip (Mesa)	Turnip (Mesa)
+Turnip Legacy (Mesa)	Turnip Legacy (Mesa)
 Imported driver	Driver importado
 (incompatible)	(incompatível)
 A GPU driver failed at an earlier start	Um driver de GPU falhou em um início anterior
@@ -1863,7 +1871,7 @@ Missing features	Recursos ausentes
 Turnip Legacy	Turnip Legacy
 The driver choice applies at the next game start.	A escolha de driver vale a partir do próximo início do jogo.
 The driver will be tried again at the next game start.	O driver será tentado de novo no próximo início do jogo.
-Recommended. Uses Mesa Turnip on Adreno 6xx and 7xx with Android 14 or newer, Mesa Turnip Legacy on Android 11 to 13 or after Mesa Turnip failed, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Mesa Turnip em Adreno 6xx e 7xx com Android 14 ou mais novo, o Mesa Turnip Legacy no Android 11 a 13 ou depois que o Mesa Turnip falhou, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
+Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 to 13 or after Turnip (Mesa) failed, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Turnip (Mesa) em Adreno 6xx e 7xx com Android 14 ou mais novo, o Turnip Legacy (Mesa) no Android 11 a 13 ou depois que o Turnip (Mesa) falhou, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
 The Vulkan driver of your phone's own Android system.	O driver Vulkan do próprio sistema Android do seu celular.
 Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Driver do Mesa para GPUs Qualcomm Adreno. Não funciona em Mali.
 Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver experimental do Mesa para GPUs Arm Mali, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.
@@ -1900,6 +1908,17 @@ The GPU driver failed at the last game start: %s	O driver de GPU falhou no últi
 Experimental	Experimental
 GPUs:	GPUs:
 Bundled driver	Driver incluído
+(suggested for this GPU)	(sugerido para esta GPU)
+Suggested for this GPU (experimental, chosen by you):	Sugerido para esta GPU (experimental, escolha sua):
+GPU memory mode	Modo de memória da GPU
+GPU memory modes:	Modos de memória da GPU:
+This driver uses SYSMEM on this GPU.	Este driver usa SYSMEM nesta GPU.
+GPU Memory Mode	Modo de memória da GPU
+GMEM (GPU Internal Memory)	GMEM (Memória interna da GPU)
+SYSMEM (System Memory)	SYSMEM (Memória do sistema)
+Automatic: chooses the appropriate rendering memory mode for your GPU and driver.	Automático: escolhe o modo de memória de renderização adequado para a sua GPU e o seu driver.
+GMEM: uses the GPU's internal memory and may improve performance.	GMEM: usa a memória interna da GPU e pode melhorar o desempenho.
+SYSMEM: uses system memory and may prevent graphics issues with some drivers.	SYSMEM: usa a memória do sistema e pode evitar problemas gráficos em alguns drivers.
 (picture OK)	(imagem correta)
 (picture problem)	(imagem com problema)
 Picture at the last start	Imagem do último início

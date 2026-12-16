@@ -76,6 +76,7 @@ struct DrawInfo {
     bool feedback_loop_supported = false;
     bool snapshot_used = false;
     bool first_use = false;
+    std::uint8_t quad_route = 0; // QuadListRoute::Route of the draw's pipeline
     std::uint8_t num_vertex_attribs = 0;
     std::array<VertexAttrib, kMaxSampledAttribs> vertex_attribs{};
     std::uint8_t ps_inputs = 0;
@@ -296,6 +297,8 @@ struct Route {
     bool static_pipeline_state = false;
     bool dynamic_vertex_input = false;
     bool feedback_loop = false;
+    const char* quad_requested = "unknown";
+    const char* quad_effective = "unknown";
 };
 
 struct Stats {
@@ -314,6 +317,8 @@ struct Stats {
     std::uint64_t interp_gap = 0;
     std::uint64_t integer_fix = 0;
     std::uint64_t provoking_last = 0;
+    std::array<std::uint64_t, 3> quad_direct{}; // direct quad list draws per QuadListRoute::Route
+    std::uint64_t quad_indirect_fallback = 0;   // indirect ones the triangles route left on tessellation
     std::array<std::uint64_t, kNumPrimTypes> prims{};
     std::uint64_t prims_other = 0;
     std::uint32_t pipelines = 0;
@@ -352,14 +357,15 @@ inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Rout
         prims = "none";
     }
     const auto u = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
-    char line[1024];
+    char line[1536];
     std::snprintf(
         line, sizeof(line),
         "Issue84 summary f=%u draws=%llu direct=%llu indirect=%llu indexed=%llu classified=%llu "
         "unclassified=%llu events=%u prims=%s tess_draws=%llu tess_pipes=%u pipes=%u%s blend=%llu "
         "snap=%llu hazard=c%llu/d%llu prov_last=%llu interp=flat%llu/driver%llu/aux%llu gap=%llu "
         "intfix=%llu fmt_fallback_pipes=d%u/c%u/unsupported%u route=interp:%s,static_state:%s,"
-        "vertex_input:%s,feedback_loop:%s samples=%u",
+        "vertex_input:%s,feedback_loop:%s samples=%u quad=requested:%s,effective:%s,"
+        "direct:tess%llu/geom%llu/tri%llu,indirect_fallback:%llu",
         frame, u(s.draws), u(s.draws - s.indirect), u(s.indirect), u(s.indexed), u(s.classified),
         u(s.draws - s.classified), unsigned(events), prims.c_str(), u(s.tess),
         unsigned(s.tess_pipelines), unsigned(s.pipelines), s.pipelines_saturated ? "+" : "",
@@ -369,7 +375,8 @@ inline std::string FormatSummary(std::uint32_t frame, const Stats& s, const Rout
         unsigned(s.depth_format_fallback), unsigned(s.color_format_fallback),
         unsigned(s.color_format_unsupported), r.interpolation, r.static_pipeline_state ? "yes" : "no",
         r.dynamic_vertex_input ? "dynamic" : "static", r.feedback_loop ? "yes" : "no",
-        unsigned(samples));
+        unsigned(samples), r.quad_requested, r.quad_effective, u(s.quad_direct[0]), u(s.quad_direct[1]),
+        u(s.quad_direct[2]), u(s.quad_indirect_fallback));
     return line;
 }
 
@@ -523,6 +530,14 @@ private:
         s.interp_gap += draw.interp_flags != 0 ? 1u : 0u;
         s.integer_fix += draw.interp_integer_fix != 0 ? 1u : 0u;
         s.provoking_last += draw.provoking_last ? 1u : 0u;
+        if (draw.prim_type == kQuadList) {
+            if (!draw.indirect && draw.quad_route < s.quad_direct.size()) {
+                ++s.quad_direct[draw.quad_route];
+            } else if (draw.indirect && draw.quad_route == 0 &&
+                       std::strcmp(route_.quad_effective, "triangles") == 0) {
+                ++s.quad_indirect_fallback;
+            }
+        }
         if (draw.prim_type < kNumPrimTypes) {
             ++s.prims[draw.prim_type];
         } else {

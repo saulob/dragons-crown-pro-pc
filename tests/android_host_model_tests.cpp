@@ -5,6 +5,7 @@
 
 #include "android_driver_catalog.h"
 #include "android_gpu_record.h"
+#include "dcp_adpf_core.h"
 #include "dcp_background.h"
 #include "dcp_touch_gesture.h"
 #include "game_surface_model.h"
@@ -21,11 +22,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 static int g_failures;
 
@@ -595,6 +598,121 @@ static void driver_fit_cases() {
     check(Choose(Request::System, phone).source == Source::System, "fit: the System Driver is always selectable");
 }
 
+// Stable Turnip v2 and the GPU memory mode: what each Adreno gets, and that nothing else is touched.
+static void driver_memory_cases() {
+    using namespace DcpVulkanDriver;
+    check(AdrenoModel(0x44050000) == 830 && AdrenoModel(0x44050001) == 830 && AdrenoModel(0x44050a31) == 840 &&
+              AdrenoModel(0x44030000) == 825 && AdrenoModel(0x44030a20) == 829 && AdrenoModel(0x44010200) == 812 &&
+              AdrenoModel(0x07010000) == 710 && AdrenoModel(0x43020000) == 720 && AdrenoModel(0x43020100) == 722 &&
+              AdrenoModel(0x43050a01) == 0 && AdrenoModel(0) == 0,
+          "memory: Adreno models from the KGSL chip id");
+    Facts phone;
+    phone.kgsl_device = true;
+    phone.chip_id = 0x44050001;
+    phone.api_level = 36;
+    phone.page_size = 4096;
+    phone.hooks_ready = true;
+    phone.bundled = driver_package("turnip", Family::Turnip, 34, "67");
+    phone.extra = driver_package("turnip-stable-v2", Family::Turnip, 34, "678");
+    phone.extra.memory_modes = "sysmem gmem";
+    phone.extra.sysmem_gpus = "710 720 722 830";
+    phone.extra.experimental_gpus = "710 720 722 812";
+    phone.extra.page_size = 16384;
+    const auto plan = [](const Facts& facts, Request request) {
+        return PlanMemory(request, Choose(request, facts), facts);
+    };
+
+    check(!Choose(Request::Auto, phone).Custom(), "memory: Automatic keeps the System Driver on Adreno 830");
+    check(plan(phone, Request::Auto).mode.empty() && plan(phone, Request::System).mode.empty(),
+          "memory: the System Driver is never given TU_DEBUG");
+    check(plan(phone, Request::Extra).mode == "sysmem", "memory: Automatic mode is SYSMEM on Adreno 830");
+    phone.memory_mode = "gmem";
+    check(plan(phone, Request::Extra).mode == "sysmem", "memory: GMEM is refused where the driver cannot use it");
+    phone.chip_id = 0x44050a31;
+    check(plan(phone, Request::Extra).mode == "gmem", "memory: the player's GMEM applies on Adreno 840");
+    phone.memory_mode.clear();
+    check(plan(phone, Request::Extra).mode.empty(), "memory: Automatic mode leaves Adreno 840 to the driver");
+    phone.memory_mode = "sysmem";
+    check(plan(phone, Request::Extra).mode == "sysmem", "memory: the player's SYSMEM applies");
+
+    phone.blocked = "extra:turnip-stable-v2\n";
+    phone.chip_id = 0x44050001;
+    const Choice recovery = Choose(Request::Extra, phone);
+    check(recovery.recovery && !recovery.Custom() && PlanMemory(Request::Extra, recovery, phone).mode.empty(),
+          "memory: the recovery after a failed driver carries no TU_DEBUG");
+    phone.blocked.clear();
+
+    Facts other = phone;
+    other.chip_id = 0x43050a01;
+    other.extra.memory_modes.clear();
+    check(plan(other, Request::Extra).mode.empty(), "memory: a driver that declares no modes is left alone");
+    other.extra = driver_package("panvk-kbase", Family::PanVK, 29);
+    other.kgsl_device = false;
+    other.mali_device = true;
+    check(plan(other, Request::Extra).mode.empty(), "memory: PanVK never gets TU_DEBUG");
+    Facts turnip = phone;
+    turnip.chip_id = 0x43050a01;
+    turnip.bundled.memory_modes = "sysmem gmem";
+    turnip.memory_mode = "gmem";
+    check(plan(turnip, Request::Turnip).mode == "gmem" && plan(turnip, Request::Auto).mode.empty(),
+          "memory: a forced mode belongs to the driver the player chose, not to Automatic");
+
+    check(MergeTuDebug("", "sysmem") == "sysmem" && MergeTuDebug("startup,nir", "sysmem") == "startup,nir,sysmem" &&
+              MergeTuDebug("gmem, startup", "sysmem") == "startup,sysmem" &&
+              MergeTuDebug("sysmem,noubwc", "gmem") == "noubwc,gmem" && MergeTuDebug("startup", "") == "startup",
+          "memory: other TU_DEBUG flags are preserved and only the rendering mode is replaced");
+
+    for (const std::uint32_t chip : {0x44010000u, 0x44030000u, 0x44030a20u, 0x44050001u, 0x44050a31u}) {
+        Facts device = phone;
+        device.chip_id = chip;
+        check(ModelFit(device.extra, device).fit == Fit::Declared && Incompatibility(device.extra, device).empty(),
+              "memory: Stable Turnip v2 declares Adreno 810, 825, 829, 830 and 840");
+    }
+    for (const std::uint32_t chip : {0x44010200u, 0x07010000u, 0x43020000u, 0x43020100u}) {
+        Facts device = phone;
+        device.chip_id = chip;
+        check(ModelFit(device.extra, device).fit == Fit::Unknown && Incompatibility(device.extra, device).empty(),
+              "memory: Adreno 812, 710, 720 and 722 are offered as experimental");
+    }
+    for (const std::uint32_t chip : {0x06030500u, 0x07030001u}) {
+        Facts device = phone;
+        device.chip_id = chip;
+        check(ModelFit(device.extra, device).fit == Fit::Declared, "memory: Adreno 6xx and 7xx are declared");
+    }
+    Facts mali = phone;
+    mali.kgsl_device = false;
+    mali.mali_device = true;
+    check(!Incompatibility(mali.extra, mali).empty() && Choose(Request::Extra, mali).refused,
+          "memory: Stable Turnip v2 is never loaded on Mali");
+    Facts old = phone;
+    old.api_level = 33;
+    check(Choose(Request::Extra, old).refused, "memory: Stable Turnip v2 needs Android API 34, not the 28 of meta.json");
+
+    const dcp::android_driver::Catalog catalog = dcp::android_driver::Parse(
+        "selected\textra\tturnip-stable-v2\nmemory\tsysmem\n"
+        "extra\t1\tst-1\tStable Turnip v2 26.2.3\t26.2.3\t34\t678\tsha\t\tturnip-stable-v2\tturnip\t1\tAdreno\t\t16384\n"
+        "traits\tturnip-stable-v2\tsysmem gmem\t710 720 722 830\t710 720 722 812\t830\twhitebelyash\n");
+    dcp::android_driver::Device device;
+    device.api_level = 36;
+    device.kgsl = true;
+    device.chip_id = 0x44050001;
+    device.page_size = 4096;
+    check(catalog.memory_mode == "sysmem" && catalog.drivers.size() == 1 && catalog.drivers[0].author == "whitebelyash" &&
+              dcp::android_driver::MemoryEntry(catalog, device) == &catalog.drivers[0] &&
+              dcp::android_driver::Suggested(catalog.drivers[0], device) &&
+              dcp::android_driver::NamesGpu(catalog.drivers[0].sysmem_gpus, device),
+          "memory: the launcher reads the modes, suggests the driver on Adreno 830 and requires SYSMEM there");
+    device.chip_id = 0x44050a31;
+    check(!dcp::android_driver::Suggested(catalog.drivers[0], device) &&
+              !dcp::android_driver::NamesGpu(catalog.drivers[0].sysmem_gpus, device),
+          "memory: Adreno 840 gets no suggestion and keeps GMEM available");
+    device.api_level = 33;
+    check(dcp::android_driver::MemoryEntry(catalog, device) == nullptr,
+          "memory: an incompatible driver offers no memory mode");
+    check(dcp::android_gpu::Parse("device=Adreno\ndriver_memory_mode=sysmem\n").driver_memory_mode == "sysmem",
+          "memory: the GPU record keeps the requested mode");
+}
+
 static std::string cache_folder(const char* key, const char* version, const char* sha, std::uint32_t driver_id,
                                 std::uint32_t driver_version = 0x6800000) {
     PipelineCachePolicy::DriverCacheIdentity identity;
@@ -1008,6 +1126,216 @@ static void touch_gesture_cases() {
 static bool g_keep_running = false;
 static int keep_running() { return g_keep_running ? 1 : 0; }
 
+namespace adpf_mock {
+
+struct Session {
+    std::vector<int32_t> tids;
+    int64_t target = 0;
+    std::vector<int64_t> reports;
+    bool closed = false;
+};
+
+struct Api final : dcp::adpf::Api {
+    bool available = true, can_set_threads = true, fail_create = false, fail_report = false;
+    std::vector<Session> sessions;
+    int creates = 0, closes = 0, updates = 0, set_threads = 0;
+    bool Available() const override { return available; }
+    void* Create(const int32_t* tids, size_t count, int64_t target_ns) override {
+        ++creates;
+        if (fail_create) return nullptr;
+        sessions.push_back({std::vector<int32_t>(tids, tids + count), target_ns, {}, false});
+        return reinterpret_cast<void*>(sessions.size());
+    }
+    Session& Of(void* session) { return sessions[reinterpret_cast<size_t>(session) - 1]; }
+    void Close(void* session) override {
+        ++closes;
+        Of(session).closed = true;
+    }
+    bool UpdateTarget(void* session, int64_t target_ns) override {
+        ++updates;
+        Of(session).target = target_ns;
+        return true;
+    }
+    bool ReportActual(void* session, int64_t actual_ns) override {
+        if (fail_report) return false;
+        Of(session).reports.push_back(actual_ns);
+        return true;
+    }
+    bool SetThreads(void* session, const int32_t* tids, size_t count) override {
+        if (!can_set_threads) return false;
+        ++set_threads;
+        Of(session).tids.assign(tids, tids + count);
+        return true;
+    }
+    int Open() const {
+        int open = 0;
+        for (const Session& session : sessions) open += !session.closed;
+        return open;
+    }
+};
+
+struct Clock final : dcp::adpf::Clock {
+    std::map<int32_t, int64_t> cpu;
+    int64_t ThreadCpuNs(int32_t tid) override {
+        const auto it = cpu.find(tid);
+        return it == cpu.end() ? -1 : it->second;
+    }
+};
+
+int g_lines;
+void CountLine(const char*) { ++g_lines; }
+
+// Advances every thread by its per-frame work and flips `frames` times at `interval_ns`.
+void Run(dcp::adpf::Controller& controller, Clock& clock, int64_t& now, int frames, int64_t interval_ns,
+         const std::map<int32_t, int64_t>& work) {
+    for (int i = 0; i < frames; ++i) {
+        now += interval_ns;
+        for (const auto& [tid, ns] : work)
+            if (clock.cpu.count(tid)) clock.cpu[tid] += ns;
+        controller.OnFlip(now);
+    }
+}
+
+} // namespace adpf_mock
+
+static void adpf_cases() {
+    using namespace dcp::adpf;
+    using adpf_mock::Run;
+    constexpr int64_t ms = 1'000'000;
+    const int64_t f60 = 16'683'350, f30 = 2 * f60, f120 = f60 / 2;
+
+    {
+        adpf_mock::Api api;
+        adpf_mock::Clock clock;
+        Controller off;
+        off.Configure(&api, &clock, nullptr, false, 34);
+        off.AddThread(Group::Frame, 10);
+        clock.cpu[10] = 0;
+        int64_t now = 0;
+        Run(off, clock, now, 10, f60, {{10, 5 * ms}});
+        check(!off.Active() && api.creates == 0, "adpf: Off never creates a session");
+
+        Controller old_android;
+        old_android.Configure(nullptr, &clock, nullptr, true, 30);
+        old_android.AddThread(Group::Frame, 10);
+        Run(old_android, clock, now, 10, f60, {{10, 5 * ms}});
+        check(!old_android.Available() && !old_android.Active() && api.creates == 0,
+              "adpf: Android 11/12 (no API) is unavailable and does nothing");
+
+        api.available = false;
+        Controller no_symbols;
+        no_symbols.Configure(&api, &clock, nullptr, true, 34);
+        check(!no_symbols.Available() && no_symbols.Describe().find("available=0") != std::string::npos,
+              "adpf: a libandroid without APerformanceHint is unavailable");
+    }
+
+    adpf_mock::Api api;
+    adpf_mock::Clock clock;
+    Controller hints;
+    adpf_mock::g_lines = 0;
+    hints.Configure(&api, &clock, adpf_mock::CountLine, true, 34);
+    hints.AddThread(Group::Tick, 1);
+    hints.AddThread(Group::Frame, 2);
+    hints.AddThread(Group::Frame, 3);
+    hints.AddThread(Group::Frame, -5);
+    clock.cpu = {{1, 0}, {2, 0}, {3, 0}};
+    int64_t now = 1'000 * ms;
+    Run(hints, clock, now, 3, f60, {{1, 6 * ms}, {2, 8 * ms}, {3, 3 * ms}});
+    check(api.creates == 2 && hints.HasSession(Group::Tick) && hints.HasSession(Group::Frame) &&
+              hints.ThreadCount(Group::Frame) == 2,
+          "adpf: one tick and one frame session; invalid tids are ignored");
+    check(api.sessions[0].target == kTickNs || api.sessions[1].target == kTickNs, "adpf: the tick session targets 59.94 Hz");
+    const adpf_mock::Session& frame = api.sessions[api.sessions[0].tids.size() == 2 ? 0 : 1];
+    check(!frame.reports.empty() && frame.reports.back() == 8 * ms,
+          "adpf: frame work is the busiest thread's CPU time, not the sum");
+
+    Run(hints, clock, now, 120, f60, {{1, 6 * ms}, {2, 8 * ms}, {3, 3 * ms}});
+    check(api.creates == 2 && api.Open() == 2, "adpf: steady frames never recreate sessions");
+    const int changes_at_60 = hints.TargetChanges();
+
+    Run(hints, clock, now, 240, f30, {{1, 6 * ms}, {2, 8 * ms}, {3, 3 * ms}});
+    check(hints.Target(Group::Frame) > 30 * ms && hints.Target(Group::Frame) <= kMaxTargetNs &&
+              hints.Target(Group::Tick) == kTickNs,
+          "adpf: 30 fps relaxes the frame target; the tick target stays");
+    Run(hints, clock, now, 480, f120, {{1, 3 * ms}, {2, 4 * ms}, {3, 3 * ms}});
+    check(hints.Target(Group::Frame) < 9 * ms && hints.Target(Group::Frame) >= kMinTargetNs,
+          "adpf: 120 fps (native high refresh) tightens the frame target");
+    const int64_t tick_report = api.sessions[api.sessions[0].tids.size() == 1 ? 0 : 1].reports.back();
+    check(tick_report == 3 * ms * kTickNs / f120, "adpf: two frames per tick report the tick's whole work");
+    check(hints.TargetChanges() > changes_at_60 && hints.TargetChanges() < 10,
+          "adpf: target changes are few and rate limited");
+
+    const size_t reports_before = frame.reports.size();
+    now += 2'000 * ms; // loading screen or pause: no flips for two seconds
+    hints.OnFlip(now);
+    Run(hints, clock, now, 1, f60, {{2, 900 * ms}});
+    check(api.sessions[api.sessions[0].tids.size() == 2 ? 0 : 1].reports.size() == reports_before,
+          "adpf: a long gap reports nothing and resets the baselines");
+
+    hints.SetBackground(true);
+    check(api.Open() == 0 && !hints.Active(), "adpf: the background closes both sessions");
+    Run(hints, clock, now, 30, f60, {{1, 6 * ms}, {2, 8 * ms}});
+    check(api.creates == 2, "adpf: nothing opens in the background");
+    hints.SetBackground(false);
+    Run(hints, clock, now, 3, f60, {{1, 6 * ms}, {2, 8 * ms}});
+    check(api.creates == 4 && api.Open() == 2, "adpf: returning to the foreground opens fresh sessions");
+
+    hints.AddThread(Group::Frame, 4);
+    clock.cpu[4] = 0;
+    Run(hints, clock, now, 120, f60, {{1, 6 * ms}, {2, 8 * ms}, {4, 1 * ms}});
+    check(api.set_threads == 1 && hints.ThreadCount(Group::Frame) == 3, "adpf: a late thread joins with setThreads");
+    clock.cpu.erase(3);
+    Run(hints, clock, now, 120, f60, {{1, 6 * ms}, {2, 8 * ms}, {4, 1 * ms}});
+    check(hints.ThreadCount(Group::Frame) == 2 && api.set_threads == 2, "adpf: an exited thread leaves the session");
+
+    api.can_set_threads = false;
+    const int creates = api.creates;
+    hints.RemoveThread(4);
+    Run(hints, clock, now, 120, f60, {{1, 6 * ms}, {2, 8 * ms}});
+    check(api.creates == creates + 1 && api.Open() == 2, "adpf: without setThreads (Android 13) the session is recreated");
+
+    hints.AddThread(Group::Frame, 1);
+    check(hints.ThreadCount(Group::Tick) == 0 && hints.ThreadCount(Group::Frame) == 2,
+          "adpf: a reused tid belongs only to its latest group");
+    hints.RemoveThread(Group::Frame, 1);
+    hints.AddThread(Group::Tick, 1);
+
+    hints.SetRequested(false);
+    check(api.Open() == 0, "adpf: turning it off live closes the sessions");
+    hints.SetRequested(true);
+    Run(hints, clock, now, 3, f60, {{1, 6 * ms}, {2, 8 * ms}});
+    check(api.Open() == 2, "adpf: turning it on live opens them again");
+
+    hints.Shutdown();
+    check(api.Open() == 0, "adpf: shutdown closes every session");
+    check(adpf_mock::g_lines > 0 && adpf_mock::g_lines <= kMaxLoggedEvents + 1, "adpf: logging is bounded");
+
+    hints.Configure(&api, &clock, nullptr, true, 34);
+    check(hints.ThreadCount(Group::Tick) == 0 && hints.ThreadCount(Group::Frame) == 0 && hints.SessionsCreated() == 0,
+          "adpf: a new run starts without the previous run's threads or sessions");
+
+    {
+        adpf_mock::Api failing;
+        failing.fail_create = true;
+        Controller broken;
+        broken.Configure(&failing, &clock, nullptr, true, 34);
+        broken.AddThread(Group::Frame, 2);
+        Run(broken, clock, now, 50, f60, {{2, 8 * ms}});
+        check(failing.creates == kMaxCreateFailures && !broken.HasSession(Group::Frame) && broken.Errors() == kMaxCreateFailures,
+              "adpf: a failing createSession is retried a bounded number of times");
+    }
+    {
+        adpf_mock::Api api33;
+        Controller idle;
+        idle.Configure(&api33, &clock, nullptr, true, 33);
+        idle.AddThread(Group::Frame, 2);
+        Run(idle, clock, now, 30, f60, {});
+        check(api33.Open() == 1 && api33.sessions[0].reports.empty(), "adpf: a frame without work (VSync wait) reports nothing");
+        for (size_t i = 0; i < kMaxThreadsPerGroup + 4; ++i) idle.AddThread(Group::Frame, 100 + static_cast<int32_t>(i));
+        check(idle.ThreadCount(Group::Frame) == kMaxThreadsPerGroup, "adpf: a group holds a bounded number of threads");
+    }
+}
+
 static void background_cases() {
     check(!DcpBackground::Paused(), "background: the foreground never pauses");
     DcpBackground::background.store(true);
@@ -1069,7 +1397,7 @@ static void driver_ui_cases() {
 
     namespace record = dcp::android_gpu;
     check(record::LastUsed(record::Parse("")).empty() && record::LastUsed(record::Parse("device=Mali-G57\nturnip=0\n")) == "System Driver" &&
-              record::LastUsed(record::Parse("device=Adreno\nturnip=1\n")) == "Mesa Turnip" &&
+              record::LastUsed(record::Parse("device=Adreno\nturnip=1\n")) == "Turnip (Mesa)" &&
               record::LastUsed(record::Parse("device=Mali-G57\nturnip=0\ndriver_family=panvk\ndriver_name=PanVK Faux123 2.0.0\n")) ==
                   "PanVK Faux123 2.0.0",
           "ui: the last used driver is the one the last game start loaded");
@@ -1154,14 +1482,14 @@ static void retroid_pocket6_cases() {
               Incompatibility(rp6.legacy, rp6).empty(),
           "rp6: Adreno 740 (0x43050a01) is a declared GPU of Turnip Legacy");
     check(Incompatibility(rp6.bundled, rp6).find("needs Android API 34; this device has API 33") != std::string::npos,
-          "rp6: Mesa Turnip is unavailable below its minimum API");
+          "rp6: Turnip (Mesa) is unavailable below its minimum API");
     const Choice automatic = Choose(Request::Auto, rp6);
     check(automatic.source == Source::Legacy && automatic.family == Family::Turnip && !automatic.recovery &&
-              automatic.reason.find("Mesa Turnip Legacy") != std::string::npos &&
+              automatic.reason.find("Turnip Legacy (Mesa)") != std::string::npos &&
               automatic.reason.find("API 34") != std::string::npos,
-          "rp6: Automatic loads Mesa Turnip Legacy and says why Mesa Turnip was skipped");
+          "rp6: Automatic loads Turnip Legacy (Mesa) and says why Turnip (Mesa) was skipped");
     check(DriverKey(automatic.source, rp6) == "legacy:turnip-legacy", "rp6: the recovery record names Turnip Legacy");
-    check(Choose(Request::Turnip, rp6).refused, "rp6: Mesa Turnip chosen by hand is refused, not loaded");
+    check(Choose(Request::Turnip, rp6).refused, "rp6: Turnip (Mesa) chosen by hand is refused, not loaded");
     check(Choose(Request::System, rp6).source == Source::System && !Choose(Request::System, rp6).refused,
           "rp6: the system driver chosen by hand is kept");
 
@@ -1188,7 +1516,7 @@ static void retroid_pocket6_cases() {
 
     Facts android14 = rp6;
     android14.api_level = 34;
-    check(Choose(Request::Auto, android14).source == Source::Bundled, "rp6: on API 34 Automatic keeps Mesa Turnip");
+    check(Choose(Request::Auto, android14).source == Source::Bundled, "rp6: on API 34 Automatic keeps Turnip (Mesa)");
 }
 
 // DCP-PGWAAY: AYN Odin3 Portal (Snapdragon 8 Elite, Adreno 830 chip id 0x44050000, KGSL, Android 15). Mesa Turnip and
@@ -1256,6 +1584,7 @@ static void odin3_portal_cases() {
 
 int main() {
     background_cases();
+    adpf_cases();
     gpu_record_cases();
     touch_gesture_cases();
     trophy_sound_cases();
@@ -1264,6 +1593,7 @@ int main() {
     driver_catalog_cases();
     driver_ui_cases();
     driver_fit_cases();
+    driver_memory_cases();
     driver_state_cases();
     driver_cache_cases();
     retroid_pocket6_cases();

@@ -102,6 +102,10 @@ inline constexpr char kAiCompanionCookingKey[] = "ai_companion_cooking";
 inline constexpr char kShareBossBattleStatisticsKey[] = "share_boss_battle_statistics";
 // Share Device Diagnostics (Android): one anonymous report per finished game run; Off by default.
 inline constexpr char kShareDeviceDiagnosticsKey[] = "share_device_diagnostics";
+// Quad Rendering (Android): the Vulkan route for quad lists; default and tessellation are the same route.
+inline constexpr char kQuadListRouteKey[] = "quad_list_route";
+// Android Performance Hints (android/native/dcp_adpf.h): Off by default; needs Android 13.
+inline constexpr char kAndroidPerformanceHintsKey[] = "android_performance_hints";
 // The controller chord that toggles Character Highlight for the player its controller drives (src/character_highlight_core.h).
 inline constexpr char kControllerCharacterHighlightKey[] = "controller_character_highlight";
 // The controller shortcut that opens the Comms Wheel in online rooms (src/dcp_comms.h).

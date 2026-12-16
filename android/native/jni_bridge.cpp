@@ -387,10 +387,10 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nat
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriver(
     JNIEnv* env, jclass, jstring request, jstring hook_dir, jstring health_dir, jstring blocked, jobjectArray bundled,
-    jobjectArray legacy, jobjectArray custom, jobjectArray extra, jstring recommendation) {
+    jobjectArray legacy, jobjectArray custom, jobjectArray extra, jstring recommendation, jstring memory_mode) {
     // {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size,
-    // models} (VulkanDriverStore.fields)
-    static constexpr jsize kFields = 12;
+    // models, memory modes, SYSMEM GPUs, experimental GPUs} (VulkanDriverStore.fields)
+    static constexpr jsize kFields = 15;
     const auto fields = [env](jobjectArray array) {
         std::array<std::string, kFields> out;
         const jsize count = array ? std::min(env->GetArrayLength(array), kFields) : 0;
@@ -404,7 +404,8 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
     const auto package = [](const std::array<std::string, kFields>& f) {
         return dcp_driver_package{f[0].c_str(), f[1].c_str(), f[2].c_str(), f[3].c_str(),
                                   f[4].c_str(), f[5].c_str(), f[6].c_str(), std::atoi(f[7].c_str()),
-                                  f[8].c_str(), f[9].c_str(), std::atol(f[10].c_str()), f[11].c_str()};
+                                  f[8].c_str(), f[9].c_str(), std::atol(f[10].c_str()), f[11].c_str(),
+                                  f[12].c_str(), f[13].c_str(), f[14].c_str()};
     };
     const auto ours = fields(bundled);
     const auto old = fields(legacy);
@@ -412,10 +413,10 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
     const auto chosen = fields(extra);
     const std::string request_text = String(env, request), hooks = String(env, hook_dir),
                       health = String(env, health_dir), failed = String(env, blocked),
-                      recommended = String(env, recommendation);
+                      recommended = String(env, recommendation), memory = String(env, memory_mode);
     const dcp_driver_selection selection{request_text.c_str(), hooks.c_str(), health.c_str(), failed.c_str(),
                                          package(ours), package(old), package(theirs), package(chosen),
-                                         recommended.c_str()};
+                                         recommended.c_str(), memory.c_str()};
     char message[1024] = "";
     const int result = dcp_vulkan_driver_configure(&selection, message, sizeof(message));
     return Java(env, (std::string(result == 0 ? "" : "NOT APPLIED: ") + message).c_str());

@@ -19,6 +19,7 @@
 #include <sys/resource.h>
 #endif
 #include "common/assert.h"
+#include "dcp_adpf_thread.h"
 #include "dcp_background.h"
 #include "dcp_frame_histogram.h"
 #include "dcp_frame_pacing.h"
@@ -175,6 +176,7 @@ bool VideoOutDriver::FlipWaitsForPresenter() {
 
 void VideoOutDriver::SwapThread(std::stop_token token) {
     Common::SetCurrentThreadName("dcp:present");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
     while (true) {
         std::function<void()> work;
         {
@@ -455,6 +457,7 @@ void VideoOutDriver::Flip(const Request& req) {
                                                 : 0);
 
     ReportFrameRate();
+    DcpAdpf::OnFlip();
 
     // Developer stall diagnostics (DcpStats::enabled): flip rate, frame time spread and stall causes, every 5 seconds.
     if constexpr (DcpStats::enabled) {

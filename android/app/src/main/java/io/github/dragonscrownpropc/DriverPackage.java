@@ -154,6 +154,11 @@ final class DriverPackage {
         final long pageSize;
         final String generations;
         final String models;
+        final String author;
+        final String memoryModes;
+        final String sysmemGpus;
+        final String experimentalGpus;
+        final String suggestGpus;
 
         private Pin(Map<String, String> values) throws Rejected {
             id = values.getOrDefault("id", "turnip");
@@ -171,6 +176,11 @@ final class DriverPackage {
             pageSize = parseInt(values.getOrDefault("page-size", "16384"), Integer.MAX_VALUE);
             generations = values.getOrDefault("generations", "").replace(" ", "");
             models = values.getOrDefault("models", "").trim();
+            author = values.getOrDefault("author", "").trim();
+            memoryModes = values.getOrDefault("memory-modes", "").trim();
+            sysmemGpus = values.getOrDefault("sysmem-gpus", "").trim();
+            experimentalGpus = values.getOrDefault("experimental-gpus", "").trim();
+            suggestGpus = values.getOrDefault("suggest-gpus", "").trim();
             if (!safeEntryName(packageName) || !safeLibraryName(library) || !id.matches("[a-z0-9][a-z0-9-]{0,63}")) {
                 throw new Rejected(Failure.BAD_META, "the driver descriptor names an invalid file or id");
             }

@@ -91,6 +91,8 @@ export const DRAGON_CLIENT = 'DCP-PC';
 const RELEASE_VERSION = /^()(\d{1,3}\.\d{1,3}\.\d{1,3})()$/;
 // Other projects may also report MAJOR.MINOR, a "v" and a pre-release tag: "1.4", "v1.9.6-beta".
 const DISPLAY_VERSION = /^(v?)(\d{1,4}(?:\.\d{1,4}){1,3})(-[0-9A-Za-z]{1,12}(?:\.[0-9A-Za-z]{1,12}){0,2})?$/i;
+// The Nintendo Switch port names no client and reports MAJOR.MINOR.
+const SWITCH_VERSION = /^()(\d{1,3}(?:\.\d{1,3}){1,2})()$/;
 export const PROJECTS = [
   { id: 'dragon', name: "Dragon's Crown Pro PC", clients: [DRAGON_CLIENT], versionPrefixes: [], version: RELEASE_VERSION },
   { id: 'opencrown', name: 'OpenCrown', clients: ['OpenCrown'], versionPrefixes: ['OpenCrown', 'OC'], version: DISPLAY_VERSION },
@@ -113,7 +115,7 @@ export function projectOf(client) {
 
 // A version as players read it, in its project's form, without a leading "v" or the client's own name ("OpenCrown 1.4" ->
 // "1.4"). Anything else is not shown, and nothing is ever made up.
-export function reportedVersion(text, client = '') {
+export function reportedVersion(text, client = '', platform = '') {
   if (typeof text !== 'string' || text.length > 32) return '';
   const id = projectOf(client);
   const project = PROJECTS.find((p) => p.id === id);
@@ -127,17 +129,20 @@ export function reportedVersion(text, client = '') {
       }
     }
   }
-  const match = (project?.version ?? (id === 'unknown' ? RELEASE_VERSION : DISPLAY_VERSION)).exec(rest);
+  const unnamed = reportedPlatform(platform) === 'Nintendo Switch' ? SWITCH_VERSION : RELEASE_VERSION;
+  const match = (project?.version ?? (id === 'unknown' ? unnamed : DISPLAY_VERSION)).exec(rest);
   return match ? match[2] + (match[3] ?? '') : '';
 }
 
 const PLATFORM_ALIASES = new Map([['windows', 'Windows'], ['win32', 'Windows'], ['win64', 'Windows'], ['linux', 'Linux'],
-  ['steamdeck', 'Steam Deck'], ['android', 'Android']]);
+  ['steamdeck', 'Steam Deck'], ['android', 'Android'], ['nsw', 'Nintendo Switch'], ['switch', 'Nintendo Switch'],
+  ['nintendoswitch', 'Nintendo Switch']]);
 
 // The platform as players read it: a known name in any case or spacing, else empty. Never guessed from anything else.
 export const reportedPlatform = (text) => (typeof text === 'string' ? PLATFORM_ALIASES.get(folded(text)) ?? '' : '');
 
-const clientPlatform = (text) => reportedPlatform(text) || 'Other';
+// Stored room masks index PLATFORM_ORDER, so a platform without a category of its own stays in Other.
+const clientPlatform = (text) => platformCategory(reportedPlatform(text));
 
 // A room remembers which project and platform pairs ever sat in it, one bit each; 0 means it was not tracked.
 export const clientBit = (client, platform) => 1 << (PROJECT_IDS.indexOf(projectOf(client)) * PLATFORM_ORDER.length
@@ -164,7 +169,7 @@ export function roomClass(projects) {
 }
 
 export function clientVersionValue(att) {
-  const version = reportedVersion(att.version, att.client);
+  const version = reportedVersion(att.version, att.client, att.platform);
   return `${projectOf(att.client)}|${version || (att.version ? 'Other' : 'Unknown')}`;
 }
 

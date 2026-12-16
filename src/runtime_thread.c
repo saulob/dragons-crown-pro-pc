@@ -9,6 +9,9 @@
 #include "runtime.h"
 #include "runtime_wait.h"
 #include "guest_cpu.h"
+#ifdef __ANDROID__
+#include "dcp_adpf.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,6 +403,9 @@ static void set_host_name(const char *name) {
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);
+#ifdef __ANDROID__
+    dcp_adpf_guest_thread_named(name);
+#endif
 }
 #ifdef _WIN32
 #define exit_setjmp(t) dcp_setjmp((t)->exit_jump)
@@ -434,6 +440,9 @@ static void *host_start(void *p) {
         if (!exit_setjmp(t)) t->result=t->entry(t->argument);
         runtime_thread_keys_cleanup();
     }
+#ifdef __ANDROID__
+    dcp_adpf_unregister_current_thread();
+#endif
     pthread_once(&finished_cond_once,finished_cond_init);
     pthread_mutex_lock(&lock); t->finished=1; ++exited;
 #ifndef _WIN32

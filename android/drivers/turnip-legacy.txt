@@ -2,7 +2,7 @@
 # turnip.txt, built for API 29 by a public CI workflow (no C11 thread or LIBC_R symbols, which need API 30).
 id              turnip-legacy
 role            legacy
-name            Mesa Turnip Legacy
+name            Turnip Legacy (Mesa)
 version         26.3.1
 family          turnip
 vendor          Mesa
@@ -21,6 +21,7 @@ min-api         29
 page-size       16384
 license         turnip-legacy-LICENSE.txt
 generations     6 7
+memory-modes    sysmem gmem
 needs           libhardware.so
 needs           liblog.so
 needs           libnativewindow.so

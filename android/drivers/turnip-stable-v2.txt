@@ -1,0 +1,38 @@
+# Stable Turnip v2: whitebelyash's community build of Mesa 26.2.3 for Adreno, experimental. Chosen by the player only.
+# Its meta.json says API 28, but the library is built for API 34: min-api is the real requirement.
+id              turnip-stable-v2
+role            extra
+name            Stable Turnip v2
+version         26.2.3
+family          turnip
+vendor          Mesa
+author          whitebelyash
+experimental    yes
+gpus            Adreno 6xx, 7xx and 8xx (812 experimental; 710, 720 and 722 unstable)
+mesa-commit     fbc44a3bcc21f8a503fde9cca99d8a7a8e3fb956
+source          https://github.com/whitebelyash/AdrenoToolsDrivers
+corresponding-source https://github.com/whitebelyash/mesa-unified/tree/fbc44a3bcc21f8a503fde9cca99d8a7a8e3fb956
+tag             stu_v2
+package         stable-turnip-V2.zip
+url             https://github.com/whitebelyash/AdrenoToolsDrivers/releases/download/stu_v2/stable-turnip-V2.zip
+sha256          426846964f9b9c3f182b9298a805e85c1f062a590f622cf4ddc9b0b5934a581e
+library         libvulkan_freedreno.so
+library-sha256  c2dc3ff00a1016bfc96e1513a7b0e21b92ea79d33fc8076b34e5fa70b0af8e9e
+min-api         34
+package-min-api 28
+page-size       16384
+license         turnip-stable-v2-LICENSE.txt
+generations     6 7 8
+# TU_DEBUG rendering modes this library accepts, and the Adreno models that must render without GMEM.
+memory-modes    sysmem gmem
+sysmem-gpus     710 720 722 830
+experimental-gpus 710 720 722 812
+suggest-gpus    830
+needs           libhardware.so
+needs           liblog.so
+needs           libnativewindow.so
+needs           libsync.so
+needs           libm.so
+needs           libz.so
+needs           libdl.so
+needs           libc.so

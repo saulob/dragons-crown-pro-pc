@@ -732,7 +732,7 @@ if ((test)); then
     run_test 'portable SRT walker program tests (pointer chains, integer ops, unreadable memory, malformed programs)' "$build_dir/bin/dcp-srt-program-tests"
     run_test 'portable equeue and Android boot runtime tests' "$build_dir/bin/dcp-equeue-boot-tests"
     run_test 'Android Vulkan smoke model tests (pattern, pixel readback reference, swapchain lifecycle decisions)' "$build_dir/bin/dcp-vulkan-smoke-model-tests"
-    run_test 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas)' "$build_dir/bin/dcp-android-host-model-tests"
+    run_test 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas, performance hint sessions)' "$build_dir/bin/dcp-android-host-model-tests"
     run_test 'Android pad tests (guest pad handle, on-screen controller without a gamepad, taps, merge with a gamepad)' "$build_dir/bin/dcp-android-pad-tests"
     run_test 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' "$build_dir/bin/dcp-pixel-diag-tests"
     run_test 'audio frames tests (8-channel mapping, volume, stereo fold, the Android sink ring)' "$build_dir/bin/dcp-audio-frames-tests"

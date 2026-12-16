@@ -15,6 +15,7 @@ struct AndroidGpuRecord {
     // Empty in records of 2.0.0, which named no package.
     std::string driver_key, driver_source, driver_family, driver_name, driver_request, driver_reason;
     bool driver_recovery = false;
+    std::string driver_memory_mode; // the TU_DEBUG mode requested from a bundled Turnip; empty when none
     std::string missing, fallbacks;
 };
 
@@ -52,6 +53,7 @@ inline AndroidGpuRecord Parse(std::string_view text) {
     record.driver_request = std::string(Line(text, "driver_request"));
     record.driver_reason = std::string(Line(text, "driver_reason"));
     record.driver_recovery = Line(text, "driver_recovery") == "1";
+    record.driver_memory_mode = std::string(Line(text, "driver_memory_mode"));
     record.missing = std::string(Line(text, "missing"));
     record.fallbacks = std::string(Line(text, "fallbacks"));
     record.known = !record.device.empty();
@@ -91,7 +93,7 @@ inline std::string LastUsed(const AndroidGpuRecord& record) {
     if (!record.driver_family.empty() && record.driver_family != "system" && !record.driver_name.empty()) {
         return record.driver_name;
     }
-    return record.turnip ? "Mesa Turnip" : "System Driver";
+    return record.turnip ? "Turnip (Mesa)" : "System Driver";
 }
 
 // True when the last run used another kind of driver than the one now selected; Auto matches either.

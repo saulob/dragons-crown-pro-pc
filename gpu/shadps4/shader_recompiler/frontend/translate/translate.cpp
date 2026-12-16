@@ -977,7 +977,7 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
             result = ir.FPMul(result, ir.Imm32(operand.output_modifier.multiplier));
         }
         if (operand.output_modifier.clamp) {
-            result = ir.FPSaturate(result);
+            result = ClampOutput(IR::F32{result});
         }
     }
 
@@ -997,6 +997,17 @@ void Translator::SetDst(const InstOperand& operand, const IR::U32F32& value) {
     }
 }
 
+/// Without DX10_CLAMP the clamp modifier keeps a NaN result, with it NaN becomes 0.
+IR::F32F64 Translator::ClampOutput(const IR::F32F64& value) {
+    if (runtime_info.props.dx10_clamp) {
+        return ir.FPSaturate(value);
+    }
+    if (value.Type() == IR::Type::F64) {
+        return ir.FPClamp(value, ir.Imm64(0.0), ir.Imm64(1.0));
+    }
+    return ir.FPClamp(value, ir.Imm32(0.0f), ir.Imm32(1.0f));
+}
+
 template <bool is_signed>
 void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
     IR::U32F32 result = value;
@@ -1005,7 +1016,7 @@ void Translator::SetDst16(const InstOperand& operand, const IR::U32F32& value) {
             result = ir.FPMul(result, ir.Imm32(operand.output_modifier.multiplier));
         }
         if (operand.output_modifier.clamp) {
-            result = ir.FPSaturate(result);
+            result = ClampOutput(IR::F32{result});
         }
     } else {
         if (operand.output_modifier.clamp) {
@@ -1062,7 +1073,7 @@ void Translator::SetDst64(const InstOperand& operand, const IR::U64F64& value_ra
                 ir.FPMul(value_untyped, ir.Imm64(f64(operand.output_modifier.multiplier)));
         }
         if (operand.output_modifier.clamp) {
-            value_untyped = ir.FPSaturate(value_untyped);
+            value_untyped = ClampOutput(IR::F32F64{value_untyped});
         }
     }
 
@@ -1106,7 +1117,7 @@ void Translator::SetDstPk(const InstOperand& operand, const pk_type<T>& value) {
 
     if constexpr (std::is_same_v<T, IR::F32>) {
         if (operand.output_modifier.clamp) {
-            v = {ir.FPSaturate(v.first), ir.FPSaturate(v.second)};
+            v = {IR::F32{ClampOutput(v.first)}, IR::F32{ClampOutput(v.second)}};
         }
     } else {
         if (operand.output_modifier.clamp) {

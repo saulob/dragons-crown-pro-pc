@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,6 +47,8 @@ struct State {
     Location extra;
     Facts facts;
     Choice choice;
+    MemoryPlan memory;
+    std::string memory_log;
     void* gipa = nullptr;
     std::string error;
     std::string loaded;
@@ -120,6 +123,9 @@ Package ReadPackage(const dcp_driver_package& in, Location& location) {
     package.library_sha256 = Text(in.library_sha256);
     package.page_size = in.page_size > 0 ? static_cast<std::size_t>(in.page_size) : 0;
     package.models = Text(in.models);
+    package.memory_modes = Text(in.memory_modes);
+    package.sysmem_gpus = Text(in.sysmem_gpus);
+    package.experimental_gpus = Text(in.experimental_gpus);
     if (!package.error.empty() || location.library.empty()) return package;
     if (!SafeLibraryName(location.library) || location.dir.empty() || !SafePackageId(package.id)) {
         package.error = "driver package " + package.name + " names an invalid library or id";
@@ -235,6 +241,43 @@ void* LoadSystem(State& s) {
 }
 
 #ifdef DCP_ADRENOTOOLS
+// Turnip reads TU_DEBUG once, at the process's first instance, and only falls back to these system properties when
+// the variable is unset: it is set before the library opens and taken back if that library does not stay loaded.
+class TurnipDebugFlags {
+public:
+    explicit TurnipDebugFlags(const std::string& mode) {
+        if (mode.empty()) return;
+        const char* current = std::getenv("TU_DEBUG");
+        had_ = current != nullptr;
+        previous_ = Text(current);
+        std::string flags = previous_;
+        for (const char* name : {"debug.mesa.tu.debug", "vendor.mesa.tu.debug", "mesa.tu.debug"}) {
+            if (had_ || !flags.empty()) break;
+            char value[PROP_VALUE_MAX] = "";
+            if (__system_property_get(name, value) > 0) flags = value;
+        }
+        value_ = MergeTuDebug(flags, mode);
+        applied_ = setenv("TU_DEBUG", value_.c_str(), 1) == 0;
+    }
+    TurnipDebugFlags(const TurnipDebugFlags&) = delete;
+    TurnipDebugFlags& operator=(const TurnipDebugFlags&) = delete;
+    ~TurnipDebugFlags() {
+        if (!applied_ || kept_) return;
+        if (had_) setenv("TU_DEBUG", previous_.c_str(), 1);
+        else unsetenv("TU_DEBUG");
+    }
+    void Keep() { kept_ = true; }
+    bool Applied() const { return applied_; }
+    const std::string& Value() const { return value_; }
+
+private:
+    std::string previous_;
+    std::string value_;
+    bool had_ = false;
+    bool applied_ = false;
+    bool kept_ = false;
+};
+
 std::string ReadMaps() {
     std::string text;
     FILE* maps = std::fopen("/proc/self/maps", "rb");
@@ -292,6 +335,18 @@ void* LoadPackage(State& s) {
     const std::string hooks = WithSlash(s.hook_dir);
     const std::string drivers = WithSlash(location.dir);
     WriteAttempt(s, "loading", "");
+    TurnipDebugFlags flags(s.memory.mode);
+    if (!s.memory.why.empty()) {
+        const std::string asked = s.facts.memory_mode.empty() ? std::string("automatic") : s.facts.memory_mode;
+        s.memory_log = "requested " + asked + ", " +
+                       (s.memory.mode.empty() ? std::string("TU_DEBUG left as it was")
+                        : flags.Applied() ? "asked the driver for " + s.memory.mode + " (TU_DEBUG=" + flags.Value() +
+                                                "; the driver does not report its mode)"
+                                          : "TU_DEBUG could not be set") +
+                       "; " + s.memory.why;
+        dcp_log("Vulkan driver: %s on chip %s: GPU memory mode %s", name.c_str(), ChipText(s.facts.chip_id).c_str(),
+                s.memory_log.c_str());
+    }
     dlerror();
     void* library = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(),
                                                drivers.c_str(), location.library.c_str(), nullptr, nullptr);
@@ -314,6 +369,7 @@ void* LoadPackage(State& s) {
         s.error = "package " + name + ": " + why;
         return nullptr;
     }
+    flags.Keep();
     s.loaded = std::string(FamilyKey(s.choice.family)) + " " + name + " (" + location.library + "): " + identity;
     WriteAttempt(s, "instance", "");
     return gipa;
@@ -340,6 +396,8 @@ void Load(State& s) {
     if (s.request != Request::Auto && !s.choice.recovery) return;
     s.choice.source = Source::System;
     s.choice.reason = "system driver (the driver package did not start: " + s.error + ")";
+    s.memory = {};
+    s.memory_log.clear();
     s.error.clear();
     s.gipa = LoadSystem(s);
 }
@@ -352,6 +410,7 @@ void Copy(const std::string& text, char* out, size_t cap) {
 void Decide(State& s) {
     GatherDevice(s);
     s.choice = Choose(s.request, s.facts);
+    s.memory = PlanMemory(s.request, s.choice, s.facts);
 }
 
 std::string PackageSummary(const Package& p, const char* none) {
@@ -367,7 +426,7 @@ extern "C" int dcp_vulkan_driver_configure(const dcp_driver_selection* in, char*
     static const dcp_driver_selection none{};
     const dcp_driver_selection& selection = in ? *in : none;
     std::string key = Text(selection.request) + '|' + Text(selection.hook_dir) + '|' + Text(selection.blocked) + '|' +
-                      Text(selection.recommendation);
+                      Text(selection.recommendation) + '|' + Text(selection.memory_mode);
     for (const dcp_driver_package* package :
          {&selection.bundled, &selection.legacy, &selection.custom, &selection.extra}) {
         key += '|' + Text(package->dir) + '|' + Text(package->library) + '|' + Text(package->error) + '|' +
@@ -394,6 +453,8 @@ extern "C" int dcp_vulkan_driver_configure(const dcp_driver_selection* in, char*
     s.facts.custom_present = !s.custom.library.empty() || !s.facts.custom.error.empty();
     s.facts.blocked = Text(selection.blocked);
     s.facts.recommendation = Text(selection.recommendation);
+    const std::string memory = Text(selection.memory_mode);
+    s.facts.memory_mode = memory == "sysmem" || memory == "gmem" ? memory : std::string();
     s.configured = true;
     Decide(s);
     Copy(s.choice.reason, message, cap);
@@ -450,6 +511,13 @@ extern "C" void dcp_vulkan_driver_describe(char* text, size_t cap) {
     out += "libadrenotools hooks: " + (s.facts.hooks_ready ? std::string("ready") : s.facts.hooks_error) + "\n";
     if (!s.facts.blocked.empty()) out += "failed at an earlier start: " + Single(s.facts.blocked) + "\n";
     out += "selection: " + s.choice.reason + "\n";
+    if (!s.memory.why.empty()) {
+        out += "GPU memory mode: " +
+               (s.attempted ? s.memory_log
+                            : (s.memory.mode.empty() ? std::string("left to the driver") : s.memory.mode) + "; " +
+                                  s.memory.why) +
+               "\n";
+    }
     if (s.attempted) out += "loaded: " + (s.gipa ? s.loaded : "FAILED: " + s.error) + "\n";
     Copy(out, text, cap);
 }
@@ -473,6 +541,7 @@ extern "C" void dcp_vulkan_driver_identity(char* text, size_t cap) {
     out += "driver_request=" + std::string(RequestKey(s.request)) + "\n";
     out += "driver_reason=" + Single(s.choice.reason) + "\n";
     if (s.choice.recovery) out += "driver_recovery=1\n";
+    if (custom && !s.memory.mode.empty()) out += "driver_memory_mode=" + s.memory.mode + "\n";
     Copy(out, text, cap);
 }
 

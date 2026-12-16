@@ -141,6 +141,7 @@ Shader::RuntimeInfo ShaderCache::BuildRuntimeInfo(const AmdGpu::Regs& regs, HwSt
         info.props.fp_denorm_mode16_64 = program.settings.fp_denorm_mode64;
         info.props.fp_round_mode32 = program.settings.fp_round_mode32;
         info.props.fp_round_mode16_64 = program.settings.fp_round_mode64;
+        info.props.dx10_clamp = program.settings.dx10_clamp;
     };
     if (hw_stage == HwStage::Vertex) {
         common(regs.vs_program);
@@ -350,6 +351,7 @@ Shader::Info* ShaderCache::GetCompute(const AmdGpu::ComputeProgram& program) {
     runtime_info.props.fp_denorm_mode16_64 = program.settings.fp_denorm_mode64;
     runtime_info.props.fp_round_mode32 = program.settings.fp_round_mode32;
     runtime_info.props.fp_round_mode16_64 = program.settings.fp_round_mode64;
+    runtime_info.props.dx10_clamp = program.settings.dx10_clamp;
     runtime_info.hw.cs.workgroup_size = {program.num_thread_x.full, program.num_thread_y.full,
                                          program.num_thread_z.full};
     runtime_info.hw.cs.tgid_enable = {program.IsTgidEnabled(0), program.IsTgidEnabled(1),

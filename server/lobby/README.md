@@ -410,9 +410,10 @@ Every protection below is invisible to a client that behaves, and none changes t
   list is not sent again. Refusals are counted as `public_lobby_limited`. A row holds the handle, the name, the relation and
   the client as reported: `client` (the hello name when it is 1 to 16 letters, digits, spaces, dots, underscores or dashes
   starting with a letter or digit, otherwise empty), `version` in the form its project uses (`MAJOR.MINOR.PATCH` for this
-  port and legacy clients, 2 to 4 numbers with an optional pre-release for OpenCrown and other clients; otherwise empty,
-  with `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck
-  or Android in any common spelling (otherwise empty). Friend rows, room members and search owners apply the same rule.
+  port and legacy clients, also `MAJOR.MINOR` from the Nintendo Switch port, 2 to 4 numbers with an optional pre-release
+  for OpenCrown and other clients; otherwise empty, with `version_unrecognized: true` when something else was sent) and
+  `platform` only when it is Windows, Linux, Steam Deck, Android or Nintendo Switch (`NSW`) in any common spelling
+  (otherwise empty). Friend rows, room members and search owners apply the same rule.
   See `docs/ONLINE.md`, Third-party clients.
 - **Established sockets**: a frame costs an invocation before any code can refuse it, so the lobby bounds how many an abusive
   socket gets and keeps that state in the socket's attachment, which a rebuilt object still has. Before sign-in a socket

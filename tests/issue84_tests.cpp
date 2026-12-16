@@ -175,6 +175,7 @@ void TestStaticPipelineKeyAudit() {
         "z_format",           "stencil_format",       "depth_clamp_enable",
         "prim_type",          "polygon_mode",         "clip_space",
         "provoking_vtx_last", "depth_clip_enable",    "quad_list_geometry",
+        "quad_list_triangles",
     };
     for (const char* field : key_fields) {
         CHECK(Contains(key_h, field));
@@ -250,7 +251,8 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 8u,
     };
-    const StoreIdentity current{
+    // 2.0.x float min/max/med3/clamp were not NaN-safe and keys had no quad list triangles route.
+    const StoreIdentity v20x{
         .vendor_id = 0x5143,
         .device_id = 0x1234,
         .driver_id = 10,
@@ -258,15 +260,26 @@ void TestCacheVersionInvalidation() {
         .shader_meta_version = 8u,
         .pipeline_key_version = 9u,
     };
+    const StoreIdentity current{
+        .vendor_id = 0x5143,
+        .device_id = 0x1234,
+        .driver_id = 10,
+        .shader_binary_version = 10u,
+        .shader_meta_version = 8u,
+        .pipeline_key_version = 10u,
+    };
     const auto old_blob = EncodeStoreIdentity(v141);
     const auto cur_blob = EncodeStoreIdentity(current);
     CHECK(CheckStore(old_blob, current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v161), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v170), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(EncodeStoreIdentity(v200), current) == StoreVerdict::Incompatible);
+    CHECK(CheckStore(EncodeStoreIdentity(v20x), current) == StoreVerdict::Incompatible);
     CHECK(CheckStore(cur_blob, current) == StoreVerdict::Reuse);
-    CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp"),
-                   "PipelineKeyVersion = 9u;"));
+    const std::string serialization =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
+    CHECK(Contains(serialization, "PipelineKeyVersion = 10u;"));
+    CHECK(Contains(serialization, "ShaderBinaryVersion = 10u;"));
 }
 
 void TestDiagnostics() {
@@ -454,6 +467,36 @@ void TestTessEmulatedDraws() {
     CHECK(off.GetStats().draws == 0);
 }
 
+// Direct quad draws are counted per route; indirect ones the triangles route cannot expand are counted apart.
+void TestQuadRouteCounters() {
+    using namespace DcpIssue84Diag;
+    Monitor mon;
+    mon.Init(kQualcommVendorId, "");
+    mon.SetRoute({.interpolation = "fallback", .quad_requested = "triangles", .quad_effective = "triangles"});
+    const auto sink = [](const char*) {};
+    DrawInfo quad{};
+    quad.prim_type = kQuadList;
+    for (const std::uint8_t route : {0, 1, 2, 2}) {
+        quad.quad_route = route;
+        mon.Observe(quad, sink);
+    }
+    quad.indirect = true;
+    quad.quad_route = 0;
+    mon.Observe(quad, sink);
+    quad.prim_type = 5;
+    mon.Observe(quad, sink);
+    CHECK(mon.GetStats().quad_direct[0] == 1 && mon.GetStats().quad_direct[1] == 1 &&
+          mon.GetStats().quad_direct[2] == 2 && mon.GetStats().quad_indirect_fallback == 1);
+    const std::string summary = FormatSummary(300, mon.GetStats(), {.quad_requested = "triangles",
+                                                                    .quad_effective = "triangles"}, 0);
+    CHECK(Contains(summary, "quad=requested:triangles,effective:triangles,direct:tess1/geom1/tri2,indirect_fallback:1"));
+
+    const std::string raster =
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
+    CHECK(Contains(raster, ".quad_requested = QuadListRoute::Key(QuadListRoute::Requested()),"));
+    CHECK(Contains(raster, "info.quad_route = static_cast<u8>(key.quad_list_triangles"));
+}
+
 void TestTessellationCornerSelection() {
     const std::string aux =
         ReadSource("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_quad_rect.cpp");
@@ -462,7 +505,7 @@ void TestTessellationCornerSelection() {
 
     const std::string raster =
         ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
-    CHECK(Contains(raster, "if (issue84_diag.Enabled()) {\n        ReportIssue84Diag(pipeline, is_indexed, num_indices, false);"));
+    CHECK(Contains(raster, "if (issue84_diag.Enabled()) {\n        ReportIssue84Diag(pipeline, is_indexed, regs.num_indices, false);"));
     CHECK(Contains(raster, "if (issue84_diag.Enabled()) {\n        ReportIssue84Diag(pipeline, is_indexed, 0, true);"));
     CHECK(Contains(raster, "issue84_diag.Observe(info,"));
     CHECK(Contains(raster, "issue84_diag.NotePipeline(info.pipeline_hash,"));
@@ -601,7 +644,20 @@ void TestQuadListRoute() {
     CHECK(Parse("geometry ") == Route::Tessellation);
     CHECK(Parse("1") == Route::Tessellation);
     CHECK(Parse("geometry") == Route::Geometry);
+    CHECK(Parse("triangles") == Route::Triangles);
+    CHECK(Parse("Triangles") == Route::Tessellation);
     CHECK(std::strcmp(Name(Route::Tessellation), "tessellation") == 0);
+    CHECK(Effective(Route::Geometry, false) == Route::Tessellation);
+    CHECK(Effective(Route::Geometry, true) == Route::Geometry);
+    CHECK(Effective(Route::Triangles, false) == Route::Triangles);
+
+    CHECK(UsesTriangles(Route::Triangles, true, true, false));
+    CHECK(!UsesTriangles(Route::Tessellation, true, true, false));
+    CHECK(!UsesTriangles(Route::Geometry, true, true, false));
+    CHECK(!UsesTriangles(Route::Triangles, false, true, false)); // RectList and other primitives keep their route
+    CHECK(!UsesTriangles(Route::Triangles, true, false, false)); // guest tessellation or geometry stages
+    CHECK(!UsesTriangles(Route::Triangles, true, true, true));   // indirect draws stay on tessellation
+    CHECK(!UsesGeometry(Route::Triangles, true, true, true));
 
     CHECK(UsesGeometry(Route::Geometry, true, true, true));
     CHECK(!UsesGeometry(Route::Tessellation, true, true, true));
@@ -621,12 +677,16 @@ void TestQuadListRoute() {
     CHECK(Contains(cache_cpp, "key.quad_list_geometry = QuadListRoute::UsesGeometry(\n        QuadListRoute::Requested(),"));
     CHECK(Contains(cache_cpp, "regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs,"));
     CHECK(Contains(cache_cpp, "instance.IsGeometryStageSupported());"));
-    CHECK(Contains(cache_cpp, "(regs.primitive_type == AmdGpu::PrimitiveType::QuadList && !geometry)"));
+    CHECK(Contains(cache_cpp, "(regs.primitive_type == AmdGpu::PrimitiveType::QuadList && !geometry &&\n                               !triangles)"));
+    CHECK(Contains(cache_cpp, "key.quad_list_triangles = QuadListRoute::UsesTriangles(\n        QuadListRoute::Requested(),"));
+    CHECK(Contains(cache_cpp, "sel.draw_indirect_params.indirect);"));
+    CHECK(Contains(cache_cpp, "(regs.enable_primitive_restart & 1) != 0 && !triangles, is_list, is_patch,"));
 
     const std::string pipe_cpp =
         ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
     CHECK(Contains(pipe_cpp, "return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency"));
-    CHECK(Contains(pipe_cpp, "key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;"));
+    CHECK(Contains(pipe_cpp, "if (key.quad_list_triangles) {\n        return vk::PrimitiveTopology::eTriangleList;"));
+    CHECK(Contains(pipe_cpp, "key.prim_type == AmdGpu::PrimitiveType::QuadList &&\n                              !key.quad_list_geometry && !key.quad_list_triangles;"));
     CHECK(Contains(pipe_cpp, "} else if (key.quad_list_geometry) {"));
     CHECK(Contains(pipe_cpp, "EmitQuadListGeometryShader(\n                fs_info, key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last,"));
     CHECK(Contains(pipe_cpp, ": mask_geometry_module);"));
@@ -639,12 +699,89 @@ void TestQuadListRoute() {
 
     const std::string raster =
         ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
-    CHECK(Contains(raster, "UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey().quad_list_geometry);"));
+    CHECK(Contains(raster, "UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey());"));
+    CHECK(Contains(raster, "(regs.enable_primitive_restart & 1) != 0 && !quad_list_triangles,"));
+    CHECK(Contains(raster, "num_indices = ResolveQuadListTriangles(pipeline, is_indexed, index_offset);"));
+    CHECK(Contains(raster, "draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed && !quad_triangles, true, false};"));
+    CHECK(Contains(raster, "if (!memory->IsValidGpuMapping(address, bytes)) {"));
+    CHECK(Contains(raster, "if (buffer_cache.IsRegionGpuModified(address, bytes)) {"));
+    CHECK(Contains(raster, "index_bind = {stream.Handle(), offset, vk::IndexType::eUint32};"));
+    CHECK(Contains(raster, ".indirect = true"));
+    CHECK(Contains(raster, "Quad lists: %s route requested, using %s\\n"));
     CHECK(Contains(raster, "rect_lists=tessellation quad_lists=%s"));
 
     const std::string boot = ReadSource("android/native/game_boot.c");
-    CHECK(Contains(boot, "if (strcmp(key, \"quad_list_route\") == 0) *(int *)user = strcmp(value, \"geometry\") == 0;"));
-    CHECK(Contains(boot, "setenv(\"DCP_QUAD_LIST_ROUTE\", \"geometry\", 1);"));
+    CHECK(Contains(boot, "*route = strcmp(value, \"geometry\") == 0 ? \"geometry\" : strcmp(value, \"triangles\") == 0 ? \"triangles\" : NULL;"));
+    CHECK(Contains(boot, "setenv(\"DCP_QUAD_LIST_ROUTE\", quad_list_route, 1);"));
+    CHECK(Contains(boot, "unsetenv(\"DCP_QUAD_LIST_ROUTE\");"));
+}
+
+void TestQuadListTriangleConversion() {
+    using namespace Vulkan::QuadListRoute;
+    using Out = std::vector<std::uint32_t>;
+    const auto emit16 = [](const Order& order, const std::vector<std::uint16_t>& in, bool restart, std::uint32_t restart_index) {
+        Out out(TriangleIndexCount(static_cast<std::uint32_t>(in.size())) + 1, 0xDEADu);
+        out.resize(EmitTriangles<std::uint16_t>(order, in.data(), static_cast<std::uint32_t>(in.size()), restart,
+                                                restart_index, out.data()));
+        return out;
+    };
+    const auto emit32 = [](const Order& order, const std::vector<std::uint32_t>& in, bool restart, std::uint32_t restart_index) {
+        Out out(TriangleIndexCount(static_cast<std::uint32_t>(in.size())) + 1, 0xDEADu);
+        out.resize(EmitTriangles<std::uint32_t>(order, in.data(), static_cast<std::uint32_t>(in.size()), restart,
+                                                restart_index, out.data()));
+        return out;
+    };
+
+    // Each triangle starts (first provoking) or ends (last provoking) on the quad's provoking vertex, and both keep
+    // the quad's winding v0 -> v1 -> v2 -> v3.
+    const Order first = TriangleOrder(false, false), last_host = TriangleOrder(true, true),
+                last_emulated = TriangleOrder(true, false);
+    CHECK((first == Order{0, 1, 2, 0, 2, 3}));
+    CHECK(first == TriangleOrder(false, true));
+    CHECK((last_host == Order{0, 1, 3, 1, 2, 3}));
+    CHECK((last_emulated == Order{3, 0, 1, 3, 1, 2}));
+    CHECK(first[0] == 0 && first[3] == 0 && last_host[2] == 3 && last_host[5] == 3 && last_emulated[0] == 3 &&
+          last_emulated[3] == 3);
+    const auto winding = [](const Order& order, int tri) {
+        const int a = order[tri * 3], b = order[tri * 3 + 1], c = order[tri * 3 + 2];
+        return ((b - a + 4) % 4 < (c - a + 4) % 4); // corners advance around the quad
+    };
+    for (const Order& order : {first, last_host, last_emulated}) {
+        CHECK(winding(order, 0) && winding(order, 1));
+    }
+
+    CHECK(TriangleIndexCount(0) == 0 && TriangleIndexCount(3) == 0 && TriangleIndexCount(4) == 6 &&
+          TriangleIndexCount(9) == 12);
+    CHECK(TriangleIndexCount(0xFFFFFFFFu) == std::uint64_t{0x3FFFFFFFu} * 6); // no 32-bit wrap
+    CHECK(TriangleIndexCount(0xFFFFFFFFu) > kMaxTriangleIndices);
+
+    CHECK((emit16(first, {10, 11, 12, 13}, false, 0) == Out{10, 11, 12, 10, 12, 13}));
+    CHECK((emit32(first, {70000, 70001, 70002, 70003}, false, 0) == Out{70000, 70001, 70002, 70000, 70002, 70003}));
+    CHECK((emit16(last_host, {4, 5, 6, 7, 8, 9, 10, 11}, false, 0) == Out{4, 5, 7, 5, 6, 7, 8, 9, 11, 9, 10, 11}));
+    CHECK((emit16(first, {1, 2, 3, 4, 5, 6}, false, 0) == Out{1, 2, 3, 1, 3, 4})); // trailing partial quad dropped
+    CHECK((emit16(first, {1, 2}, false, 0)).empty());
+
+    // A restart index ends the quad being assembled; the next quad starts after it.
+    CHECK((emit16(first, {1, 2, 0xFFFF, 3, 4, 5, 6}, true, 0xFFFF) == Out{3, 4, 5, 3, 5, 6}));
+    CHECK((emit32(first, {1, 2, 3, 4, 0xFFFFFFFFu, 5, 6, 7, 8}, true, 0xFFFFFFFFu) ==
+           Out{1, 2, 3, 1, 3, 4, 5, 6, 7, 5, 7, 8}));
+    CHECK((emit16(first, {1, 2, 0xFFFF, 3}, false, 0xFFFF) == Out{1, 2, 0xFFFF, 1, 0xFFFF, 3})); // restart off
+    CHECK((emit16(first, {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF}, true, 0xFFFF)).empty());
+
+    // Unaligned index data (an index offset into a byte buffer) reads correctly.
+    std::vector<std::uint8_t> bytes(1 + 4 * sizeof(std::uint16_t));
+    const std::uint16_t raw[4] = {20, 21, 22, 23};
+    std::memcpy(bytes.data() + 1, raw, sizeof(raw));
+    Out unaligned(6);
+    CHECK(EmitTriangles<std::uint16_t>(first, bytes.data() + 1, 4, false, 0, unaligned.data()) == 6);
+    CHECK((unaligned == Out{20, 21, 22, 20, 22, 23}));
+
+    Out sequential(12, 0xDEADu);
+    CHECK(EmitSequentialTriangles(first, 11, sequential.data()) == 12);
+    CHECK((sequential == Out{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7}));
+    Out none(1, 0xDEADu);
+    CHECK(EmitSequentialTriangles(first, 3, none.data()) == 0 && none[0] == 0xDEADu);
+    CHECK(EmitSequentialTriangles(first, 0, none.data()) == 0);
 }
 
 int main() {
@@ -655,10 +792,12 @@ int main() {
     TestCacheVersionInvalidation();
     TestDiagnostics();
     TestTessEmulatedDraws();
+    TestQuadRouteCounters();
     TestTessellationCornerSelection();
     TestPipelineFirstUseSamples();
     TestGeneratedStagesForwardClipDistances();
     TestQuadListRoute();
+    TestQuadListTriangleConversion();
     if (g_failures) {
         std::printf("issue #84 tests: %d failure(s)\n", g_failures);
         return 1;

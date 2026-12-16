@@ -17,6 +17,8 @@ const OPENCROWN = { game: GAME, online_protocol: 1, version: 'OpenCrown 1.4', pl
   client: 'OpenCrown' };
 const OPENCROWN_ANDROID = { ...OPENCROWN, version: 'OpenCrown 1.9.6', platform: 'Android' };
 const LEGACY = { game: GAME, online_protocol: 1, version: '2.0.0', platform: 'Linux', relay: true };
+// As the Nintendo Switch port sends it: no client, its own platform name and version.
+const SWITCH = { game: GAME, online_protocol: 1, version: '18.4', platform: 'NSW', relay: true };
 
 let address = 0;
 function greeted(env, fields) {
@@ -77,6 +79,27 @@ test('versions keep each project\'s form, lose a leading v or the client\'s own 
     ['Steam_Deck', 'Steam Deck'], ['SteamDeck', 'Steam Deck'], ['android', 'Android'], ['FreeBSD', ''], ['macOS', ''], ['', '']]) {
     assert.equal(reportedPlatform(text), shown, text);
   }
+});
+
+test('the Nintendo Switch port is shown with its platform and version and stays an unidentified client', () => {
+  for (const platform of ['NSW', 'nsw', 'Switch', 'Nintendo Switch']) assert.equal(reportedPlatform(platform), 'Nintendo Switch');
+  for (const [version, shown] of [['5.8', '5.8'], ['7.0', '7.0'], ['18.4', '18.4'], ['2.90', '2.90'], ['18', ''], ['v18.4', ''],
+    ['18.4-beta', '']]) {
+    assert.equal(reportedVersion(version, '', 'NSW'), shown, version);
+  }
+  assert.equal(reportedVersion('18.4', '', 'Windows'), '');
+  assert.equal(reportedVersion('18.4', ''), '');
+  assert.equal(reportedVersion('18.4', DRAGON_CLIENT, 'NSW'), '');
+  assert.deepEqual(clientsOfMask(clientBit('', 'NSW')), [{ project: 'unknown', platform: 'Other' }]);
+  const env = makeLobby();
+  const viewer = greeted(env, { ...DRAGON, name: 'Viewer', lobby: true });
+  greeted(env, { ...SWITCH, name: 'NX_Switch', lobby: true });
+  greeted(env, { ...SWITCH, name: 'NX_Unknown', platform: 'Other', lobby: true });
+  const rows = Object.fromEntries(viewer.call('lobby.list').players.map((p) => [p.name,
+    [p.client, p.version, p.platform, p.version_unrecognized === true]]));
+  assert.deepEqual(rows, { NX_Switch: ['', '18.4', 'Nintendo Switch', false], NX_Unknown: ['', '', '', true] });
+  const member = hosted(env, SWITCH).room.members[0];
+  assert.deepEqual([member.client, member.version, member.platform], ['', '18.4', 'Nintendo Switch']);
 });
 
 test('OpenCrown\'s hello as sent is accepted and shown as OpenCrown, its version and its platform in rooms and friends', () => {

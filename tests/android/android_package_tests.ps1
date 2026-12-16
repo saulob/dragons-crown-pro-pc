@@ -536,6 +536,8 @@ function Get-DriverBody([string]$Signature) {
 $androidOnly = [regex]::Match($launcherCpp, '(?s)#ifdef __ANDROID__\s+static std::string ReadText\(.*?#else\s+void DetectGraphics\(\)').Value
 $driverRows = Get-DriverBody 'void AndroidDriverPage::Rows(trg::Ui& ui) {'
 $shortcut = Get-DriverBody 'void AndroidDriverPage::Shortcut('
+Test-Case ([regex]::IsMatch($driverRows, 'Selector\(ui\);\s+MemoryMode\(ui\);') -and
+    ([regex]::Matches($driverPage, 'MemoryMode\(ui\)')).Count -eq 1) 'Android drivers: GPU Memory Mode sits directly below the driver selection, outside the information dialog'
 Test-Case ([regex]::IsMatch($launcherCpp, 'void PageDisplay\(trg::Ui& ui\) \{\s*const DcpAspectRatio[^\r\n]*\s*#ifdef __ANDROID__[^\r\n]*\s*GpuDriverRows\(ui\);') -and
     ([regex]::Matches($launcherCpp, 'GpuDriverRows\(ui\);')).Count -eq 1 -and $androidOnly.Contains('void GpuDriverRows(') -and
     $androidOnly.Contains('void GpuDriverShortcut(')) 'Android display: GPU Driver is the first section of Display, on Android only'
@@ -560,7 +562,9 @@ $driverCombo = Get-DriverBody 'void AndroidDriverPage::Selector(trg::Ui& ui) {'
 $driverNames = @(Get-ChildItem -LiteralPath (Join-Path $root 'android\drivers') -Filter '*.txt' |
         ForEach-Object { [regex]::Match((Get-Content -LiteralPath $_.FullName -Raw), '(?m)^name +([^\r\n]+?) *\r?$').Groups[1].Value } | Sort-Object)
 Test-Case ($driverCombo.Contains('DriverChoiceLabel(catalog, entry)') -and -not $driverCombo.Contains('Android API') -and -not $driverCombo.Contains('Experimental') -and
-    ($driverNames -join '|') -eq 'Mesa Turnip|Mesa Turnip Legacy|PanVK Faux123|PanVK JimVulkan|PanVK Kbase|Turnip Faux123') 'Android drivers: the list shows names and versions only'
+    ($driverNames -join '|') -eq 'PanVK Faux123|PanVK JimVulkan|PanVK Kbase|Stable Turnip v2|Turnip (Mesa)|Turnip Faux123|Turnip Legacy (Mesa)') 'Android drivers: the list shows names and versions only'
+Test-Case ($driverCombo.Contains('DriversByName(catalog)') -and $driverCombo.IndexOf('"Automatic (Recommended)"') -lt $driverCombo.IndexOf('DriversByName(catalog)') -and
+    $driverCombo.IndexOf('"System Driver"') -lt $driverCombo.IndexOf('DriversByName(catalog)')) 'Android drivers: Automatic and System stay first, the rest are listed by name'
 Test-Case ((Get-DriverBody 'void AndroidDriverPage::ImportedDialog(trg::Ui& ui) {').Contains('Select(*imported)') -and
     $launcherActivity.Contains('DriverCatalog.withImport(') -and $launcherActivity.Contains('pkg.id());')) 'Android drivers: an import is named and offered for selection'
 $gameBoot = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.c') -Raw
@@ -733,6 +737,17 @@ $cpuInit = $bootSource.IndexOf('guest_cpu_init(cpu_error, sizeof(cpu_error))')
 Test-Case ($cpuInit -gt 0 -and $bootSource.Contains('say(o, "STOP: guest CPU backend (%s) unavailable: %s\n"') -and
     $cpuInit -lt $bootSource.IndexOf('runtime_memory_reserve();') -and $cpuInit -lt $bootSource.IndexOf('runtime_low_map(') -and
     $cpuInit -lt $bootSource.IndexOf('if (start_video_core(')) '16 KiB pages: the boot stops with the reason before guest memory, the image or the video core'
+# FEX pops its call-return prediction stack on every guest ret; host entries must leave it balanced.
+$jniSource = Get-Content -LiteralPath (Join-Path $root 'android\native\jni_bridge.cpp') -Raw
+Test-Case ($fexSource -match 'mmap\(nullptr, kCallRetSize \+ 2 \* kCallRetGuard, PROT_NONE' -and $fexSource -match 'mprotect\(stack, kCallRetSize, PROT_READ \| PROT_WRITE\)' -and
+    $fexSource -match '(?s)if \(!t\.callret && !\(t\.callret = MapCallRetStack\(\)\)\) return false;\s*t\.fex = g_context->CreateThread') 'FEX: the call-return stack has a PROT_NONE guard page on each side and exists before the FEX thread'
+Test-Case ($fexSource -match '(?s)uint64_t CallOutermost\(.*?state\.callret_sp = PushEmptyCallRet\(CallRetHome\(t\)\);.*?ExecuteThread.*?if \(NoteGuestStop\(t, rsp \+ 8\) && !t\.left_early && state\.callret_sp != CallRetHome\(t\)\)\s*g_callret_unbalanced' -and
+    $fexSource -match '(?s)saved_callret_sp = state\.callret_sp;.*?HandleCallback\(t\.fex, entry\);.*?if \(state\.callret_sp != saved_callret_sp\) g_callret_unbalanced.*?state\.callret_sp = saved_callret_sp;') 'FEX: an outermost entry pushes the empty entry its final ret pops, nested entries are restored, imbalances are counted'
+Test-Case ($fexSource -match '(?s)sig == SIGSEGV && InCallRetGuard\(t, reinterpret_cast<uintptr_t>\(info->si_addr\)\) &&\s*g_context->IsAddressInCodeBuffer\(t\.fex, pc\) && IsCallRetAccess\(\*reinterpret_cast<const uint32_t\*>\(pc\)\)\) \{\s*context->uc_mcontext\.regs\[kCallRetSpRegister\] = CallRetHome\(t\);\s*g_callret_recentred\.fetch_add' -and
+    $fexSource.Contains('return (instruction & 0xfc000000u) == 0xa8000000u && ((instruction >> 5) & 31u) == kCallRetSpRegister;') -and
+    $jniSource -match 'OnFault\(int sig, siginfo_t\* info, void\* context\) \{\s*if \(guest_cpu_signal\(sig, info, context\)\) return;') 'FEX: only a JIT LDP/STP through x25 into a guard page re-centres the call-return stack, before the fatal handler'
+Test-Case ($fexSource -match '(?s)if \(t\.fex\) \{\s*g_context->DestroyThread\(t\.fex\);\s*g_contexts_destroyed\.fetch_add' -and $fexSource -match 'UnmapCallRetStack\(t\.callret\);' -and
+    (Get-Content -LiteralPath (Join-Path $root 'src\guest_selftest.c') -Raw).Contains('test_host_entries(&r);')) 'FEX: thread contexts are counted and released once; the guest self-test checks balanced entries and per-thread release'
 $probeSource = Get-Content -LiteralPath (Join-Path $root 'android\native\device_probe.c') -Raw
 Test-Case ($probeSource -match '(?s)if \(f->page_size != 4096\) \{.*?FEXCore runs only on 4 KiB-page kernels.*?\+\+blockers;') '16 KiB pages: the device report lists the page size as a blocker'
 
@@ -893,8 +908,9 @@ $mandatory = @{
     'panvk-faux123'   = @('extra', 'panvk', '29', '4096', '8f22191c20683d75e83bcd975a9263e1d24467a8ae8cc29df7d6b946ef425f1b', '31fdc15e5a8becd21e813bcd363eec4fcb50efc7f9df957149b696e72a6b15ba')
     'panvk-jimvulkan' = @('extra', 'panvk', '31', '16384', '7e97db4d79d81ec9461d1e0676b62a865561cb56e21c151693aa25ffbe749f1c', '80acd461bdf07f5fb99af5c7f516e272103340b6775c22dcd347a6d418c7ac0d')
     'panvk-kbase'     = @('extra', 'panvk', '29', '16384', '7e2e9987bbebefb06f52b2570e61e6208503d4d3a10a395b97aea9b6e1fad9e4', '62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348')
+    'turnip-stable-v2' = @('extra', 'turnip', '34', '16384', '426846964f9b9c3f182b9298a805e85c1f062a590f622cf4ddc9b0b5934a581e', 'c2dc3ff00a1016bfc96e1513a7b0e21b92ea79d33fc8076b34e5fa70b0af8e9e')
 }
-Test-Case ((@($byId.Keys | Sort-Object) -join ',') -eq (@($mandatory.Keys | Sort-Object) -join ',')) 'driver catalog: exactly the six mandatory drivers are bundled'
+Test-Case ((@($byId.Keys | Sort-Object) -join ',') -eq (@($mandatory.Keys | Sort-Object) -join ',')) 'driver catalog: exactly the seven mandatory drivers are bundled'
 foreach ($id in $mandatory.Keys) {
     $p = $byId[$id]
     if (-not $p) { Test-Case $false "driver catalog: $id is bundled"; continue }
@@ -903,11 +919,16 @@ foreach ($id in $mandatory.Keys) {
     Test-Case ($p.sha256 -eq $want[4] -and $p['library-sha256'] -eq $want[5]) "driver catalog: $id package and library SHA-256 are the audited ones"
     Test-Case ($p.url.StartsWith('https://github.com/') -and $p.url.EndsWith("/$($p.tag)/$($p.package)") -and $p['corresponding-source'].StartsWith('https://')) "driver catalog: $id is a pinned HTTPS release asset with its corresponding source"
     Test-Case (Test-Path -LiteralPath (Join-Path $root "android\licenses\drivers\$($p.license)") -PathType Leaf) "driver catalog: $id license notice present"
-    Test-Case (($p.family -eq 'panvk') -eq ($p.experimental -eq 'yes')) "driver catalog: $id is experimental exactly when it is PanVK"
+    Test-Case (($p.family -eq 'panvk' -or $id -eq 'turnip-stable-v2') -eq ($p.experimental -eq 'yes')) "driver catalog: $id is experimental exactly when it is PanVK or the community Turnip"
     Test-Case (-not @($p.Needs | Where-Object { $_ -match '^(libc\.so\.\d|ld-linux|libpthread|libkgsl|libadreno|libgsl)' }).Count) "driver catalog: $id needs only Bionic and platform libraries, no glibc or KGSL"
 }
 Test-Case ($byId['panvk-kbase'].package -match 'Android' -and $byId['panvk-kbase'].package -notmatch 'glibc|linux') 'driver catalog: PanVK Kbase is the Android/Bionic build'
-Test-Case ($byId['turnip'].generations -eq '6 7' -and $byId['turnip-legacy'].generations -eq '6 7' -and $byId['turnip-faux123'].generations -eq '6 7 8') 'driver catalog: Adreno generations of each Turnip'
+Test-Case ($byId['turnip'].generations -eq '6 7' -and $byId['turnip-legacy'].generations -eq '6 7' -and $byId['turnip-faux123'].generations -eq '6 7 8' -and $byId['turnip-stable-v2'].generations -eq '6 7 8') 'driver catalog: Adreno generations of each Turnip'
+Test-Case (-not @('turnip', 'turnip-legacy', 'turnip-faux123', 'turnip-stable-v2' | Where-Object { $byId[$_]['memory-modes'] -ne 'sysmem gmem' }).Count -and -not @($driverPins | Where-Object { $_.family -eq 'panvk' -and $_['memory-modes'] }).Count) 'driver catalog: the GPU memory modes are declared by every bundled Turnip and no PanVK'
+$stable = $byId['turnip-stable-v2']
+Test-Case ($stable.name -eq 'Stable Turnip v2' -and $stable.version -eq '26.2.3' -and $stable.author -eq 'whitebelyash' -and $stable.tag -eq 'stu_v2' -and $stable.package -ceq 'stable-turnip-V2.zip' -and $stable['mesa-commit'].StartsWith('fbc44a3bcc')) 'driver catalog: Stable Turnip v2 is the plain stu_v2 build, not the sync variant'
+Test-Case ($stable['package-min-api'] -eq '28' -and $stable['sysmem-gpus'] -eq '710 720 722 830' -and $stable['experimental-gpus'] -eq '710 720 722 812' -and $stable['suggest-gpus'] -eq '830') 'driver catalog: Stable Turnip v2 keeps its real minimum API and its SYSMEM, experimental and suggested GPUs'
+Test-Case (-not @($driverPins | Where-Object { $_.id -ne 'turnip-stable-v2' -and ($_['sysmem-gpus'] -or $_['suggest-gpus'] -or $_['package-min-api']) }).Count) 'driver catalog: no other driver is forced into SYSMEM or suggested'
 Test-Case ($byId['panvk-faux123'].models -eq 'G57 G77 G610 G615 G710' -and $byId['panvk-kbase'].models -eq 'G72 G52 G57 G78 G710 G615 G715 G720 G925 G1-Ultra' -and $byId['panvk-jimvulkan'].models -eq 'G31 G51 G52 G71 G72 G76 G57 G68 G77 G78 G610 G615 G710 G715 G720 G925 G1-Ultra') 'driver catalog: Mali models each PanVK upstream declares'
 Test-Case (-not $byId['panvk-faux123'].models.Contains('G715') -and $byId['panvk-faux123']['page-size'] -eq '4096') 'driver catalog: PanVK faux123 declares no G715 and needs 4 KiB pages'
 $turnipPin = $byId['turnip']
@@ -930,6 +951,13 @@ Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m
 Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^family\s+panvk', "family turnip")) 'driver pin: a Turnip descriptor needs generations'
 Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^models.*\n', '')) 'driver pin: a PanVK descriptor needs its Mali models'
 Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor -replace '(?m)^models\s+.*', 'models Mali-G57, G610')) 'driver pin: Mali models are plain G tokens'
+Test-Case (Test-DescriptorRejected 'panvk-kbase' ($validDescriptor + "memory-modes sysmem`n")) 'driver pin: a PanVK driver takes no TU_DEBUG memory mode'
+$stableDescriptor = (Get-Content -LiteralPath (Join-Path $root 'android\drivers\turnip-stable-v2.txt') -Raw) -replace "`r", ''
+Test-Case (-not (Test-DescriptorRejected 'turnip-stable-v2' $stableDescriptor)) 'driver pin: the Stable Turnip v2 descriptor is accepted'
+Test-Case (Test-DescriptorRejected 'turnip-stable-v2' ($stableDescriptor -replace '(?m)^package-min-api\s+\d+', 'package-min-api 35')) 'driver pin: the package minimum API cannot exceed the real one'
+Test-Case (Test-DescriptorRejected 'turnip-stable-v2' ($stableDescriptor -replace '(?m)^memory-modes\s+.*', 'memory-modes sysmem all')) 'driver pin: only the sysmem and gmem memory modes'
+Test-Case (Test-DescriptorRejected 'turnip-stable-v2' ($stableDescriptor -replace '(?m)^memory-modes\s+.*', 'memory-modes gmem')) 'driver pin: SYSMEM GPUs need the sysmem mode'
+Test-Case (Test-DescriptorRejected 'turnip-stable-v2' ($stableDescriptor -replace '(?m)^sysmem-gpus\s+.*', 'sysmem-gpus A830')) 'driver pin: Adreno models are plain numbers'
 $catalogDir = Join-Path $Scratch 'catalog'
 New-Item -ItemType Directory -Path $catalogDir | Out-Null
 foreach ($id in 'turnip', 'turnip-legacy') { Copy-Item -LiteralPath (Join-Path $root "android\drivers\$id.txt") -Destination $catalogDir }
@@ -998,6 +1026,10 @@ $other = $pin.Clone(); $other['min-api'] = '29'
 Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: a descriptor minimum other than the package''s rejected'
 $other = $pin.Clone(); $other['family'] = 'panvk'
 Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: a package of another family than its descriptor rejected'
+$other = $pin.Clone(); $other['min-api'] = '35'; $other['package-min-api'] = '34'
+Test-Case ($null -eq (Test-DriverPackage $published $other)) 'driver package: a declared package minimum is compared with meta.json'
+$other['package-min-api'] = '28'
+Test-Case ($null -ne (Test-DriverPackage $published $other)) 'driver package: a package minimum other than meta.json''s rejected'
 $nested = Join-Path $Scratch 'nested.zip'
 New-DriverZip $nested @{ 'meta.json' = $meta; '../vulkan.turnip.so' = $driver }
 Test-Case ($null -ne (Test-DriverPackage $nested $pin)) 'driver package: an entry outside the root rejected'
@@ -1183,9 +1215,13 @@ Test-Case ($healthSource -match 'case "fatal":\s*return what \+ " stopped the ga
 $launcherJava = Get-Content -Raw -LiteralPath (Join-Path $java 'LauncherActivity.java')
 Test-Case ([regex]::Matches($launcherJava, 'SessionOutcome\.killed\(exit\)').Count -eq 2) 'driver recovery: both outcome paths tell a kill from outside apart'
 Test-Case ($healthSource.Contains('"last_presented\t"') -and -not $healthSource.Contains('append("last_good')) 'driver health: the record names a presented frame, not a good picture'
-Test-Case ($driverStore.Contains('AUTO.equals(selected.request) ? DriverRecommendation.find(') -and $driverStore.Contains('custom, extra, recommendation)')) 'device recommendation: only Automatic passes one to the native policy'
+Test-Case ($driverStore.Contains('AUTO.equals(selected.request) ? DriverRecommendation.find(') -and $driverStore.Contains('custom, extra, recommendation, selected.memory)')) 'device recommendation: only Automatic passes one to the native policy'
 $jniDriver = [regex]::Match($jniSource, '(?s)NativeBridge_nativeVulkanDriver\(.*?\n\}').Value
-Test-Case ($jniDriver.Contains('jstring recommendation') -and $jniDriver.Contains('recommended.c_str()}')) 'device recommendation: the JNI selection carries it'
+Test-Case ($jniDriver.Contains('jstring recommendation') -and $jniDriver.Contains('recommended.c_str(), memory.c_str()}')) 'device recommendation: the JNI selection carries it'
+$turnipLoad = [regex]::Match($nativeDriverText, '(?s)void\* LoadPackage\(State& s\) \{.*?\n\}').Value
+$flagsAt = $turnipLoad.IndexOf('TurnipDebugFlags flags(s.memory.mode);')
+Test-Case ($flagsAt -ge 0 -and $flagsAt -lt $turnipLoad.IndexOf('adrenotools_open_libvulkan(') -and $turnipLoad.IndexOf('flags.Keep();') -gt $turnipLoad.IndexOf('VerifyPackage(')) 'GPU memory mode: TU_DEBUG is set before the package library opens and kept only when it answered'
+Test-Case ([regex]::Matches($nativeDriverText, '(?<!un)setenv\("TU_DEBUG"').Count -eq 2 -and $nativeDriverText.Contains('if (mode.empty()) return;') -and $nativeDriverText.Contains('unsetenv("TU_DEBUG")')) 'GPU memory mode: TU_DEBUG is only touched for a requested mode and restored otherwise'
 
 $bootSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\android\native\game_boot.c')
 Test-Case ($bootSource -match 'const DcpGpuConfig config = \{[^;]*features, 0\};') 'the Android video core config sets every field (headless is 0: a window and a real renderer), no -Wmissing-field-initializers'
@@ -1197,6 +1233,7 @@ Test-Case ($slow.TimedOut -and $null -eq $slow.ExitCode -and $slow.Seconds -lt 3
 Test-Case ($null -eq (Get-Process -Id $slow.ProcessId -ErrorAction SilentlyContinue)) 'and the process that timed out is stopped'
 $probeText = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\..\tools\build-android.ps1')
 Test-Case ($probeText.Contains('Invoke-BoundedProcess $clang') -and $probeText.Contains('$FexProbeTimeoutSeconds = 180')) 'the FEX toolchain probes run under the finite limit'
+Test-Case ($probeText.Contains("'vulkan-memory-allocator\LICENSE.txt'") -and $probeText.Contains("'VulkanMemoryAllocator\LICENSE'")) 'toolchain licenses: both MSYS2 VulkanMemoryAllocator folders are accepted'
 
 # Each argument reaches the program as written: empty, spaces, quotes, backslashes and shell characters.
 $echoScript = Join-Path $Scratch 'echo arguments (1).ps1'

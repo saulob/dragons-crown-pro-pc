@@ -101,6 +101,17 @@ function Read-DriverPin([string]$Descriptor) {
     if ($pin.family -eq 'panvk' -and $pin.models -cnotmatch '^G\d+(-Ultra|-Premium|-Pro)?( G\d+(-Ultra|-Premium|-Pro)?)*$') { throw "${Descriptor}: a PanVK package needs its upstream's Mali models (G57 G610 ...)" }
     if ($pin.role -ne 'extra' -and $pin.family -ne 'turnip') { throw "${Descriptor}: only Turnip is chosen automatically" }
     if ($pin['min-api'] -notmatch '^\d+$') { throw "${Descriptor}: min-api is not a number" }
+    # A package whose meta.json understates the API its library needs: min-api stays the real requirement.
+    if ($pin['package-min-api'] -and ($pin['package-min-api'] -notmatch '^\d+$' -or [int]$pin['package-min-api'] -gt [int]$pin['min-api'])) {
+        throw "${Descriptor}: package-min-api must be a number no newer than min-api"
+    }
+    if ($pin['memory-modes'] -and ($pin.family -ne 'turnip' -or $pin['memory-modes'] -cnotmatch '^(sysmem|gmem)( (sysmem|gmem))?$')) {
+        throw "${Descriptor}: memory-modes are sysmem and gmem, for Turnip only"
+    }
+    foreach ($key in 'sysmem-gpus', 'experimental-gpus', 'suggest-gpus') {
+        if ($pin[$key] -and $pin[$key] -notmatch '^\d{3}( \d{3})*$') { throw "${Descriptor}: $key lists Adreno models (830 ...)" }
+    }
+    if ($pin['sysmem-gpus'] -and $pin['memory-modes'] -cnotmatch '\bsysmem\b') { throw "${Descriptor}: sysmem-gpus needs the sysmem memory mode" }
     foreach ($key in 'sha256', 'library-sha256') {
         if ($pin[$key] -cnotmatch '^[0-9a-f]{64}$') { throw "${Descriptor}: $key is not a lowercase SHA-256" }
     }
@@ -204,7 +215,8 @@ function Test-DriverPackage([string]$Archive, $Pin) {
         $declared = @{}
         foreach ($property in $meta.PSObject.Properties) { $declared[$property.Name] = "$($property.Value)" }
         if ($declared['libraryName'] -cne $Pin['library']) { return "the package names '$($declared['libraryName'])', not $($Pin['library'])" }
-        if ($declared['minApi'] -ne $Pin['min-api']) { return "the package needs API '$($declared['minApi'])', the descriptor says $($Pin['min-api'])" }
+        $metaApi = if ($Pin['package-min-api']) { $Pin['package-min-api'] } else { $Pin['min-api'] }
+        if ($declared['minApi'] -ne $metaApi) { return "the package needs API '$($declared['minApi'])', the descriptor says $metaApi" }
         $text = "$($declared['name']) $($declared['description']) $($declared['author']) $($declared['backend']) $($Pin['library'])".ToLowerInvariant()
         $family = if ($text -match 'panvk|panfrost|panthor') { 'panvk' } elseif ($text -match 'turnip|freedreno') { 'turnip' } else { 'other' }
         if ($family -ne $Pin.family) { return "the package describes a $family driver, the descriptor says $($Pin.family)" }

@@ -17,7 +17,7 @@ struct Entry {
     bool installed = false;
     bool experimental = false;
     std::string id, stable_id, name, version, vendor, family = "turnip", library, description, author, sha, error,
-        generations, gpus, models;
+        generations, gpus, models, memory_modes, sysmem_gpus, experimental_gpus, suggest_gpus;
     int min_api = 0;
     int page_size = 0;
 
@@ -54,6 +54,7 @@ struct Catalog {
     std::vector<Rating> ratings;
     std::string recommended_id, recommended_why; // the bundled driver Automatic prefers on this exact device
     std::string imported_id; // the package the answered import added
+    std::string memory_mode; // the player's "sysmem" or "gmem" for the selected driver; empty for Automatic
 
     std::string RatingOf(std::string_view key) const {
         for (const Rating& rating : ratings) {
@@ -123,6 +124,17 @@ inline Catalog Parse(std::string_view text) {
             catalog.known = true;
             catalog.request = get(1);
             catalog.selected_id = get(2);
+        } else if (f[0] == "memory") {
+            catalog.memory_mode = get(1);
+        } else if (f[0] == "traits" && f.size() >= 7) {
+            for (Entry& entry : catalog.drivers) {
+                if (entry.Imported() || entry.stable_id != f[1]) continue;
+                entry.memory_modes = get(2);
+                entry.sysmem_gpus = get(3);
+                entry.experimental_gpus = get(4);
+                entry.suggest_gpus = get(5);
+                entry.author = get(6);
+            }
         } else if (f[0] == "soc") {
             catalog.soc = get(1);
         } else if (f[0] == "gpu" && f.size() >= 4) {
@@ -201,6 +213,9 @@ inline DcpVulkanDriver::Package PackageOf(const Entry& entry) {
     package.models = entry.models;
     package.page_size = entry.page_size > 0 ? static_cast<std::size_t>(entry.page_size) : 0;
     package.name = entry.name;
+    package.memory_modes = entry.memory_modes;
+    package.sysmem_gpus = entry.sysmem_gpus;
+    package.experimental_gpus = entry.experimental_gpus;
     return package;
 }
 
@@ -239,6 +254,24 @@ inline bool Relevant(const Entry& entry, const Device& device) {
     return device.kgsl;
 }
 
+// Whether an Adreno model list of a descriptor ("710 830") names this GPU.
+inline bool NamesGpu(const std::string& list, const Device& device) {
+    const int model = DcpVulkanDriver::AdrenoModel(device.chip_id);
+    return model != 0 && DcpVulkanDriver::DeclaresModel(list, std::to_string(model));
+}
+
+// A bundled driver suggested for this GPU; Automatic does not load it on that suggestion.
+inline bool Suggested(const Entry& entry, const Device& device) {
+    return !entry.Imported() && NamesGpu(entry.suggest_gpus, device) && Incompatibility(entry, device).empty();
+}
+
+// The selected bundled driver when its GPU memory mode can be chosen here, else null.
+inline const Entry* MemoryEntry(const Catalog& catalog, const Device& device) {
+    const Entry* entry = catalog.Selected();
+    if (!entry || entry->Imported() || entry->memory_modes.empty() || entry->family != "turnip") return nullptr;
+    return Incompatibility(*entry, device).empty() ? entry : nullptr;
+}
+
 // key=value lines of dcp_vulkan_driver_identity: the driver the next game start loads.
 struct Next {
     std::string key, family, name, reason;
@@ -272,9 +305,9 @@ inline std::string ChoiceName(const Catalog& catalog) {
     if (catalog.request == "auto" || catalog.request.empty()) return "Automatic (Recommended)";
     const Entry* entry = catalog.Selected();
     if (entry) return entry->Label();
-    if (catalog.request == "turnip-legacy") return "Mesa Turnip Legacy";
+    if (catalog.request == "turnip-legacy") return "Turnip Legacy (Mesa)";
     if (catalog.request == "extra") return "Bundled driver";
-    return catalog.request == "turnip" ? "Mesa Turnip" : "Imported driver";
+    return catalog.request == "turnip" ? "Turnip (Mesa)" : "Imported driver";
 }
 
 // The driver Automatic loads at the next start; empty for another choice or before the policy answered.

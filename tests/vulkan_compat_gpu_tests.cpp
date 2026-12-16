@@ -7,8 +7,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -16,6 +19,7 @@
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 
 #include "shader_recompiler/backend/spirv/emit_spirv_bda.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_nan_safe.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "shader_recompiler/profile.h"
 // The renderer's headers are built without -Wall; keep this file's own warnings on.
@@ -35,6 +39,7 @@
 #include "compat_store_comp.h"
 #include "fault_buffer_process_comp.h"
 #include "video_core/buffer_cache/fault_report.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -511,7 +516,7 @@ void TestRectQuadTessellation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore time
     gpu.Destroy(readback);
 }
 
-enum class QuadRoute { Tessellation, Geometry };
+enum class QuadRoute { Tessellation, Geometry, Triangles };
 
 constexpr u32 kQuadColors = 0, kQuadAffine = 1, kQuadTexture = 2, kQuadTranslucent = 3, kQuadPerspective = 4,
               kQuadFlat = 5;
@@ -537,6 +542,7 @@ struct QuadRig {
     Buffer readback{};
     Buffer upload{};
     Buffer indices{};
+    Buffer triangle_indices{};
     vk::Sampler sampler{};
     vk::DescriptorSetLayout set_layout{};
     vk::DescriptorPool descriptor_pool{};
@@ -586,6 +592,7 @@ void CreateQuadRig(QuadRig& rig) {
     rig.readback = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferDst);
     rig.upload = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferSrc);
     rig.indices = gpu.MakeBuffer(4 * sizeof(u16), vk::BufferUsageFlagBits::eIndexBuffer);
+    rig.triangle_indices = gpu.MakeBuffer(6 * sizeof(u32), vk::BufferUsageFlagBits::eIndexBuffer);
     auto* texels = static_cast<u8*>(rig.upload.mapped);
     for (u32 y = 0; y < Gpu::kSize; ++y) {
         for (u32 x = 0; x < Gpu::kSize; ++x) {
@@ -669,6 +676,7 @@ void DestroyQuadRig(QuadRig& rig) {
     rig.gpu.Destroy(rig.readback);
     rig.gpu.Destroy(rig.upload);
     rig.gpu.Destroy(rig.indices);
+    rig.gpu.Destroy(rig.triangle_indices);
 }
 
 /// The fragment inputs the renderer passes to the generated stages: a smooth parameter and a flat one.
@@ -700,7 +708,7 @@ const u8* DrawQuad(QuadRig& rig, QuadRoute route, const QuadCase& c) {
             {.stage = vk::ShaderStageFlagBits::eTessellationControl, .module = generated[0], .pName = "main"});
         stages.push_back(
             {.stage = vk::ShaderStageFlagBits::eTessellationEvaluation, .module = generated[1], .pName = "main"});
-    } else {
+    } else if (route == QuadRoute::Geometry) {
         generated.push_back(gpu.Module(EmitQuadListGeometryShader(fs, c.provoking_last, kSpirv13)));
         stages.push_back({.stage = vk::ShaderStageFlagBits::eGeometry, .module = generated[0], .pName = "main"});
     }
@@ -709,7 +717,9 @@ const u8* DrawQuad(QuadRig& rig, QuadRoute route, const QuadCase& c) {
     const bool blend = c.mode == kQuadTranslucent;
     const vk::PipelineVertexInputStateCreateInfo vertex_input{};
     const vk::PipelineInputAssemblyStateCreateInfo assembly{
-        .topology = tess ? vk::PrimitiveTopology::ePatchList : vk::PrimitiveTopology::eLineListWithAdjacency};
+        .topology = tess                              ? vk::PrimitiveTopology::ePatchList
+                    : route == QuadRoute::Triangles ? vk::PrimitiveTopology::eTriangleList
+                                                    : vk::PrimitiveTopology::eLineListWithAdjacency};
     const vk::PipelineTessellationStateCreateInfo tessellation{.patchControlPoints = 4};
     const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
     const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone, .lineWidth = 1.0f};
@@ -775,7 +785,17 @@ const u8* DrawQuad(QuadRig& rig, QuadRoute route, const QuadCase& c) {
     const std::array<s32, 2> push{s32(c.mode), s32(c.clip_mask)};
     cmd.pushConstants(rig.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 8,
                       push.data());
-    if (c.indexed) {
+    if (route == QuadRoute::Triangles) {
+        // The renderer's conversion; this device pipeline provokes with the first vertex, as without the extension.
+        namespace Route = Vulkan::QuadListRoute;
+        const Route::Order order = Route::TriangleOrder(c.provoking_last, false);
+        auto* out = static_cast<u32*>(rig.triangle_indices.mapped);
+        const u32 written = c.indexed ? Route::EmitTriangles<u16>(order, rig.indices.mapped, 4, false, 0, out)
+                                      : Route::EmitSequentialTriangles(order, 4, out);
+        CHECK(written == 6);
+        cmd.bindIndexBuffer(rig.triangle_indices.buffer, 0, vk::IndexType::eUint32);
+        cmd.drawIndexed(written, c.indexed ? 2 : 1, 0, c.indexed ? 4 : 0, 0);
+    } else if (c.indexed) {
         // A vertex offset of one quad and a second instance moved off the target, as guest draws use them.
         cmd.bindIndexBuffer(rig.indices.buffer, 0, vk::IndexType::eUint16);
         cmd.drawIndexed(4, 2, 0, 4, 0);
@@ -907,7 +927,7 @@ u32 CountQuadMismatches(QuadRoute route, const QuadCase& c, const u8* pixels) {
                 seen.insert(match);
             }
         }
-        if (route == QuadRoute::Geometry) {
+        if (route != QuadRoute::Tessellation) {
             expect(seen.size() == 1 && *seen.begin() == (c.provoking_last ? 3u : 0u));
         } else {
             expect(seen.size() <= 2);
@@ -922,7 +942,8 @@ u32 CountQuadMismatches(QuadRoute route, const QuadCase& c, const u8* pixels) {
 }
 
 /// Quad lists through the renderer's generated stages (DCP-PGWAAY, Issue #84): tessellation patches, the
-/// default, and the opt-in geometry route. Real shader paths, checked over both triangles and the diagonal.
+/// default, and the opt-in geometry and indexed triangles routes. Real shader paths, checked over both triangles
+/// and the diagonal.
 void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick, bool tessellation,
                                bool geometry) {
     QuadRig rig{gpu, pool, timeline, tick};
@@ -941,10 +962,11 @@ void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore tim
         {"clip emulation, y planes (components 1, 3)", kQuadAffine, true, 0b1010},
         {"clip emulation, all planes", kQuadAffine, true, 0b1111},
     };
-    for (const QuadRoute route : {QuadRoute::Tessellation, QuadRoute::Geometry}) {
+    for (const QuadRoute route : {QuadRoute::Tessellation, QuadRoute::Geometry, QuadRoute::Triangles}) {
         const bool tess = route == QuadRoute::Tessellation;
-        if (!(tess ? tessellation : geometry)) {
-            std::printf("  quad list %s route: not supported by this device\n", tess ? "tessellation" : "geometry");
+        const char* name = tess ? "tessellation" : route == QuadRoute::Geometry ? "geometry" : "indexed triangles";
+        if (route != QuadRoute::Triangles && !(tess ? tessellation : geometry)) {
+            std::printf("  quad list %s route: not supported by this device\n", name);
             continue;
         }
         for (const QuadCase& c : cases) {
@@ -952,8 +974,7 @@ void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore tim
                 continue; // the patch stages have no provoking vertex input
             }
             const u32 mismatches = CountQuadMismatches(route, c, DrawQuad(rig, route, c));
-            std::printf("  quad list %s route, %s: %u mismatched checks\n", tess ? "tessellation" : "geometry",
-                        c.name, mismatches);
+            std::printf("  quad list %s route, %s: %u mismatched checks\n", name, c.name, mismatches);
             CHECK(mismatches == 0);
         }
     }
@@ -1362,6 +1383,171 @@ void TestBdaPointer(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64&
     gpu.Destroy(faults);
 }
 
+constexpr u32 kNanResults = 6;
+
+/// A compute shader around the recompiler's NaN-safe float helpers: for each (a, b, c) it stores min(a, b),
+/// max(a, b), min3, max3, med3 and the DX10 clamp of a.
+std::vector<u32> NanSafeShader(u32 cases) {
+    using Sirit::Id;
+    namespace NanSafe = Shader::Backend::SPIRV::NanSafe;
+    Sirit::Module module{0x00010300};
+    module.AddCapability(spv::Capability::Shader);
+    module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    const Id void_type = module.TypeVoid();
+    const Id u1 = module.TypeBool();
+    const Id u32_type = module.TypeUInt(32);
+    const Id f32 = module.TypeFloat(32);
+    const Id uvec3 = module.TypeVector(u32_type, 3);
+    const Id array = module.TypeRuntimeArray(f32);
+    module.Decorate(array, spv::Decoration::ArrayStride, 4U);
+    const Id block = module.TypeStruct(array);
+    module.Decorate(block, spv::Decoration::Block);
+    module.MemberDecorate(block, 0, spv::Decoration::Offset, 0U);
+    const Id values = module.AddGlobalVariable(module.TypePointer(spv::StorageClass::StorageBuffer, block),
+                                               spv::StorageClass::StorageBuffer);
+    module.Decorate(values, spv::Decoration::DescriptorSet, 0U);
+    module.Decorate(values, spv::Decoration::Binding, 0U);
+    const Id element_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, f32);
+    const Id invocation =
+        module.AddGlobalVariable(module.TypePointer(spv::StorageClass::Input, uvec3), spv::StorageClass::Input);
+    module.Decorate(invocation, spv::Decoration::BuiltIn, spv::BuiltIn::GlobalInvocationId);
+
+    const Id entry =
+        module.OpFunction(void_type, spv::FunctionControlMask::MaskNone, module.TypeFunction(void_type));
+    module.AddLabel();
+    const Id id = module.OpCompositeExtract(u32_type, module.OpLoad(uvec3, invocation), 0U);
+    const Id zero_index = module.Constant(u32_type, 0U);
+    const auto element = [&](Id index) { return module.OpAccessChain(element_pointer, values, zero_index, index); };
+    const auto at = [&](u32 base, u32 stride, u32 offset) {
+        return module.OpIAdd(u32_type, module.Constant(u32_type, base + offset),
+                             module.OpIMul(u32_type, id, module.Constant(u32_type, stride)));
+    };
+    const Id a = module.OpLoad(f32, element(at(0, 3, 0)));
+    const Id b = module.OpLoad(f32, element(at(0, 3, 1)));
+    const Id c = module.OpLoad(f32, element(at(0, 3, 2)));
+    const Id zero = module.Constant(f32, 0.0f);
+    const Id one = module.Constant(f32, 1.0f);
+    const std::array<Id, kNanResults> results{
+        NanSafe::Min(module, f32, a, b),          NanSafe::Max(module, f32, a, b),
+        NanSafe::Min3(module, f32, a, b, c),      NanSafe::Max3(module, f32, a, b, c),
+        NanSafe::Med3(module, f32, u1, a, b, c),  NanSafe::Saturate(module, f32, zero, one, a)};
+    for (u32 i = 0; i < kNanResults; ++i) {
+        module.OpStore(element(at(cases * 3, kNanResults, i)), results[i]);
+    }
+    module.OpReturn();
+    module.OpFunctionEnd();
+    module.AddEntryPoint(spv::ExecutionModel::GLCompute, entry, "main", invocation);
+    module.AddExecutionMode(entry, spv::ExecutionMode::LocalSize, 1U, 1U, 1U);
+    return module.Assemble();
+}
+
+/// GCN V_MIN/MAX(3)_F32 return the operand that is not NaN; V_MED3_F32 is V_MIN3_F32 when any input is NaN;
+/// the DX10 clamp turns NaN into 0.
+std::array<float, kNanResults> GcnNanReference(float a, float b, float c) {
+    const auto min = [](float x, float y) { return std::isnan(x) ? y : std::isnan(y) ? x : std::fmin(x, y); };
+    const auto max = [](float x, float y) { return std::isnan(x) ? y : std::isnan(y) ? x : std::fmax(x, y); };
+    const float min3 = min(a, min(b, c));
+    const bool any_nan = std::isnan(a) || std::isnan(b) || std::isnan(c);
+    const float med3 = any_nan ? min3 : std::fmax(std::fmin(a, b), std::fmin(std::fmax(a, b), c));
+    const float saturate = std::isnan(a) ? 0.0f : std::fmin(std::fmax(a, 0.0f), 1.0f);
+    return {min(a, b), max(a, b), min3, max(a, max(b, c)), med3, saturate};
+}
+
+/// The NaN-safe helpers the recompiler emits for float min, max, min3, max3, med3 and the clamp modifier.
+void TestNanSafeFloatOps(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<std::array<float, 3>> cases{
+        {1.0f, 2.0f, 3.0f},   {3.0f, 1.0f, 2.0f},  {2.0f, 3.0f, 1.0f},   {-4.0f, 0.5f, 0.25f},
+        {nan, 2.0f, 3.0f},    {2.0f, nan, 3.0f},   {2.0f, 3.0f, nan},    {nan, 3.0f, 2.0f},
+        {nan, nan, 3.0f},     {nan, 3.0f, nan},    {3.0f, nan, nan},     {nan, nan, nan},
+        {-nan, 1.0f, 2.0f},   {inf, -inf, 0.0f},   {-inf, 5.0f, inf},    {nan, inf, -inf},
+        {-0.0f, 0.0f, 1.0f},  {0.0f, -0.0f, -1.0f}, {1.5f, 0.0f, 0.0f},  {-0.5f, 0.0f, 0.0f},
+        {inf, 0.0f, 0.0f},    {-inf, 0.0f, 0.0f},  {0.25f, nan, nan},    {1.0f, 1.0f, 1.0f},
+    };
+    const u32 count = u32(cases.size());
+    const vk::Device device = gpu.device;
+    const vk::DescriptorSetLayoutBinding binding{0, vk::DescriptorType::eStorageBuffer, 1,
+                                                 vk::ShaderStageFlagBits::eCompute};
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 1, .pBindings = &binding}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(NanSafeShader(count));
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer values = gpu.MakeBuffer(count * (3 + kNanResults) * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
+    auto* data = static_cast<float*>(values.mapped);
+    for (u32 i = 0; i < count; ++i) {
+        std::memcpy(data + i * 3, cases[i].data(), sizeof(cases[i]));
+    }
+    float* results = data + count * 3;
+    std::fill(results, results + count * kNanResults, 12345.0f);
+
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 1};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const vk::DescriptorBufferInfo info{values.buffer, 0, VK_WHOLE_SIZE};
+    device.updateDescriptorSets(vk::WriteDescriptorSet{.dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+                                                       .descriptorType = vk::DescriptorType::eStorageBuffer,
+                                                       .pBufferInfo = &info},
+                                {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+    cmd.dispatch(count, 1, 1);
+    const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                     .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                     .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    ++tick;
+    const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &tick};
+    const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                .commandBufferCount = 1,
+                                .pCommandBuffers = &cmd,
+                                .signalSemaphoreCount = 1,
+                                .pSignalSemaphores = &timeline};
+    CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+    const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+    CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+    // The sign of a zero result is not compared: SPIR-V leaves it open without SignedZeroInfNanPreserve.
+    static constexpr const char* kOps[kNanResults] = {"min", "max", "min3", "max3", "med3", "clamp"};
+    u32 mismatches = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const auto expected = GcnNanReference(cases[i][0], cases[i][1], cases[i][2]);
+        for (u32 op = 0; op < kNanResults; ++op) {
+            const float got = results[i * kNanResults + op];
+            const bool same = std::isnan(expected[op]) ? std::isnan(got) : got == expected[op];
+            if (!same) {
+                ++mismatches;
+                std::printf("  NaN-safe %s(%g, %g, %g): got %g, GCN gives %g\n", kOps[op], cases[i][0], cases[i][1],
+                            cases[i][2], got, expected[op]);
+            }
+        }
+    }
+    std::printf("  NaN-safe float min/max/min3/max3/med3/clamp: %u case(s), %u mismatch(es)\n", count, mismatches);
+    CHECK(mismatches == 0);
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(values);
+}
+
 void TestBufferRequirements(Gpu& gpu) {
     const vk::BufferCreateInfo info{.size = 1 << 20,
                                     .usage = vk::BufferUsageFlagBits::eStorageBuffer |
@@ -1540,6 +1726,7 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                 } else {
                     std::printf("  guest pointer lookup: no shaderInt64 on this device\n");
                 }
+                TestNanSafeFloatOps(gpu, pool, timeline, tick);
                 TestBufferRequirements(gpu);
                 CHECK(device.waitIdle() == vk::Result::eSuccess);
                 device.destroyCommandPool(pool);

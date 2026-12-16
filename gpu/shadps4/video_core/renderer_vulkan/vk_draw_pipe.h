@@ -25,6 +25,7 @@
 #include "common/assert.h"
 #include "common/thread.h"
 #include "common/types.h"
+#include "dcp_adpf_thread.h"
 #include "dcp_cpu.h"
 
 namespace Vulkan {
@@ -159,6 +160,7 @@ private:
 
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("dcp:DrawRec");
+        [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
         on_stage_b = true;
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;

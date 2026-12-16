@@ -25,6 +25,7 @@
 #include "dcp_present.h"
 #include "dcp_cpu.h"
 #include "dcp_threads.h"
+#include "dcp_adpf_thread.h"
 
 namespace Vulkan {
 
@@ -276,6 +277,7 @@ void Scheduler::SyncRecording() {
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("dcp:VkRecorder");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
     while (true) {
         // Spin briefly before sleeping: the next chunk usually follows within microseconds,
         // and a sleeping recorder costs the GPU thread a wake-up syscall per kick. With few

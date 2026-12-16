@@ -58,6 +58,9 @@ constexpr size_t kVeneerRetOffset = 10; // the ret after `syscall`
 constexpr size_t kChunk = 64 * 1024;
 constexpr size_t kVeneerSpace = 64ull << 20;
 constexpr size_t kTempStack = 1 << 20;
+constexpr size_t kCallRetSize = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE;
+constexpr size_t kCallRetGuard = 4096;
+constexpr int kCallRetSpRegister = 25; // FEX REG_CALLRET_SP on non-EC ARM64
 constexpr uint64_t kEnosys = static_cast<uint64_t>(-ENOSYS);
 
 struct HostFunction {
@@ -164,7 +167,7 @@ private:
 struct HostThread {
   FEXCore::Core::InternalThreadState* fex = nullptr;
   GuestSegments* segments = nullptr;
-  void* callret = nullptr;
+  uint8_t* callret = nullptr; // usable call-return stack, a guard page on each side
   void* own_stack = nullptr;
   uint64_t gs_base = 0;
   uint8_t* stack_top = nullptr;
@@ -174,12 +177,52 @@ struct HostThread {
   FEXCore::Core::CpuStateFrame* hle_frame = nullptr; // inside a host function the guest called
   uint32_t hle_id = 0;
   bool hle_replaced = false;
+  bool left_early = false; // guest_cpu_return_now abandoned the guest frames of this outermost call
   bool has_fault = false;
   GuestFault fault {};
   GuestContext fault_ctx {};
 };
 thread_local HostThread t_host;
 std::atomic<bool> g_halted {false};
+std::atomic<uint64_t> g_contexts_created {0}, g_contexts_destroyed {0}, g_callret_unbalanced {0}, g_callret_recentred {0};
+
+// The call-return stack only predicts returns: FEX pops an entry on every guest ret and checks it against the real return
+// address. Each host entry pushes the empty entry its final ret pops, as FEX's ExecuteJITCallback does for nested calls,
+// so balanced guest code leaves it where it started. The guard pages catch guest code that is not balanced.
+uint64_t CallRetHome(const HostThread& t) { return reinterpret_cast<uint64_t>(t.callret) + kCallRetSize / 4; }
+
+uint64_t PushEmptyCallRet(uint64_t callret_sp) {
+  const uint64_t top = callret_sp - 16;
+  std::memset(reinterpret_cast<void*>(top), 0, 16);
+  return top;
+}
+
+uint8_t* MapCallRetStack() {
+  void* region = mmap(nullptr, kCallRetSize + 2 * kCallRetGuard, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (region == MAP_FAILED) return nullptr;
+  uint8_t* stack = static_cast<uint8_t*>(region) + kCallRetGuard;
+  if (mprotect(stack, kCallRetSize, PROT_READ | PROT_WRITE) != 0) {
+    munmap(region, kCallRetSize + 2 * kCallRetGuard);
+    return nullptr;
+  }
+  return stack;
+}
+
+void UnmapCallRetStack(uint8_t* stack) {
+  if (stack) munmap(stack - kCallRetGuard, kCallRetSize + 2 * kCallRetGuard);
+}
+
+bool InCallRetGuard(const HostThread& t, uintptr_t address) {
+  if (!t.callret) return false;
+  const auto base = reinterpret_cast<uintptr_t>(t.callret);
+  return (address >= base - kCallRetGuard && address < base) ||
+         (address >= base + kCallRetSize && address < base + kCallRetSize + kCallRetGuard);
+}
+
+// The JIT reaches the stack only through 64-bit LDP/STP with x25 as base; any other access to a guard page is a real fault.
+bool IsCallRetAccess(uint32_t instruction) {
+  return (instruction & 0xfc000000u) == 0xa8000000u && ((instruction >> 5) & 31u) == kCallRetSpRegister;
+}
 
 // Makes the veneer's ret leave the current guest level: a nested callback returns to its host caller through FEX's
 // CALLBACKRET, the outermost call reaches the exit stub.
@@ -284,17 +327,14 @@ bool EnsureThread() {
     t.own_stack = stack;
     t.stack_top = static_cast<uint8_t*>(stack) + kTempStack;
   }
+  // Mapped before the FEX thread exists: a thread without its call-return stack must not run guest code.
+  if (!t.callret && !(t.callret = MapCallRetStack())) return false;
   t.fex = g_context->CreateThread(0, reinterpret_cast<uint64_t>(t.stack_top) - 16);
   if (!t.fex) return false;
-  t.callret = mmap(nullptr, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (t.callret == MAP_FAILED) {
-    t.callret = nullptr;
-    return false;
-  }
+  g_contexts_created.fetch_add(1, std::memory_order_relaxed);
   t.fex->CallRetStackBase = t.callret;
   auto& state = t.fex->CurrentFrame->State;
-  state.callret_sp = reinterpret_cast<uint64_t>(t.callret) + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE / 4;
+  state.callret_sp = CallRetHome(t);
   t.segments = new GuestSegments;
   t.segments->Initialize(state);
   // The eboot reads its TCB through gs (boot image fs:[0] loads rewritten to gs:[0]); modules may still use fs.
@@ -374,9 +414,13 @@ uint64_t CallOutermost(uintptr_t entry, const CallArgs& call, uint64_t rsp_top) 
   SetArguments(state, call, rsp);
   state.gregs[REG_RSP] = rsp;
   state.rip = entry;
+  // No guest frame of this thread is live, so earlier entries are stale.
+  state.callret_sp = PushEmptyCallRet(CallRetHome(t));
   t.depth = 1;
+  t.left_early = false;
   g_context->ExecuteThread(t.fex);
-  NoteGuestStop(t, rsp + 8);
+  if (NoteGuestStop(t, rsp + 8) && !t.left_early && state.callret_sp != CallRetHome(t))
+    g_callret_unbalanced.fetch_add(1, std::memory_order_relaxed);
   return state.gregs[REG_RAX];
 }
 
@@ -500,6 +544,9 @@ uint64_t guest_call_xmm(uintptr_t entry, const uint64_t* args, unsigned count, c
   std::memcpy(saved_gregs, state.gregs, sizeof(saved_gregs));
   const uint64_t saved_rip = state.rip;
   auto saved_xmm = state.xmm;
+  // HandleCallback pushes the empty entry the callee's final ret pops. Restoring also covers a callee that left it
+  // unbalanced; only that callee's own entries lie below this point.
+  const uint64_t saved_callret_sp = state.callret_sp;
   // Below the caller's frame. ExecuteJITCallback pushes its return address 16 bytes lower, so an rsp 8 past a 16-byte
   // boundary gives the callee the SysV entry alignment (rsp + 8 a multiple of 16).
   const uint64_t rsp = ((state.gregs[REG_RSP] - 256) & ~uint64_t(15)) - 8;
@@ -515,6 +562,8 @@ uint64_t guest_call_xmm(uintptr_t entry, const uint64_t* args, unsigned count, c
   std::memcpy(state.gregs, saved_gregs, sizeof(saved_gregs));
   state.rip = saved_rip;
   state.xmm = saved_xmm;
+  if (state.callret_sp != saved_callret_sp) g_callret_unbalanced.fetch_add(1, std::memory_order_relaxed);
+  state.callret_sp = saved_callret_sp;
   return result;
 }
 
@@ -548,8 +597,11 @@ void guest_set_stack(void* stack_top) { t_host.stack_top = static_cast<uint8_t*>
 void guest_cpu_thread_exit(void) {
   HostThread& t = t_host;
   if (t.depth) return;
-  if (t.fex) g_context->DestroyThread(t.fex);
-  if (t.callret) munmap(t.callret, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE);
+  if (t.fex) {
+    g_context->DestroyThread(t.fex);
+    g_contexts_destroyed.fetch_add(1, std::memory_order_relaxed);
+  }
+  UnmapCallRetStack(t.callret);
   if (t.own_stack) munmap(t.own_stack, kTempStack);
   delete t.segments;
   t = HostThread {};
@@ -573,12 +625,20 @@ void guest_cpu_invalidate_code(uint64_t address, uint64_t size) {
 }
 
 int guest_cpu_signal(int sig, void* info_, void* context_) {
-  // Misaligned guest atomics in translated code raise SIGBUS with BUS_ADRALN; FEX fixes them up.
   auto* info = static_cast<siginfo_t*>(info_);
   auto* context = static_cast<ucontext_t*>(context_);
   HostThread& t = t_host;
-  if (sig != SIGBUS || !info || !context || !t.fex || info->si_code != BUS_ADRALN) return 0;
+  if (!info || !context || !t.fex) return 0;
   const auto pc = static_cast<uintptr_t>(context->uc_mcontext.pc);
+  // Re-centring loses only predictions; every pop is still checked against the real return address.
+  if (sig == SIGSEGV && InCallRetGuard(t, reinterpret_cast<uintptr_t>(info->si_addr)) &&
+      g_context->IsAddressInCodeBuffer(t.fex, pc) && IsCallRetAccess(*reinterpret_cast<const uint32_t*>(pc))) {
+    context->uc_mcontext.regs[kCallRetSpRegister] = CallRetHome(t);
+    g_callret_recentred.fetch_add(1, std::memory_order_relaxed);
+    return 1;
+  }
+  // Misaligned guest atomics in translated code raise SIGBUS with BUS_ADRALN; FEX fixes them up.
+  if (sig != SIGBUS || info->si_code != BUS_ADRALN) return 0;
   if (!g_context->IsAddressInCodeBuffer(t.fex, pc)) return 0;
   auto* registers = reinterpret_cast<uint64_t*>(context->uc_mcontext.regs);
   const auto adjustment = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(
@@ -629,12 +689,20 @@ int guest_cpu_return_now(uint64_t retval) {
     if (!LeaveGuestLevel(t, st, retval)) return 0;
   } else {
     // Thread exit abandons nested levels on purpose.
+    t.left_early = true;
     st.gregs[REG_RAX] = retval;
     st.gregs[REG_RSP] = t.outer_exit_rsp - 8;
     std::memcpy(reinterpret_cast<void*>(st.gregs[REG_RSP]), &g_exit_hlt, 8);
   }
   t.hle_replaced = true;
   return 1;
+}
+
+void guest_cpu_stats(GuestCpuStats* out) {
+  out->contexts_created = g_contexts_created.load(std::memory_order_relaxed);
+  out->contexts_destroyed = g_contexts_destroyed.load(std::memory_order_relaxed);
+  out->callret_unbalanced = g_callret_unbalanced.load(std::memory_order_relaxed);
+  out->callret_recentred = g_callret_recentred.load(std::memory_order_relaxed);
 }
 
 void guest_cpu_halt(void) { g_halted.store(true, std::memory_order_release); }

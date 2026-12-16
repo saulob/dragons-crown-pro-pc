@@ -641,6 +641,7 @@ typedef struct {
     uintptr_t mix;
     uint64_t seed;
     int ok;
+    int exit_twice;
 } ThreadJob;
 
 /* Each host thread gets its own guest state; calls on one must never see another's registers or traps. */
@@ -657,6 +658,7 @@ static void thread_job(ThreadJob *job) {
         if (guest_cpu_take_fault(&fault) || via_host != host_mix(a, 3) + a) job->ok = 0;
     }
     guest_cpu_thread_exit();
+    if (job->exit_twice) guest_cpu_thread_exit();
 }
 
 #ifdef _WIN32
@@ -705,6 +707,68 @@ static void test_threads(Report *r) {
     g_faulted = 0;
     check(r, "concurrent guest threads", mix && started == JOB_THREADS && passed == JOB_THREADS,
           "%d of %d threads x %d guest and guest -> host calls correct", passed, JOB_THREADS, JOB_CALLS);
+}
+
+enum { ENTRY_CALLS = 20000, LIFETIME_THREADS = 16 };
+
+static int run_one_thread(ThreadJob *job) {
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 8 << 20, thread_entry, job, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!thread) return 0;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return 1;
+#else
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8 << 20);
+    const int started = pthread_create(&thread, &attr, thread_entry, job) == 0;
+    pthread_attr_destroy(&attr);
+    if (started) pthread_join(thread, NULL);
+    return started;
+#endif
+}
+
+/* Host entries, outermost and nested, leave the translator's call-return stack where they found it, and each thread's
+ * guest state is created and released exactly once however often the thread exits. */
+static void test_host_entries(Report *r) {
+    if (guest_cpu_backend() != GUEST_CPU_FEX) {
+        emit(r, SKIP, "balanced host entries", "native execution keeps no translated state");
+        emit(r, SKIP, "guest state released per thread", "native execution keeps no translated state");
+        return;
+    }
+    const uintptr_t nested = guest_host_function((const void *)host_nested, "host_nested");
+    GuestCpuStats before, after;
+    guest_cpu_stats(&before);
+    int ok = nested != 0;
+    for (uint64_t i = 0; i < ENTRY_CALLS && ok; ++i) {
+        ok = run(R_INTEGER, i, i + 1, 0) == model_integer(i, i + 1) && !g_faulted;
+        if (ok && i % 8 == 0) ok = run(R_CALL_HOST, nested, i, 0) == 3 * i + 3 + i && !g_faulted;
+    }
+    guest_cpu_stats(&after);
+    check(r, "balanced host entries", ok && after.callret_unbalanced == before.callret_unbalanced &&
+          after.callret_recentred == before.callret_recentred,
+          "%d outermost entries, every 8th with a nested one: %llu unbalanced, %llu re-centred (expected 0, 0)",
+          ENTRY_CALLS, (unsigned long long)(after.callret_unbalanced - before.callret_unbalanced),
+          (unsigned long long)(after.callret_recentred - before.callret_recentred));
+
+    const uintptr_t mix = guest_host_function((const void *)host_mix, "host_mix");
+    guest_cpu_stats(&before);
+    int ran = 0, passed = 0;
+    for (int i = 0; i < LIFETIME_THREADS; ++i) {
+        ThreadJob job = {mix, (uint64_t)i << 40, 0, i & 1};
+        ran += run_one_thread(&job);
+        passed += job.ok;
+    }
+    guest_cpu_stats(&after);
+    const uint64_t created = after.contexts_created - before.contexts_created;
+    const uint64_t destroyed = after.contexts_destroyed - before.contexts_destroyed;
+    check(r, "guest state released per thread", mix && ran == LIFETIME_THREADS && passed == LIFETIME_THREADS &&
+          created == LIFETIME_THREADS && destroyed == LIFETIME_THREADS,
+          "%d threads one after another, half exiting twice: %llu created, %llu released (expected %d, %d)",
+          LIFETIME_THREADS, (unsigned long long)created, (unsigned long long)destroyed, LIFETIME_THREADS,
+          LIFETIME_THREADS);
 }
 
 static void test_termination(Report *r) {
@@ -888,6 +952,7 @@ int guest_selftest_run(char *report, size_t report_size, GuestSelfTestSummary *s
     test_calls(&r);
     test_code_change(&r);
     test_threads(&r);
+    test_host_entries(&r);
     test_termination(&r);
     test_halt(&r);
 

@@ -67,6 +67,7 @@ final class DriverCatalog {
                          DriverRecommendation.Rule recommended) {
         StringBuilder out = new StringBuilder();
         line(out, "selected", selection.request, selection.packageId);
+        if (!selection.memory.isEmpty()) line(out, "memory", selection.memory);
         line(out, "soc", soc);
         if (gpu != null && gpu.length == 3 && !gpu[2].isEmpty()) line(out, "gpu", gpu[0], gpu[1], gpu[2]);
         for (Bundled b : bundled) {
@@ -76,6 +77,10 @@ final class DriverCatalog {
             line(out, b.kind, b.installed != null ? "1" : "0", id, b.pin.name + " " + b.pin.version, b.pin.version,
                     Integer.toString(b.pin.minApi), b.pin.generations, sha, b.error, b.pin.id, b.pin.family.key,
                     b.pin.experimental ? "1" : "0", b.pin.gpus, b.pin.models, Long.toString(b.pin.pageSize));
+            DriverPackage.Pin p = b.pin;
+            if (!(p.memoryModes + p.sysmemGpus + p.experimentalGpus + p.suggestGpus + p.author).isEmpty()) {
+                line(out, "traits", p.id, p.memoryModes, p.sysmemGpus, p.experimentalGpus, p.suggestGpus, p.author);
+            }
         }
         for (DriverPackage.Installed p : packages) {
             String error = integrity.get(p.id());

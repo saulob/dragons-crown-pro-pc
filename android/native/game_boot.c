@@ -7,6 +7,7 @@
 
 #include "boot_tables.h"
 #include "boss_battle_record.h"
+#include "dcp_adpf.h"
 #include "dcp_android_log.h"
 #include "game_patches_android.h"
 #include "guest_cpu.h"
@@ -498,13 +499,26 @@ static int pixel_diagnostics_requested(const char *settings_file) {
 }
 
 static void note_quad_list_route(const char *key, const char *value, void *user) {
-    if (strcmp(key, "quad_list_route") == 0) *(int *)user = strcmp(value, "geometry") == 0;
+    if (strcmp(key, "quad_list_route") != 0) return;
+    const char **route = user;
+    *route = strcmp(value, "geometry") == 0 ? "geometry" : strcmp(value, "triangles") == 0 ? "triangles" : NULL;
 }
 
-/* The desktop's DCP_QUAD_LIST_ROUTE: an experimental Vulkan route for quad lists, off unless dcp.ini names it. */
-static int geometry_quad_lists_requested(const char *settings_file) {
+/* The desktop's DCP_QUAD_LIST_ROUTE: an experimental Vulkan route for quad lists, tessellation unless dcp.ini names
+ * geometry or triangles. */
+static const char *requested_quad_list_route(const char *settings_file) {
+    const char *route = NULL;
+    dcp_ini_visit(settings_file, note_quad_list_route, &route);
+    return route;
+}
+
+static void note_performance_hints(const char *key, const char *value, void *user) {
+    if (strcmp(key, "android_performance_hints") == 0) *(int *)user = value[0] == '1';
+}
+
+static int performance_hints_requested(const char *settings_file) {
     int requested = 0;
-    dcp_ini_visit(settings_file, note_quad_list_route, &requested);
+    dcp_ini_visit(settings_file, note_performance_hints, &requested);
     return requested;
 }
 
@@ -554,10 +568,15 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
             }
         }
     }
-    if (geometry_quad_lists_requested(settings)) {
-        setenv("DCP_QUAD_LIST_ROUTE", "geometry", 1);
-        say(o, "quad lists: geometry route (quad_list_route = geometry in dcp.ini, experimental)\n");
+    const char *quad_list_route = requested_quad_list_route(settings);
+    if (quad_list_route) {
+        setenv("DCP_QUAD_LIST_ROUTE", quad_list_route, 1);
+        say(o, "quad lists: %s route (quad_list_route = %s in dcp.ini, experimental)\n", quad_list_route,
+            quad_list_route);
+    } else {
+        unsetenv("DCP_QUAD_LIST_ROUTE");
     }
+    dcp_adpf_configure(performance_hints_requested(settings));
     const DcpGpuConfig config = {"Dragon's Crown Pro", active->title_id, user_dir, settings, sdk_version, 0, 1920, 1080,
                                  features, 0};
     dcpgpu_register_kernel();
@@ -1142,7 +1161,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
 
         const uint64_t entry_args[2] = {(uint64_t)(uintptr_t)params, (uint64_t)exit_veneer};
         uint64_t entry_ret = 0;
+        dcp_adpf_register_current_thread(DCP_ADPF_TICK);
         ok = run_guest_call((uintptr_t)(image + b.entry), entry_args, 2, stack_top, &entry_ret);
+        dcp_adpf_unregister_current_thread();
         if (ok && g_boot.stop_kind == STOP_NONE) {
             record_stop_common(STOP_RETURNED, "game entry point returned unexpectedly", (int)entry_ret);
         }
@@ -1150,6 +1171,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
 
     heartbeat_stop(&hb);
     const size_t stuck = drain_guest_threads();
+    char hints[320];
+    dcp_adpf_describe(hints, sizeof(hints));
+    dcp_adpf_shutdown();
     runtime_set_stop_handler(NULL);
     runtime_thread_set_fault_handler(NULL);
     if (!stuck) runtime_set_cancel_flag(NULL); /* armed while a thread of this boot can still wait */
@@ -1172,6 +1196,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     say(o, "filesystem: %zu opened, %zu reads (%.2f MiB), %zu not found\n", f_opens, f_reads,
         (double)f_bytes / (double)(1u << 20), f_missing);
     say(o, "last successful milestone: %s (%.1f s ago; total %.1f s)\n", g_boot.last_milestone, since_s, total_s);
+    say(o, "%s\n", hints);
 
     switch (g_boot.stop_kind) {
     case STOP_MISSING_IMPORT: {

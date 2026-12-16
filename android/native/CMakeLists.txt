@@ -13,6 +13,7 @@ set(DCP_FEX_FINGERPRINT "" CACHE STRING "Toolchain and patch fingerprint of the 
 
 set(root ${CMAKE_SOURCE_DIR})
 add_library(dcp_android SHARED
+    dcp_adpf_android.cpp
     dcp_android_log.c
     device_probe.c
     game_import.cpp

@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <trg/launcher.h>
 
@@ -16,6 +17,8 @@ namespace dcp {
 std::string ShortDriverName(const android_driver::Entry& entry);
 // The same as the selector lists it: imported packages are marked, and ones that would read alike get a hash prefix.
 std::string DriverChoiceLabel(const android_driver::Catalog& catalog, const android_driver::Entry& entry);
+// The catalog's drivers in the order they are listed: by that label, ignoring case. The catalog keeps its own order.
+std::vector<const android_driver::Entry*> DriversByName(const android_driver::Catalog& catalog);
 
 // The GPU Driver section of the Android launcher. It draws what the app and the game reported and sends commands; the app
 // is the only writer of the choice. Nothing here needs Android, so headless tests draw it.
@@ -60,6 +63,8 @@ private:
     std::string Technical(const android_driver::Entry& entry, const std::string& why) const;
     void Select(const android_driver::Entry& entry);
     void Selector(trg::Ui& ui);
+    void Suggestion(trg::Ui& ui);
+    void MemoryMode(trg::Ui& ui);
     void RecoveryCard(trg::Ui& ui);
     void DeviationNote(trg::Ui& ui);
     void Info(trg::Ui& ui);

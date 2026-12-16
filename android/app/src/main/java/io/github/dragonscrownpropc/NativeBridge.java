@@ -44,9 +44,10 @@ final class NativeBridge {
      * This process's Vulkan driver (VulkanDriverStore); before any Vulkan use. The reason of the choice, prefixed with
      * "NOT APPLIED: " when the process already loaded a driver from another selection. Under Automatic a non-empty
      * {@code recommendation} says why {@code extra} is recommended for this device (DriverRecommendation).
+     * {@code memoryMode} is the player's "sysmem" or "gmem", empty for Automatic.
      */
     static native String nativeVulkanDriver(String request, String hookDir, String healthDir, String blocked,
-            String[] bundled, String[] legacy, String[] custom, String[] extra, String recommendation);
+            String[] bundled, String[] legacy, String[] custom, String[] extra, String recommendation, String memoryMode);
     static native String nativeVulkanDriverReport();
     /** key=value lines naming the driver this process loads or loaded (vulkan_driver.h). */
     static native String nativeVulkanDriverIdentity();

@@ -1,6 +1,6 @@
 # Android Vulkan
 
-Status: **the Android app runs the desktop Vulkan video core. Six driver packages (Turnip for Adreno, experimental
+Status: **the Android app runs the desktop Vulkan video core. Seven driver packages (Turnip for Adreno, experimental
 PanVK for Mali) are bundled from 2.1.0, in preparation; none of them is validated with this game on a device.**
 Renderer behaviour on the desktop is described in [GRAPHICS.md](GRAPHICS.md); this document covers what changes on
 Android phones. Drivers, their selection, import, compatibility and recovery are in [Drivers](#drivers); the sections
@@ -8,7 +8,7 @@ under [Bring-up records](#bring-up-records) are dated and superseded where they 
 
 ## Drivers
 
-From 2.1.0 (in preparation) every `-Gpu` arm64 APK carries six Vulkan driver packages next to the phone's own driver.
+From 2.1.0 (in preparation) every `-Gpu` arm64 APK carries seven Vulkan driver packages next to the phone's own driver.
 The player downloads nothing extra, needs no root, and the driver installed in Android is never changed: a bundled or
 imported driver is loaded only into the game's own process through libadrenotools. Only PanVK Faux123 2.0.0 has run the
 game correctly on a phone so far, on one Mali-G57 model ([results](#driver-results-on-the-realme-10)); the rest of what
@@ -16,14 +16,15 @@ is listed below comes from the packages' descriptors and static checks.
 
 ### Driver catalog
 
-The source of truth for the six packages is `android/drivers/<id>.txt`.
+The source of truth for the seven packages is `android/drivers/<id>.txt`.
 
 | Driver | Version | Family | GPUs listed by the package | Minimum API | Android | Origin | Experimental | Automatic | Known limits |
 |---|---|---|---|---|---|---|---|---|---|
 | System Driver | the phone's | the phone's vendor driver | any | the app's (30) | 11+ | Android | no | Mali and other GPUs; fallback on Adreno | what it offers depends on the phone |
-| Mesa Turnip | 26.3.1 | Turnip | Adreno 6xx, 7xx | 34 | 14+ | [v3kt0r-87/Mesa-Turnip-Builder](https://github.com/v3kt0r-87/Mesa-Turnip-Builder) | no | Adreno 6xx, 7xx on API 34+ | none on a device recorded |
-| Mesa Turnip Legacy | 26.3.1 | Turnip | Adreno 6xx, 7xx | 29 | 10+ (the app needs 11) | [TomerGamerTV/adreno-vulkan-drivers](https://github.com/TomerGamerTV/adreno-vulkan-drivers) | no | Adreno 6xx, 7xx when the current Turnip cannot be used | same Mesa commit as Turnip |
+| Turnip (Mesa) | 26.3.1 | Turnip | Adreno 6xx, 7xx | 34 | 14+ | [v3kt0r-87/Mesa-Turnip-Builder](https://github.com/v3kt0r-87/Mesa-Turnip-Builder) | no | Adreno 6xx, 7xx on API 34+ | none on a device recorded |
+| Turnip Legacy (Mesa) | 26.3.1 | Turnip | Adreno 6xx, 7xx | 29 | 10+ (the app needs 11) | [TomerGamerTV/adreno-vulkan-drivers](https://github.com/TomerGamerTV/adreno-vulkan-drivers) | no | Adreno 6xx, 7xx when the current Turnip cannot be used | same Mesa commit as Turnip |
 | Turnip faux123 | 1.3.1 turbo | Turnip | Adreno 6xx, 7xx, 8xx | 30 | 11+ | [faux123/turnip-faux123-driver](https://github.com/faux123/turnip-faux123-driver) | no | never | patched Mesa 26.3.0-devel |
+| Stable Turnip v2 | 26.2.3 | Turnip | Adreno 6xx, 7xx, 8xx (810, 825, 829, 830, 840; 812 experimental; 710, 720, 722 unstable) | 34 | 14+ | [whitebelyash/AdrenoToolsDrivers](https://github.com/whitebelyash/AdrenoToolsDrivers) | yes | never; suggested on Adreno 830 | community build; see [below](#stable-turnip-v2-and-gpu-memory-mode) |
 | PanVK Faux123 | 2.0.0 | PanVK | Mali-G57, G77, G610, G615, G710 | 29 | 10+ (the app needs 11) | [faux123/panvk-faux123-driver-ace](https://github.com/faux123/panvk-faux123-driver-ace) | yes | never | 4 KiB memory pages only |
 | PanVK JimVulkan | r10 (Mesa 27.0.0-devel) | PanVK | Mali Bifrost (G31 to G76), Valhall (G57, G68, G77, G78), G610 to G720, Immortalis-G925, G1-Ultra | 31 | 12+ | [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) | yes | never | needs the platform `libhardware.so` and `libc++.so`; broken picture on a Realme 10 |
 | PanVK Kbase | 26.3.1, build 122i | PanVK | Mali v6 to v14 (G72, G52, G57, G78, G710, G615, G715, Immortalis-G720, G925, G1-Ultra) | 29 | 10+ (the app needs 11) | [zenithblue-oss/panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) | yes | never | Android/Bionic ARM64 library only; v15 not fully supported upstream; crashes on a Realme 10 |
@@ -53,6 +54,7 @@ an upstream's list is presented as compatible.
 | `turnip` | `29_nov_2026` | `Turnip-26.3.1-EMULATOR.zip` (`a5f5b7b3…6601`) | `vulkan.turnip.so` (`1598dca8…0cd8`) |
 | `turnip-legacy` | `drivers-2026-11-24-r2` | `turnip-26.3.1.zip` (`82304941…500c`) | `vulkan.turnip.so` (`95b68b3c…8e2e`) |
 | `turnip-faux123` | `v1.3.1` | `turnip_faux123_v1.3.1-turbo.adpkg.zip` (`b1c473f9…7180`) | `libvulkan_freedreno.so` (`c82ca60b…00e2`) |
+| `turnip-stable-v2` | `stu_v2` | `stable-turnip-V2.zip` (`42684696…a581e`) | `libvulkan_freedreno.so` (`c2dc3ff0…8e9e`) |
 | `panvk-faux123` | `v2.0.0` | `panvk_faux123_universal_v2.0.0.adpkg.zip` (`8f22191c…5f1b`) | `libvulkan_panfrost.so` (`31fdc15e…15ba`) |
 | `panvk-jimvulkan` | `v1.6.0` | `mali-panvk-27.0.0-devel-r10.zip` (`7e97db4d…749f1c`) | `libvulkan_panfrost.so` (`80acd461…c7ac0d`) |
 | `panvk-kbase` | `panvk-kbase-v26.3.1` | `Mesa-PanVK-Android-v26.3.1-795ca7ff-adrenotools.zip` (`7e2e9987…d9e4`) | `libvulkan_panfrost.so` (`62c2b3f9…3348`) |
@@ -111,13 +113,13 @@ SHA-256, renderer profile, fallback reason and missing Vulkan features of the la
 
 1. On a phone listed in the device recommendations below: the bundled driver recommended for it, unless it failed at an
    earlier start, cannot run there, or you marked its picture as a problem.
-2. On Adreno 6xx and 7xx with Android 14 or newer: Mesa Turnip.
-3. Otherwise, on Adreno 6xx and 7xx: Mesa Turnip Legacy (Android 11 to 13, or when the current Turnip failed at an
+2. On Adreno 6xx and 7xx with Android 14 or newer: Turnip (Mesa).
+3. Otherwise, on Adreno 6xx and 7xx: Turnip Legacy (Mesa) (Android 11 to 13, or when the current Turnip failed at an
    earlier start).
 4. Otherwise the System Driver: Mali, Adreno 8xx and other generations, other GPUs, or every bundled Turnip failed.
 
-Turnip faux123, the PanVK builds and imported drivers are not chosen automatically, except a recommended driver on its
-own phone.
+Turnip faux123, Stable Turnip v2, the PanVK builds and imported drivers are not chosen automatically, except a
+recommended driver on its own phone.
 
 **Device recommendations** (`DriverRecommendation.java`, one table): a recommendation needs a hardware test of this game
 on that phone in which the System Driver failed and the bundled driver drew the game correctly. The manufacturer, model,
@@ -138,6 +140,39 @@ fails while loading, that start stops and the next one recovers. There is no sil
 Settings from 2.0.0 are kept: its Turnip choice with an imported package becomes that imported driver, without one the
 bundled Turnip; `vendor` becomes the System Driver; anything else is Automatic. A removed driver that was selected, or a
 bundled driver a later build no longer carries, returns the choice to Automatic.
+
+### Stable Turnip v2 and GPU memory mode
+
+**Stable Turnip v2** is whitebelyash's community build of Mesa 26.2.3 (`fbc44a3bcc`), the plain `stu_v2` package, not
+the *sync* variant. It is experimental. Its `meta.json` states API 28, but the library is built for Android API 34, so
+the app requires Android 14. Its author reports a broken picture on Adreno 830 when the driver renders with GMEM (tile
+memory) and advises `TU_DEBUG=sysmem`.
+
+In [Issue #84](https://github.com/saulob/dragons-crown-pro-pc/issues/84), [dongyoupkim](https://github.com/dongyoupkim) investigated the broken
+translucent layers and transitions and reported them gone on a Galaxy Z Fold 7 (Snapdragon 8 Elite, Adreno 830,
+Android 17) with this driver and `TU_DEBUG=sysmem`, in their own fork. That is a workaround shown on one phone, not yet
+confirmed with this app's build or on other Adreno 830 phones.
+
+**Automatic keeps the System Driver on Adreno 830.** One report on one phone is not enough to change the default for
+every Adreno 830 phone, and recovery only detects a driver that fails before the first frame, never a wrong picture. The
+driver list marks Stable Turnip v2 as *(suggested for this GPU)* there; choose it by hand. Turnip faux123 is not an
+automatic fallback either.
+
+**GPU Memory Mode** is the list below the driver selection on the Drivers page, shown when the selected driver is a
+bundled Turnip. The **i** beside **GPU Driver** only explains the options.
+
+| Mode | Effect |
+|---|---|
+| Automatic (Recommended) | SYSMEM where the driver's descriptor requires it (Stable Turnip v2 on Adreno 830, 710, 720 and 722); otherwise nothing is set and the driver chooses |
+| GMEM (GPU Internal Memory) | asks the driver to render in the GPU's internal (tile) memory; not offered where the driver cannot use it |
+| SYSMEM (System Memory) | asks the driver to render in system memory |
+
+The choice belongs to the selected driver: choosing another one starts at Automatic, and it does not apply to Automatic
+driver selection or to the recovery start after a failure. The app asks through `TU_DEBUG`, set in the game process
+before the driver library is opened, keeping any other flag already there (also one set with the
+`debug.mesa.tu.debug` system property) and only for that driver: the System Driver, PanVK and imported drivers get
+nothing. Turnip does not report the mode it used, so the log and the **About** page state what was requested. Shader and
+pipeline caches are unchanged: the mode does not affect compiled pipelines.
 
 ### Importing a driver
 
@@ -185,7 +220,7 @@ A driver that loads is not necessarily one the game can run on.
 |---|---|---|---|
 | 11 (30) | Auto: Turnip Legacy; can choose faux123 | Auto: system; can choose faux123 | Auto: system; can choose PanVK faux123 or Kbase |
 | 12, 12L (31, 32) and 13 (33) | as above | as above | as above, plus PanVK JimVulkan |
-| 14 and newer (34+) | Auto: Turnip; can choose Legacy or faux123 | Auto: system; can choose faux123 | as for 12 |
+| 14 and newer (34+) | Auto: Turnip; can choose Legacy, faux123 or Stable Turnip v2 | Auto: system; can choose faux123 or Stable Turnip v2 | as for 12 |
 
 | Device group | GPU | Rows above that apply |
 |---|---|---|
@@ -202,7 +237,7 @@ None of these groups is a list of tested devices.
 - **The app** runs only on kernels with 4 KiB pages. Its CPU translator (FEXCore) needs them: on a 16 KiB-page kernel the
   game stops at startup with `FEXCore needs 4 KiB pages` ([ANDROID.md](ANDROID.md)), whatever driver is chosen. The APK
   itself is aligned for 16 KiB pages.
-- **The drivers**: Mesa Turnip, Mesa Turnip Legacy, Turnip faux123, PanVK JimVulkan and PanVK Kbase are aligned for
+- **The drivers**: Turnip (Mesa), Turnip Legacy (Mesa), Turnip faux123, PanVK JimVulkan and PanVK Kbase are aligned for
   16 KiB pages (`page-size 16384`); PanVK faux123 only for 4 KiB pages (`page-size 4096`) and is listed as incompatible,
   with that reason, on a 16 KiB-page device. No upstream states a page-size limit; the values come from the libraries'
   ELF alignment, checked at build time.
@@ -293,7 +328,7 @@ Each driver the game really loads keeps its own shader and pipeline store, in it
 (`<serial>[-vk12|-vk11]-drv-<driver key>-<digest>`). The digest covers the driver key (System Driver, `bundled:turnip`,
 `legacy:turnip-legacy`, `extra:<id>` or `custom:<id>`), the package version and library SHA-256, and the Vulkan vendor
 id, device id and name, `driverID`, `driverVersion` and `pipelineCacheUUID`
-(`DriverCacheNamespace`, `pipeline_cache_policy.h`). So the three Turnips, the three PanVK builds, two versions or
+(`DriverCacheNamespace`, `pipeline_cache_policy.h`). So the four Turnips, the three PanVK builds, two versions or
 libraries of one driver and two imported drivers never share a store, and **Automatic** uses the store of the driver it
 loaded: after a fallback to the system driver, the system driver's.
 
@@ -452,7 +487,21 @@ without editing any file.
 For Issue #84 (flat red and yellow triangles on Adreno), `quad_list_route = geometry` in the same `dcp.ini` draws quad
 lists through a geometry shader instead of tessellation (`DCP_QUAD_LIST_ROUTE=geometry` on Windows and Linux). It is
 experimental and off by default; the log shows `quad lists: geometry route` at start, and `docs/GRAPHICS.md` describes
-it. Remove the line to return to the default.
+it. Remove the line to return to the default. `quad_list_route = triangles` (launcher: **Display** → **Quad Rendering**
+→ **Indexed Triangles (Experimental)**) draws quad lists as indexed triangles without tessellation or geometry shaders;
+the log shows `quad lists: triangles route` and the video core's `Quad lists: ... route requested, using ...` line.
+Neither route is confirmed to fix Issue #84 on a device yet.
+
+**Android Performance Hints** (launcher: **Display**, Off by default; `android_performance_hints = 1` in `dcp.ini`)
+uses Android 13's performance hint sessions (`APerformanceHint`, loaded at run time; nothing changes on Android 11 and
+12). The game opens two sessions: the main guest thread (simulation, target 1/59.94 s) and the frame threads (the
+game's render thread and workers, the GPU command processor, the Vulkan recorder, draw recorder and present threads,
+target the measured frame interval, 4-34 ms). Each frame reports the busiest thread's CPU time, so time spent waiting
+for VSync, the GPU or I/O never counts as work; frames after a gap of more than 200 ms (loading, pause) report nothing.
+The sessions close in the background and on exit, threads join and leave as they start and end, and Android 13 (no
+`setThreads`) recreates a session when its threads change. `DCP_ADPF=0` or `1` in the environment overrides the
+setting. The log has `performance hints:` lines (at most 24 per run) and the boot summary one
+`android_performance_hints:` line with the state, thread counts and targets. It is not validated on a device yet.
 
 ## Mobile-specific work
 

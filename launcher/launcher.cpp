@@ -304,6 +304,13 @@ constexpr char kShareBossBattleStatisticsHelp[] =
     "shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at "
     "the next game start.";
 #ifdef __ANDROID__
+constexpr char kQuadRenderingHelp[] =
+    "How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles "
+    "are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.";
+constexpr char kPerformanceHintsHelp[] =
+    "Tells Android how much CPU time the game's simulation and rendering threads need each frame, so it can raise or "
+    "lower CPU clocks. It may reduce stutter or heat on some devices. Applies at the next game start.";
+constexpr char kPerformanceHintsUnavailableHelp[] = "Needs Android 13 or newer.";
 constexpr char kShareDeviceDiagnosticsHelp[] =
     "Sends one anonymous report after each game run: Android version, device and SoC model, GPU, graphics driver, "
     "RAM size group, display, render resolution, game and app version, frame rate and frame times, memory use, and "
@@ -1337,6 +1344,9 @@ private:
                 rows.push_back({"Driver family", android_driver::FamilyName(record.driver_family)});
             }
             if (!record.version.empty()) rows.push_back({"Driver version", record.version});
+            if (!record.driver_memory_mode.empty()) {
+                rows.push_back({"GPU memory mode", record.driver_memory_mode == "gmem" ? "GMEM" : "SYSMEM"});
+            }
             if (const android_driver::Entry* entry = driver_.DriverOfKey(record.driver_key)) {
                 rows.push_back({"Driver origin", entry->Imported() ? "Imported" : "Bundled"});
                 rows.push_back({"Package SHA-256", entry->sha.substr(0, 16)});
@@ -1385,6 +1395,19 @@ private:
 
     void GpuDriverRows(trg::Ui& ui) {
         driver_.Rows(ui);
+    }
+
+    void AndroidRenderingRows(trg::Ui& ui) {
+        ui.Combo("Quad Rendering", kQuadRenderingHelp, kQuadListRouteKey, "default",
+                 {{"default", "Default"}, {"tessellation", "Tessellation"}, {"geometry", "Geometry Shader"},
+                  {"triangles", "Indexed Triangles (Experimental)"}});
+        // API level 0: no driver answer yet; the game checks the API itself.
+        const int api_level = driver_.device.api_level;
+        const bool hints_available = api_level == 0 || api_level >= 33;
+        ImGui::BeginDisabled(!hints_available);
+        ui.Toggle("Android Performance Hints", hints_available ? kPerformanceHintsHelp : kPerformanceHintsUnavailableHelp,
+                  kAndroidPerformanceHintsKey, false, "Off", "On");
+        ImGui::EndDisabled();
     }
 #else
     void DetectGraphics() {
@@ -2264,6 +2287,9 @@ private:
         GraphicsCardCombo();
 #endif
         ui.Toggle("VSync", kVSyncHelp, kVSyncKey, true, "Off", "On");
+#ifdef __ANDROID__
+        AndroidRenderingRows(ui);
+#endif
         std::vector<trg::Option> presentations;
         for (const PresentationChoice& choice : kPresentationChoices) {
             presentations.push_back({std::string(choice.key), std::string(choice.name)});

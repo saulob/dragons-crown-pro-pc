@@ -988,18 +988,24 @@ players and counted on the dashboard, and it never grants, refuses or skips anyt
 
 **Version and platform.** What other players see is normalised by the lobby; nothing is invented:
 - `dragon` and `unknown`: `MAJOR.MINOR.PATCH` only (`2.1.0`). Anything else is shown empty with
-  `version_unrecognized: true`, which the launcher reads as **Unrecognized version**.
+  `version_unrecognized: true`, which the launcher reads as **Unrecognized version**. The one exception is an `unknown`
+  client on Nintendo Switch, which may also report `MAJOR.MINOR` (`18.4`).
 - `opencrown` and `other`: an optional `v`, then 2 to 4 dotted numbers and an optional pre-release of up to three
   dot-separated parts (`1.4`, `v1.4`, `1.4.0`, `1.9.6-beta`, `v1.9.6-beta`); a leading `<client> `, `OpenCrown ` or `OC `
   is dropped, so OpenCrown's `OpenCrown 1.4` reads `1.4`. The `v` is never kept: the launcher adds one, once.
-- `platform`: `Windows`, `Linux`, `Steam Deck` or `Android`, accepted in any case and with `win32`, `win64`, `steamdeck`,
-  `steam_deck` or `steam-deck` style spellings. Anything else is shown empty (**Unknown platform**).
+- `platform`: `Windows`, `Linux`, `Steam Deck`, `Android` or `Nintendo Switch`, accepted in any case and with `win32`,
+  `win64`, `steamdeck`, `steam_deck` or `steam-deck` style spellings (`nsw` and `switch` also read as Nintendo Switch).
+  Anything else is shown empty (**Unknown platform**). Statistics that keep a fixed set of platforms count Nintendo Switch
+  as `Other`.
+
+**Nintendo Switch port (`NX_` names).** A third-party Nintendo Switch port of this project (PS4NX) puts `NX_` before the
+player's name and, when its player chooses this lobby, signs in with `platform` `NSW`, a `MAJOR.MINOR` version and no
+`client`. It is shown as `v18.4 · Nintendo Switch` with no project name, listed under All only. The name prefix is never
+read: only the fields the client sends are.
 
 **Unrecognized version · Unknown platform.** A Lobby row reads this way only for a client that sent no `client`, a
-version that is not `MAJOR.MINOR.PATCH` and no platform this lobby knows. The production rows seen this way came from
-legacy connections with versions such as `7.x` and `5.8`, which no release of this port uses; which program sent them
-is not proven. OpenCrown 1.4 cannot produce such a row: it sends `client`, its version is accepted as above, it sends its
-platform, and it does not publish itself to the Lobby.
+version that is not `MAJOR.MINOR.PATCH` and no platform this lobby knows. OpenCrown 1.4 cannot produce such a row: it
+sends `client`, its version is accepted as above, it sends its platform, and it does not publish itself to the Lobby.
 
 ### Operations to leave alone
 

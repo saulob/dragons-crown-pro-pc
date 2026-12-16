@@ -61,6 +61,16 @@ void guest_set_stack(void *stack_top);
 /* Releases the current thread's guest state; the next guest_call creates a new one. */
 void guest_cpu_thread_exit(void);
 
+/* Process totals of the translating backend (all zero on native execution). An unbalanced entry left the call-return
+ * prediction stack elsewhere than it started; a re-centring is a guard-page fault of that stack. */
+typedef struct {
+    uint64_t contexts_created;
+    uint64_t contexts_destroyed;
+    uint64_t callret_unbalanced;
+    uint64_t callret_recentred;
+} GuestCpuStats;
+void guest_cpu_stats(GuestCpuStats *out);
+
 /* What the next outermost guest_call on this thread uses: its guest stack [low, high), both 0 until that call
  * creates it, and the return address it pushes (0 when guest code returns natively). */
 void guest_cpu_call_info(uint64_t *stack_low, uint64_t *stack_high, uint64_t *return_address);

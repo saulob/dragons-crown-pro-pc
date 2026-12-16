@@ -1,7 +1,7 @@
 # Mesa Turnip, the Automatic choice on Adreno with Android 14 or newer. Unmodified upstream Mesa.
 id              turnip
 role            bundled
-name            Mesa Turnip
+name            Turnip (Mesa)
 version         26.3.1
 family          turnip
 vendor          Mesa
@@ -21,6 +21,7 @@ page-size       16384
 license         turnip-LICENSE.txt
 # Adreno generations Auto uses it for.
 generations     6 7
+memory-modes    sysmem gmem
 needs           libhardware.so
 needs           liblog.so
 needs           libnativewindow.so

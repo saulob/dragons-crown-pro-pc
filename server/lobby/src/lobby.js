@@ -230,7 +230,7 @@ function clientRow(att) {
 
 // The client, version and platform a client reported, for players to read: each empty when not in a form shown.
 function clientOf(v) {
-  return { client: reportedClient(v?.client), version: reportedVersion(v?.version, v?.client),
+  return { client: reportedClient(v?.client), version: reportedVersion(v?.version, v?.client, v?.platform),
     platform: reportedPlatform(v?.platform) };
 }
 

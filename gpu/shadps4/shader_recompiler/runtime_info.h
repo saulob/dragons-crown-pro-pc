@@ -270,6 +270,8 @@ struct RuntimeInfo {
         u32 num_user_data;
         u32 num_input_vgprs;
         u32 num_allocated_vgprs;
+        /// The clamp output modifier turns NaN into 0 (RSRC1 DX10_CLAMP).
+        u32 dx10_clamp;
         bool operator==(const Properties&) const noexcept = default;
     } props;
     union SwInfo {

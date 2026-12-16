@@ -83,6 +83,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kAiCompanionCookingKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
     {kShareDeviceDiagnosticsKey, "0"},
+    {kQuadListRouteKey, "default"},
+    {kAndroidPerformanceHintsKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},

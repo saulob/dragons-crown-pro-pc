@@ -45,6 +45,9 @@ u32 AuxSpirvVersion(const Shader::Profile& profile) {
 }
 
 vk::PrimitiveTopology PipelineTopology(const GraphicsPipelineKey& key) {
+    if (key.quad_list_triangles) {
+        return vk::PrimitiveTopology::eTriangleList;
+    }
     return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency
                                   : LiverpoolToVK::PrimitiveType(key.prim_type);
 }
@@ -140,8 +143,8 @@ GraphicsPipeline::GraphicsPipeline(
     };
 
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list =
-        key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList &&
+                              !key.quad_list_geometry && !key.quad_list_triangles;
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
     };
@@ -671,8 +674,8 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     const vk::Device device = instance.GetDevice();
     const auto state_route = GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities());
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list =
-        key.prim_type == AmdGpu::PrimitiveType::QuadList && !key.quad_list_geometry;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList &&
+                              !key.quad_list_geometry && !key.quad_list_triangles;
 
     const bool eds1 = instance.IsExtendedDynamicStateSupported();
     const bool eds2 = instance.IsExtendedDynamicState2Supported();

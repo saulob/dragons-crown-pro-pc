@@ -4,6 +4,7 @@
 // caller gathers, so desktop tests can cover every outcome.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -79,6 +80,22 @@ inline int ChipGeneration(std::uint32_t chip_id) {
     return 0;
 }
 
+/// The Adreno model of a KGSL chip id the per-driver GPU lists name; 0 otherwise.
+inline int AdrenoModel(std::uint32_t chip_id) {
+    switch (chip_id & 0xffffff00u) {
+    case 0x07010000u: return 710;
+    case 0x43020000u: return 720;
+    case 0x43020100u: return 722;
+    case 0x44010000u: return 810;
+    case 0x44010200u: return 812;
+    case 0x44030000u: return 825;
+    case 0x44030a00u: return 829;
+    case 0x44050000u: return 830;
+    case 0x44050a00u: return 840;
+    default: return 0;
+    }
+}
+
 inline std::string ChipText(std::uint32_t chip_id) {
     char text[16];
     std::snprintf(text, sizeof(text), "0x%08x", chip_id);
@@ -99,6 +116,9 @@ struct Package {
     std::string library_sha256;
     std::size_t page_size = 0; // the largest memory page its library loads on; 0 when not declared
     std::string models;        // GPU models its upstream declares ("G57 G610 G1-Ultra"); empty when none
+    std::string memory_modes;      // TU_DEBUG rendering modes it accepts ("sysmem gmem"); empty when not proven
+    std::string sysmem_gpus;       // Adreno models it cannot render with GMEM ("830")
+    std::string experimental_gpus; // Adreno models its upstream calls experimental or unstable
 };
 
 /// The GPU as the Vulkan driver of an earlier start reported it (empty before the first start).
@@ -128,6 +148,7 @@ struct Facts {
     std::string blocked; // driver keys, one per line, that failed at an earlier start
     // Why Auto should load `extra` on this device (DriverRecommendation.java); empty: no recommendation.
     std::string recommendation;
+    std::string memory_mode; // the player's GPU memory mode: "sysmem", "gmem" or empty for Automatic
 };
 
 struct Choice {
@@ -247,6 +268,10 @@ inline ModelVerdict ModelFit(const Package& package, const Facts& facts) {
         if (package.generations.empty()) return {Fit::Unknown, "the package declares no Adreno generations"};
         if (package.generations.find(static_cast<char>('0' + generation)) == std::string::npos) {
             return {Fit::Incompatible, "not enabled for " + adreno + " (chip id " + ChipText(facts.chip_id) + ")"};
+        }
+        const int model = AdrenoModel(facts.chip_id);
+        if (model && DeclaresModel(package.experimental_gpus, std::to_string(model))) {
+            return {Fit::Unknown, "Adreno " + std::to_string(model) + " is experimental or unstable in this driver"};
         }
         return {Fit::Declared, adreno + " is a declared GPU"};
     }
@@ -412,6 +437,51 @@ inline Choice Choose(Request request, const Facts& facts) {
     choice.family = PackageOf(target, facts)->family;
     choice.reason = std::string(RequestKey(request)) + " selected: " + Label(target, facts);
     return choice;
+}
+
+struct MemoryPlan {
+    std::string mode; // "sysmem" or "gmem" to request from the driver; empty leaves its own choice
+    std::string why;
+};
+
+/// The Turnip rendering mode to request before the chosen package is loaded. The player's choice belongs to the
+/// driver it was made for, never to a recovery or fallback; a GPU that needs SYSMEM gets it whatever was asked.
+inline MemoryPlan PlanMemory(Request request, const Choice& choice, const Facts& facts) {
+    const Package* package = choice.Custom() ? PackageOf(choice.source, facts) : nullptr;
+    if (!package || package->family != Family::Turnip || package->memory_modes.empty()) return {};
+    const bool chosen = !choice.recovery && ((request == Request::Turnip && choice.source == Source::Bundled) ||
+                                             (request == Request::TurnipLegacy && choice.source == Source::Legacy) ||
+                                             (request == Request::Extra && choice.source == Source::Extra));
+    const std::string asked =
+        chosen && package->memory_modes.find(facts.memory_mode) != std::string::npos ? facts.memory_mode : std::string();
+    const int model = AdrenoModel(facts.chip_id);
+    const bool needs_sysmem = model && DeclaresModel(package->sysmem_gpus, std::to_string(model));
+    if (needs_sysmem) {
+        const std::string adreno = "Adreno " + std::to_string(model);
+        if (asked == "gmem") return {"sysmem", "GMEM is not supported on " + adreno + " by this driver"};
+        if (asked == "sysmem") return {"sysmem", "selected by the player"};
+        return {"sysmem", "Automatic: " + adreno + " needs SYSMEM with this driver"};
+    }
+    if (asked == "sysmem" || asked == "gmem") return {asked, "selected by the player"};
+    return {"", "Automatic: the driver chooses"};
+}
+
+/// TU_DEBUG with the rendering mode replaced; every other flag already there stays.
+inline std::string MergeTuDebug(std::string_view existing, std::string_view mode) {
+    if (mode.empty()) return std::string(existing);
+    std::string out;
+    std::size_t at = 0;
+    while (at < existing.size()) {
+        const std::size_t end = std::min(existing.find_first_of(", \n", at), existing.size());
+        const std::string_view flag = existing.substr(at, end - at);
+        if (!flag.empty() && flag != "sysmem" && flag != "gmem") {
+            out += flag;
+            out += ',';
+        }
+        at = end + 1;
+    }
+    out += mode;
+    return out;
 }
 
 /// What answered after a package load. libadrenotools loads the vendor driver without an error when the custom one

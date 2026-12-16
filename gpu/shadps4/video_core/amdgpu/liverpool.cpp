@@ -28,6 +28,7 @@
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "dcp_adpf_thread.h"
 
 namespace AmdGpu {
 
@@ -105,6 +106,7 @@ void Liverpool::ProcessCommands() {
 
 void Liverpool::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
 #ifndef _WIN32
     if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
         DcpStats::gpu_thread_clock.store(static_cast<int>(clock));

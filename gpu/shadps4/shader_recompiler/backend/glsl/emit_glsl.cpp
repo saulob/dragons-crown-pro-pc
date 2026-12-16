@@ -58,6 +58,14 @@ constexpr const char* HelperAddCarry =
 constexpr const char* HelperSmod =
     "uint smod(uint a,uint b){int x=int(a),y=int(b);int r=x-y*(x/y);"
     "if(r!=0&&((r<0)!=(y<0)))r+=y;return uint(r);}\n";
+// GCN min, max, med3 and the DX10 clamp return the operand that is not NaN (emit_spirv_nan_safe.h).
+constexpr const char* HelperNanMinMax =
+    "float nmin(float a,float b){return isnan(a)?b:(isnan(b)?a:min(a,b));}\n"
+    "float nmax(float a,float b){return isnan(a)?b:(isnan(b)?a:max(a,b));}\n";
+constexpr const char* HelperMed3 =
+    "float med3(float a,float b,float c){return (isnan(a)||isnan(b)||isnan(c))?nmin(a,nmin(b,c)):"
+    "max(min(a,b),min(max(a,b),c));}\n";
+constexpr const char* HelperSaturate = "float nsat(float x){return isnan(x)?0.0:clamp(x,0.0,1.0);}\n";
 constexpr const char* HelperLdexp =
     "float ldexpf(float x,uint e){return x*pow(2.0,float(int(e)));}\n";
 constexpr const char* HelperFrexp =
@@ -1096,22 +1104,26 @@ private:
                                      Ref(inst.Arg(2))));
             break;
         case Opcode::FPMax32:
-            Func2(inst, "max");
+            NeedHelper(HelperNanMinMax);
+            Func2(inst, "nmax");
             break;
         case Opcode::FPMin32:
-            Func2(inst, "min");
+            NeedHelper(HelperNanMinMax);
+            Func2(inst, "nmin");
             break;
         case Opcode::FPMinTri32:
-            Assign(inst, fmt::format("min({},min({},{}))", Ref(inst.Arg(0)), Ref(inst.Arg(1)),
+            NeedHelper(HelperNanMinMax);
+            Assign(inst, fmt::format("nmin({},nmin({},{}))", Ref(inst.Arg(0)), Ref(inst.Arg(1)),
                                      Ref(inst.Arg(2))));
             break;
         case Opcode::FPMaxTri32:
-            Assign(inst, fmt::format("max({},max({},{}))", Ref(inst.Arg(0)), Ref(inst.Arg(1)),
+            NeedHelper(HelperNanMinMax);
+            Assign(inst, fmt::format("nmax({},nmax({},{}))", Ref(inst.Arg(0)), Ref(inst.Arg(1)),
                                      Ref(inst.Arg(2))));
             break;
         case Opcode::FPMedTri32:
-            Assign(inst, fmt::format("max(min({0},{1}),min(max({0},{1}),{2}))", Ref(inst.Arg(0)),
-                                     Ref(inst.Arg(1)), Ref(inst.Arg(2))));
+            NeedHelper(HelperNanMinMax);
+            Assign(inst, Call(HelperMed3, "med3", {Ref(inst.Arg(0)), Ref(inst.Arg(1)), Ref(inst.Arg(2))}));
             break;
         case Opcode::FPNeg32:
             Assign(inst, fmt::format("-({})", Ref(inst.Arg(0))));
@@ -1144,7 +1156,7 @@ private:
             Unary(inst, "log2");
             break;
         case Opcode::FPSaturate32:
-            Assign(inst, fmt::format("clamp({},0.0,1.0)", Ref(inst.Arg(0))));
+            Assign(inst, Call(HelperSaturate, "nsat", {Ref(inst.Arg(0))}));
             break;
         case Opcode::FPClamp32:
             Func3(inst, "clamp");

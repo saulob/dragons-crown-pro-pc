@@ -15,8 +15,8 @@ namespace dcp {
 namespace {
 
 constexpr char kAutomaticTopic[] =
-    "Recommended. Uses Mesa Turnip on Adreno 6xx and 7xx with Android 14 or newer, Mesa Turnip Legacy on Android 11 to "
-    "13 or after Mesa Turnip failed, and the system driver everywhere else, Mali included. On a phone tested with this "
+    "Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 "
+    "to 13 or after Turnip (Mesa) failed, and the system driver everywhere else, Mali included. On a phone tested with this "
     "game where the system driver fails, it uses the bundled driver shown to work there.";
 constexpr char kSystemTopic[] = "The Vulkan driver of your phone's own Android system.";
 constexpr char kTurnipTopic[] = "Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.";
@@ -36,6 +36,10 @@ constexpr char kRecoveryTopic[] =
 constexpr char kDiagnosticsTopic[] =
     "For a black or broken picture, capture screen samples at one game start. That start stalls for its first seconds; "
     "the log collector downloads the samples.";
+constexpr const char* kMemoryModeHelp[] = {
+    "Automatic: chooses the appropriate rendering memory mode for your GPU and driver.",
+    "GMEM: uses the GPU's internal memory and may improve performance.",
+    "SYSMEM: uses system memory and may prevent graphics issues with some drivers."};
 constexpr char kImportDriverQuestion[] =
     "Drivers are third-party native code that runs with the game. Import a driver package from a source you trust?";
 
@@ -165,6 +169,17 @@ std::string DriverChoiceLabel(const android_driver::Catalog& catalog, const andr
     return label;
 }
 
+std::vector<const android_driver::Entry*> DriversByName(const android_driver::Catalog& catalog) {
+    std::vector<std::pair<std::string, const android_driver::Entry*>> named;
+    for (const android_driver::Entry& entry : catalog.drivers) {
+        named.emplace_back(Lower(DriverChoiceLabel(catalog, entry)), &entry);
+    }
+    std::stable_sort(named.begin(), named.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<const android_driver::Entry*> entries;
+    for (const auto& [name, entry] : named) entries.push_back(entry);
+    return entries;
+}
+
 void AndroidDriverPage::Command(const std::string& command) {
     busy = true;
     remove_.clear();
@@ -231,11 +246,13 @@ void AndroidDriverPage::Selector(trg::Ui& ui) {
         };
         option(Tr("Automatic (Recommended)"), "auto", "");
         option(Tr("System Driver"), "system", "");
-        for (const android_driver::Entry& entry : catalog.drivers) {
+        for (const android_driver::Entry* listed : DriversByName(catalog)) {
+            const android_driver::Entry& entry = *listed;
             if (android_driver::Relevant(entry, device) && Incompatibility(entry).empty()) {
                 std::string label = DriverChoiceLabel(catalog, entry);
                 if (catalog.FailureOf(entry.Key())) label += std::string(" ") + Tr("(failed)");
                 if (const char* mark = PictureMark(catalog.RatingOf(entry.Key()))) label += std::string(" ") + Tr(mark);
+                if (android_driver::Suggested(entry, device)) label += std::string(" ") + Tr("(suggested for this GPU)");
                 option(label, entry.Request(), entry.RequestId());
             }
         }
@@ -247,6 +264,44 @@ void AndroidDriverPage::Selector(trg::Ui& ui) {
         ImGui::TextWrapped("%s", TrValue(predicted).c_str());
         ImGui::PopStyleColor();
     }
+}
+
+void AndroidDriverPage::Suggestion(trg::Ui& ui) {
+    for (const android_driver::Entry* listed : DriversByName(catalog)) {
+        const android_driver::Entry& entry = *listed;
+        if (!android_driver::Suggested(entry, device) || catalog.Selected() == &entry) continue;
+        const std::string text = std::string(Tr("Suggested for this GPU (experimental, chosen by you):")) + " " +
+                                 entry.Label();
+        ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
+        ImGui::TextWrapped("%s", text.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
+// Only for a selected bundled Turnip that accepts TU_DEBUG rendering modes; GMEM is left out where it cannot work.
+void AndroidDriverPage::MemoryMode(trg::Ui& ui) {
+    const android_driver::Entry* entry = android_driver::MemoryEntry(catalog, device);
+    if (!entry) return;
+    const bool needs_sysmem = android_driver::NamesGpu(entry->sysmem_gpus, device);
+    const std::string& mode = catalog.memory_mode;
+    ImGui::TextWrapped("%s", Tr("GPU Memory Mode"));
+    const char* current = mode == "gmem"     ? "GMEM (GPU Internal Memory)"
+                          : mode == "sysmem" ? "SYSMEM (System Memory)"
+                                             : "Automatic (Recommended)";
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##gpu_memory_mode", Tr(current))) {
+        const auto option = [&](const char* label, const char* value, bool chosen) {
+            if (trg::Selectable(Tr(label), chosen) && !chosen) Command(std::string("memory ") + value);
+        };
+        option("Automatic (Recommended)", "auto", mode.empty());
+        if (!needs_sysmem) option("GMEM (GPU Internal Memory)", "gmem", mode == "gmem");
+        option("SYSMEM (System Memory)", "sysmem", mode == "sysmem");
+        ImGui::EndCombo();
+    }
+    if (!needs_sysmem) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
+    ImGui::TextWrapped("%s", Tr("This driver uses SYSMEM on this GPU."));
+    ImGui::PopStyleColor();
 }
 
 // A driver that failed at an earlier start: the game starts on a safe one until the player retries it.
@@ -279,7 +334,8 @@ void AndroidDriverPage::DeviationNote(trg::Ui& ui) {
 
 std::string AndroidDriverPage::Requirements() const {
     std::string text;
-    for (const android_driver::Entry& entry : catalog.drivers) {
+    for (const android_driver::Entry* listed : DriversByName(catalog)) {
+        const android_driver::Entry& entry = *listed;
         if (entry.Imported() || entry.min_api <= 0) continue;
         text += entry.Label() + ": " + Tr("Android API") + " " + std::to_string(entry.min_api) + "+\n";
     }
@@ -299,6 +355,8 @@ std::string AndroidDriverPage::Technical(const android_driver::Entry& entry, con
     if (entry.min_api > 0) line("Android API", std::to_string(entry.min_api) + "+");
     if (entry.experimental) text += "\n" + std::string(Tr("Experimental"));
     line("GPUs:", entry.gpus);
+    line("GPU memory modes:", entry.memory_modes);
+    if (android_driver::NamesGpu(entry.sysmem_gpus, device)) text += "\n" + std::string(Tr("This driver uses SYSMEM on this GPU."));
     line("Library:", entry.library);
     if (!entry.sha.empty()) text += "\nSHA-256 " + entry.sha;
     if (!entry.description.empty()) text += "\n" + entry.description;
@@ -337,7 +395,8 @@ void AndroidDriverPage::DriverEntry(const android_driver::Entry& entry, const st
 
 void AndroidDriverPage::DriverList(float height) {
     std::vector<std::pair<const android_driver::Entry*, std::string>> unusable;
-    for (const android_driver::Entry& entry : catalog.drivers) {
+    for (const android_driver::Entry* listed : DriversByName(catalog)) {
+        const android_driver::Entry& entry = *listed;
         if (!android_driver::Relevant(entry, device)) continue;
         const std::string why = Incompatibility(entry);
         if (why.empty()) {
@@ -397,7 +456,7 @@ void AndroidDriverPage::Info(trg::Ui& ui) {
                                                   : std::string(Tr("Reported at the last game start:")) + " " +
                                                         LastVulkanVersion();
     const float height = style.touch_height;
-    const MobileTopic topics[] = {
+    std::vector<MobileTopic> topics = {
         {"Drivers", "", [&] { DriverList(height); }},
         {"Failure recovery", Tr(kRecoveryTopic), [&] { Recovery(height); }},
         {"Last game start", vulkan, [&] { LastStart(height); }},
@@ -409,6 +468,11 @@ void AndroidDriverPage::Info(trg::Ui& ui) {
         {"Android requirements", Requirements()},
         {"Imported drivers", Tr(kImportTopic)},
         {"Graphics diagnostics", Tr(kDiagnosticsTopic)}};
+    if (android_driver::MemoryEntry(catalog, device)) {
+        std::string help;
+        for (const char* line : kMemoryModeHelp) help += std::string(help.empty() ? "" : "\n") + Tr(line);
+        topics.insert(topics.begin() + 3, MobileTopic{"GPU Memory Mode", std::move(help)});
+    }
     MobileTopicDialog("##gpu_driver_topics", open, Tr("GPU Driver"), topics, style, busy);
 }
 
@@ -510,6 +574,8 @@ void AndroidDriverPage::Rows(trg::Ui& ui) {
         ImGui::SetKeyboardFocusHere();
     }
     Selector(ui);
+    MemoryMode(ui);
+    Suggestion(ui);
     DeviationNote(ui);
     const std::string last = LastUsedLabel();
     const std::string gpu = android_driver::PhysicalGpu(gl_renderer, device);

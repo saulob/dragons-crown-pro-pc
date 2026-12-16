@@ -26,6 +26,7 @@ version 2, see `LICENSE`). It adds the following third-party code or adapted des
 | Noto Sans, Noto Sans TC, Noto Sans KR (`third_party/fonts`) | embedded in `libdcp_android.so` | SIL Open Font License 1.1 | stand-ins for the console system fonts |
 | Android NDK C++ runtime (`libc++_shared.so`) | packaged by Gradle | Apache-2.0 with LLVM exception | C++ standard library |
 | shadPS4 video core (`gpu/`) | compiled into `libdcp_android.so` with `-Gpu` | GPL-2.0-or-later | GNM, VideoOut, shader translation, Vulkan renderer |
+| Dragons-crown-android by Shmubbier (adapted, not copied as files) | compiled into `libdcp_android.so` | GPL-2.0-or-later | the indexed triangles quad route and Android Performance Hints (`android/native/dcp_adpf*`) |
 | Dear ImGui, magic_enum, miniz, sirit, SPIRV-Headers, half, AMD register headers | compiled in with `-Gpu` | MIT, MIT, MIT, BSD-3-Clause, MIT-style (Khronos), MIT, MIT | video core dependencies |
 | Boost, fmt, robin-map, xxHash, Vulkan Memory Allocator, Vulkan-Headers, SDL3 (headers only) | compiled in with `-Gpu`; headers taken from the MSYS2 CLANG64 packages | BSL-1.0, MIT, MIT, BSD-2-Clause, MIT, Apache-2.0 or MIT, Zlib | video core dependencies |
 | DejaVu Sans (`gpu/third_party/fonts`) | embedded with `-Gpu` | DejaVu fonts license | in-game menu font |
@@ -46,6 +47,7 @@ Packaged with `-Gpu` on arm64-v8a under `assets/drivers/<id>/`; each license is 
 | --- | --- | --- | --- |
 | `turnip` | Mesa Turnip 26.3.1, binary from [v3kt0r-87/Mesa-Turnip-Builder `29_nov_2026`](https://github.com/v3kt0r-87/Mesa-Turnip-Builder/releases/tag/29_nov_2026) | [mesa-26.3.1](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1), unmodified | MIT |
 | `turnip-legacy` | Mesa Turnip 26.3.1 for API 29, binary from [TomerGamerTV/adreno-vulkan-drivers `drivers-2026-11-24-r2`](https://github.com/TomerGamerTV/adreno-vulkan-drivers/releases/tag/drivers-2026-11-24-r2) | [mesa-26.3.1](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.3.1), unmodified | MIT |
+| `turnip-stable-v2` | Stable Turnip v2 (experimental), [whitebelyash/AdrenoToolsDrivers `stu_v2`](https://github.com/whitebelyash/AdrenoToolsDrivers/releases/tag/stu_v2) (build scripts GPL-3.0, not redistributed) | [whitebelyash/mesa-unified `fbc44a3bcc`](https://github.com/whitebelyash/mesa-unified/tree/fbc44a3bcc21f8a503fde9cca99d8a7a8e3fb956), Mesa 26.2.3 | MIT |
 | `turnip-faux123` | [faux123/turnip-faux123-driver `v1.3.1`](https://github.com/faux123/turnip-faux123-driver/releases/tag/v1.3.1) | Mesa 26.3.0-devel with the patches named in that release | MIT |
 | `panvk-faux123` | [faux123/panvk-faux123-driver-ace `v2.0.0`](https://github.com/faux123/panvk-faux123-driver-ace/releases/tag/v2.0.0) | Mesa `5a07217f034b` with the zenithblue-oss mali_kbase series and faux123's patches | MIT; kbase UAPI headers GPL-2.0 WITH Linux-syscall-note |
 | `panvk-jimvulkan` | [JimVulkan/mali-panvk `v1.6.0`](https://github.com/JimVulkan/mali-panvk/releases/tag/v1.6.0), package r10 | the repository's source tree | MIT; its NOTICE lists Apache-2.0, BSD, Zlib and BSL-1.0 parts |

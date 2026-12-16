@@ -10,10 +10,16 @@
   **PLAY**. Sideways, the sidebar stays. The game is still landscape.
 - **Popups that close**: a close button that stays in the corner while the text scrolls, a tap outside, Android Back,
   gamepad B or Escape. Questions that change or delete something still need their answer.
-- **Built-in Vulkan GPU drivers**: Mesa Turnip 26.3.1, Mesa Turnip Legacy 26.3.1, Turnip faux123 1.3.1, and the
-  experimental PanVK faux123 2.0.0, PanVK JimVulkan r10 and PanVK Kbase 26.3.1. No additional downloads, no root.
-- **Turnip on Android 11 to 13**: Mesa Turnip Legacy for Adreno 6xx and 7xx. On Android 14 and newer it is also the
-  automatic fallback when Mesa Turnip failed at an earlier start.
+- **Built-in Vulkan GPU drivers**: Turnip (Mesa) 26.3.1, Turnip Legacy (Mesa) 26.3.1, Turnip faux123 1.3.1, and the
+  experimental Stable Turnip v2 (Mesa 26.2.3), PanVK faux123 2.0.0, PanVK JimVulkan r10 and PanVK Kbase 26.3.1. No
+  additional downloads, no root.
+- **Stable Turnip v2 and GPU memory mode**: an experimental community Turnip for newer Adreno GPUs (Android 14 or newer),
+  chosen by hand and marked as suggested on Adreno 830, where the app asks it to render with SYSMEM. **GPU Memory Mode**
+  (Automatic, GMEM, SYSMEM) is listed below the driver selection for a selected built-in Turnip. One player reported that this driver with SYSMEM
+  removed the broken translucent layers of [Issue #84](https://github.com/saulob/dragons-crown-pro-pc/issues/84) on a Galaxy Z Fold 7; it is not confirmed with this release
+  yet.
+- **Turnip on Android 11 to 13**: Turnip Legacy (Mesa) for Adreno 6xx and 7xx. On Android 14 and newer it is also the
+  automatic fallback when Turnip (Mesa) failed at an earlier start.
 - **GPU model compatibility**: each driver's details show whether its upstream lists your GPU (Adreno generation from the chip
   id, Mali model from the Vulkan driver of the last start), mark the rest as compatibility unknown, and drivers that
   cannot run are listed with the reason (GPU family, Adreno generation, Midgard Mali, Android API, page size).
@@ -56,7 +62,7 @@ See [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) for the catalog, selection ru
 - The app still requires Android 11 (API 30) or newer on ARM64 with a 4 KiB-page kernel: its CPU translator (FEXCore)
   stops at startup on 16 KiB pages, whatever driver is chosen. Each driver has its own minimum API; PanVK JimVulkan
   needs Android 12.
-- Drivers and page size, separately from the app: five drivers load on 4 KiB and 16 KiB pages; PanVK faux123 only on
+- Drivers and page size, separately from the app: six drivers load on 4 KiB and 16 KiB pages; PanVK faux123 only on
   4 KiB pages.
 - **Tested on one Mali phone** (Realme 10, Mali-G57): PanVK Faux123 2.0.0 runs with a correct picture at about 21 FPS;
   the phone's own driver shows a black screen, PanVK JimVulkan r10 a corrupted picture and PanVK Kbase 26.3.1 stops at
@@ -82,10 +88,11 @@ See [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers) for the catalog, selection ru
 - Game Storage on SD cards and USB drives is not validated on a device yet. FAT32 cannot hold files of 4 GB or more, and
   FAT32 and exFAT have no hard links, so installs there need more space. Game files on a card are in the app's own
   folder and are removed when the app is uninstalled.
-- The six bundled drivers take 28.5 MB of the APK, an estimated 26.6 MB more than in 2.0.0.
+- The seven bundled drivers take an estimated 31.2 MB of the APK, 29.3 MB more than in 2.0.0.
 
 ## Credits
 
 Turnip builds by v3kt0r-87 and TomerGamerTV, Turnip and PanVK builds by faux123, PanVK builds by JimVulkan and
-zenithblue-oss, Mesa and libadrenotools. Releases, sources and licenses:
+zenithblue-oss, Stable Turnip v2 by whitebelyash, Mesa and libadrenotools. dongyoupkim investigated Issue #84 and
+validated that driver with SYSMEM on a Galaxy Z Fold 7. Releases, sources and licenses:
 [third-party notices](../android/THIRD_PARTY_NOTICES.md#bundled-vulkan-drivers).

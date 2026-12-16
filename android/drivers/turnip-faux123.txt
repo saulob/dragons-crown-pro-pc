@@ -19,6 +19,7 @@ min-api         30
 page-size       16384
 license         turnip-faux123-LICENSE.txt
 generations     6 7 8
+memory-modes    sysmem gmem
 needs           libhardware.so
 needs           liblog.so
 needs           libnativewindow.so

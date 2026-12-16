@@ -33,9 +33,9 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 9u; // dcp: atomic, range-checked DMA fault marking
+static constexpr u32 ShaderBinaryVersion = 10u; // dcp: NaN-safe float min/max/med3/clamp, DX10_CLAMP
 static constexpr u32 ShaderMetaVersion = 8u; // dcp: InfoPersistent::interp_summary
-static constexpr u32 PipelineKeyVersion = 9u; // dcp: clip distance slot, discard and quad geometry SPIR-V
+static constexpr u32 PipelineKeyVersion = 10u; // dcp: quad list triangles route bit
 } // namespace Serialization
 
 namespace Vulkan {

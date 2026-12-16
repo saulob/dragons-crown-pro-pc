@@ -423,6 +423,13 @@ void TestGlsl(const std::filesystem::path& folder) {
         CHECK(plain.fragment.find(gles) == std::string::npos);
     }
     CHECK(vertex.vertex_inputs.empty());
+
+    // GCN float min/max/med3 and the DX10 clamp return the operand that is not NaN (compiled above by glslang).
+    const size_t nmin = plain.vertex.find("float nmin(float a,float b){return isnan(a)?b:(isnan(b)?a:min(a,b));}");
+    const size_t med3 = plain.vertex.find("float med3(float a,float b,float c){return (isnan(a)||isnan(b)||isnan(c))?");
+    CHECK(nmin != std::string::npos && med3 != std::string::npos && nmin < med3);
+    CHECK(plain.vertex.find("float nsat(float x){return isnan(x)?0.0:clamp(x,0.0,1.0);}") != std::string::npos);
+    CHECK(plain.vertex.find("nmax(", plain.vertex.find("float nmax(") + 1) != std::string::npos);
 }
 
 // glslang does not know GL_EXT_clip_cull_distance, which ANGLE's translator does: only that part is hidden from it.

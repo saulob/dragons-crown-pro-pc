@@ -15,6 +15,7 @@
 
 #include "character_highlight.h"
 #include "character_highlight_core.h"
+#include "dcp_adpf.h"
 #include "dcp_android_log.h"
 #include "dcp_background.h"
 #include "dcp_exit_shortcut.h"
@@ -229,6 +230,7 @@ extern "C" {
 void dcp_game_set_background(int background) {
     DcpBackground::must_run.store(dcp_game_background_blocked, std::memory_order_release);
     DcpBackground::background.store(background != 0, std::memory_order_release);
+    dcp_adpf_set_background(background);
     dcp_log("game screen: %s", background ? "in the background; offline play waits, online play keeps running"
                                           : "back in the foreground");
 }

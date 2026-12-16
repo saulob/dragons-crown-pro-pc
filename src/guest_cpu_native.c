@@ -88,6 +88,7 @@ uint64_t guest_call_on_stack(uintptr_t entry, const uint64_t *args, unsigned cou
 void guest_set_gs_base(uint64_t base) { (void)base; }
 void guest_set_stack(void *stack_top) { (void)stack_top; }
 void guest_cpu_thread_exit(void) {}
+void guest_cpu_stats(GuestCpuStats *out) { memset(out, 0, sizeof(*out)); }
 void guest_cpu_call_info(uint64_t *stack_low, uint64_t *stack_high, uint64_t *return_address) {
     *stack_low = *stack_high = *return_address = 0;
 }

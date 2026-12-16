@@ -271,7 +271,11 @@ function Sync-GpuNotices([string]$ToolchainLicenses, [string]$Destination) {
         'fmt-LICENSE'            = Join-Path $ToolchainLicenses 'fmt\LICENSE'
         'robin-map-LICENSE'      = Join-Path $ToolchainLicenses 'robin-map\LICENSE'
         'xxHash-LICENSE'         = Join-Path $ToolchainLicenses 'xxhash\LICENSE'
-        'VMA-LICENSE'            = Join-Path $ToolchainLicenses 'VulkanMemoryAllocator\LICENSE'
+        # MSYS2 has shipped this license under both package folder names.
+        'VMA-LICENSE'            = $(
+            $old = Join-Path $ToolchainLicenses 'VulkanMemoryAllocator\LICENSE'
+            if (Test-Path -LiteralPath $old) { $old } else { Join-Path $ToolchainLicenses 'vulkan-memory-allocator\LICENSE.txt' }
+        )
         'Vulkan-Headers-LICENSE' = Join-Path $ToolchainLicenses 'vulkan-headers\LICENSE'
         'SDL3-LICENSE.txt'       = Join-Path $ToolchainLicenses 'SDL3\LICENSE.txt'
     }

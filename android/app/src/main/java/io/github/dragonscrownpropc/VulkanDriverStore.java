@@ -199,12 +199,33 @@ final class VulkanDriverStore {
         if (EXTRA.equals(request) && pinOf(pins(context), "extra", id) == null) {
             throw new IOException("this build bundles no driver " + id);
         }
-        new DriverSelection(request, DriverSelection.named(request) ? id : "").write(root(context));
+        DriverSelection next = new DriverSelection(request, DriverSelection.named(request) ? id : "");
+        DriverSelection current = selection(context);
+        // Choosing the same driver again keeps its memory mode; another driver starts at Automatic.
+        boolean same = current.request.equals(next.request) && current.packageId.equals(next.packageId);
+        (same ? current : next).write(root(context));
+    }
+
+    /** "auto", "gmem" or "sysmem" for the selected bundled driver, which must declare that mode. */
+    static void selectMemory(Context context, String mode) throws IOException {
+        DriverSelection current = selection(context);
+        String memory = "auto".equals(mode) ? "" : mode;
+        if (!memory.isEmpty()) {
+            List<DriverPackage.Pin> pins = pins(context);
+            DriverPackage.Pin pin = DriverSelection.EXTRA.equals(current.request) ? pinOf(pins, "extra", current.packageId)
+                    : DriverSelection.TURNIP.equals(current.request) ? pinOf(pins, "bundled", null)
+                    : DriverSelection.TURNIP_LEGACY.equals(current.request) ? pinOf(pins, "legacy", null) : null;
+            if (pin == null || !DriverSelection.takesMemory(current.request)
+                    || !Arrays.asList(pin.memoryModes.split(" ")).contains(memory)) {
+                throw new IOException("the selected driver has no GPU memory mode " + mode);
+            }
+        }
+        new DriverSelection(current.request, current.packageId, memory).write(root(context));
     }
 
     /**
      * A command of the launcher's GPU Driver section: "select REQUEST [ID]", "remove ID", "retry KEY",
-     * "rate KEY good|bad|clear", "diagnose" or "refresh".
+     * "rate KEY good|bad|clear", "memory auto|gmem|sysmem", "diagnose" or "refresh".
      * Returns what to tell the player; the caller applies the change and sends the catalog.
      */
     static String command(Context context, String command) throws IOException {
@@ -214,6 +235,10 @@ final class VulkanDriverStore {
                 if (words.length < 2) throw new IOException("no driver named");
                 select(context, words[1], words.length > 2 ? words[2] : "");
                 return "The driver choice applies at the next game start.";
+            case "memory":
+                if (words.length < 2) throw new IOException("no GPU memory mode named");
+                selectMemory(context, words[1]);
+                return "The GPU memory mode applies at the next game start.";
             case "remove":
                 if (words.length < 2) throw new IOException("no driver named");
                 return remove(context, words[1]);
@@ -269,27 +294,32 @@ final class VulkanDriverStore {
         for (DriverHealth.Failure failure : DriverHealth.record(root(context)).failures) {
             failed.append("\nFailed at an earlier start: ").append(failure.reason);
         }
+        if (!selected.memory.isEmpty()) request += " (GPU memory mode " + selected.memory + ")";
         return "Vulkan driver: " + request + "\nBundled drivers:" + bundled + "\nImported drivers: "
                 + installed(context).size() + failed;
     }
 
     /**
-     * {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size, models}
-     * for NativeBridge.nativeVulkanDriver.
+     * {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size, models,
+     * memory modes, SYSMEM GPUs, experimental GPUs} for NativeBridge.nativeVulkanDriver.
      */
     static String[] fields(DriverPackage.Installed pkg, String error, DriverPackage.Pin pin) {
         String generations = pin == null ? "" : pin.generations;
         String pageSize = pin == null ? "0" : Long.toString(pin.pageSize);
         String models = pin == null ? "" : pin.models;
+        String memoryModes = pin == null ? "" : pin.memoryModes;
+        String sysmemGpus = pin == null ? "" : pin.sysmemGpus;
+        String experimentalGpus = pin == null ? "" : pin.experimentalGpus;
         if (pkg == null) {
             return new String[] {"", "", pin == null ? "" : pin.name + " " + pin.version, error, "",
                     pin == null ? "" : pin.family.key, generations, pin == null ? "0" : Integer.toString(pin.minApi),
-                    pin == null ? "" : pin.version, pin == null ? "" : pin.librarySha256, pageSize, models};
+                    pin == null ? "" : pin.version, pin == null ? "" : pin.librarySha256, pageSize, models, memoryModes,
+                    sysmemGpus, experimentalGpus};
         }
         String name = pin == null ? pkg.name : pin.name + " " + pin.version;
         return new String[] {pkg.dir.getAbsolutePath(), pkg.library, name, error, pkg.id(), pkg.family().key,
                 generations, Integer.toString(pin != null ? pin.minApi : pkg.minApi()), pin != null ? pin.version : pkg.version,
-                pkg.sha256, pageSize, models};
+                pkg.sha256, pageSize, models, memoryModes, sysmemGpus, experimentalGpus};
     }
 
     /** The GPU's Vulkan identity the game process kept at its last start (vulkan_driver.cpp); empty before one. */
@@ -394,7 +424,7 @@ final class VulkanDriverStore {
         }
         String result = NativeBridge.nativeVulkanDriver(selected.request, context.getApplicationInfo().nativeLibraryDir,
                 root.getAbsolutePath(), blocked, fields(turnip.installed, turnip.error, turnip.pin),
-                fields(legacy.installed, legacy.error, legacy.pin), custom, extra, recommendation);
+                fields(legacy.installed, legacy.error, legacy.pin), custom, extra, recommendation, selected.memory);
         String catalog = DriverCatalog.format(selected, socName(), gpuIdentity(root), bundled, packages, integrity,
                 health, recommended);
         return new Applied(result, catalog);

@@ -11,7 +11,8 @@ extern "C" {
 /* A driver package directory with its library, or `error` saying why there is none to load. `id` is the store's
  * directory name, `family` "turnip", "panvk", "qualcomm" or "other"; `generations` limits a bundled package to those
  * Adreno generations ("67"); `models` names the Mali models its upstream declares; `page_size` is the largest memory
- * page its library loads on (0: not declared). All strings may be empty. */
+ * page its library loads on (0: not declared). `memory_modes` are the TU_DEBUG rendering modes it accepts,
+ * `sysmem_gpus` and `experimental_gpus` Adreno models ("830"). All strings may be empty. */
 typedef struct {
     const char *dir;
     const char *library;
@@ -25,13 +26,16 @@ typedef struct {
     const char *library_sha256;
     long page_size;
     const char *models;
+    const char *memory_modes;
+    const char *sysmem_gpus;
+    const char *experimental_gpus;
 } dcp_driver_package;
 
 /* The launcher's selection for this process. `request` is "auto", "system", "turnip", "turnip-legacy", "custom" or
  * "extra" (a bundled driver the player chose by hand, in `extra`); `hook_dir` holds the libadrenotools hooks;
  * `health_dir` receives the start record of a package load (empty: none); `blocked` lists, one per line, the driver
  * keys that failed at an earlier start; under "auto", a non-empty `recommendation` says why `extra` is the driver
- * recommended for this exact device. */
+ * recommended for this exact device; `memory_mode` is the player's "sysmem" or "gmem" (empty: Automatic). */
 typedef struct {
     const char *request;
     const char *hook_dir;
@@ -42,6 +46,7 @@ typedef struct {
     dcp_driver_package custom;
     dcp_driver_package extra;
     const char *recommendation;
+    const char *memory_mode;
 } dcp_driver_selection;
 
 /* Before the first Vulkan use; -1 when the process already loaded a driver from another selection. */

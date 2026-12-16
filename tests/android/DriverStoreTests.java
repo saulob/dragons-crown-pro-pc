@@ -33,6 +33,7 @@ final class DriverStoreTests {
         kills(new File(dir, "kills"));
         ratings(new File(dir, "ratings"));
         recommendations();
+        memoryModes(new File(dir, "memory"));
         catalog(new File(dir, "catalog"));
         bundledStates(new File(dir, "bundled-states"));
         retroidPocket6(new File(dir, "retroid-pocket-6"));
@@ -289,6 +290,35 @@ final class DriverStoreTests {
                 "Adreno phones keep the default Automatic");
         check(DriverRecommendation.find(new DriverRecommendation.Device(null, null, null, 0, null)) == null,
                 "missing facts recommend nothing");
+    }
+
+    private static void memoryModes(File root) throws Exception {
+        List<String> none = Collections.emptyList();
+        new DriverSelection("extra", "turnip-stable-v2", "sysmem").write(root);
+        DriverSelection forced = DriverSelection.read(root, none);
+        check(forced.memory.equals("sysmem") && forced.format().equals("extra\nturnip-stable-v2\nv2\nmemory=sysmem\n"),
+                "memory mode: a forced mode persists with the driver it was chosen for");
+        new DriverSelection("extra", "panvk-kbase").write(root);
+        check(DriverSelection.read(root, none).memory.isEmpty(), "memory mode: another driver starts at Automatic");
+        check(DriverSelection.parse("turnip\n\nv2\nmemory=gmem\n", none).memory.equals("gmem")
+                && DriverSelection.parse("auto\n\nv2\nmemory=gmem\n", none).memory.isEmpty()
+                && DriverSelection.parse("system\n\nv2\nmemory=sysmem\n", none).memory.isEmpty()
+                && DriverSelection.parse("turnip\n\nv2\nmemory=all\n", none).memory.isEmpty(),
+                "memory mode: only a chosen bundled driver keeps sysmem or gmem");
+
+        DriverPackage.Pin stable = DriverPackage.Pin.parse("id turnip-stable-v2\nrole extra\nname Stable Turnip v2\n"
+                + "version 26.2.3\nfamily turnip\nexperimental yes\nauthor whitebelyash\npackage s.zip\nsha256 ee\n"
+                + "library libvulkan_freedreno.so\nlibrary-sha256 ff\nmin-api 34\ngenerations 6 7 8\n"
+                + "memory-modes sysmem gmem\nsysmem-gpus 710 720 722 830\nexperimental-gpus 710 720 722 812\n"
+                + "suggest-gpus 830\n");
+        check(stable.deviceError(33, 4096) != null && stable.deviceError(34, 4096) == null
+                && stable.deviceError(36, 16384) == null, "memory mode: the pin's real minimum API and page sizes gate the driver");
+        String text = DriverCatalog.format(new DriverSelection("extra", "turnip-stable-v2", "sysmem"), "x", new String[] {"", "", ""},
+                Collections.singletonList(new DriverCatalog.Bundled("extra", stable, null, "")), Collections.emptyList(),
+                new HashMap<>(), new DriverHealth.Record(), null);
+        check(text.startsWith("selected\textra\tturnip-stable-v2\nmemory\tsysmem\n") && text.contains(
+                "\ntraits\tturnip-stable-v2\tsysmem gmem\t710 720 722 830\t710 720 722 812\t830\twhitebelyash\n"),
+                "memory mode: the catalog names the mode and the driver's GPU traits");
     }
 
     private static void catalog(File root) throws Exception {

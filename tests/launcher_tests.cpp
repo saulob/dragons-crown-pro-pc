@@ -1659,6 +1659,13 @@ void TestClientProjects() {
     CHECK(!LobbyListsClients({*std::find_if(new_rows.begin(), new_rows.end(), [](const LobbyPlayer& p) { return p.name == "Blank"; })}) &&
           LobbyFilterCount(LobbyFilter::kAll, new_rows) == 3 &&
           LobbyFilterCount(LobbyFilter::kDragon, new_rows) == 1 && LobbyFilterCount(LobbyFilter::kOpenCrown, new_rows) == 1);
+    const auto ported = net::Json::parse(
+        R"([{"player": "s1", "name": "NX_Player", "version": "18.4", "platform": "Nintendo Switch", "client": "", "state": "none"}])");
+    const std::vector<LobbyPlayer> switch_rows = ReadLobbyPlayers(ported ? *ported : net::Json::Array());
+    CHECK(switch_rows.size() == 1 && switch_rows[0].project == P::kUnknown &&
+          LobbyClientParts(switch_rows[0]) == V({"v18.4", "Nintendo Switch"}));
+    CHECK(LobbyFilterCount(LobbyFilter::kAll, switch_rows) == 1 && LobbyFilterCount(LobbyFilter::kDragon, switch_rows) == 0 &&
+          LobbyFilterCount(LobbyFilter::kOpenCrown, switch_rows) == 0);
 
     CHECK(LobbyListsClients(rows));
     // Exactly three filters; the explicit fork and the unidentified client are listed under All only.
@@ -6508,6 +6515,7 @@ void TestAndroidDriverPage() {
     CHECK(ui.QuitAsked());
 }
 
+// Listed by label ignoring case, imports included; the catalog keeps the descriptor order that Automatic reads.
 // The table a page's first rows are drawn in; its id is what their controls hang from.
 ImGuiID RowsTableId(const ImGuiWindow* body, int index) {
     char id[32];
@@ -6543,6 +6551,151 @@ std::vector<HoverSpan> ItemsDown(HeadlessLauncher& ui, float x, float top, float
     ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
     ui.Frames();
     return spans;
+}
+
+constexpr char kTurnipCatalog[] =
+    "selected\textra\tturnip-stable-v2\n"
+    "bundled\t1\tturnip\tTurnip (Mesa) 26.3.1\t26.3.1\t34\t67\ta\t\tturnip\tturnip\t0\t\t\t16384\n"
+    "legacy\t1\tturnip-legacy\tTurnip Legacy (Mesa) 26.3.1\t26.3.1\t29\t67\tb\t\tturnip-legacy\tturnip\t0\t\t\t16384\n"
+    "extra\t1\tfaux\tTurnip Faux123 1.3.1\t1.3.1\t29\t8\tc\t\tturnip-faux123\tturnip\t1\t\t\t16384\n"
+    "extra\t1\tstable\tStable Turnip v2 26.2.3\t26.2.3\t34\t678\td\t\tturnip-stable-v2\tturnip\t1\t\t\t16384\n"
+    "package\tpkg\tadreno build\t1.0\tSomeone\tturnip\t29\teeee\tlib.so\t\t\t\n"
+    "traits\tturnip-stable-v2\tsysmem gmem\t710 720 722 830\t\t830\twhitebelyash\n";
+
+void TestDriverOrderAndMemoryMode() {
+    std::vector<std::string> sent;
+    AndroidDriverPage driver([&sent](const std::string& command) { sent.push_back(command); });
+    driver.catalog = android_driver::Parse(kTurnipCatalog);
+    driver.device.api_level = 35;
+    driver.device.kgsl = true;
+    driver.device.chip_id = 0x44050001;
+    driver.device.page_size = 4096;
+    CHECK(driver.catalog.drivers.size() == 5);
+    if (driver.catalog.drivers.size() != 5) return;
+
+    std::vector<std::string> listed;
+    for (const android_driver::Entry* entry : DriversByName(driver.catalog)) listed.push_back(DriverChoiceLabel(driver.catalog, *entry));
+    CHECK(listed == std::vector<std::string>({"adreno build 1.0 (Imported)", "Stable Turnip v2 26.2.3", "Turnip (Mesa) 26.3.1",
+                                              "Turnip Faux123 1.3.1", "Turnip Legacy (Mesa) 26.3.1"}));
+    CHECK(driver.catalog.drivers[0].id == "turnip" && driver.catalog.Selected() && driver.catalog.Selected()->id == "stable");
+
+    const std::string portuguese = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* line : {"GPU Memory Mode\tModo de memória da GPU", "GMEM (GPU Internal Memory)\tGMEM (Memória interna da GPU)",
+                             "SYSMEM (System Memory)\tSYSMEM (Memória do sistema)", "Automatic: chooses the appropriate",
+                             "GMEM: uses the GPU's internal memory", "SYSMEM: uses system memory"}) {
+        CHECK(portuguese.find(line) != std::string::npos);
+    }
+
+    const int display = PageIndex(PageId::kDisplay);
+    ImGuiID driver_combo = 0, memory_combo = 0;
+    const auto configure = [&](trg::LauncherConfig& config) {
+        config.mobile = MobileNavigation();
+        config.pages[size_t(display)].draw = [&](trg::Ui& page) {
+            driver.Rows(page);
+            driver_combo = ImGui::GetID("##gpu_driver");
+            memory_combo = ImGui::GetID("##gpu_memory_mode");
+        };
+    };
+    WatchImGuiErrors();
+    for (const LogicalWindow& window : {kPhonePortrait, kPhoneLandscape}) {
+        driver.catalog = android_driver::Parse(kTurnipCatalog);
+        driver.device.chip_id = 0x44050001;
+        driver.busy = false;
+        sent.clear();
+        HeadlessLauncher ui(window, 1.0f, display, configure);
+        ui.Frames(3);
+
+        const auto list = [](ImGuiID combo) -> ImGuiWindow* {
+            if (GImGui->OpenPopupStack.Size != 1) return nullptr;
+            const ImGuiPopupData& popup = GImGui->OpenPopupStack.back();
+            return popup.PopupId == ImHashStr("##ComboPopup", 0, combo) ? popup.Window : nullptr;
+        };
+        // What answers a finger down the middle of a window, so a hidden or clipped control is not found.
+        const auto column = [&ui](const ImGuiWindow* in) {
+            return ItemsDown(ui, in->Pos.x + in->Size.x * 0.5f, in->Pos.y, in->Pos.y + in->Size.y);
+        };
+        const auto find = [](const std::vector<HoverSpan>& spans, ImGuiID id) -> const HoverSpan* {
+            for (const HoverSpan& span : spans) {
+                if (span.id == id) return &span;
+            }
+            return nullptr;
+        };
+
+        driver.FocusSelector();
+        ui.Frames(3);
+        CHECK(GImGui->NavId == driver_combo);
+        ui.Key(ImGuiKey_GamepadDpadDown);
+        CHECK(GImGui->NavId == memory_combo);
+        ui.Key(ImGuiKey_GamepadFaceDown);
+        ImGuiWindow* options = list(memory_combo);
+        CHECK(options != nullptr);
+        if (!options) return;
+        const ImGuiID sysmem = options->GetID("SYSMEM (System Memory)");
+        for (int press = 0; press < 3 && GImGui->NavId != sysmem; ++press) ui.Key(ImGuiKey_GamepadDpadDown);
+        CHECK(GImGui->NavId == sysmem);
+        ui.Key(ImGuiKey_GamepadFaceDown);
+        CHECK(sent == std::vector<std::string>({"memory sysmem"}) && GImGui->OpenPopupStack.Size == 0);
+        driver.busy = false;
+
+        const auto tap = [&](const char* option, bool offered) {
+            const std::vector<HoverSpan> page = column(ui.PageBody());
+            const HoverSpan* combo = find(page, memory_combo);
+            CHECK(combo != nullptr);
+            if (!combo) return;
+            ui.Click(combo->rect.GetCenter());
+            ImGuiWindow* opened = list(memory_combo);
+            CHECK(opened != nullptr);
+            if (!opened) return;
+            const std::vector<HoverSpan> rows = column(opened);
+            const HoverSpan* row = find(rows, opened->GetID(option));
+            CHECK((row != nullptr) == offered);
+            if (row) ui.Click(row->rect.GetCenter());
+            if (GImGui->OpenPopupStack.Size > 0) ImGui::ClosePopupToLevel(0, false);
+            ui.Frames(2);
+            driver.busy = false;
+        };
+
+        const std::vector<HoverSpan> page = column(ui.PageBody());
+        const HoverSpan* above = find(page, driver_combo);
+        const HoverSpan* below = find(page, memory_combo);
+        CHECK(above != nullptr && below != nullptr && below == above + 1);
+
+        tap("GMEM (GPU Internal Memory)", false);
+        driver.device.chip_id = 0x43050a01;
+        ui.Frames(2);
+        sent.clear();
+        tap("GMEM (GPU Internal Memory)", true);
+        CHECK(sent == std::vector<std::string>({"memory gmem"}));
+        driver.catalog.memory_mode = "gmem";
+        sent.clear();
+        tap("Automatic (Recommended)", true);
+        CHECK(sent == std::vector<std::string>({"memory auto"}));
+
+        driver.catalog.request = "auto";
+        ui.Frames(2);
+        CHECK(find(column(ui.PageBody()), memory_combo) == nullptr);
+    }
+
+    driver.catalog = android_driver::Parse(kTurnipCatalog);
+    driver.busy = false;
+    HeadlessLauncher ui(kPhonePortrait, 1.0f, display, configure);
+    ui.Frames(3);
+    driver.OpenDetails();
+    ui.Frames(3);
+    ImGuiWindow* body = ui.Window("##gpu_driver_topics/##body_");
+    CHECK(body != nullptr);
+    if (!body) return;
+    body->StateStorage.SetInt(body->GetID("GPU Memory Mode"), 1);
+    ui.Frames(3);
+    // The explanation holds no control: the next thing that answers is the following topic.
+    const std::vector<HoverSpan> topics =
+        ItemsDown(ui, body->Pos.x + body->Size.x * 0.5f, body->Pos.y, body->Pos.y + body->Size.y);
+    bool explains_only = false;
+    for (size_t i = 0; i + 1 < topics.size(); ++i) {
+        if (topics[i].id == body->GetID("GPU Memory Mode")) explains_only = topics[i + 1].id == body->GetID("Automatic");
+    }
+    CHECK(explains_only);
+    CHECK(g_imgui_errors == 0);
 }
 
 std::vector<HoverSpan> RightColumnItems(HeadlessLauncher& ui) {
@@ -15711,6 +15864,13 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-lobby|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "driver-page") {
+        InGroup("mobile-ui", TestAndroidDriverPage);
+        InGroup("mobile-ui", TestDriverOrderAndMemoryMode);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-driver-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "archive-patch") {
         const fs::path base = fs::temp_directory_path() / ("dcp_launcher_archive_patch_" + std::to_string(getpid()));
         fs::remove_all(base);
@@ -15913,6 +16073,7 @@ int main(int argc, char** argv) {
     InGroup("mobile-ui", TestMobileNavigation);
     InGroup("mobile-ui", TestDriverNames);
     InGroup("mobile-ui", TestAndroidDriverPage);
+    InGroup("mobile-ui", TestDriverOrderAndMemoryMode);
     InGroup("mobile-ui", TestAndroidStoragePage);
     InGroup("mobile-ui", TestDriverCatalogLoading);
     InGroup("mobile-ui", TestHeaderSponsorButton);

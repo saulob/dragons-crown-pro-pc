@@ -68,6 +68,7 @@ struct GraphicsPipelineKey {
         AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
         u32 depth_clip_enable : 1;
         u32 quad_list_geometry : 1;
+        u32 quad_list_triangles : 1;
     };
     struct StaticStencilOps {
         u8 fail_op;
