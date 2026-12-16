@@ -25,6 +25,7 @@ final class DeviceDiagnosticsTests {
         buildLabel();
         summaryFiles(new File(dir, "runs"));
         outcomes();
+        frameTiming();
         gpuRecord(new File(dir, "gpu"));
         graphicsFields();
         deviceFields();
@@ -151,7 +152,27 @@ final class DeviceDiagnosticsTests {
         return exit;
     }
 
+    private static void frameTiming() {
+        SessionStats stats = new SessionStats();
+        stats.update(1_000, 0, true);
+        check(!stats.awaitsFirstFrame(0), "no frame yet");
+        check(stats.awaitsFirstFrame(5), "the first frame starts the measurement");
+        stats.update(3_000, 5, true);
+        check(!stats.awaitsFirstFrame(40), "anchored once");
+        stats.update(13_000, 305, true);
+        check(stats.foregroundMs == 10_000 && stats.frames == 300, "time on screen counts from the first frame");
+        stats.end();
+        stats.update(73_000, 305, true);
+        stats.update(133_000, 305, true);
+        check(stats.foregroundMs == 10_000 && stats.frames == 300, "the report screen is not play time");
+        check(stats.durationMs == 132_000, "the run's length still counts");
+    }
+
     private static void outcomes() {
+        check(DeviceReport.outcome(exit(SessionOutcome.REASON_USER_STOPPED, 0), false, null, 0).equals("user_closed"),
+                "stopped by the user");
+        check(DeviceReport.outcome(exit(SessionOutcome.REASON_USER_REQUESTED, 0), false, null, 2).equals("user_closed"),
+                "closing a stalled game is still the user's choice");
         check(DeviceReport.outcome(null, false, "STOP: Vulkan driver: vkCreateInstance failed\n", 0).equals("graphics_failed"),
                 "a Vulkan driver stop is a graphics failure");
         check(DeviceReport.outcome(exit(SessionOutcome.REASON_SIGNALED, 9), false,

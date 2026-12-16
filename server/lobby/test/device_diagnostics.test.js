@@ -3,8 +3,8 @@ import { test } from 'node:test';
 
 import { PROTECTION } from '../src/abuse.js';
 import { handleAdmin, internalMetricsRoute } from '../src/admin.js';
-import { DEVICE_DIAGNOSTICS_TABLES, FRAME_BUCKETS, MIN_SAMPLE, REPORT_BATCH_MAX, REPORT_MAX_AGE_MS, ROWS_PER_DAY_MAX,
-  percentile, readDeviceReport, readSummaryQuery } from '../src/device_diagnostics.js';
+import { DEVICE_DIAGNOSTICS_TABLES, FRAME_BUCKETS, MIN_SAMPLE, OUTCOMES, REPORT_BATCH_MAX, REPORT_MAX_AGE_MS,
+  ROWS_PER_DAY_MAX, percentile, readDeviceReport, readSummaryQuery } from '../src/device_diagnostics.js';
 import { makeLobby } from './harness.js';
 
 const TOKEN = 'dashboard-token-for-tests-0123456789';
@@ -243,6 +243,67 @@ test('performance and stability are aggregated with sample sizes; small groups a
   const turnip = s.by_driver.find((d) => d.value === 'Turnip Mesa 26.3.1');
   assert.equal(turnip.crash_rate, null);
   assert.equal(s.by_driver.find((d) => d.value === 'System v1.r38p1').crash_rate, Math.round(1000 / (MIN_SAMPLE + 1)) / 1000);
+});
+
+const times = (n, make) => Array.from({ length: n }, make);
+const store = (env, reports) => assert.ok(env.lobby.deviceDiagnostics.report(reports).every((r) => r.status === 'accepted'));
+
+test('frame times and stalls count only runs that sent a histogram', () => {
+  const env = makeLobby();
+  store(env, times(MIN_SAMPLE, () => report()));
+  store(env, [report({}, { frame_ms: undefined })]);
+  const t = summary(env).totals;
+  assert.equal(t.sample, MIN_SAMPLE + 1);
+  assert.equal(t.frame_sample, MIN_SAMPLE);
+  assert.equal(t.fps, 60);
+  assert.equal(t.severe_stalls_per_hour, 18);
+});
+
+test('runs without any histogram give no frame time or stall figure, not zero', () => {
+  const env = makeLobby();
+  store(env, times(MIN_SAMPLE, () => report({}, { frame_ms: [] })));
+  const t = summary(env).totals;
+  assert.equal(t.fps, 60);
+  assert.equal(t.frame_sample, 0);
+  assert.equal(t.p95_ms, null);
+  assert.equal(t.severe_stalls_per_hour, null);
+});
+
+test('runs without telemetry are left out of the memory figures and their sample sizes', () => {
+  const env = makeLobby();
+  store(env, times(MIN_SAMPLE, () => report()));
+  store(env, times(2, () => report({ session: { outcome: 'unknown', duration_s: 12 } })));
+  const t = summary(env).totals;
+  assert.equal(t.runs, MIN_SAMPLE + 2);
+  assert.deepEqual([t.sample, t.frame_sample, t.rss_sample, t.pss_sample, t.pressure_sample], times(5, () => MIN_SAMPLE));
+  assert.equal(t.memory_pressure_per_run, 1);
+});
+
+test('the PSS sample counts the runs behind the average shown', () => {
+  const env = makeLobby();
+  store(env, times(MIN_SAMPLE, () => report()));
+  store(env, [report({}, { pss_avg_mib: undefined })]);
+  assert.equal(summary(env).totals.pss_sample, MIN_SAMPLE);
+});
+
+test('every average, session length included, waits for the minimum sample', () => {
+  const env = makeLobby();
+  store(env, times(MIN_SAMPLE - 1, () => report()));
+  const few = summary(env).totals;
+  for (const key of ['fps', 'p95_ms', 'severe_stalls_per_hour', 'rss_peak_mib', 'pss_avg_mib', 'memory_pressure_per_run',
+    'average_duration_s', 'crash_rate', 'abnormal_rate']) assert.equal(few[key], null, key);
+  store(env, [report()]);
+  assert.equal(summary(env).totals.average_duration_s, 660);
+});
+
+test('only a normal exit and a close by the user count as normal', () => {
+  const env = makeLobby();
+  store(env, OUTCOMES.map((outcome) => report({}, { outcome })));
+  const t = summary(env).totals;
+  assert.equal(t.runs, OUTCOMES.length);
+  assert.equal(t.normal, 2);
+  assert.equal(t.abnormal, OUTCOMES.length - 2);
+  assert.equal(t.crashes, 3);
 });
 
 test('frame-time percentiles come from the summed histogram; over a second is reported as 1001', () => {

@@ -757,6 +757,43 @@ test('Android figures show their sample sizes and withhold comparisons from too 
   assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
 });
 
+const androidCards = (page) => Object.fromEntries(page.get('ad-cards').find((n) => n.hasClass('card')).map((card) => {
+  const [label, value, detail] = card.children.map((c) => c.textContent);
+  return [label, { value, detail }];
+}));
+
+test('Android cards keep the figure apart from the runs behind it', async () => {
+  const env = makeLobby();
+  const measured = { outcome: 'normal', duration_s: 600, foreground_s: 600, frames: 18000, rss_peak_mib: 1942,
+    frame_ms: [0, 0, 0, 0, 0, 18000, 0, 0, 0, 0, 0, 0, 0, 0] };
+  const reports = [];
+  for (let i = 1; i <= MIN_SAMPLE; i++) reports.push(androidReport(i, { session: { ...measured, pss_peak_mib: 2200,
+    pss_avg_mib: i <= 2 ? 2145 : undefined } }));
+  reports.push(androidReport(100, { session: { outcome: 'killed', duration_s: 30 } }));
+  shareAndroid(env, reports);
+  const page = await dashboard(env, 30);
+  const cards = androidCards(page);
+  assert.deepEqual(cards['Android Runs'], { value: '6', detail: 'last 30 days' });
+  assert.deepEqual(cards['Normal Exits'], { value: '5', detail: '83.3% of runs' });
+  assert.deepEqual(cards['Abnormal Exits'], { value: '1', detail: '16.7% of runs' });
+  assert.deepEqual(cards['Crash Rate'], { value: '0%', detail: '0 of 6 runs' });
+  assert.deepEqual(cards['Average FPS'], { value: '30 FPS', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Frame Time p95'], { value: '33.4 ms', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Average Peak RSS'], { value: '1,942 MiB', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Average PSS'], { value: '–', detail: '2 of 6 runs · needs 5' });
+  assert.ok(Object.values(cards).every((c) => c.detail));
+  assert.ok(!/\bn=/.test(page.get('ad-cards').textContent));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('Android counts from too few runs are not turned into percentages', async () => {
+  const env = makeLobby();
+  shareAndroid(env, [androidReport(1), androidReport(2)]);
+  const cards = androidCards(await dashboard(env, 30));
+  assert.deepEqual(cards['Normal Exits'], { value: '2', detail: '2 of 2 runs' });
+  assert.deepEqual(cards['Crash Rate'], { value: '–', detail: '0 of 2 runs' });
+});
+
 test('a filter selection reloads the section with only the matching runs', async () => {
   const env = makeLobby();
   shareAndroid(env, [androidReport(1), androidReport(2, { device: { android: '13', model: 'Edge30' } })]);
@@ -764,8 +801,9 @@ test('a filter selection reloads the section with only the matching runs', async
   page.get('ad-android').value = '13';
   page.get('ad-android').fire('change');
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
-  const runs = page.get('ad-cards').find((n) => n.hasClass('card'))[0].textContent;
-  assert.equal(runs, 'Android Runs1');
+  const cards = androidCards(page);
+  assert.equal(cards['Android Runs'].value, '1');
+  assert.equal(cards['Average FPS'].detail, '1 of 1 runs · needs 5');
   assert.equal(page.get('ad-android').value, '13');
   assert.deepEqual(page.get('ad-android').children.map((o) => o.value).sort(), ['', '13', '14']);
 });

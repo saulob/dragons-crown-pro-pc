@@ -306,31 +306,37 @@ function counted(rows, key, skipEmpty = false) {
     .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value)).slice(0, LIST_ROWS);
 }
 
-// Runs with frames shown in the foreground are the performance sample; FPS is frames over foreground time.
+// Runs with frames shown in the foreground are the performance sample; FPS is frames over foreground time. Frame times
+// and stalls count only those runs that also sent a histogram.
 function performance(rows) {
   const measured = rows.filter((r) => r.foreground_s > 0 && r.frames > 0);
-  const hist = HIST_COLUMNS.map((c) => measured.reduce((a, r) => a + r[c], 0));
+  const timed = measured.filter((r) => HIST_COLUMNS.some((c) => r[c] > 0));
+  const hist = HIST_COLUMNS.map((c) => timed.reduce((a, r) => a + r[c], 0));
   const frames = measured.reduce((a, r) => a + r.frames, 0);
   const seconds = measured.reduce((a, r) => a + r.foreground_s, 0);
+  const timedSeconds = timed.reduce((a, r) => a + r.foreground_s, 0);
   const severe = hist.slice(SEVERE_BUCKET).reduce((a, b) => a + b, 0);
-  const enough = measured.length >= MIN_SAMPLE;
+  const enough = timed.length >= MIN_SAMPLE;
   return {
     sample: measured.length,
-    fps: enough && seconds > 0 ? Math.round(10 * frames / seconds) / 10 : null,
+    frame_sample: timed.length,
+    fps: measured.length >= MIN_SAMPLE ? Math.round(10 * frames / seconds) / 10 : null,
     p50_ms: enough ? percentile(hist, 0.5) : null,
     p95_ms: enough ? percentile(hist, 0.95) : null,
     p99_ms: enough ? percentile(hist, 0.99) : null,
-    severe_stalls_per_hour: enough && seconds > 0 ? Math.round(10 * severe * 3600 / seconds) / 10 : null,
+    severe_stalls_per_hour: enough ? Math.round(10 * severe * 3600 / timedSeconds) / 10 : null,
   };
 }
 
 function memory(rows) {
   const known = (key) => rows.map((r) => r[key]).filter((v) => v > 0);
+  // A run without a summary stores 0 pressure events: only runs that measured memory can tell.
+  const watched = rows.filter((r) => r.rss_peak > 0 || r.pss_peak > 0);
   return { rss_peak_mib: average(known('rss_peak')), rss_avg_mib: average(known('rss_avg')),
     pss_peak_mib: average(known('pss_peak')), pss_avg_mib: average(known('pss_avg')),
-    rss_sample: known('rss_peak').length, pss_sample: known('pss_peak').length,
-    memory_pressure_per_run: rows.length >= MIN_SAMPLE
-      ? Math.round(100 * rows.reduce((a, r) => a + r.pressure, 0) / rows.length) / 100 : null };
+    rss_sample: known('rss_peak').length, pss_sample: known('pss_avg').length, pressure_sample: watched.length,
+    memory_pressure_per_run: watched.length >= MIN_SAMPLE
+      ? Math.round(100 * watched.reduce((a, r) => a + r.pressure, 0) / watched.length) / 100 : null };
 }
 
 function stability(rows) {
@@ -358,7 +364,7 @@ export function aggregate(rows) {
   return {
     totals: { ...stability(rows), normal: rows.length - rows.filter(isAbnormal).length, outcomes,
       online_runs: rows.filter((r) => r.online).length,
-      average_duration_s: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
+      average_duration_s: average(durations),
       ...performance(rows), ...memory(rows) },
     distributions: {
       model: counted(rows, (r) => [r.manufacturer, r.model].filter(Boolean).join(' ')),

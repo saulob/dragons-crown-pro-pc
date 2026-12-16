@@ -611,7 +611,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             NativeWorkerService.mark(log, "heartbeat: " + (now - bootStartedAt) / 1000 + " s, " + frames
                     + " frames, rss " + residentMiB() + " MiB, " + (foreground ? "foreground" : "background"));
         }
-        if (now - statsWrittenAt >= STATS_MS) writeStats(now);
+        if (now - statsWrittenAt >= STATS_MS || stats.awaitsFirstFrame(frames)) writeStats(now);
     }
 
     /** The first frame proves the driver of this start works (DriverHealth). */
@@ -688,6 +688,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void show(String text) {
+        writeStats(SystemClock.elapsedRealtime());
+        stats.end();
         result = text;
         handler.removeCallbacks(watch);
         handler.removeCallbacks(textPoll);

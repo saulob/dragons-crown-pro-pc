@@ -225,7 +225,9 @@ counts; outcomes; distributions by model, manufacturer, Android version, API lev
 Turnip version, Vulkan version, RAM range, run length, crash signal and Online Play; and tables by device, GPU and driver
 with crash and abnormal rates, average FPS (frames over time on screen), frame-time p50, p95 and p99, severe stalls
 (frames over 250 ms) per hour of play and memory. Every group shows its run count; a rate, average or percentile of a group
-with fewer than 5 runs is withheld. Nothing of it is in `/stats` or any public answer.
+with fewer than 5 runs is withheld. Frame times and stalls count only runs that sent a histogram, and memory pressure only
+runs that measured memory; each card shows how many of the selected runs its figure comes from. Nothing of it is in
+`/stats` or any public answer.
 
 ### Leaderboards
 

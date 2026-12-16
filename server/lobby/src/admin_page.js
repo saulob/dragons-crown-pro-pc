@@ -178,27 +178,22 @@ export const ADMIN_HTML = String.raw`<!doctype html>
     </div>
     <h2 class="section">Android Devices</h2>
     <div class="panel">
-      <div class="toolbar">
-        <label for="ad-days">Period</label>
-        <select id="ad-days">
-          <option value="1">Last 24 Hours</option>
-          <option value="7">Last 7 Days</option>
-          <option value="30" selected>Last 30 Days</option>
-          <option value="90">Last 90 Days</option>
-        </select>
-        <label for="ad-version">App version</label>
-        <select id="ad-version"><option value="">All</option></select>
-        <label for="ad-android">Android</label>
-        <select id="ad-android"><option value="">All</option></select>
-        <label for="ad-gpu">GPU</label>
-        <select id="ad-gpu"><option value="">All</option></select>
-        <label for="ad-driver">Driver</label>
-        <select id="ad-driver"><option value="">All</option></select>
-        <label for="ad-model">Device</label>
-        <select id="ad-model"><option value="">All</option></select>
+      <div class="toolbar fields">
+        <div class="field"><label for="ad-days">Period</label>
+          <select id="ad-days">
+            <option value="1">Last 24 Hours</option>
+            <option value="7">Last 7 Days</option>
+            <option value="30" selected>Last 30 Days</option>
+            <option value="90">Last 90 Days</option>
+          </select></div>
+        <div class="field"><label for="ad-version">App version</label><select id="ad-version"><option value="">All</option></select></div>
+        <div class="field"><label for="ad-android">Android</label><select id="ad-android"><option value="">All</option></select></div>
+        <div class="field"><label for="ad-gpu">GPU</label><select id="ad-gpu"><option value="">All</option></select></div>
+        <div class="field"><label for="ad-driver">Driver</label><select id="ad-driver"><option value="">All</option></select></div>
+        <div class="field"><label for="ad-model">Device</label><select id="ad-model"><option value="">All</option></select></div>
       </div>
       <p id="ad-note" class="muted"></p>
-      <div class="cards" id="ad-cards"></div>
+      <div class="cards metrics" id="ad-cards"></div>
       <h2>Session Outcomes</h2>
       <div class="scroll"><table id="ad-outcomes"></table></div>
       <h2>By Device</h2>
@@ -551,6 +546,13 @@ button.quiet { background: transparent; color: var(--text-secondary); border-col
 .card[data-help]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card .label { color: var(--text-secondary); font-size: 13px; }
 .card .value { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.card .detail { color: var(--text-muted); font-size: 12px; }
+.cards.metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); grid-auto-rows: 1fr; }
+.cards.metrics .value { font-size: clamp(22px, 2.4vw, 28px); white-space: nowrap; }
+.toolbar.fields { align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.field select { min-width: 8.5em; max-width: 100%; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .grid .panel { margin: 0 0 16px; }
 .chart svg { display: block; width: 100%; height: auto; }
@@ -981,10 +983,11 @@ export const ADMIN_JS = String.raw`(function () {
     }));
   }
 
-  function card(label, value) {
+  function card(label, value, detail) {
     var node = el('div', 'card');
     node.appendChild(el('span', 'label', label));
     node.appendChild(el('span', 'value', value));
+    if (detail) node.appendChild(el('span', 'detail', detail));
     return node;
   }
 
@@ -2110,6 +2113,14 @@ export const ADMIN_JS = String.raw`(function () {
   function adMs(v) { return v === null || v === undefined ? '–' : v > 1000 ? 'over 1000 ms' : v + ' ms'; }
   function adMib(v) { return v === null || v === undefined ? '–' : fmt(v) + ' MiB'; }
   function adNumber(v) { return v === null || v === undefined ? '–' : String(v); }
+  // A share of the runs, or the plain count while there are too few runs for a percentage.
+  function adShare(count, runs, min) {
+    return runs >= min ? ratio(count / runs) + ' of runs' : fmt(count) + ' of ' + fmt(runs) + ' runs';
+  }
+  function adCoverage(n, runs, min) {
+    if (n === null || n === undefined) return '';
+    return fmt(n) + ' of ' + fmt(runs) + ' runs' + (n < min ? ' · needs ' + fmt(min) : '');
+  }
   function adSample(n, min) { return fmt(n) + (n < min ? ' (too few)' : ''); }
 
   function androidQuery() {
@@ -2167,15 +2178,22 @@ export const ADMIN_JS = String.raw`(function () {
       'finished run, recorded from ' + timeLabel.format(data.since) + ' (Sao Paulo); nothing before that exists. ' +
       'Last ' + data.days + ' days from ' + data.first + '. Averages, percentiles and rates are withheld (–) for fewer than ' +
       min + ' runs. A crash is a native crash, a Java crash or an ANR; abnormal is any end but a normal exit or the user closing the game.';
-    [['Android Runs', fmt(t.runs)], ['Normal Exits', fmt(t.normal)], ['Abnormal Exits', fmt(t.abnormal) + ' · ' + ratio(t.abnormal_rate)],
-      ['Crash Rate', ratio(t.crash_rate) + ' · ' + fmt(t.crashes) + ' of ' + fmt(t.runs)],
-      ['Graphics Failed to Start', fmt(t.graphics_failures)], ['Freezes Detected', fmt(t.outcomes.freeze)],
-      ['Average FPS', adNumber(t.fps) + ' · n=' + fmt(t.sample)], ['Frame Time p95', adMs(t.p95_ms)],
-      ['Severe Stalls / Hour', adNumber(t.severe_stalls_per_hour)], ['Average Peak RSS', adMib(t.rss_peak_mib) + ' · n=' + fmt(t.rss_sample)],
-      ['Average PSS', adMib(t.pss_avg_mib) + ' · n=' + fmt(t.pss_sample)],
-      ['Memory Pressure / Run', adNumber(t.memory_pressure_per_run)],
-      ['Average Session', t.average_duration_s === null ? '–' : fmt(Math.round(t.average_duration_s / 60)) + ' min'],
-      ['Online Runs', fmt(t.online_runs)]].forEach(function (c) { cards.appendChild(card(c[0], c[1])); });
+    [['Android Runs', fmt(t.runs), data.days === 1 ? 'last 24 hours' : 'last ' + data.days + ' days'],
+      ['Normal Exits', fmt(t.normal), adShare(t.normal, t.runs, min)],
+      ['Abnormal Exits', fmt(t.abnormal), adShare(t.abnormal, t.runs, min)],
+      ['Crash Rate', ratio(t.crash_rate), fmt(t.crashes) + ' of ' + fmt(t.runs) + ' runs'],
+      ['Graphics Failed to Start', fmt(t.graphics_failures), adShare(t.graphics_failures, t.runs, min)],
+      ['Freezes Detected', fmt(t.outcomes.freeze), adShare(t.outcomes.freeze, t.runs, min)],
+      ['Average FPS', t.fps === null ? '–' : t.fps + ' FPS', adCoverage(t.sample, t.runs, min)],
+      ['Frame Time p95', adMs(t.p95_ms), adCoverage(t.frame_sample, t.runs, min)],
+      ['Severe Stalls / Hour', adNumber(t.severe_stalls_per_hour), adCoverage(t.frame_sample, t.runs, min)],
+      ['Average Peak RSS', adMib(t.rss_peak_mib), adCoverage(t.rss_sample, t.runs, min)],
+      ['Average PSS', adMib(t.pss_avg_mib), adCoverage(t.pss_sample, t.runs, min)],
+      ['Memory Pressure / Run', adNumber(t.memory_pressure_per_run), adCoverage(t.pressure_sample, t.runs, min)],
+      ['Average Session', t.average_duration_s === null ? '–' : fmt(Math.round(t.average_duration_s / 60)) + ' min',
+        adCoverage(t.runs, t.runs, min)],
+      ['Online Runs', fmt(t.online_runs), adShare(t.online_runs, t.runs, min)]]
+      .forEach(function (c) { cards.appendChild(card(c[0], c[1], c[2])); });
     table($('ad-outcomes'), ['Outcome', 'Runs', 'Share'], Object.keys(OUTCOME_NAMES).map(function (k) {
       return [OUTCOME_NAMES[k], fmt(t.outcomes[k]), share(t.outcomes[k], t.runs)];
     }));

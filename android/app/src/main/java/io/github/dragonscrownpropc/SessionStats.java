@@ -48,6 +48,7 @@ final class SessionStats {
     private long lastAt;
     private long lastFrames = -1;
     private boolean lastForeground;
+    private boolean ended;
 
     /**
      * Closes the span since the previous call: it counts toward the run's length, and toward time on screen and the
@@ -64,7 +65,21 @@ final class SessionStats {
         }
         lastAt = now;
         lastFrames = totalFrames;
-        lastForeground = foregroundNow;
+        lastForeground = foregroundNow && !ended;
+    }
+
+    /**
+     * True until a span starts with frames on screen. The frame-time histogram counts from the first frame, so the time
+     * it is divided by must start there too, not at the next periodic write.
+     */
+    boolean awaitsFirstFrame(long totalFrames) {
+        return totalFrames > 0 && lastFrames <= 0;
+    }
+
+    /** The game stopped: time spent reading its report is not time playing. */
+    void end() {
+        ended = true;
+        lastForeground = false;
     }
 
     void rss(long mib) {
