@@ -1397,7 +1397,7 @@ int main(int argc, char** argv) {
         const net::Json current = net::hello_body(id, name, "HLE-TEST", true);
         net::Json hello = net::Json::Object();
         for (const auto& [key, value] : current.members())
-            if (!old || (key != "online_protocol" && key != "version" && key != "platform")) hello.set(key, value);
+            if (!old || (key != "online_protocol" && key != "version" && key != "platform" && key != "client")) hello.set(key, value);
         if (!old) hello.set("version", "9.9.9"), hello.set("platform", "Linux");
         std::string code;
         const bool opened = session.open(url, hello, nullptr, &error_text);

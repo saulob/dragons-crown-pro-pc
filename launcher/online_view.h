@@ -2,7 +2,9 @@
 // lobby lists.
 #pragma once
 
+#include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "net/json.h"
@@ -72,6 +74,35 @@ private:
     int last_frame_ = -1;
 };
 
+// The projects that share the lobby, as the lobby's own PROJECTS registry (server/lobby) names them: what a
+// client's hello `client` says, never a proof of identity. kUnknown is a client that names none, such as every build of
+// this project before the field.
+enum class ClientProject { kDragon, kOpenCrown, kOther, kUnknown };
+
+struct ClientProjectInfo {
+    ClientProject project;
+    const char* id;     // the lobby's project id
+    const char* name;   // shown beside the icon
+    const char* icon;   // an embedded launcher icon file
+    const char* client; // the hello `client` it sends; null for kOther and kUnknown
+    bool artwork;       // the icon is the project's official artwork, drawn in its own colours
+};
+inline constexpr std::array<ClientProjectInfo, 4> kClientProjects{{
+    {ClientProject::kDragon, "dragon", "Dragon's Crown Pro PC", "app-icon.svg", "DCP-PC", true},
+    {ClientProject::kOpenCrown, "opencrown", "OpenCrown", "opencrown.svg", "OpenCrown", true},
+    {ClientProject::kOther, "other", "Other client", "avatar.svg", nullptr, false},
+    {ClientProject::kUnknown, "unknown", "Unidentified client", "avatar.svg", nullptr, false},
+}};
+const ClientProjectInfo& ClientProjectOf(ClientProject project);
+// Letters compared without case, spaces, dots, underscores or dashes; empty is kUnknown, anything unlisted kOther.
+ClientProject ProjectOfClient(std::string_view client);
+// The project to present: the hello `client` when it names one; otherwise an official release's MAJOR.MINOR.PATCH version
+// (every build before the field existed sent exactly that) is this project, and anything else stays kUnknown. Presentation
+// only: never a proof of identity.
+ClientProject ProjectOfPlayer(std::string_view client, std::string_view version);
+// "v1.4" for "1.4" or "v1.4"; empty for empty.
+std::string VersionLabel(std::string_view version);
+
 struct OnlinePlayer {
     std::string account; // names the player in lobby requests; never shown
     std::string name;
@@ -81,14 +112,21 @@ struct OnlinePlayer {
     std::string platform;
     std::string version;
     int online_protocol = 0;
+    std::string client;
+    bool client_listed = false; // false from a lobby that does not list clients
+    ClientProject project = ClientProject::kUnknown;
 };
+
+// The in-game player card's System line for a room member: "Windows · v2.1.0" for this project and for clients that name
+// none, as before; "OpenCrown · Android" for another project, whose version would read as one of this project's.
+std::string MemberSystemType(const std::string& client, const std::string& platform, const std::string& version);
 
 // The rows of friends.list "friends" or friends.requests "incoming"/"outgoing".
 std::vector<OnlinePlayer> ReadOnlinePlayers(const net::Json& rows);
 const char* FriendPresence(const OnlinePlayer& player);
 
-// The line under a friend's name: "Online, in a room · Windows · v0.8.0", and whether to add "Incompatible" (a room of
-// another online protocol).
+// The line under a friend's name: "Online, in a room · OpenCrown · Android · v1.9.6", and whether to add "Incompatible" (a
+// room of another online protocol). The project is left out when the lobby lists no clients.
 struct FriendStatus {
     std::string text;
     bool incompatible = false;
@@ -104,9 +142,11 @@ struct LobbyPlayer {
     std::string name;
     std::string version; // empty from a client that did not say
     std::string platform;
-    bool version_unrecognized = false; // the client sent a version that is not an official build's
+    bool version_unrecognized = false; // the client sent a version that is not in its project's form
     bool platform_listed = false;      // false from a lobby that does not list platforms
     LobbyRelation relation = LobbyRelation::kNone;
+    bool client_listed = false; // false from a lobby that does not list clients
+    ClientProject project = ClientProject::kUnknown;
 };
 
 // Requests to answer first, then pending, friends and everyone else, by name within each.
@@ -116,6 +156,17 @@ std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows);
 std::string LobbyVersionLabel(const LobbyPlayer& player);
 // The platform as the player's client reported it; empty when the lobby lists no platforms.
 std::string LobbyPlatformLabel(const LobbyPlayer& player);
+// The parts of the line under a Lobby name: "OpenCrown", "v1.4", "Android"; no project from a lobby that lists none.
+std::vector<std::string> LobbyClientParts(const LobbyPlayer& player);
+
+// A view of the Lobby by project; it reads nothing new from the lobby. Unidentified clients are in All only.
+enum class LobbyFilter { kAll, kDragon, kOpenCrown };
+inline constexpr LobbyFilter kLobbyFilters[] = {LobbyFilter::kAll, LobbyFilter::kDragon, LobbyFilter::kOpenCrown};
+const char* LobbyFilterLabel(LobbyFilter filter);
+bool LobbyFilterMatches(LobbyFilter filter, const LobbyPlayer& player);
+size_t LobbyFilterCount(LobbyFilter filter, const std::vector<LobbyPlayer>& players);
+// Only a Lobby with a Dragon's Crown Pro or OpenCrown player can be filtered.
+bool LobbyListsClients(const std::vector<LobbyPlayer>& players);
 std::string LobbyUpdatedText(int minutes);
 
 struct LobbyAction {

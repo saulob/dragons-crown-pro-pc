@@ -1520,21 +1520,36 @@ void TestFriendStatus(const std::string& page) {
         " \"version\": \"0.9.0\", \"online_protocol\": " + std::to_string(other) + "},"
         " {\"account\": \"17\", \"name\": \"Old\", \"online\": true},"
         " {\"account\": \"18\", \"name\": \"OldHost\", \"online\": true, \"room\": \"4100\"},"
-        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"}]");
+        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"},"
+        " {\"account\": \"20\", \"name\": \"Other\", \"online\": true, \"platform\": \"Linux\", \"version\": \"1.4.0\","
+        " \"client\": \"OpenCrown\", \"online_protocol\": " + std::to_string(current) + "},"
+        " {\"account\": \"23\", \"name\": \"Legacy\", \"online\": true, \"platform\": \"Windows\", \"version\": \"2.0.0\","
+        " \"client\": \"\", \"online_protocol\": " + std::to_string(current) + "},"
+        " {\"account\": \"24\", \"name\": \"Ours\", \"online\": true, \"room\": \"4101\", \"platform\": \"Steam Deck\","
+        " \"version\": \"2.1.0\", \"client\": \"DCP-PC\", \"online_protocol\": " + std::to_string(current) + "}]");
     CHECK(parsed.has_value());
     const std::vector<OnlinePlayer> f = ReadOnlinePlayers(parsed ? *parsed : net::Json::Array());
-    CHECK(f.size() == 9);
-    if (f.size() != 9) return;
+    CHECK(f.size() == 12);
+    if (f.size() != 12) return;
     const std::string dot = " \xC2\xB7 ";
-    CHECK(FriendStatusOf(f[0]).text == "Online" + dot + "Windows" + dot + "v" + v && !FriendStatusOf(f[0]).incompatible);
-    CHECK(FriendStatusOf(f[1]).text == "Online" + dot + "Linux" + dot + "v" + v);
-    CHECK(FriendStatusOf(f[2]).text == "Online" + dot + "Steam Deck" + dot + "v" + v);
-    CHECK(FriendStatusOf(f[3]).text == "Online, in a room" + dot + "Linux" + dot + "v" + v && !FriendStatusOf(f[3]).incompatible);
-    CHECK(FriendStatusOf(f[4]).text == "Online, in a room" + dot + "Windows" + dot + "v99.0.1" && !FriendStatusOf(f[4]).incompatible);
-    CHECK(FriendStatusOf(f[5]).text == "Online, in a room" + dot + "Steam Deck" + dot + "v0.9.0" && FriendStatusOf(f[5]).incompatible);
+    // An older official release predates the `client` field: its strict version still names it a Dragon's Crown Pro PC player.
+    const std::string ours = dot + "Dragon's Crown Pro PC";
+    CHECK(FriendStatusOf(f[0]).text == "Online" + ours + dot + "Windows" + dot + "v" + v && !FriendStatusOf(f[0]).incompatible);
+    CHECK(FriendStatusOf(f[1]).text == "Online" + ours + dot + "Linux" + dot + "v" + v);
+    CHECK(FriendStatusOf(f[2]).text == "Online" + ours + dot + "Steam Deck" + dot + "v" + v);
+    CHECK(FriendStatusOf(f[3]).text == "Online, in a room" + ours + dot + "Linux" + dot + "v" + v && !FriendStatusOf(f[3]).incompatible);
+    CHECK(FriendStatusOf(f[4]).text == "Online, in a room" + ours + dot + "Windows" + dot + "v99.0.1" && !FriendStatusOf(f[4]).incompatible);
+    CHECK(FriendStatusOf(f[5]).text == "Online, in a room" + ours + dot + "Steam Deck" + dot + "v0.9.0" && FriendStatusOf(f[5]).incompatible);
     CHECK(FriendStatusOf(f[6]).text == "Online" && !FriendStatusOf(f[6]).incompatible);
     CHECK(FriendStatusOf(f[7]).text == "Online, in a room" && FriendStatusOf(f[7]).incompatible);
     CHECK(FriendStatusOf(f[8]).text == "Offline" && !FriendStatusOf(f[8]).incompatible);
+    // An explicit OpenCrown client is never a Dragon; a friend with neither client nor version stays unnamed.
+    CHECK(f[9].client == "OpenCrown" && f[9].project == ClientProject::kOpenCrown && f[0].client.empty() && f[0].project == ClientProject::kDragon);
+    CHECK(f[6].project == ClientProject::kUnknown && !f[6].client_listed && f[7].project == ClientProject::kUnknown);
+    CHECK(FriendStatusOf(f[9]).text == "Online" + dot + "OpenCrown" + dot + "Linux" + dot + "v1.4.0");
+    CHECK(FriendStatusOf(f[10]).text == "Online" + ours + dot + "Windows" + dot + "v2.0.0");
+    CHECK(FriendStatusOf(f[11]).text == "Online, in a room" + dot + "Dragon's Crown Pro PC" + dot + "Steam Deck" + dot + "v2.1.0");
+    CHECK(FriendStatusOf(f[11]).text.size() < 80); // the in-game friend list's status line
     for (const OnlinePlayer& player : f) {
         const std::string text = FriendStatusOf(player).text;
         for (const char* hidden : {"rotocol", "unknown", "missing", "PlayStation", "Incompatible", "("}) {
@@ -1577,6 +1592,100 @@ void TestFriendStatus(const std::string& page) {
 
 // The rows of the public Lobby: a handle, a name and the relation, whose action follows from it. The handle is never
 // drawn, and a row missing either is dropped.
+// The projects sharing the lobby: one registry, the same as the lobby's, from what a client's hello said and nothing else.
+void TestClientProjects() {
+    using P = ClientProject;
+    for (const auto& [client, project] : std::vector<std::pair<std::string, P>>{
+             {"DCP-PC", P::kDragon}, {"dcp pc", P::kDragon}, {"OpenCrown", P::kOpenCrown}, {"open_crown", P::kOpenCrown},
+             {"SomeFork", P::kOther}, {"<b>x</b>", P::kOther}, {"", P::kUnknown}}) {
+        CHECK(ProjectOfClient(client) == project);
+    }
+    CHECK(std::string(ClientProjectOf(P::kDragon).client) == net::kClientName);
+    CHECK(kClientProjects.size() == 4 && ClientProjectOf(P::kOther).client == nullptr && ClientProjectOf(P::kUnknown).client == nullptr);
+    const std::string metrics = ReadAll(fs::path(DCP_SOURCE_DIR) / "server" / "lobby" / "src" / "metrics.js");
+    std::string ids = "['";
+    for (const ClientProjectInfo& info : kClientProjects) ids += std::string(info.id) + (&info == &kClientProjects.back() ? "']" : "', '");
+    CHECK(metrics.find("export const PROJECT_IDS = " + ids + ";") != std::string::npos);
+    CHECK(metrics.find("export const DRAGON_CLIENT = 'DCP-PC';") != std::string::npos);
+    CHECK(metrics.find("clients: [DRAGON_CLIENT]") != std::string::npos && metrics.find("clients: ['OpenCrown']") != std::string::npos);
+    for (const ClientProjectInfo& info : kClientProjects) {
+        const fs::path icon = std::string(info.icon) == "app-icon.svg" ? fs::path(DCP_SOURCE_DIR) / "packaging" / "icons" / info.icon
+                                                                       : fs::path(DCP_SOURCE_DIR) / "assets" / "launcher" / "icons" / info.icon;
+        CHECK(fs::exists(icon));
+    }
+    for (const fs::path& build : {fs::path("launcher") / "CMakeLists.txt", fs::path("android") / "native" / "gpu.cmake"}) {
+        const std::string text = ReadAll(fs::path(DCP_SOURCE_DIR) / build);
+        CHECK(text.find("assets/launcher/icons/*.svg") != std::string::npos && text.find("packaging/icons/app-icon.svg") != std::string::npos);
+    }
+    CHECK(ClientProjectOf(P::kDragon).artwork && ClientProjectOf(P::kOpenCrown).artwork);
+    CHECK(!ClientProjectOf(P::kOther).artwork && !ClientProjectOf(P::kUnknown).artwork);
+    CHECK(std::string(ClientProjectOf(P::kOpenCrown).icon) == "opencrown.svg" && std::string(ClientProjectOf(P::kOther).icon) == "avatar.svg" &&
+          std::string(ClientProjectOf(P::kUnknown).icon) == "avatar.svg");
+
+    const auto parsed = net::Json::parse(
+        R"([{"player": "p1", "name": "Crown", "version": "1.9.6-beta", "platform": "Android", "client": "OpenCrown", "state": "none"},
+            {"player": "p2", "name": "Ours", "version": "2.1.0", "platform": "Windows", "client": "DCP-PC", "state": "none"},
+            {"player": "p3", "name": "Fork", "version": "0.3", "platform": "Linux", "client": "SomeFork", "state": "none"},
+            {"player": "p4", "name": "Legacy", "version": "", "version_unrecognized": true, "platform": "", "client": "",
+             "state": "none"}])");
+    const std::vector<LobbyPlayer> rows = ReadLobbyPlayers(parsed ? *parsed : net::Json::Array());
+    CHECK(rows.size() == 4);
+    if (rows.size() != 4) return;
+    const auto parts = [&](const std::string& name) {
+        const auto it = std::find_if(rows.begin(), rows.end(), [&](const LobbyPlayer& p) { return p.name == name; });
+        return it == rows.end() ? std::vector<std::string>{} : LobbyClientParts(*it);
+    };
+    using V = std::vector<std::string>;
+    CHECK(parts("Crown") == V({"OpenCrown", "v1.9.6-beta", "Android"}));
+    CHECK(parts("Ours") == V({"Dragon's Crown Pro PC", "v2.1.0", "Windows"}));
+    CHECK(parts("Fork") == V({"Other client", "v0.3", "Linux"}));
+    CHECK(parts("Legacy") == V({"Unrecognized version", "Unknown platform"}));
+    const auto older = net::Json::parse(R"([{"player": "o1", "name": "Old", "version": "1.7.0", "platform": "Windows", "state": "none"}])");
+    const std::vector<LobbyPlayer> old_rows = ReadLobbyPlayers(older ? *older : net::Json::Array());
+    CHECK(old_rows.size() == 1 && old_rows[0].project == P::kDragon && LobbyClientParts(old_rows[0]) == V({"Dragon's Crown Pro PC", "v1.7.0", "Windows"}));
+    CHECK(LobbyListsClients(old_rows) && ProjectOfPlayer("", "1.7.0") == P::kDragon && ProjectOfPlayer("", "2.0.0") == P::kDragon);
+    // The old Worker omits the key, the new one sends "": both name an older release the same; never the other way round.
+    const auto updated = net::Json::parse(R"([{"player": "o2", "name": "Old", "version": "2.0.0", "platform": "Linux", "client": "", "state": "none"},
+        {"player": "o3", "name": "Crown", "version": "2.0.0", "platform": "Linux", "client": "OpenCrown", "state": "none"},
+        {"player": "o4", "name": "Blank", "version": "", "platform": "", "state": "none"}])");
+    const std::vector<LobbyPlayer> new_rows = ReadLobbyPlayers(updated ? *updated : net::Json::Array());
+    const auto project_of = [&](const std::string& name) {
+        const auto it = std::find_if(new_rows.begin(), new_rows.end(), [&](const LobbyPlayer& p) { return p.name == name; });
+        return it == new_rows.end() ? P::kOther : it->project;
+    };
+    CHECK(new_rows.size() == 3 && project_of("Old") == P::kDragon && project_of("Crown") == P::kOpenCrown && project_of("Blank") == P::kUnknown);
+    CHECK(ProjectOfPlayer("OpenCrown", "2.0.0") == P::kOpenCrown && ProjectOfPlayer("SomeFork", "2.0.0") == P::kOther);
+    CHECK(ProjectOfPlayer("", "1.9.6-beta") == P::kUnknown && ProjectOfPlayer("", "") == P::kUnknown && ProjectOfPlayer("", "1.2") == P::kUnknown);
+    CHECK(!LobbyListsClients({*std::find_if(new_rows.begin(), new_rows.end(), [](const LobbyPlayer& p) { return p.name == "Blank"; })}) &&
+          LobbyFilterCount(LobbyFilter::kAll, new_rows) == 3 &&
+          LobbyFilterCount(LobbyFilter::kDragon, new_rows) == 1 && LobbyFilterCount(LobbyFilter::kOpenCrown, new_rows) == 1);
+
+    CHECK(LobbyListsClients(rows));
+    // Exactly three filters; the explicit fork and the unidentified client are listed under All only.
+    const bool was_portuguese = localization::PortugueseBrazilSelected();
+    localization::SetActiveLanguage("english");
+    CHECK(std::size(kLobbyFilters) == 3 && kLobbyFilters[0] == LobbyFilter::kAll && kLobbyFilters[1] == LobbyFilter::kDragon &&
+          kLobbyFilters[2] == LobbyFilter::kOpenCrown);
+    CHECK(LobbyFilterCount(LobbyFilter::kAll, rows) == 4 && LobbyFilterCount(LobbyFilter::kDragon, rows) == 1);
+    CHECK(LobbyFilterCount(LobbyFilter::kOpenCrown, rows) == 1);
+    CHECK(std::string(LobbyFilterLabel(LobbyFilter::kOpenCrown)) == "OpenCrown" &&
+          std::string(LobbyFilterLabel(LobbyFilter::kDragon)) == "Dragon's Crown Pro");
+    localization::SetActiveLanguage(was_portuguese ? kPortugueseBrazilKey : std::string_view("english"));
+
+    for (const auto& [reported, shown] : std::vector<std::pair<std::string, std::string>>{
+             {"1.4", "v1.4"}, {"v1.4", "v1.4"}, {"V1.9.6-beta", "v1.9.6-beta"}, {"2.1.0", "v2.1.0"}, {"", ""}, {"v", ""}}) {
+        CHECK(VersionLabel(reported) == shown);
+    }
+    const std::string dot = " \xC2\xB7 ";
+    CHECK(MemberSystemType("DCP-PC", "Windows", "v2.1.0") == "Windows" + dot + "v2.1.0");
+    CHECK(MemberSystemType("OpenCrown", "Android", "1.9.6") == "OpenCrown" + dot + "Android");
+    CHECK(MemberSystemType("DCP-PC", "Windows", "2.1.0") == "Windows" + dot + "v2.1.0");
+    CHECK(MemberSystemType("", "Linux", "2.0.0") == "Linux" + dot + "v2.0.0");
+    CHECK(MemberSystemType("SomeFork", "Linux", "0.3") == "Other client" + dot + "Linux");
+    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "runtime_matching2.cpp")
+              .find("return MemberSystemType(it->second.client, it->second.platform, it->second.version);") != std::string::npos);
+}
+
 void TestLobbyRows(const std::string& page) {
     const auto parsed = net::Json::parse(
         R"([{"player": "a1", "name": "Stranger", "state": "none"}, {"player": "a2", "name": "Waiting", "state": "pending"},
@@ -1670,12 +1779,13 @@ void TestLobbyRows(const std::string& page) {
     if (draw == std::string::npos || end <= draw) return;
     const std::string row = lists.substr(draw, end - draw);
     CHECK(row.find("ui.RowLeft(player.name.c_str());") != std::string::npos && row.find("ImGui::BeginDisabled();") != std::string::npos);
+    CHECK(row.find("ClientName(ui, player.name, player.project)") != std::string::npos);
     CHECK(row.find("actions.add(player.player)") != std::string::npos);
     CHECK(row.find("actions.decline(player.player)") != std::string::npos);
     CHECK(page.find("client_.RequestFromLobby(player);") != std::string::npos);
     CHECK(page.find("client_.DeclineFromLobby(player);") != std::string::npos);
-    CHECK(row.find("Tr(\"Decline\")") != std::string::npos && row.find("LobbyVersionLabel(player)") != std::string::npos);
-    CHECK(row.find("LobbyPlatformLabel(player)") != std::string::npos && row.find("Tr(platform)") != std::string::npos);
+    CHECK(row.find("Tr(\"Decline\")") != std::string::npos && row.find("JoinParts(LobbyClientParts(player))") != std::string::npos);
+    CHECK(lists.find("text += Tr(part);") != std::string::npos);
     CHECK(row.find("player.player.c_str()") == row.rfind("player.player.c_str()") && row.find("account") == std::string::npos);
     const std::string client = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_client.cpp");
     const size_t request = client.find("void OnlineClient::RequestFromLobby(");
@@ -1796,6 +1906,7 @@ void TestOnlinePage() {
 
     TestFriendStatus(page);
     TestLobbyRows(page);
+    TestClientProjects();
 
     // The release page shows no test-instance note, environment override, address or service name; a switch locked by
     // DCP_ONLINE reads plain On or Off.
@@ -6218,6 +6329,8 @@ void TestImGuiErrorCounter() {
         config.pages.front().draw = [](trg::Ui&) { ImGui::PushID("left open"); };
     });
     WatchImGuiErrors();
+    ImGui::GetIO().ConfigErrorRecoveryEnableDebugLog = false;
+    GImGui->ErrorCallback = [](ImGuiContext*, void*, const char*) { ++g_imgui_errors; };
     broken.Frames(2);
     CHECK(g_imgui_errors > 0);
 }
@@ -7015,6 +7128,102 @@ void TestLobbyAndFriendRows() {
         ui->Click(items.front().rect.GetCenter());
         CHECK(removed == std::vector<std::string>{"account0"} && cancelled.empty() && g_imgui_errors == 0);
     }
+}
+
+// The unified Lobby at every display scale and on phones: every project in one list, each row with its icon, and the filter
+// only hides rows; nothing scrolls sideways and the filter's buttons are reachable.
+void TestLobbyProjectFilter() {
+    std::vector<LobbyPlayer> players = SampleLobbyPlayers();
+    const ClientProject projects[] = {ClientProject::kOpenCrown, ClientProject::kDragon, ClientProject::kOther, ClientProject::kUnknown};
+    for (size_t i = 0; i < players.size(); ++i) {
+        players[i].client_listed = players[i].platform_listed = true;
+        players[i].project = projects[i % 4];
+        if (i % 4 >= 2) players[i].version.clear();
+        players[i].platform = i % 2 ? "Android" : "Steam Deck";
+        players[i].relation = LobbyRelation::kNone;
+    }
+    struct Case {
+        LogicalWindow window;
+        float scale;
+        bool mobile;
+    };
+    std::map<std::string, std::set<int>> requested;
+    std::map<std::string, bool> in_color;
+    SetClientIconSource([&](const FileIconAsset& icon, int pixels) {
+        requested[icon.file].insert(pixels);
+        in_color[icon.file] = icon.original_colors;
+        return ImTextureID(1);
+    });
+    int smallest_icon = 0;
+    for (const Case c : {Case{{1280, 720}, 1.0f, false}, Case{{1280, 720}, 1.5f, false}, Case{{1280, 720}, 2.25f, false},
+                         Case{kPhonePortrait, 1.0f, true}, Case{kPhoneLandscape, 1.0f, true}}) {
+        LobbyFilter filter = LobbyFilter::kOpenCrown;
+        std::vector<std::string> added;
+        requested.clear();
+        const auto ui = std::make_unique<HeadlessLauncher>(c.window, c.scale, 0, [&](trg::LauncherConfig& config) {
+            if (c.mobile) config.mobile = MobileNavigation();
+            config.pages.front().draw = [&](trg::Ui& page) {
+                DrawLobbyRows(page, players, {[&](const std::string& p) { added.push_back(p); }, [](const std::string&) {}},
+                              &filter);
+                page.EndRows();
+            };
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        const ImGuiWindow* body = ui->PageBody();
+        CHECK(body->ScrollMax.x == 0.0f && ChildWindowsOfPage(*ui) == 0 && g_imgui_errors == 0);
+        const std::vector<HoverSpan> left = ItemsDown(*ui, body->WorkRect.Min.x + 6.0f, body->InnerRect.Min.y + 2.0f,
+                                                      body->InnerRect.Max.y - 2.0f);
+        CHECK(!left.empty());
+        float filter_bottom = 0.0f;
+        for (const HoverSpan& option : left) filter_bottom = std::max(filter_bottom, option.rect.Max.y);
+        std::vector<HoverSpan> actions;
+        for (const HoverSpan& item : RightColumnItems(*ui)) {
+            if (item.rect.Min.y >= filter_bottom) actions.push_back(item);
+        }
+        CHECK(!actions.empty());
+        if (!actions.empty()) ui->Click(actions.front().rect.GetCenter());
+        CHECK(added == std::vector<std::string>{"handle0"});
+        if (actions.size() > 1) {
+            ui->Click(actions[1].rect.GetCenter());
+            CHECK(added == (std::vector<std::string>{"handle0", "handle4"}));
+        }
+        if (!left.empty()) {
+            if (c.mobile) CHECK(left.front().rect.GetHeight() >= 40.0f);
+            ui->Click(left.front().rect.GetCenter()); // "All"
+        }
+        CHECK(filter == LobbyFilter::kAll && g_imgui_errors == 0);
+
+        // After "All" every project's rows are drawn: the three icons are asked for in one size, in colour for the projects'
+        // official artwork and as the plain mask for the neutral one.
+        ui->Frames(3);
+        CHECK(requested.size() == 3 && requested.count("app-icon.svg") && requested.count("opencrown.svg") && requested.count("avatar.svg"));
+        if (requested.size() == 3) {
+            const std::set<int>& crown = requested["opencrown.svg"];
+            CHECK(requested["app-icon.svg"] == crown);
+            CHECK(std::includes(crown.begin(), crown.end(), requested["avatar.svg"].begin(), requested["avatar.svg"].end()));
+            CHECK(in_color["app-icon.svg"] && in_color["opencrown.svg"] && !in_color["avatar.svg"]);
+            const int side = *requested["opencrown.svg"].begin();
+            CHECK(*requested["opencrown.svg"].rbegin() >= side && side >= 10);
+            CHECK(smallest_icon == 0 || c.scale <= 1.0f || side > smallest_icon);
+            if (c.scale == 1.0f && !c.mobile) smallest_icon = side;
+        }
+    }
+    SetClientIconSource([](const FileIconAsset&, int) { return ImTextureID{}; });
+    {
+        const auto ui = std::make_unique<HeadlessLauncher>(kPhonePortrait, 1.0f, 0, [&](trg::LauncherConfig& config) {
+            config.mobile = MobileNavigation();
+            config.pages.front().draw = [&](trg::Ui& page) {
+                LobbyFilter all = LobbyFilter::kAll;
+                DrawLobbyRows(page, players, {[](const std::string&) {}, [](const std::string&) {}}, &all);
+                page.EndRows();
+            };
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+    }
+    SetClientIconSource({});
 }
 
 void TestLobbyHeading() {
@@ -9448,6 +9657,78 @@ void TestHomeLifetime() {
           portuguese("Players since launch") == "Jogadores desde o lançamento" && portuguese("Downloads") == "Downloads");
 }
 
+// The project icons are the projects' official artwork: embedded unchanged, drawn in their own colours, in one size.
+void TestProjectIcons() {
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string opencrown = ReadAll(source / "assets" / "launcher" / "icons" / "opencrown.svg");
+    CHECK(opencrown.size() == 903);
+    for (const char* fragment : {"viewBox=\"0 0 256 256\"", "fill=\"#1d1a24\"", "fill=\"#e2b34a\"", "fill=\"#c9962f\"",
+                                 "stroke=\"#8a6420\"", "fill=\"#b4304a\"", "fill=\"#3a7bd5\""}) {
+        CHECK(opencrown.find(fragment) != std::string::npos);
+    }
+    const std::string dragon = ReadAll(source / "packaging" / "icons" / "app-icon.svg");
+    CHECK(dragon.find("fill:#F2E3AA") != std::string::npos && dragon.find("fill:#E0BB32") != std::string::npos);
+
+    const auto count_near = [](const std::vector<uint8_t>& image, int r, int g, int b) {
+        size_t count = 0;
+        for (size_t i = 0; i + 3 < image.size(); i += 4) {
+            count += image[i + 3] > 250 && std::abs(image[i] - r) <= 6 && std::abs(image[i + 1] - g) <= 6 && std::abs(image[i + 2] - b) <= 6;
+        }
+        return count;
+    };
+    const FileIconAsset opencrown_icon{"opencrown.svg", 0.9f, nullptr, true}, dragon_icon{"app-icon.svg", 0.9f, nullptr, true};
+    const std::vector<uint8_t> crown_art = RenderFileIcon(opencrown_icon, 96), pad_art = RenderFileIcon(dragon_icon, 96);
+    CHECK(count_near(crown_art, 0x1d, 0x1a, 0x24) > 1000 && count_near(crown_art, 0xe2, 0xb3, 0x4a) > 200 &&
+          count_near(crown_art, 0xc9, 0x96, 0x2f) > 50 && count_near(crown_art, 0xb4, 0x30, 0x4a) > 15 &&
+          count_near(crown_art, 0x3a, 0x7b, 0xd5) > 8);
+    CHECK(count_near(pad_art, 0xF2, 0xE3, 0xAA) + count_near(pad_art, 0xE0, 0xBB, 0x32) > 300 &&
+          count_near(RenderFileIcon({"app-icon.svg", 0.9f}, 96), 0xE0, 0xBB, 0x32) == 0);
+    const std::vector<uint8_t> mask = RenderFileIcon({"opencrown.svg", 0.9f}, 96);
+    CHECK(!mask.empty() && count_near(mask, 0xe2, 0xb3, 0x4a) == 0 && count_near(mask, 255, 255, 255) > 1000);
+
+    // Both fill the same box: the longer side of each artwork takes the same share of it, centred and clear of the edge.
+    for (const int pixels : {20, 30, 45, 96}) {
+        int longest[2] = {0, 0};
+        int index = 0;
+        for (const FileIconAsset* icon : {&opencrown_icon, &dragon_icon}) {
+            const std::vector<uint8_t> image = RenderFileIcon(*icon, pixels);
+            CHECK(image.size() == size_t(pixels) * size_t(pixels) * 4);
+            int min_x = pixels, min_y = pixels, max_x = -1, max_y = -1;
+            for (size_t i = 0; i + 3 < image.size(); i += 4) {
+                if (image[i + 3] <= 128) continue;
+                const int x = int((i / 4) % size_t(pixels)), y = int((i / 4) / size_t(pixels));
+                min_x = std::min(min_x, x), max_x = std::max(max_x, x), min_y = std::min(min_y, y), max_y = std::max(max_y, y);
+            }
+            const int width = max_x - min_x + 1, height = max_y - min_y + 1;
+            longest[index++] = std::max(width, height);
+            CHECK(min_x > 0 && min_y > 0 && max_x + 1 < pixels && max_y + 1 < pixels);
+            CHECK(std::abs((min_x + max_x + 1) - pixels) <= 2 && std::abs((min_y + max_y + 1) - pixels) <= 2);
+        }
+        CHECK(std::abs(longest[0] - longest[1]) <= 1 && longest[0] >= int(pixels * 0.85f) && longest[0] <= int(pixels * 0.95f) + 1);
+    }
+
+    for (const ClientProjectInfo& info : kClientProjects) {
+        CHECK(!RenderFileIcon({info.icon, 0.9f, nullptr, info.artwork}, 24).empty());
+    }
+    const std::string crown = std::string("client") + "-crown";
+    for (const char* place : {"launcher", "android/native", "assets", "docs", "server/lobby/src", "tests"}) {
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator(source / place)) {
+            const std::string extension = entry.path().extension().string();
+            if (!entry.is_regular_file() || (extension != ".cpp" && extension != ".h" && extension != ".md" && extension != ".js" &&
+                                             extension != ".ps1" && extension != ".cmake" && extension != ".txt" && extension != ".svg")) {
+                continue;
+            }
+            if (fs::file_size(entry.path()) > (2u << 20)) continue;
+            CHECK(entry.path().filename().string().find(crown) == std::string::npos);
+            CHECK(ReadAll(entry.path()).find(crown) == std::string::npos);
+        }
+    }
+    const std::string sources = ReadAll(source / "assets" / "launcher" / "icons" / "SOURCES.md");
+    CHECK(sources.find("79adadbeb4c9d4a5269ac34e70895c678b25bed3") != std::string::npos &&
+          sources.find("https://github.com/Nezara/OpenCrown-PC/blob/main/linux-port/packaging/opencrown.svg") != std::string::npos &&
+          sources.find("December 15, 2026") != std::string::npos && sources.find("Nezara") != std::string::npos);
+}
+
 // ---- Launcher page icons ----
 
 void TestPageIcons() {
@@ -9509,15 +9790,23 @@ void TestPageIcons() {
         }
     }
 
-    size_t svg_files = 0;
+    std::set<std::string> on_disk;
     for (const fs::directory_entry& entry : fs::directory_iterator(icons)) {
         const std::string name = entry.path().filename().string();
         CHECK(name.find("svgrepo-com") == std::string::npos);
-        svg_files += entry.path().extension() == ".svg";
+        if (entry.path().extension() == ".svg") on_disk.insert(name);
     }
     CHECK(!fs::exists(icons / "bug-file-svgrepo-com.svg"));
-    // The six button icons, then the Leaderboards' three medals, the generic medal and the ineligible mark.
-    CHECK(svg_files == PageIconAssets().size() + 6 + 5);
+    std::set<std::string> accounted = expected;
+    for (const FileIconAsset* button : {&kAppearanceIcon, &kInventoryIcon, &kBackIcon, &kDownloadIcon, &kWifiIcon, &kAvatarIcon,
+                                        &kMedalRibbon, &kIneligibleIcon}) {
+        accounted.insert(button->file);
+    }
+    for (const FileIconAsset& medal : kMedalCoin) accounted.insert(medal.file);
+    for (const ClientProjectInfo& info : kClientProjects) {
+        if (fs::exists(icons / info.icon)) accounted.insert(info.icon);
+    }
+    CHECK(on_disk == accounted);
     for (const char* loose : {"edit-4-svgrepo-com.svg", "save-svgrepo-com.svg", "skin-svgrepo-com.svg", "chest-svgrepo-com.svg",
                                 "chest-games-gaming-svgrepo-com.svg", "back-light-svgrepo-com.svg", "error-svgrepo-com.svg",
                                 "1st-place-svgrepo-com.svg", "2nd-place-svgrepo-com.svg", "3rd-place-svgrepo-com.svg",
@@ -15412,6 +15701,16 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "lobby") {
+        InGroup("online-page", TestOnlinePage);
+        InGroup("mobile-ui", TestLobbyAndFriendRows);
+        InGroup("mobile-ui", TestLobbyProjectFilter);
+        InGroup("mobile-ui", TestLobbyHeading);
+        InGroup("icons", TestProjectIcons);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-lobby|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "archive-patch") {
         const fs::path base = fs::temp_directory_path() / ("dcp_launcher_archive_patch_" + std::to_string(getpid()));
         fs::remove_all(base);
@@ -15591,6 +15890,7 @@ int main(int argc, char** argv) {
     InGroup("home", TestHomePortraits);
     InGroup("home", TestHomeLifetime);
     InGroup("icons", TestPageIcons);
+    InGroup("icons", TestProjectIcons);
     InGroup("licenses", TestIconLicenses);
     InGroup("scrollbar", TestStablePageWidth);
     InGroup("scrollbar", TestScrollbarSettling);
@@ -15622,6 +15922,7 @@ int main(int argc, char** argv) {
     InGroup("mobile-ui", TestSettingsButtonRow);
     InGroup("mobile-ui", TestNoSidewaysPageScroll);
     InGroup("mobile-ui", TestLobbyAndFriendRows);
+    InGroup("mobile-ui", TestLobbyProjectFilter);
     InGroup("mobile-ui", TestLobbyHeading);
     InGroup("mobile-ui", TestOnlinePageFrames);
     InGroup("layout", TestChromeLayout);

@@ -103,7 +103,7 @@ connection's attachment and is never sent to another player.
   `clean_online_required`; `/admin/api/history` the `integrity` dimension, sessions started per category, one row write
   per counted session beside the platform one. `/stats` has none of it.
 - `/admin/api/summary` carries `clients`: `format` (2; an earlier revision sent a bare list of rows), `connections`, `accounts` and `online` totals and `rows`, the signed-in
-  connections grouped by their hello as sent (version and platform verbatim, `online_protocol`, `game`, `kind`
+  connections grouped by their hello as sent (version, platform and `client` verbatim, its `project`, `online_protocol`, `game`, `kind`
   `game`/`launcher`/`background`/`not stated`, `listed`, `in_room`, and the hello `flags` `story_session`,
   `boss_battle_session`, `appearance_sync`, `combat_room`, `integrity_flags`), each with `connections`, `accounts` and
   `online`, the accounts it adds to the live figures, so a version's rows add up to its Port version count. A field an
@@ -301,6 +301,81 @@ wrangler deploy --dry-run --outdir <temp>  # bundles the Worker; uploads nothing
 
 Deploying is a separate, manual `wrangler deploy` from this folder after review.
 
+### Shared Online on the dashboard
+
+The lobby is shared by this port (hello `client` `DCP-PC`), OpenCrown (`OpenCrown`), other clients and legacy clients that
+send no `client` (docs/ONLINE.md, Third-party clients and Shared Online). The project is the registry's reading of what
+each client says about itself: it is shown and counted, and it never decides anything. Counting begins when this Worker
+starts (`shared_online_since` in `meta`); nothing earlier is attributed to a project.
+
+- **Schema.** Migration 9 adds `members.client` (text, default `''`) and migration 10 adds `rooms.clients` (a bitmask of the
+  project and platform pairs that ever sat in the room, 0 for a room created before) and `rooms.party_report` (the digest
+  of the last party counted in the room). `meta` `schema` becomes `10`. Two tables are created with
+  `CREATE TABLE IF NOT EXISTS`: `client_days (day, project, account_key)`, one row per day, project and account, where
+  `account_key` is the first 32 hex digits of SHA-256 of the lobby's secret salt and the account, and `client_peaks (day,
+  project, peak)`, the most accounts of each project online at once. Both keep 90 days and are pruned 500 rows at a time.
+- **Dimensions** (in `metrics_daily_dimensions`, at most 64 values each per day, then `Other`): `client_session`,
+  `client_platform` and `client_version` (sessions started per project, `project|platform` and `project|version`),
+  `client_connection` (`project|kind`, every successful hello), `client_traffic` (`project|text`, lobby text messages;
+  `project|relay` and `project|relay_bytes`, relay frames and their bytes), `room_host_project`, `join_projects`
+  (`host>joiner`), `room_projects` and `room_projects_relayed` (ended rooms of two or more players by their projects,
+  `dragon+opencrown`), `mixed_room_lifetime` (the lifetime buckets of mixed rooms), `project_platform_mix`
+  (`dragon:Windows+opencrown:Android`), `party_report_project` and `party_report_room`. `client_connection` and
+  `client_traffic` are counted in memory and written with the 15-minute alarm, one upsert per value; the rest are one
+  upsert per event that already writes (sign-in session, create, join, room end, party report).
+- **`/admin/api/summary`** carries `shared_online`: `since`; `projects` (per project `id`, `name`, `online`, `accounts`,
+  `connections`, and `kinds`, `platforms`, `versions` as `{ value, count }` lists) and `rooms` (`total`, `classes`
+  `dragon_only` / `opencrown_only` / `mixed` / `other`, `hosts`, and `shown`, the 50 newest rooms with `age_ms`, `slots`,
+  `members`, `connected`, `class`, `host_project`, `projects`, `platforms`, `relayed`, `kind`). No room id, code, name,
+  account or address. A failure is `{ "error": "..." }`.
+- **`/admin/api/history`** carries `shared_online`: `since`, `accounts` (per day and project), `unique` (different
+  accounts per project in the range), `peaks`, beside the dimensions above. A failure is `{ "error": "..." }`.
+- **Dashboard.** The "Shared Online" section shows the live figures, room classes, host projects and the active rooms, and
+  under History the projects, daily accounts, room compositions, cross-project joins, mixed room lifetimes, party reports,
+  platform mixes and versions. Each project has its official icon beside its name (this port's, OpenCrown's, and a
+  neutral circle with a question mark for unidentified and other clients) as well as its text, so nothing depends on colour. The
+  artwork is fixed script data built element by element (`assets/launcher/icons/SOURCES.md` for its origin and permission),
+  never markup from a client; a test compares it with the files. Every value is written with `textContent`; every SQL statement is
+  parameterised, and the only dimension names in SQL text are the fixed batched ones.
+- The Connected clients table shows the raw `client` and its project.
+
+**Load.** Per sign-in with presence: three more upserts beside the existing session dimensions when a session is counted
+(once per account per 10 minutes) and at most one `client_days` insert per account, project and day (remembered in memory
+until the day changes). Per create one upsert; per join one `UPDATE` and one upsert; per ended room of two or more at most
+four upserts; per counted party two upserts and one `UPDATE`. Lobby and relay messages add no write: at most 16
+`client_connection` and 12 `client_traffic` values are written every 15 minutes while anyone is connected. Values that the
+object holds in memory when it is evicted before the alarm are lost, as the abuse diagnostics are. The tests bound the
+writes of a reconnect and of a room's life (`test/write_budget.test.js`, `test/shared_online.test.js`).
+
+**Deploy and rollback** (manual; nothing in the repository deploys):
+
+```
+cd server/lobby
+npm test
+npx wrangler deploy --dry-run
+npx wrangler deployments list
+npx wrangler deploy
+npx wrangler rollback <previous-version-id>
+```
+
+A rollback to the previous Worker is safe: it never reads `members.client`, `rooms.clients`, `rooms.party_report`,
+`client_days` or `client_peaks`, finds `schema` 10 above its own and runs no migration, and the new dimension rows are
+ignored by its dashboard. A later redeploy continues from the kept rows.
+
+**Manual test plan** (before telling players):
+1. Two PCs of this port in one room: the Lobby shows both with the Dragon's Crown Pro PC icon and `Dragon's Crown Pro PC ·
+   v2.1.0 · Windows`; the Comms Wheel shows on both; the dashboard lists a `dragon_only` room.
+2. This port hosting, OpenCrown 1.4 joining (Windows, Linux, Steam Deck, Android 1.9.6), and the reverse: the room links
+   directly and through the relay, the stage plays to the end, the Comms Wheel of this port's player shows nothing on
+   OpenCrown and breaks nothing, looks are native on both sides, Friends shows `Online · OpenCrown · ...`, the in-game
+   card shows `OpenCrown · Android`, and the dashboard lists a `mixed` room with both projects, the cross-project join,
+   and after the room ends its lifetime and platform mix.
+3. Three players, two of this port and one OpenCrown: the Comms Wheel works between the two.
+4. OpenCrown trying an Early Story or Boss Battle room: refused, nothing else changes.
+5. With `CLEAN_ONLINE_REQUIRED` on a test Worker: OpenCrown is refused like any Unknown client.
+6. Lobby filter in the launcher at 100%, 150% and 225% and on a phone (touch and controller): counts add up, nothing
+   scrolls sideways.
+
 ## Abuse and quota protection
 
 Every protection below is invisible to a client that behaves, and none changes the protocol or needs a client update.
@@ -324,16 +399,19 @@ Every protection below is invisible to a client that behaves, and none changes t
   so they pass the same edge, sign-in and per-socket limits first. They then have budgets of their own, separate from
   `room.create` and `room.join`: the whole lobby (burst 30, then one per 30 s), one account (burst 3, then one per 2
   minutes) and one address group (burst 12, then one per 30 s). A refusal spends none of the three and is counted as
-  `party_report_limited`; a repeat of the last snapshot of the same connection and room is answered without
-  counting and without spending a token. At most 227 rows can exist per day (see below) however many are sent.
+  `party_report_limited`; a repeat of the last snapshot counted in the same room, from any connection, is answered
+  without counting and without spending a token. At most 227 rows can exist per day (see below) however many are sent.
 - **Public Lobby** (`lobby.publish`, `lobby.list`, `friends.add` by handle): nothing is written, presence lives in the
   socket attachment. Publishing is limited per account (burst 6, then one per 10 s), reading per account (burst 6, then
   one per 5 s) and per address group (burst 60, then 3 per second; a refusal spends neither), and a request by handle per
   account (burst 10, then one per 15 s) on top of the usual friend limits. Answers hold at most 100 rows and an unchanged
   list is not sent again. Refusals are counted as `public_lobby_limited`. A row holds the handle, the name, the relation and
-  the client as reported: `version` only in an official build's `MAJOR.MINOR.PATCH` form (otherwise empty, with
-  `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck or
-  Android (otherwise empty). Friend rows, room members and search owners apply the same rule. See `docs/ONLINE.md`.
+  the client as reported: `client` (the hello name when it is 1 to 16 letters, digits, spaces, dots, underscores or dashes
+  starting with a letter or digit, otherwise empty), `version` in the form its project uses (`MAJOR.MINOR.PATCH` for this
+  port and legacy clients, 2 to 4 numbers with an optional pre-release for OpenCrown and other clients; otherwise empty,
+  with `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck
+  or Android in any common spelling (otherwise empty). Friend rows, room members and search owners apply the same rule.
+  See `docs/ONLINE.md`, Third-party clients.
 - **Established sockets**: a frame costs an invocation before any code can refuse it, so the lobby bounds how many an abusive
   socket gets and keeps that state in the socket's attachment, which a rebuilt object still has. Before sign-in a socket
   is handled for 3 frames, text and binary together (the client sends one), and the 4th closes it with 1008 (`sign in first`).
@@ -450,7 +528,7 @@ nothing else is collected (docs/ONLINE.md, Privacy and usage statistics).
 | Table | Row | Columns |
 |---|---|---|
 | `metrics_daily` | one per day | `sessions`, `rooms_created`, `room_joins`, `incompatible_rejects`, `peak_online`, `peak_in_rooms`, `peak_rooms`, `rooms_closed`, `rooms_with_guest`, `rooms_relayed`, `party_total` and the six platform room counters below |
-| `metrics_daily_dimensions` | day, dimension, value | `count`: sessions started per `platform`, `version`, `country` and `integrity` (`clean`, `cheat`, `editor`, `both`, `unknown`); `reject` counts rejects by reason; `abuse` counts protection events; `occupancy` (`1` to `4`) and `lifetime` (`under_1m`, `1_5m`, `5_15m`, `15_60m`, `over_1h`) count ended rooms; `difficulty` (`normal`, `hard`, `infernal`, `ultimate`) counts ended rooms with a guest once each by the difficulty the host reported at `room.create` (raw 1 and 2 are `hard`, 3 and 4 `infernal`, 99 `ultimate`; a missing or unknown value adds no row, so the dashboard's unknown is the rooms with a guest minus these); `character`, `host_character`, `party_size`, `party_composition` and `party_duplicate` count party snapshots (below) |
+| `metrics_daily_dimensions` | day, dimension, value | `count`: sessions started per `platform`, `version`, `country` and `integrity` (`clean`, `cheat`, `editor`, `both`, `unknown`); `reject` counts rejects by reason; `abuse` counts protection events; `occupancy` (`1` to `4`) and `lifetime` (`under_1m`, `1_5m`, `5_15m`, `15_60m`, `over_1h`) count ended rooms; `difficulty` (`normal`, `hard`, `infernal`, `ultimate`) counts ended rooms with a guest once each by the difficulty the host reported at `room.create` (raw 1 and 2 are `hard`, 3 and 4 `infernal`, 99 `ultimate`; a missing or unknown value adds no row, so the dashboard's unknown is the rooms with a guest minus these); `character`, `host_character`, `party_size`, `party_composition` and `party_duplicate` count party snapshots (below); the Shared Online dimensions are listed under Shared Online on the dashboard |
 | `metrics_samples` | one per 15 minutes (UTC ms) | the highest `online`, `in_rooms` and `rooms` in the interval; 90 days kept |
 
 - Days are America/Sao_Paulo calendar days (`YYYY-MM-DD`); samples are UTC timestamps.
@@ -508,11 +586,11 @@ client treats as "not collected"). It carries only numbers:
   integer, a `host` that is not in the party, any other field, and any repeated key. The server never reads a name,
   a string or a count from the request.
 - Only the room's owner may send it, on a connection with `presence: true` that is in a room, and no more classes than
-  the room has slots (`not_found`, `not_owner`, `bad_request`). The Connection test never qualifies. The owner, not
-  every member, reports, so a party is counted once.
-- It is answered `{"counted": true}`, or `{"counted": false}` for an exact repeat from the same connection in the same
-  room. That repeat check lives in the connection's attachment (gone with the socket), so a reconnect can count a party a
-  second time: a small duplicate is accepted in preference to keeping any identity.
+  the room has slots or members (`not_found`, `not_owner`, `bad_request`). The Connection test never qualifies. The owner, not
+  every member, reports, so a party is counted once. Any client may send it; its `client` changes nothing in these rules.
+- It is answered `{"counted": true}`, or `{"counted": false}` for an exact repeat of the last party counted in the same
+  room. The room keeps a salted digest of that party (`rooms.party_report`, gone with the room), so a reconnect or
+  `room.resume` of the host does not count it again.
 - Accepted snapshots are added to today's rows of `metrics_daily_dimensions`, in at most eight upserts, with values the
   server builds from the class indexes: `character` (each class in the party, so a repeated class counts twice),
   `host_character`, `party_size` (`1` to `4`), `party_composition` (the classes in the game's index order joined with `+`,
@@ -520,7 +598,9 @@ client treats as "not collected"). It carries only numbers:
   and 2 values, 227 rows per day at most, and a value outside those sets cannot be written. Guest classes are not stored
   separately: they are `character` minus `host_character`. Seat order is not kept. The 64-value cap of the other
   dimensions does not apply to them.
-- Nothing about the sender or the room is stored with the counts, and no event log exists. `/admin/api/history` returns
+- Each counted snapshot also adds `party_report_project` (the sender's project) and `party_report_room` (the room's
+  class from its members' projects: `dragon_only`, `opencrown_only`, `mixed`, `other`), at most 4 values each.
+- Nothing else about the sender or the room is stored with the counts, and no event log exists. `/admin/api/history` returns
   the dimensions and `party_first_day`, the first day any snapshot was counted (`null` before the first one), so the
   dashboard can tell "nothing reported yet" from "nothing in this range". Rooms from before the first snapshot have no
   character figures at all.

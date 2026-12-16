@@ -150,8 +150,10 @@ add_custom_command(OUTPUT ${DCP_PTBR_VISUAL_SOURCE}
     COMMENT "Embedding the pt-BR visual patches")
 target_sources(dcp_launcher_core PRIVATE ${DCP_PTBR_VISUAL_SOURCE})
 
-# The sidebar's page icons (assets/launcher/icons/*.svg) as a table of byte arrays, page_icons.cpp.
-file(GLOB DCP_PAGE_ICONS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/launcher/icons/*.svg)
+# The sidebar's page icons (assets/launcher/icons/*.svg) as a table of byte arrays, page_icons.cpp, with the application
+# icon, which the Online lists show beside this project's players.
+file(GLOB DCP_PAGE_ICONS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/launcher/icons/*.svg
+     ${PROJECT_SOURCE_DIR}/packaging/icons/app-icon.svg)
 list(SORT DCP_PAGE_ICONS)
 set(DCP_PAGE_ICON_LIST ${CMAKE_BINARY_DIR}/generated/page_icons.txt)
 file(CONFIGURE OUTPUT ${DCP_PAGE_ICON_LIST} CONTENT "${DCP_PAGE_ICONS}")

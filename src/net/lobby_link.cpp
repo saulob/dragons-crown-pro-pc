@@ -36,6 +36,7 @@ Json hello_body(const Identity& identity, const std::string& name, const std::st
     h.set("online_protocol", kOnlineProtocolVersion);
     h.set("version", port_version());
     h.set("platform", host_platform());
+    h.set("client", kClientName);
     if (relay) h.set("relay", true);
     if (lobby_visible) h.set("lobby", true);
     return h;

@@ -266,6 +266,35 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       <p id="d-clients-note" class="empty">Waiting for the first summary.</p>
       <div class="scroll"><table id="d-clients"></table></div>
     </details>
+    <h2 class="section">Shared Online</h2>
+    <div class="panel">
+      <p id="so-note" class="muted">Waiting for the first summary.</p>
+      <div class="cards" id="so-cards"></div>
+      <div class="scroll"><table id="so-projects"></table></div>
+    </div>
+    <div class="grid">
+      <div class="panel"><h2>Rooms now by composition</h2><div class="scroll"><table id="so-classes"></table></div></div>
+      <div class="panel"><h2>Rooms now by host client</h2><div class="scroll"><table id="so-hosts"></table></div></div>
+    </div>
+    <details class="panel">
+      <summary>Active rooms</summary>
+      <p class="muted">Newest first, at most 50. No room code, name, account or address is sent to this page.</p>
+      <div class="scroll"><table id="so-active"></table></div>
+    </details>
+    <details class="panel">
+      <summary>Shared Online history</summary>
+      <p id="so-history-note" class="muted"></p>
+      <div class="scroll"><table id="so-h-projects"></table></div>
+      <div class="scroll"><table id="so-h-daily"></table></div>
+      <div class="grid">
+        <div class="panel"><h2>Rooms with a guest by clients</h2><div class="scroll"><table id="so-h-rooms"></table></div></div>
+        <div class="panel"><h2>Joins by host and joining client</h2><div class="scroll"><table id="so-h-joins"></table></div></div>
+        <div class="panel"><h2>Mixed room duration</h2><div class="scroll"><table id="so-h-lifetime"></table></div></div>
+        <div class="panel"><h2>Party reports by room composition</h2><div class="scroll"><table id="so-h-party"></table></div></div>
+      </div>
+      <div class="scroll"><table id="so-h-mix"></table></div>
+      <div class="scroll"><table id="so-h-versions"></table></div>
+    </details>
     <h2 class="section">Abuse protection</h2>
     <details class="panel">
       <summary>Protection counters</summary>
@@ -630,6 +659,9 @@ button.danger { background: var(--error); border-color: var(--error); color: #ff
   z-index: 10;
   white-space: nowrap;
 }
+.project { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.project-art { flex: none; }
+.project-icon { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 `;
 
 export const ADMIN_JS = String.raw`(function () {
@@ -1412,7 +1444,7 @@ export const ADMIN_JS = String.raw`(function () {
   function stated(v) { return v === '' || v === null || v === undefined ? '(not stated)' : String(v); }
 
   function clientCells(c) {
-    return [stated(c.version), stated(c.platform), stated(c.online_protocol), stated(c.game), stated(c.kind),
+    return [stated(c.version), stated(c.platform), stated(c.client), stated(c.online_protocol), stated(c.game), stated(c.kind),
       c.listed ? 'yes' : 'no', c.in_room ? 'yes' : 'no', Array.isArray(c.flags) && c.flags.length ? c.flags.join(', ') : '(none)',
       stated(c.connections), stated(c.accounts), stated(c.online)];
   }
@@ -1425,12 +1457,202 @@ export const ADMIN_JS = String.raw`(function () {
       $('d-clients-note').textContent = clientsNote(clients, online);
       var view = clientRows(clients);
       if (!view || !view.rows.length) return;
-      table(node, ['Version', 'Platform', 'Protocol', 'Game', 'Connection', 'Listed', 'In room', 'Hello flags',
+      table(node, ['Version', 'Platform', 'Client', 'Protocol', 'Game', 'Connection', 'Listed', 'In room', 'Hello flags',
         'Connections', 'Accounts', 'Counted online'], view.rows.map(clientCells));
     } catch (error) {
       clear(node);
       $('d-clients-note').textContent = 'This page could not draw the lobby\'s answer: ' + (error && error.message ? error.message : error);
     }
+  }
+
+  var PROJECTS = ['dragon', 'opencrown', 'other', 'unknown'];
+  var PROJECT_NAMES = { dragon: 'Dragon\'s Crown Pro PC', opencrown: 'OpenCrown', other: 'Other client',
+    unknown: 'Legacy or unknown client' };
+  var ROOM_CLASSES = [['dragon_only', 'Dragon\'s Crown Pro PC only'], ['opencrown_only', 'OpenCrown only'],
+    ['mixed', 'Mixed clients'], ['other', 'Other or unknown only']];
+  var ROOM_KINDS = { normal: 'Adventure', story: 'Early Story', boss_battle: 'Boss Battle' };
+  var LIFETIME_NAMES = { under_1m: 'Under 1 minute', '1_5m': '1 to 5 minutes', '5_15m': '5 to 15 minutes',
+    '15_60m': '15 to 60 minutes', over_1h: 'Over 1 hour' };
+
+  // The projects' official icons, element by element: assets/launcher/icons/opencrown.svg and packaging/icons/app-icon.svg.
+  // Fixed here and never read from a client; a test compares them with the files.
+  var PROJECT_ART = {
+    dragon: { box: '0 0 32 32', nodes: [
+      ['g', { transform: 'matrix(1,0,0,1,-288,-336)' },
+        [['g', { transform: 'matrix(1.02211,0,0,1,-6.99591,1)' },
+           [['path', { d: 'M310.933,342C312.734,342 314.302,343.257 314.733,345.044C315.385,347.753 316.341,351.726 317.044,354.648C317.555,356.77 316.305,358.919 314.237,359.473C313.369,359.705 312.459,359.949 311.635,360.17C310.039,360.598 308.403,359.633 307.967,358.006C307.967,358.005 307.967,358.004 307.967,358.003C307.65,356.82 306.598,356 305.398,356C304.675,356 303.861,356 303.138,356C301.938,356 300.886,356.82 300.569,358.003C300.569,358.004 300.569,358.005 300.569,358.006C300.133,359.633 298.497,360.598 296.901,360.17C296.04,359.939 295.085,359.684 294.183,359.442C292.161,358.9 290.913,356.83 291.348,354.74C291.949,351.853 292.772,347.901 293.341,345.168C293.725,343.321 295.321,342 297.168,342C300.942,342 307.204,342 310.933,342Z', fill: '#F2E3AA', 'fill-rule': 'evenodd' }]]],
+         ['path', { d: 'M310.812,342C307.001,342 300.601,342 296.743,342C294.383,342 292.344,343.651 291.853,345.96C291.271,348.693 290.43,352.645 289.816,355.532C289.261,358.144 290.856,360.732 293.439,361.409L296.216,362.137C298.378,362.704 300.593,361.425 301.183,359.27L301.184,359.267C301.389,358.519 302.069,358 302.845,358C302.845,358 305.155,358 305.155,358C305.931,358 306.611,358.519 306.816,359.267L306.817,359.27C307.407,361.425 309.622,362.704 311.784,362.137L314.443,361.44C317.085,360.748 318.682,358.062 318.03,355.409C317.311,352.487 316.334,348.514 315.667,345.806C315.118,343.571 313.113,342 310.812,342L310.812,342ZM310.812,344C312.193,344 313.395,344.943 313.725,346.283C313.725,346.283 316.088,355.887 316.088,355.887C316.479,357.479 315.521,359.09 313.935,359.506C313.935,359.506 311.277,360.203 311.277,360.203C310.175,360.491 309.046,359.84 308.746,358.742C308.746,358.742 308.745,358.739 308.745,358.739C308.302,357.121 306.832,356 305.155,356L302.845,356C301.168,356 299.698,357.121 299.255,358.739C299.255,358.739 299.254,358.742 299.254,358.742C298.954,359.84 297.825,360.491 296.723,360.203C296.723,360.203 293.946,359.475 293.946,359.475C292.396,359.068 291.439,357.516 291.772,355.948C292.387,353.062 293.228,349.109 293.809,346.376C294.104,344.99 295.327,344 296.743,344L310.812,344ZM297,349L296,349C295.735,349 295.48,349.105 295.293,349.293C295.105,349.48 295,349.735 295,350C295,350.265 295.105,350.52 295.293,350.707C295.48,350.895 295.735,351 296,351L297,351L297,352C297,352.265 297.105,352.52 297.293,352.707C297.48,352.895 297.735,353 298,353C298.265,353 298.52,352.895 298.707,352.707C298.895,352.52 299,352.265 299,352L299,351L300,351C300.265,351 300.52,350.895 300.707,350.707C300.895,350.52 301,350.265 301,350C301,349.735 300.895,349.48 300.707,349.293C300.52,349.105 300.265,349 300,349L299,349L299,348C299,347.735 298.895,347.48 298.707,347.293C298.52,347.105 298.265,347 298,347C297.735,347 297.48,347.105 297.293,347.293C297.105,347.48 297,347.735 297,348L297,349ZM310,351C310.552,351 311,351.448 311,352C311,352.552 310.552,353 310,353C309.448,353 309,352.552 309,352C309,351.448 309.448,351 310,351ZM308,349C308.552,349 309,349.448 309,350C309,350.552 308.552,351 308,351C307.448,351 307,350.552 307,350C307,349.448 307.448,349 308,349ZM312,349C312.552,349 313,349.448 313,350C313,350.552 312.552,351 312,351C311.448,351 311,350.552 311,350C311,349.448 311.448,349 312,349ZM310,347C310.552,347 311,347.448 311,348C311,348.552 310.552,349 310,349C309.448,349 309,348.552 309,348C309,347.448 309.448,347 310,347Z', fill: '#E0BB32', 'fill-rule': 'evenodd' }]]]] },
+    opencrown: { box: '0 0 256 256', nodes: [
+      ['rect', { x: '8', y: '8', width: '240', height: '240', rx: '44', fill: '#1d1a24' }],
+      ['path', { d: 'M48 176 L40 84 L92 124 L128 64 L164 124 L216 84 L208 176 Z', fill: '#e2b34a', stroke: '#8a6420', 'stroke-width': '6', 'stroke-linejoin': 'round' }],
+      ['rect', { x: '48', y: '176', width: '160', height: '28', rx: '6', fill: '#c9962f', stroke: '#8a6420', 'stroke-width': '6' }],
+      ['circle', { cx: '40', cy: '84', r: '11', fill: '#e2b34a', stroke: '#8a6420', 'stroke-width': '5' }],
+      ['circle', { cx: '128', cy: '62', r: '12', fill: '#e2b34a', stroke: '#8a6420', 'stroke-width': '5' }],
+      ['circle', { cx: '216', cy: '84', r: '11', fill: '#e2b34a', stroke: '#8a6420', 'stroke-width': '5' }],
+      ['circle', { cx: '128', cy: '146', r: '14', fill: '#b4304a' }],
+      ['circle', { cx: '84', cy: '156', r: '9', fill: '#3a7bd5' }],
+      ['circle', { cx: '172', cy: '156', r: '9', fill: '#3a7bd5' }]] }
+  };
+  function artNode(spec) {
+    var node = svg(spec[0], spec[1]);
+    (spec[2] || []).forEach(function (child) { node.appendChild(artNode(child)); });
+    return node;
+  }
+
+  // The project's official icon beside its name; other and legacy clients share a neutral circle with a question mark, so
+  // no figure depends on colour alone.
+  function projectIcon(id) {
+    if (Object.prototype.hasOwnProperty.call(PROJECT_ART, id)) {
+      var art = svg('svg', { viewBox: PROJECT_ART[id].box, width: '16', height: '16', 'aria-hidden': 'true', 'class': 'project-art' });
+      PROJECT_ART[id].nodes.forEach(function (spec) { art.appendChild(artNode(spec)); });
+      return art;
+    }
+    var icon = svg('svg', { viewBox: '0 0 16 16', width: '16', height: '16', 'aria-hidden': 'true', 'class': 'project-icon' });
+    icon.appendChild(svg('circle', { cx: '8', cy: '8', r: '6' }));
+    icon.appendChild(svg('path', { d: 'M8 11.5h.01M6.5 6.5a1.5 1.5 0 1 1 2 1.4c-.4.2-.5.5-.5.9' }));
+    return icon;
+  }
+  function projectName(id) { return Object.prototype.hasOwnProperty.call(PROJECT_NAMES, id) ? PROJECT_NAMES[id] : String(id); }
+  function projectCell(id) {
+    var td = el('td');
+    var label = el('span', 'project');
+    label.appendChild(projectIcon(id));
+    label.appendChild(el('span', '', projectName(id)));
+    td.appendChild(label);
+    return td;
+  }
+  function projectsCell(ids) {
+    var td = el('td');
+    ids.forEach(function (id, i) {
+      if (i) td.appendChild(document.createTextNode(' + '));
+      var label = el('span', 'project');
+      label.appendChild(projectIcon(id));
+      label.appendChild(el('span', '', projectName(id)));
+      td.appendChild(label);
+    });
+    if (!ids.length) td.textContent = '–';
+    return td;
+  }
+  function listText(items) {
+    return Array.isArray(items) && items.length ? items.map(function (i) { return i.value + ' ' + fmt(i.count); }).join(' · ') : '–';
+  }
+  function kindCount(kinds, name) {
+    var found = (kinds || []).filter(function (k) { return k.value === name; })[0];
+    return found ? found.count : 0;
+  }
+  // "project|value" rows of a history dimension; an overflow row ("Other") has no project.
+  function byProject(rows) {
+    var out = {};
+    (rows || []).forEach(function (r) {
+      var cut = r.value.indexOf('|');
+      var project = cut < 0 ? '' : r.value.slice(0, cut);
+      var value = cut < 0 ? r.value : r.value.slice(cut + 1);
+      (out[project] = out[project] || []).push({ value: value, count: r.count });
+    });
+    return out;
+  }
+  function countOf(rows, value) {
+    var found = (rows || []).filter(function (r) { return r.value === value; })[0];
+    return found ? found.count : 0;
+  }
+
+  function sharedOnline(data, history) {
+    var cards = $('so-cards');
+    clear(cards);
+    ['so-projects', 'so-classes', 'so-hosts', 'so-active'].forEach(function (id) { clear($(id)); });
+    if (!data) { $('so-note').textContent = 'The lobby sent no Shared Online data: its object runs code older than this page.'; return; }
+    if (data.error) { $('so-note').textContent = 'Unavailable: ' + data.error; return; }
+    $('so-note').textContent = 'Each client is what its own hello named; a name is self-reported, never proof. Builds that name ' +
+      'no client (every release before this field) are listed as legacy or unknown. Counted since ' + timeLabel.format(data.since) +
+      ' (Sao Paulo); nothing before that is attributed.';
+    data.projects.forEach(function (p) { cards.appendChild(card(projectName(p.id) + ' online', fmt(p.online))); });
+    var head = ['Client', 'Online', 'Accounts', 'Connections', 'Game', 'Launcher', 'Background', 'Platforms (online)', 'Versions (online)'];
+    table($('so-projects'), head, data.projects.map(function (p) {
+      return [projectCell(p.id), fmt(p.online), fmt(p.accounts), fmt(p.connections), fmt(kindCount(p.kinds, 'game')),
+        fmt(kindCount(p.kinds, 'launcher')), fmt(kindCount(p.kinds, 'background')), listText(p.platforms),
+        listText((p.versions || []).map(function (v) { return { value: /^[0-9]/.test(v.value) ? 'v' + v.value : v.value, count: v.count }; }))];
+    }));
+    table($('so-classes'), ['Composition', 'Rooms'], ROOM_CLASSES.map(function (c) { return [c[1], fmt(data.rooms.classes[c[0]])]; }));
+    table($('so-hosts'), ['Host client', 'Rooms'], data.rooms.hosts.map(function (h) { return [projectCell(h.value), fmt(h.count)]; }));
+    table($('so-active'), ['Age', 'Players', 'Connected', 'Composition', 'Host client', 'Clients', 'Platforms', 'Room', 'Relay'],
+      data.rooms.shown.map(function (r) {
+        var cls = ROOM_CLASSES.filter(function (c) { return c[0] === r.class; })[0];
+        return [Math.round(r.age_ms / 60000) + ' min', r.members + ' / ' + r.slots, fmt(r.connected), cls ? cls[1] : String(r.class),
+          projectCell(r.host_project), projectsCell(r.projects), r.platforms.join(', ') || '–', ROOM_KINDS[r.kind] || String(r.kind),
+          r.relayed ? 'used' : 'no'];
+      }));
+    sharedHistory(history);
+  }
+
+  function sharedHistory(history) {
+    ['so-h-projects', 'so-h-daily', 'so-h-rooms', 'so-h-joins', 'so-h-lifetime', 'so-h-party', 'so-h-mix', 'so-h-versions']
+      .forEach(function (id) { clear($(id)); });
+    var shared = history.shared_online;
+    if (!shared || shared.error) {
+      $('so-history-note').textContent = shared ? 'Unavailable: ' + shared.error : 'The lobby sent no Shared Online history.';
+      return;
+    }
+    var d = history.dimensions;
+    $('so-history-note').textContent = history.first + ' to ' + history.last + '. Unique accounts are kept ' +
+      '90 days, as salted digests. Rooms are attributed only when created after ' + timeLabel.format(shared.since) + '.';
+    var connections = byProject(d.client_connection);
+    var traffic = byProject(d.client_traffic);
+    var unique = {};
+    (shared.unique || []).forEach(function (u) { unique[u.project] = u.accounts; });
+    var peak = {};
+    (shared.peaks || []).forEach(function (p) { peak[p.project] = Math.max(peak[p.project] || 0, p.peak); });
+    var parties = {};
+    (d.party_report_project || []).forEach(function (r) { parties[r.value] = r.count; });
+    table($('so-h-projects'), ['Client', 'Sessions', 'Unique accounts', 'Highest peak', 'Rooms hosted', 'Connections',
+      'Lobby messages', 'Relay frames', 'Relay MiB', 'Party reports'], PROJECTS.map(function (id) {
+      var t = traffic[id] || [];
+      return [projectCell(id), fmt(countOf(d.client_session, id)), fmt(unique[id]), fmt(peak[id]),
+        fmt(countOf(d.room_host_project, id)), fmt((connections[id] || []).reduce(function (a, r) { return a + r.count; }, 0)),
+        fmt(countOf(t, 'text')), fmt(countOf(t, 'relay')), (countOf(t, 'relay_bytes') / 1048576).toFixed(1), fmt(parties[id])];
+    }));
+    var days = {};
+    (shared.accounts || []).forEach(function (r) { (days[r.day] = days[r.day] || {})[r.project] = r.accounts; });
+    var peaks = {};
+    (shared.peaks || []).forEach(function (r) { (peaks[r.day] = peaks[r.day] || {})[r.project] = r.peak; });
+    var dayHead = ['Day'];
+    PROJECTS.forEach(function (id) { dayHead.push(projectName(id) + ' accounts', projectName(id) + ' peak'); });
+    table($('so-h-daily'), dayHead, Object.keys(days).concat(Object.keys(peaks)).filter(function (day, i, all) {
+      return all.indexOf(day) === i;
+    }).sort().map(function (day) {
+      var row = [day];
+      PROJECTS.forEach(function (id) { row.push(fmt((days[day] || {})[id]), fmt((peaks[day] || {})[id])); });
+      return row;
+    }));
+    var relayed = {};
+    (d.room_projects_relayed || []).forEach(function (r) { relayed[r.value] = r.count; });
+    table($('so-h-rooms'), ['Clients', 'Rooms', 'Used the relay'], (d.room_projects || []).map(function (r) {
+      return [projectsCell(r.value === 'Other' ? [] : r.value.split('+')), fmt(r.count), fmt(relayed[r.value])];
+    }));
+    table($('so-h-joins'), ['Host client', 'Joining client', 'Joins', 'Across projects'], (d.join_projects || []).map(function (r) {
+      var pair = r.value.split('>');
+      return [projectCell(pair[0]), projectCell(pair[1] || ''), fmt(r.count), pair[0] !== pair[1] ? 'yes' : 'no'];
+    }));
+    table($('so-h-lifetime'), ['Duration', 'Mixed rooms'], (d.mixed_room_lifetime || []).map(function (r) {
+      return [LIFETIME_NAMES[r.value] || r.value, fmt(r.count)];
+    }));
+    table($('so-h-party'), ['Room composition', 'Party reports'], (d.party_report_room || []).map(function (r) {
+      var cls = ROOM_CLASSES.filter(function (c) { return c[0] === r.value; })[0];
+      return [cls ? cls[1] : r.value, fmt(r.count)];
+    }));
+    table($('so-h-mix'), ['Clients and platforms in rooms with a guest', 'Rooms'], (d.project_platform_mix || []).map(function (r) {
+      return [r.value.split('+').map(function (pair) {
+        var cut = pair.indexOf(':');
+        return cut < 0 ? pair : projectName(pair.slice(0, cut)) + ' on ' + pair.slice(cut + 1);
+      }).join(' + '), fmt(r.count)];
+    }));
+    var versions = [];
+    [['client_version', 'Version'], ['client_platform', 'Platform']].forEach(function (dim) {
+      var grouped = byProject(d[dim[0]]);
+      Object.keys(grouped).forEach(function (id) {
+        grouped[id].forEach(function (r) { versions.push([dim[1], id ? projectCell(id) : 'Over the daily bound', r.value, fmt(r.count)]); });
+      });
+    });
+    table($('so-h-versions'), ['Kind', 'Client', 'Value', 'Sessions'], versions);
   }
 
   function dailyTable(daily) {
@@ -1841,6 +2063,7 @@ export const ADMIN_JS = String.raw`(function () {
     combat(summary.boss ? summary.boss.combat || null : null);
     integrity(summary, history);
     comms(summary.comms);
+    sharedOnline(summary.shared_online, history);
     health(history);
     usageChart($('usage'), history);
     barChart($('h-sessions'), history.daily, 'sessions', 'Sessions');

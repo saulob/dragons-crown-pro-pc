@@ -165,7 +165,7 @@ test('reconnecting does not rewrite the account row', () => {
     client = next.client;
   }
   assert.equal(writesTo(writes, 'accounts').length, 0);
-  assert.deepEqual(writes.filter((q) => q.includes('metrics_daily') && !q.includes("'abuse'")), []);
+  assert.deepEqual(writes.filter((q) => q.includes('metrics_daily') && !/'(abuse|client_connection|client_traffic)'/.test(q)), []);
 });
 
 test('the account row is refreshed when the name changes or the last write is old, and not otherwise', () => {
@@ -305,9 +305,12 @@ test('a database from before the session column gains it and keeps its accounts'
   env.host.sql.run('ALTER TABLE rooms DROP COLUMN difficulty');
   env.host.sql.run('ALTER TABLE rooms DROP COLUMN story_seen');
   env.host.sql.run('ALTER TABLE members DROP COLUMN appearance');
+  env.host.sql.run('ALTER TABLE members DROP COLUMN client');
+  env.host.sql.run('ALTER TABLE rooms DROP COLUMN clients');
+  env.host.sql.run('ALTER TABLE rooms DROP COLUMN party_report');
   env.host.sql.run(`UPDATE meta SET v = '1' WHERE k = 'schema'`);
   env.lobby = new Lobby(env.host);
-  assert.equal(env.lobby.meta('schema'), '8');
+  assert.equal(env.lobby.meta('schema'), '10');
   assert.equal(env.lobby.accountRow(owner.account).session, 0);
   const next = env.connect();
   Object.assign(next, { account: owner.account, secret: owner.secret });

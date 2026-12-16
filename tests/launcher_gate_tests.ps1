@@ -93,12 +93,16 @@ $expectedAssets = @('assets/launcher/README.md', 'assets/launcher/header-art.png
     'assets/launcher/home_background.png', 'assets/launcher/sponsor-heart.png', 'assets/launcher/sponsor-heart.svg', 'assets/launcher/icons/SOURCES.md') +
     @('home', 'play', 'display', 'graphics', 'gameplay', 'online', 'leaderboards', 'cheats', 'controls', 'trophies', 'save', 'editor',
       'bug-report', 'about', 'appearance', 'inventory', 'back', 'download', 'wifi', 'avatar', 'ineligible', 'medal', 'medal-1st',
-      'medal-2nd', 'medal-3rd' | ForEach-Object { "assets/launcher/icons/$_.svg" }) +
+      'medal-2nd', 'medal-3rd', 'opencrown' | ForEach-Object { "assets/launcher/icons/$_.svg" }) +
     @('back', 'crouch-entry', 'crouch', 'slide', 'staff-down', 'staff-up', 'turning-back' | ForEach-Object { "assets/launcher/wizard-hood/$_.png" })
 $assets = @(Get-GitLines @('ls-files', '--cached', '--others', '--exclude-standard', '--', 'assets/launcher') | Sort-Object -Unique |
     Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })
 foreach ($file in $assets | Where-Object { $expectedAssets -notcontains $_ }) { Fail $hygiene "unexpected launcher asset: $file" }
 foreach ($file in $expectedAssets | Where-Object { $assets -notcontains $_ }) { Fail $hygiene "missing launcher asset: $file" }
+$openCrownIcon = Join-Path $root 'assets/launcher/icons/opencrown.svg'
+if ((Test-Path -LiteralPath $openCrownIcon) -and (Get-FileHash -LiteralPath $openCrownIcon -Algorithm SHA256).Hash -ne 'BEE4189797715B9D92C16FDAF9D66FE7C4BF9D021003A3C1F574C6A7A2F82DEE') {
+    Fail $hygiene 'assets/launcher/icons/opencrown.svg is not the official OpenCrown artwork (assets/launcher/icons/SOURCES.md)'
+}
 
 $check = @(& git diff --check 2>&1 | ForEach-Object { "$_" })
 if ($LASTEXITCODE -ne 0) { Fail $hygiene "git diff --check:`n  $($check -join "`n  ")" }

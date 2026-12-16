@@ -75,13 +75,75 @@ float ConnectionTestEmphasis(double seconds_since_blocked) {
     return static_cast<float>(pulse * (1.0 - 0.5 * progress));
 }
 
+const ClientProjectInfo& ClientProjectOf(ClientProject project) {
+    for (const ClientProjectInfo& info : kClientProjects) {
+        if (info.project == project) return info;
+    }
+    return kClientProjects.back();
+}
+
+namespace {
+
+std::string FoldedClient(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        if (c == ' ' || c == '.' || c == '_' || c == '-') continue;
+        out.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+} // namespace
+
+std::string VersionLabel(std::string_view version) {
+    if (!version.empty() && (version.front() == 'v' || version.front() == 'V')) version.remove_prefix(1);
+    return version.empty() ? std::string() : "v" + std::string(version);
+}
+
+ClientProject ProjectOfClient(std::string_view client) {
+    if (client.empty()) return ClientProject::kUnknown;
+    const std::string folded = FoldedClient(client);
+    for (const ClientProjectInfo& info : kClientProjects) {
+        if (info.client && FoldedClient(info.client) == folded) return info.project;
+    }
+    return ClientProject::kOther;
+}
+
+ClientProject ProjectOfPlayer(std::string_view client, std::string_view version) {
+    if (!client.empty()) return ProjectOfClient(client);
+    int parts = 1;
+    size_t digits = 0;
+    for (const char c : version) {
+        if (c == '.') {
+            if (digits == 0 || ++parts > 3) return ClientProject::kUnknown;
+            digits = 0;
+        } else if (c >= '0' && c <= '9' && ++digits <= 3) {
+            continue;
+        } else {
+            return ClientProject::kUnknown;
+        }
+    }
+    return parts == 3 && digits > 0 ? ClientProject::kDragon : ClientProject::kUnknown;
+}
+
+std::string MemberSystemType(const std::string& client, const std::string& platform, const std::string& version) {
+    const ClientProject project = ProjectOfClient(client);
+    if (project == ClientProject::kDragon || project == ClientProject::kUnknown) {
+        const std::string label = VersionLabel(version);
+        return net::system_type_text(platform, label.empty() ? label : label.substr(1));
+    }
+    return std::string(ClientProjectOf(project).name) + " \xC2\xB7 " + platform;
+}
+
 std::vector<OnlinePlayer> ReadOnlinePlayers(const net::Json& rows) {
     std::vector<OnlinePlayer> players;
     for (const net::Json& row : rows.items()) {
         const std::string& shown = row["display_name"].as_string();
         OnlinePlayer player{row["account"].as_string(), shown.empty() ? row["name"].as_string() : shown, row["online"].as_bool(),
                             row["room"].as_u64() != 0, row["platform"].as_string(), row["version"].as_string(),
-                            int(row["online_protocol"].as_int())};
+                            int(row["online_protocol"].as_int()), row["client"].as_string()};
+        player.project = ProjectOfPlayer(player.client, player.version);
+        player.client_listed = row.has("client") || player.project == ClientProject::kDragon;
         if (player.name.empty()) {
             player.name = net::kDefaultOnlineName;
         }
@@ -99,11 +161,14 @@ FriendStatus FriendStatusOf(const OnlinePlayer& player) {
     if (!player.online) {
         return status;
     }
+    if (player.client_listed && player.project != ClientProject::kUnknown) {
+        status.text += std::string(" \xC2\xB7 ") + ClientProjectOf(player.project).name;
+    }
     if (!player.platform.empty()) {
         status.text += " \xC2\xB7 " + player.platform;
     }
-    if (!player.version.empty()) {
-        status.text += " \xC2\xB7 v" + player.version;
+    if (const std::string version = VersionLabel(player.version); !version.empty()) {
+        status.text += " \xC2\xB7 " + version;
     }
     status.incompatible = player.in_room && !net::online_compatible(player.online_protocol);
     return status;
@@ -138,6 +203,8 @@ std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows) {
         const std::string state = row["state"].as_string();
         LobbyPlayer player{row["player"].as_string(), row["name"].as_string(), row["version"].as_string(),
                            row["platform"].as_string(), row["version_unrecognized"].as_bool(), row.has("platform")};
+        player.project = ProjectOfPlayer(row["client"].as_string(), player.version);
+        player.client_listed = row.has("client") || player.project == ClientProject::kDragon;
         if (player.player.empty() || player.name.empty()) {
             continue;
         }
@@ -152,13 +219,50 @@ std::vector<LobbyPlayer> ReadLobbyPlayers(const net::Json& rows) {
 }
 
 std::string LobbyVersionLabel(const LobbyPlayer& player) {
-    if (!player.version.empty()) return "v" + player.version;
+    if (std::string version = VersionLabel(player.version); !version.empty()) return version;
     return player.version_unrecognized ? "Unrecognized version" : "Version unknown";
 }
 
 std::string LobbyPlatformLabel(const LobbyPlayer& player) {
     if (!player.platform_listed) return {};
     return player.platform.empty() ? "Unknown platform" : player.platform;
+}
+
+std::vector<std::string> LobbyClientParts(const LobbyPlayer& player) {
+    std::vector<std::string> parts;
+    if (player.client_listed && player.project != ClientProject::kUnknown) parts.emplace_back(ClientProjectOf(player.project).name);
+    parts.push_back(LobbyVersionLabel(player));
+    if (std::string platform = LobbyPlatformLabel(player); !platform.empty()) parts.push_back(std::move(platform));
+    return parts;
+}
+
+const char* LobbyFilterLabel(LobbyFilter filter) {
+    switch (filter) {
+    case LobbyFilter::kAll: return "All";
+    case LobbyFilter::kDragon: return "Dragon's Crown Pro";
+    case LobbyFilter::kOpenCrown: return ClientProjectOf(ClientProject::kOpenCrown).name;
+    }
+    return "";
+}
+
+bool LobbyFilterMatches(LobbyFilter filter, const LobbyPlayer& player) {
+    switch (filter) {
+    case LobbyFilter::kAll: return true;
+    case LobbyFilter::kDragon: return player.project == ClientProject::kDragon;
+    case LobbyFilter::kOpenCrown: return player.project == ClientProject::kOpenCrown;
+    }
+    return false;
+}
+
+size_t LobbyFilterCount(LobbyFilter filter, const std::vector<LobbyPlayer>& players) {
+    return size_t(std::count_if(players.begin(), players.end(),
+                                [filter](const LobbyPlayer& p) { return LobbyFilterMatches(filter, p); }));
+}
+
+bool LobbyListsClients(const std::vector<LobbyPlayer>& players) {
+    return std::any_of(players.begin(), players.end(), [](const LobbyPlayer& p) {
+        return p.project == ClientProject::kDragon || p.project == ClientProject::kOpenCrown;
+    });
 }
 
 std::string LobbyUpdatedText(int minutes) {

@@ -608,8 +608,8 @@ Remove	Remover
 Settings	Configurações
 Lobby	Lobby
 Show me in Lobby	Mostrar meu nome no Lobby
-Enable this option to let other Dragon's Crown Pro players see your Online name and send you a friend request.	Ative esta opção para que outros jogadores de Dragon's Crown Pro vejam seu nome online e possam enviar um pedido de amizade.
-Other Dragon's Crown Pro players can see your Online name and send you a friend request.	Outros jogadores de Dragon's Crown Pro podem ver seu nome online e enviar um pedido de amizade.
+Enable this option to let other players on the shared server, whatever client they use, see your Online name and send you a friend request.	Ative esta opção para que outros jogadores do servidor compartilhado, qualquer que seja o cliente que usem, vejam seu nome online e possam enviar um pedido de amizade.
+Other players on the shared server, whatever client they use, can see your Online name and send you a friend request.	Outros jogadores do servidor compartilhado, qualquer que seja o cliente que usem, podem ver seu nome online e enviar um pedido de amizade.
 Players in Lobby	Jogadores no Lobby
 Send friend request	Enviar pedido de amizade
 Pending	Pendente
@@ -624,6 +624,8 @@ Updated %s min ago	Atualizado há %s min
 Version unknown	Versão desconhecida
 Unrecognized version	Versão não reconhecida
 Unknown platform	Plataforma desconhecida
+Other client	Outro cliente
+Unidentified client	Cliente não identificado
 Could not refresh the Lobby.	Não foi possível atualizar o Lobby.
 That player is no longer in the Lobby.	Esse jogador não está mais no Lobby.
 No friends yet. A friend in a room appears in the game's Join Friends Room list.	Nenhum amigo ainda. Um amigo em uma sala aparece na lista Entrar na sala de amigos do jogo.

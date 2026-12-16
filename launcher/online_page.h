@@ -116,6 +116,7 @@ private:
     bool character_integrity_read_ = false;
     int updated_minutes_ = -1;
     std::string updated_text_;
+    LobbyFilter lobby_filter_ = LobbyFilter::kAll;
 };
 
 } // namespace dcp

@@ -531,6 +531,9 @@ players send the public app's logs with its Bug Report page.
 
 ## Install, logs and emulator
 
+To test on a physical device, use `.\tools\build-android-device.ps1` (above). The commands below are for the development
+(Debug) packages and emulators.
+
 ```powershell
 adb devices
 adb install -r build\android\apk\dragons-crown-pro-pc-android-arm64-v8a-debug.apk

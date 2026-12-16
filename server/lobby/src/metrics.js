@@ -11,8 +11,13 @@ export const SAMPLE_MS = 15 * 60 * 1000;
 export const SAMPLE_DAYS = 90;
 export const HISTORY_MAX_DAYS = 365;
 export const SHOWCASE_DAYS = 30;
+// Shared Online (docs/ONLINE.md): values start with a project id from PROJECT_IDS, never with client text.
+export const SHARED_DIMENSIONS = ['client_session', 'client_platform', 'client_version', 'client_connection', 'client_traffic',
+  'room_host_project', 'join_projects', 'room_projects', 'room_projects_relayed', 'mixed_room_lifetime', 'project_platform_mix',
+  'party_report_project', 'party_report_room'];
+const BATCHED_DIMENSIONS = ['client_connection', 'client_traffic'];
 export const DIMENSIONS = ['platform', 'platform_mix', 'version', 'country', 'reject', 'abuse', 'occupancy', 'lifetime',
-  'difficulty', 'integrity', ...PARTY_DIMENSIONS];
+  'difficulty', 'integrity', ...PARTY_DIMENSIONS, ...SHARED_DIMENSIONS];
 export const LIFETIMES = [['under_1m', 60e3], ['1_5m', 5 * 60e3], ['5_15m', 15 * 60e3], ['15_60m', 60 * 60e3], ['over_1h', Infinity]];
 export const DIAGNOSTICS = new Set(['ws_upgrade_accepted', 'ws_upgrade_limited', 'ws_upgrade_ip_cap', 'hello_accepted',
   'hello_reconnect_deduped', 'hello_limited', 'room_create_accepted', 'room_create_limited', 'room_join_limited',
@@ -79,12 +84,89 @@ export const platformsOfMask = (mask) => PLATFORM_ORDER.filter((_, i) => mask & 
 
 export const platformMix = (mask) => platformsOfMask(mask).join('+');
 
-// Every official build reports the CMake project VERSION, which the build requires to be MAJOR.MINOR.PATCH. The form
-// alone proves nothing about the client: it is what a client said, never a verified release.
-const PORT_VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+// The projects a client may name in hello `client` (docs/ONLINE.md, Third-party clients). Self-reported text, never proof
+// of identity and never an authorization: a client that names none stays unknown, older official builds included.
+export const DRAGON_CLIENT = 'DCP-PC';
+// Official Dragon's Crown Pro releases, and every client that names no project, report MAJOR.MINOR.PATCH only.
+const RELEASE_VERSION = /^()(\d{1,3}\.\d{1,3}\.\d{1,3})()$/;
+// Other projects may also report MAJOR.MINOR, a "v" and a pre-release tag: "1.4", "v1.9.6-beta".
+const DISPLAY_VERSION = /^(v?)(\d{1,4}(?:\.\d{1,4}){1,3})(-[0-9A-Za-z]{1,12}(?:\.[0-9A-Za-z]{1,12}){0,2})?$/i;
+export const PROJECTS = [
+  { id: 'dragon', name: "Dragon's Crown Pro PC", clients: [DRAGON_CLIENT], versionPrefixes: [], version: RELEASE_VERSION },
+  { id: 'opencrown', name: 'OpenCrown', clients: ['OpenCrown'], versionPrefixes: ['OpenCrown', 'OC'], version: DISPLAY_VERSION },
+];
+export const PROJECT_IDS = ['dragon', 'opencrown', 'other', 'unknown'];
+export const PROJECT_NAMES = { ...Object.fromEntries(PROJECTS.map((p) => [p.id, p.name])), other: 'Other client',
+  unknown: 'Legacy or unknown client' };
 
-export const reportedVersion = (text) => (typeof text === 'string' && PORT_VERSION.test(text) ? text : '');
-export const reportedPlatform = (text) => (PLATFORMS.includes(text) ? text : '');
+const CLIENT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,15}$/;
+const folded = (text) => text.toLowerCase().replace(/[ ._-]/g, '');
+
+// Shown to players only as plain letters, digits, spaces, dots, underscores and dashes, starting with a letter or digit.
+export const reportedClient = (text) => (typeof text === 'string' && CLIENT_NAME.test(text) ? text : '');
+
+export function projectOf(client) {
+  if (typeof client !== 'string' || !client) return 'unknown';
+  const key = folded(client);
+  return PROJECTS.find((p) => p.clients.some((name) => folded(name) === key))?.id ?? 'other';
+}
+
+// A version as players read it, in its project's form, without a leading "v" or the client's own name ("OpenCrown 1.4" ->
+// "1.4"). Anything else is not shown, and nothing is ever made up.
+export function reportedVersion(text, client = '') {
+  if (typeof text !== 'string' || text.length > 32) return '';
+  const id = projectOf(client);
+  const project = PROJECTS.find((p) => p.id === id);
+  let rest = text;
+  if (id !== 'unknown') {
+    for (const prefix of [reportedClient(client), ...(project?.versionPrefixes ?? [])]) {
+      const head = `${prefix.toLowerCase()} `;
+      if (prefix && rest.length > head.length && rest.slice(0, head.length).toLowerCase() === head) {
+        rest = rest.slice(head.length);
+        break;
+      }
+    }
+  }
+  const match = (project?.version ?? (id === 'unknown' ? RELEASE_VERSION : DISPLAY_VERSION)).exec(rest);
+  return match ? match[2] + (match[3] ?? '') : '';
+}
+
+const PLATFORM_ALIASES = new Map([['windows', 'Windows'], ['win32', 'Windows'], ['win64', 'Windows'], ['linux', 'Linux'],
+  ['steamdeck', 'Steam Deck'], ['android', 'Android']]);
+
+// The platform as players read it: a known name in any case or spacing, else empty. Never guessed from anything else.
+export const reportedPlatform = (text) => (typeof text === 'string' ? PLATFORM_ALIASES.get(folded(text)) ?? '' : '');
+
+const clientPlatform = (text) => reportedPlatform(text) || 'Other';
+
+// A room remembers which project and platform pairs ever sat in it, one bit each; 0 means it was not tracked.
+export const clientBit = (client, platform) => 1 << (PROJECT_IDS.indexOf(projectOf(client)) * PLATFORM_ORDER.length
+  + PLATFORM_ORDER.indexOf(clientPlatform(platform)));
+
+export function clientsOfMask(mask) {
+  const pairs = [];
+  PROJECT_IDS.forEach((project, p) => PLATFORM_ORDER.forEach((platform, i) => {
+    if (mask & (1 << (p * PLATFORM_ORDER.length + i))) pairs.push({ project, platform });
+  }));
+  return pairs;
+}
+
+export const projectsOfMask = (mask) => [...new Set(clientsOfMask(mask).map((c) => c.project))];
+
+// Mixed: more than one project. A room of legacy clients alone, which name none, is Other/unknown.
+export const ROOM_CLASSES = ['dragon_only', 'opencrown_only', 'mixed', 'other'];
+export function roomClass(projects) {
+  const distinct = [...new Set(projects)];
+  if (distinct.length > 1) return 'mixed';
+  if (distinct[0] === 'dragon') return 'dragon_only';
+  if (distinct[0] === 'opencrown') return 'opencrown_only';
+  return 'other';
+}
+
+export function clientVersionValue(att) {
+  const version = reportedVersion(att.version, att.client);
+  return `${projectOf(att.client)}|${version || (att.version ? 'Other' : 'Unknown')}`;
+}
 
 export function versionCategory(text) {
   if (!text) return 'Unknown';
@@ -111,6 +193,17 @@ export class Metrics {
     this.peaks = null;
     this.sample = null;
     this.pending = new Map();
+    this.tallies = new Map();
+  }
+
+  // Shared Online counts too frequent to write one by one (connections, frames): kept in memory like the diagnostics and
+  // written with them, within the dimension bounds. True when this is the first pending one.
+  tally(dimension, value, amount = 1) {
+    if (!BATCHED_DIMENSIONS.includes(dimension)) throw new Error(`unknown dimension ${dimension}`);
+    const first = this.pending.size === 0 && this.tallies.size === 0;
+    const key = `${dimension}\n${value}`;
+    this.tallies.set(key, (this.tallies.get(key) ?? 0) + amount);
+    return first;
   }
 
   // Abuse diagnostics are counted in memory and written together by flushDiagnostics; true when this is the first
@@ -123,8 +216,16 @@ export class Metrics {
   }
 
   flushDiagnostics() {
-    if (!this.pending.size) return;
     const day = metricsDay(this.now());
+    const tallies = [...this.tallies];
+    this.tallies.clear();
+    for (const [key, amount] of tallies) {
+      const [dimension, value] = key.split('\n');
+      this.sql.run(`INSERT INTO metrics_daily_dimensions (day, dimension, value, count) VALUES (?, '${dimension}', ?, ?)
+        ON CONFLICT(day, dimension, value) DO UPDATE SET count = count + excluded.count`, day,
+      this.boundedValue(day, dimension, value), amount);
+    }
+    if (!this.pending.size) return;
     const counts = [...this.pending];
     this.pending.clear();
     for (const [name, count] of counts) {
@@ -139,22 +240,24 @@ export class Metrics {
       ON CONFLICT(day) DO UPDATE SET ${column} = ${column} + 1`, day);
   }
 
-  addDimension(day, dimension, value) {
+  boundedValue(day, dimension, value) {
     const known = this.sql.get('SELECT 1 AS x FROM metrics_daily_dimensions WHERE day = ? AND dimension = ? AND value = ?',
       day, dimension, value);
-    if (!known) {
-      const values = this.sql.get('SELECT COUNT(*) AS n FROM metrics_daily_dimensions WHERE day = ? AND dimension = ?',
-        day, dimension).n;
-      if (values >= VALUES_PER_DIMENSION_PER_DAY) value = 'Other';
-    }
+    if (known) return value;
+    const values = this.sql.get('SELECT COUNT(*) AS n FROM metrics_daily_dimensions WHERE day = ? AND dimension = ?',
+      day, dimension).n;
+    return values >= VALUES_PER_DIMENSION_PER_DAY ? 'Other' : value;
+  }
+
+  addDimension(day, dimension, value) {
     this.sql.run(`INSERT INTO metrics_daily_dimensions (day, dimension, value, count) VALUES (?, ?, ?, 1)
-      ON CONFLICT(day, dimension, value) DO UPDATE SET count = count + 1`, day, dimension, value);
+      ON CONFLICT(day, dimension, value) DO UPDATE SET count = count + 1`, day, dimension, this.boundedValue(day, dimension, value));
   }
 
   // A room whose last seat is gone: `peak` seats at most were taken (0: unknown, not counted), `relayed` when the relay
   // carried a frame of it, `difficulty` what its host reported at creation. Only a multiplayer room with a known
   // difficulty is counted by difficulty; the rest of the rooms that ended with a guest are the unknown ones.
-  roomClosed({ peak, lifetimeMs, relayed, platforms = 0, difficulty = '' }) {
+  roomClosed({ peak, lifetimeMs, relayed, platforms = 0, difficulty = '', clients = 0 }) {
     if (!Number.isInteger(peak) || peak < 1) return;
     const day = metricsDay(this.now());
     const party = Math.min(peak, MAX_PARTY);
@@ -167,7 +270,17 @@ export class Metrics {
     if (party > 1 && platforms) this.addDimension(day, 'platform_mix', platformMix(platforms));
     if (party > 1 && DIFFICULTIES.includes(difficulty)) this.addDimension(day, 'difficulty', difficulty);
     this.addDimension(day, 'occupancy', String(party));
-    this.addDimension(day, 'lifetime', LIFETIMES.find(([, limit]) => (Number(lifetimeMs) || 0) < limit)[0]);
+    const lifetime = LIFETIMES.find(([, limit]) => (Number(lifetimeMs) || 0) < limit)[0];
+    this.addDimension(day, 'lifetime', lifetime);
+    if (party > 1 && clients) this.sharedRoomClosed(day, clients, relayed, lifetime);
+  }
+
+  sharedRoomClosed(day, clients, relayed, lifetime) {
+    const projects = projectsOfMask(clients);
+    this.addDimension(day, 'room_projects', projects.join('+'));
+    if (relayed) this.addDimension(day, 'room_projects_relayed', projects.join('+'));
+    if (projects.length > 1) this.addDimension(day, 'mixed_room_lifetime', lifetime);
+    this.addDimension(day, 'project_platform_mix', clientsOfMask(clients).map((c) => `${c.project}:${c.platform}`).join('+'));
   }
 
   // One connection that became an online session; `client` is its platform, version and country as reported.
@@ -178,16 +291,29 @@ export class Metrics {
     this.addDimension(day, 'version', versionCategory(client.version));
     this.addDimension(day, 'country', countryCode(client.country));
     this.addDimension(day, 'integrity', integrityCategory(client.integrity_flags));
+    const project = projectOf(client.client);
+    this.addDimension(day, 'client_session', project);
+    this.addDimension(day, 'client_platform', `${project}|${clientPlatform(client.platform)}`);
+    this.addDimension(day, 'client_version', clientVersionValue(client));
+  }
+
+  // A count in a Shared Online dimension written now, for events rare enough (room creations, joins).
+  shared(dimension, value) {
+    if (!SHARED_DIMENSIONS.includes(dimension)) throw new Error(`unknown dimension ${dimension}`);
+    this.addDimension(metricsDay(this.now()), dimension, value);
   }
 
   // One accepted party snapshot (party.js): bounded counts in the party dimensions, whose values the server derives from
   // class indexes, never from client text. Callers have applied the lobby's limits; nothing about the sender is kept.
-  partyReport(party) {
+  partyReport(party, attribution = null) {
     const day = metricsDay(this.now());
     for (const [dimension, value, amount] of partyCounts(party)) {
       this.sql.run(`INSERT INTO metrics_daily_dimensions (day, dimension, value, count) VALUES (?, ?, ?, ?)
         ON CONFLICT(day, dimension, value) DO UPDATE SET count = count + excluded.count`, day, dimension, value, amount);
     }
+    if (!attribution) return;
+    this.addDimension(day, 'party_report_project', attribution.project);
+    this.addDimension(day, 'party_report_room', attribution.room);
   }
 
   reject(reason) {

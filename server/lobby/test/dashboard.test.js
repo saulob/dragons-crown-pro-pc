@@ -808,8 +808,9 @@ test('the whole dashboard script lists every reported version with counts that m
   const page = await dashboard(env, 30);
   assert.match(page.get('status').textContent, /^Updated /);
   const cells = clientsRows(page);
-  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[8], c[10]]).sort(),
-    [['1.7.0', 'Windows', '1', '1', '1'], ['7.5', 'Windows', '1', '2', '2'], ['7.6', 'Windows', '1', '1', '1']]);
+  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[3], c[9], c[11]]).sort(),
+    [['1.7.0', 'Windows', '(not stated)', '1', '1', '1'], ['7.5', 'Windows', '(not stated)', '1', '2', '2'],
+      ['7.6', 'Windows', '(not stated)', '1', '1', '1']]);
   assert.equal(page.get('d-clients-note').textContent, '4 connections · 4 accounts · 4 counted online · format 2');
   const chart = page.get('d-version').textContent;
   for (const v of ['v1.7.0', 'v7.5', 'v7.6']) assert.ok(chart.includes(v), v);
@@ -843,9 +844,38 @@ test('an older lobby\'s list of rows is still shown, with the columns it lacks m
   connectVersions(env, ['7.5']);
   const page = await dashboardWithClients(env, [{ version: '7.5', platform: 'Windows', online_protocol: 1, game: 'g', kind: 'game',
     listed: false, in_room: false, flags: ['combat_room'], connections: 2, accounts: 1 }]);
-  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1', '(not stated)']]);
+  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '(not stated)', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1',
+    '(not stated)']]);
 });
 
 test('the panel never starts blank, and a summary that cannot load leaves the first message in place', () => {
   assert.match(ADMIN_HTML, /id="d-clients-note" class="empty">Waiting for the first summary\./);
+});
+
+test('the Shared Online section names each client with a shape and text, and shows reported text only as text', async () => {
+  const env = makeLobby({ log: () => {} });
+  const crown = { game: 'DragonsCrownPro', online_protocol: 1, version: 'OpenCrown 1.4', platform: 'Android', client: 'OpenCrown' };
+  const host = env.connect('198.51.100.1');
+  assert.equal(host.hello({ ...crown, name: 'SecretAlice' }).code, 'ok');
+  const { room } = host.call('room.create', ROOM);
+  const guest = env.connect('198.51.100.2');
+  assert.equal(guest.hello({ online_protocol: 1, version: '2.1.0', platform: 'Windows', game: 'DragonsCrownPro', client: 'DCP-PC' })
+    .code, 'ok');
+  assert.equal(guest.call('room.join', { code: room.code }).code, 'ok');
+  const odd = env.connect('198.51.100.3');
+  assert.equal(odd.hello({ online_protocol: 1, version: '<img src=x>', client: '<script>x</script>' }).code, 'ok');
+  const page = await dashboard(env, 30);
+  assert.match(page.get('status').textContent, /^Updated /);
+  const projects = page.get('so-projects').textContent;
+  for (const text of ['OpenCrown', 'Dragon\'s Crown Pro', 'Other client', 'Legacy or unknown client', 'v1.4', 'Android']) {
+    assert.ok(projects.includes(text), text);
+  }
+  assert.ok(page.get('so-projects').find((n) => n.tag === 'svg').length >= 4);
+  assert.match(page.get('so-classes').textContent, /Mixed clients1/);
+  const active = page.get('so-active').textContent;
+  assert.ok(active.includes('Dragon\'s Crown Pro PC + OpenCrown') && active.includes('Android, Windows'), active);
+  const text = everyText(page);
+  for (const secret of ['SecretAlice', room.code, host.account, '198.51.100']) assert.ok(!text.includes(secret), secret);
+  assert.ok(!page.get('so-projects').find((n) => n.tag === 'script' || n.tag === 'img').length);
+  assert.ok(page.get('so-h-projects').textContent.includes('OpenCrown'));
 });

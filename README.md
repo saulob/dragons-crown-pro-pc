@@ -119,7 +119,7 @@ Dragon's Crown Pro includes Online Co-op. Add your friends with a Friend Code, t
 1. In the launcher, open the **Online** page and turn **Online play** On.
 2. Choose your **Online name**, the name other players see.
 3. Share **Your friend code** with the friends you want to play with (**Copy** puts it on the clipboard). Get theirs too.
-4. On the **Friends** tab, enter your friend's code and click **Send request**. Your friend sees a **New friend request** card on their **Friends** tab and clicks **Accept**. You now appear in each other's **Friends** list, with whether you are online. To meet new players, turn on **Show me in Lobby** on the **Lobby** tab: it is Off until you choose it, shows your Online name to other players with it on, and lets you send each other friend requests. Each player is shown with the Dragon's Crown Pro PC version and platform their game reported, as reported and not verified; a version that no official release uses reads **Unrecognized version**, and a missing one **Version unknown** or **Unknown platform**. It is not chat or matchmaking.
+4. On the **Friends** tab, enter your friend's code and click **Send request**. Your friend sees a **New friend request** card on their **Friends** tab and clicks **Accept**. You now appear in each other's **Friends** list, with whether you are online. To meet new players, turn on **Show me in Lobby** on the **Lobby** tab: it is Off until you choose it, shows your Online name to other players on the shared online service, whatever client they use, and lets you send each other friend requests. Each player is shown with an icon of their client project, their name, and `Project · version · platform` as their own client reported it, not verified (for example `Dragon's Crown Pro PC · v2.1.0 · Windows` or `OpenCrown · v1.9.6-beta · Android`); older official releases are recognized as Dragon's Crown Pro PC by their version, a client that cannot be identified shows no project, a version that its project does not use **Unrecognized version**, and a missing one **Version unknown** or **Unknown platform**. Buttons above the list (All, Dragon's Crown Pro, OpenCrown) show only one project's players, with the count of each. It is not chat or matchmaking.
 5. Click **Run test** under **Connection test**. It is needed once before **PLAY** while Online play is On: it checks the online service and the UDP port the game uses for multiplayer, and on Windows it gives Windows Firewall the chance to ask for network access before the game starts (choose **Allow access** if it does). PLAY becomes available when the test finishes, whatever the result. **Ready for online play** means other players can reach you. Turning Online play Off resets this requirement.
 6. Press **PLAY**.
 7. Complete the opening tutorial and story section, or skip them with the offers above, until the game's online options are available.
@@ -127,6 +127,8 @@ Dragon's Crown Pro includes Online Co-op. Add your friends with a Friend Code, t
 9. The other player picks the host's room in **Join Friends Room**. **Join Random Room** finds only hosts who are already inside a stage.
 
 Both players need **Online play** On. With it Off, the game runs offline exactly as before.
+
+**Playing with OpenCrown**: the online service is shared with [OpenCrown](https://github.com/Nezara/OpenCrown-PC) 1.4 and later, an independent port, so its players appear in Friends (`Online · OpenCrown · Linux · v1.4.0`) and can host and join normal rooms with you on Windows, Linux, Steam Deck and Android. Their characters are drawn with the game's own looks and your Comms Wheel messages are not shown to them; Early Story Online and Boss Battle Online rooms need this port. Which client a player uses is what their client reports, never verified. Mixed rooms have not been tested between the two programs yet. See [docs/ONLINE.md](docs/ONLINE.md#shared-online).
 
 **Testing notes**
 - Real-world testing has so far focused on two-player sessions. Dragon's Crown supports up to four players in a room, but four-player online on the PC port has not been fully validated yet.
@@ -168,7 +170,7 @@ Online Co-op was implemented for this project with valuable technical research a
 
 OpenCrown's research helped document Dragon's Crown Pro's online interfaces, while its published lobby design also influenced parts of this project's reconnect behavior, room handling and service limits.
 
-This project's implementation was written separately and does not include copied OpenCrown source code, but its published research and design work were important references during development.
+This project's implementation was written separately, but its published research and design work were important references during development. Nezara also contributed the third-party client support of the shared online service (pull request #112: the `client` sign-in field, the reserved peer message types and the protocol documentation), and the OpenCrown Separate Cameras source in `contrib/opencrown/separate_camera/` is kept as a reference only (GPL-2.0-or-later, not built).
 
 ### Privacy
 

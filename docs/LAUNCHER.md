@@ -1314,6 +1314,16 @@ second, as on every launcher page. The friend and lobby lists scroll with the pa
 content (on a phone, an add-friend icon), and the lobby heading keeps its Refresh button on the right with the time of
 the last read.
 
+The Lobby is one list for every client on the shared online service (docs/ONLINE.md, Shared Online). When the lobby lists
+clients, each name has its project's icon before it, the same size for every project, with the project's name as its
+tooltip: each project's official icon in its own colours (this port's `packaging/icons/app-icon.svg`, OpenCrown's
+`assets/launcher/icons/opencrown.svg`, used with Nezara's permission, see `assets/launcher/icons/SOURCES.md`) and the avatar
+for unidentified and other clients; the same icons mark the filter buttons and the friend requests; the line
+under it reads `Project · vX · Platform`. Friends add the project after the presence. A row of buttons above the Lobby
+(All, Dragon's Crown Pro, OpenCrown, each with its count; unidentified clients appear under All only) shows one project's rows; it is local, sends
+no request and starts at All. The registry is `kClientProjects` in `launcher/online_view.h`; a new project is one entry
+there and one in the lobby's `PROJECTS`. The icons are embedded on desktop and Android and never fetched.
+
 ## Leaderboards
 
 Sidebar page right after Online, with the Iconoir *Leaderboard Star* icon (`assets/launcher/icons/leaderboards.svg`, MIT,

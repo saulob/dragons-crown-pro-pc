@@ -77,7 +77,8 @@ static bool Listed(const char* id, const char* shapes) {
     return false;
 }
 
-std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optical_scale, int pixels, const char* shapes) {
+std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optical_scale, int pixels, const char* shapes,
+                                   bool original_colors) {
     if (!svg || size == 0 || pixels <= 0 || pixels > 1024) {
         return {};
     }
@@ -106,6 +107,7 @@ std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optica
     const float y = (pixels - bounds.Height() * scale) * 0.5f - bounds.min_y * scale;
     std::vector<uint8_t> rgba(size_t(pixels) * size_t(pixels) * 4);
     nsvgRasterize(rasterizer.get(), image.get(), x, y, scale, rgba.data(), pixels, pixels, pixels * 4);
+    if (original_colors) return rgba;
     for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
         rgba[i] = rgba[i + 1] = rgba[i + 2] = 255;
     }
@@ -115,7 +117,8 @@ std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optica
 std::vector<uint8_t> RenderFileIcon(const FileIconAsset& asset, int pixels) {
     for (const TranslationFile* file = kPageIconFiles; file->name; ++file) {
         if (std::strcmp(file->name, asset.file) == 0) {
-            return RasterizeIcon(file->data, file->size, asset.optical_scale, pixels, asset.shapes);
+            return RasterizeIcon(file->data, file->size, asset.optical_scale, pixels, asset.shapes,
+                                 asset.original_colors);
         }
     }
     return {};

@@ -9,6 +9,7 @@ import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from '../src/admin_page.js';
 import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
 import { DEVICE_DIAGNOSTICS_TABLES } from '../src/device_diagnostics.js';
 import { LEADERBOARDS_TABLES } from '../src/leaderboards.js';
+import { SHARED_ONLINE_TABLES } from '../src/shared_online.js';
 import { Lobby } from '../src/lobby.js';
 import { SAMPLE_MS, countryCode, metricsDay, percentChange, platformBit, platformCategory, platformMix, sampleBucket } from '../src/metrics.js';
 import { encodeRelayFrame, roomToken } from '../src/relay.js';
@@ -232,8 +233,8 @@ test('the dashboard groups connections by their hello as sent, with counts and n
   const clients = env.lobby.metricsSummary().clients;
   assert.deepEqual([clients.connections, clients.accounts, clients.online], [5, 4, 3]);
   const row = (version, kind) => clients.rows.find((c) => c.version === version && c.kind === kind);
-  assert.deepEqual(row('1.7.0', 'game'), { version: '1.7.0', platform: 'Windows', online_protocol: 1, game: 'CUSA10454-1.00',
-    kind: 'game', listed: true, in_room: true, flags: ['story_session', 'boss_battle_session', 'appearance_sync', 'combat_room',
+  assert.deepEqual(row('1.7.0', 'game'), { client: '', project: 'unknown', version: '1.7.0', platform: 'Windows', online_protocol: 1,
+    game: 'CUSA10454-1.00', kind: 'game', listed: true, in_room: true, flags: ['story_session', 'boss_battle_session', 'appearance_sync', 'combat_room',
       'integrity_flags'], connections: 1, accounts: 1, online: 0 });
   assert.deepEqual([row('1.7.0', 'launcher').listed, row('1.7.0', 'launcher').flags, row('1.7.0', 'launcher').online],
     [true, [], 1]);
@@ -278,8 +279,8 @@ test('attachments made by older code are listed with what they lack shown as not
   old.conn.setAttachment(stored);
   env.lobby.index = null;
   const [row] = clientRows(env);
-  assert.deepEqual(row, { version: '7.4', platform: '', online_protocol: null, game: '', kind: 'not stated', listed: false,
-    in_room: false, flags: [], connections: 1, accounts: 1, online: 1 });
+  assert.deepEqual(row, { client: '', project: 'unknown', version: '7.4', platform: '', online_protocol: null, game: '',
+    kind: 'not stated', listed: false, in_room: false, flags: [], connections: 1, accounts: 1, online: 1 });
   reconciles(env);
 });
 
@@ -368,15 +369,16 @@ test('analytics tables hold no names, accounts, addresses, Friend Codes or room 
   assert.ok(dump.includes('"BR"') && dump.includes('Windows'));
 });
 
-test('no per-session or per-player analytics table exists; story_users, the shared Boss Battle results, the leaderboards and the shared device diagnostics are the named exceptions, empty without use', () => {
+test('no per-session or per-player analytics table exists; story_users, the shared Boss Battle results, the leaderboards, the shared device diagnostics and the Shared Online daily accounts are the named exceptions', () => {
   const env = makeLobby();
   online(env);
   const tables = env.host.sql.all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
     .map((r) => r.name).sort();
   assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
-    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
+    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users', ...SHARED_ONLINE_TABLES].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);
+  assert.deepEqual(env.host.sql.all('PRAGMA table_info(client_days)').map((c) => c.name), ['day', 'project', 'account_key']);
   for (const table of [...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES]) assert.equal(env.host.sql.get(`SELECT COUNT(*) AS n FROM ${table}`).n, 0, table);
   const forbidden = /account|name|ip|port|code|friend|room_id|session_id|user|device|machine|hash|city|lat|lon|postal/;
   for (const table of tables.filter((t) => t.startsWith('metrics_'))) {
@@ -757,7 +759,7 @@ test('game clients keep the sign-in fields and keep lobby analytics off the mult
   const lobbyLink = readFileSync(join(REPO, 'src/net/lobby_link.cpp'), 'utf8');
   const hello = lobbyLink.slice(lobbyLink.indexOf('Json hello_body('), lobbyLink.indexOf('LobbyLink::LobbyLink('));
   assert.deepEqual([...hello.matchAll(/h\.set\("([a-z_]+)"/g)].map((m) => m[1]),
-    ['proto', 'game', 'account', 'secret', 'name', 'presence', 'online_protocol', 'version', 'platform', 'relay',
+    ['proto', 'game', 'account', 'secret', 'name', 'presence', 'online_protocol', 'version', 'platform', 'client', 'relay',
       'lobby']);
   const files = [
     ...readdirSync(join(REPO, 'src/net')).map((f) => join('src/net', f)),
@@ -788,7 +790,8 @@ test('the client party report is the exact frame the lobby accepts: op, seq and 
   assert.equal([...matching.matchAll(/request\("party\.report"/g)].length, 1);
   const env = makeLobby();
   const c = online(env);
-  assert.equal(c.call('room.create', ROOM).code, 'ok');
+  const { room } = c.call('room.create', ROOM);
+  assert.equal(online(env, WINDOWS, '203.0.113.8').call('room.join', { code: room.code }).code, 'ok');
   assert.equal(c.raw('{"op":"party.report","seq":9,"classes":[0,2]}').code, 'ok');
   assert.equal(c.call('party.report', { classes: [0, 2], host: 0 }).code, 'ok');
 });

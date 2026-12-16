@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <utility>
 
 #include <imgui.h>
 
@@ -59,10 +60,136 @@ void DrawRefreshIcon() {
                             ImVec2(tip.x - head * 1.1f, tip.y + head * 0.2f), ink);
 }
 
+std::function<ImTextureID(const FileIconAsset&, int)>& ClientIconSource() {
+    static std::function<ImTextureID(const FileIconAsset&, int)> source;
+    return source;
+}
+
+// The embedded icon when it can be drawn: a project's official artwork in its own colours, the neutral icon in the text
+// colour. Otherwise a plain shape of the same size: a crown for OpenCrown, a pad for this project, a circle for the rest.
+void DrawClientIcon(ImDrawList* draw, ImVec2 at, float size, ClientProject project, ImU32 ink) {
+    const ClientProjectInfo& info = ClientProjectOf(project);
+    const int pixels = int(size * std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1.0f) + 0.5f);
+    const ImTextureID texture =
+        ClientIconSource() ? ClientIconSource()({info.icon, 0.9f, nullptr, info.artwork}, pixels) : ImTextureID{};
+    if (texture != ImTextureID{}) {
+        draw->AddImage(ImTextureRef(texture), at, ImVec2(at.x + size, at.y + size), ImVec2(0, 0), ImVec2(1, 1),
+                       info.artwork ? IM_COL32_WHITE : ink);
+        return;
+    }
+    const float t = std::max(1.0f, size * 0.1f);
+    if (project == ClientProject::kOpenCrown) {
+        const ImVec2 points[] = {{at.x + size * 0.1f, at.y + size * 0.8f}, {at.x + size * 0.1f, at.y + size * 0.3f},
+                                 {at.x + size * 0.32f, at.y + size * 0.52f}, {at.x + size * 0.5f, at.y + size * 0.2f},
+                                 {at.x + size * 0.68f, at.y + size * 0.52f}, {at.x + size * 0.9f, at.y + size * 0.3f},
+                                 {at.x + size * 0.9f, at.y + size * 0.8f}};
+        draw->AddPolyline(points, 7, ink, ImDrawFlags_Closed, t);
+    } else if (project == ClientProject::kDragon) {
+        draw->AddRect(ImVec2(at.x + size * 0.08f, at.y + size * 0.28f), ImVec2(at.x + size * 0.92f, at.y + size * 0.72f), ink,
+                      size * 0.2f, ImDrawFlags_None, t);
+    } else {
+        draw->AddCircle(ImVec2(at.x + size * 0.5f, at.y + size * 0.5f), size * 0.4f, ink, 20, t);
+    }
+}
+
+float ProjectIconSize() {
+    return std::round(ImGui::GetTextLineHeight() * 0.95f);
+}
+
+// The icon at the cursor as tall as the current line of text, then the next item on the same line; it names the project
+// on hover.
+void ProjectIcon(trg::Ui& ui, ClientProject project) {
+    const float line = ImGui::GetTextLineHeight();
+    const float size = ProjectIconSize();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    DrawClientIcon(ImGui::GetWindowDrawList(), ImVec2(at.x, at.y + std::floor((line - size) * 0.5f)), size, project,
+                   ImGui::GetColorU32(ui.theme().text));
+    ImGui::Dummy(ImVec2(size, line));
+    ImGui::SetItemTooltip("%s", Tr(ClientProjectOf(project).name));
+    ImGui::SameLine(0.0f, std::round(6.0f * ui.scale()));
+}
+
+// A player's name with its project's icon before it, where the row's label goes.
+void ClientName(trg::Ui& ui, const std::string& name, ClientProject project) {
+    ui.RowLeft(nullptr);
+    ImGui::PushFont(ui.fonts().semibold, trg::layout::kTextLabel);
+    ProjectIcon(ui, project);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, trg::layout::kLabelGap * ui.scale()));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().text);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(name.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+}
+
+std::string JoinParts(const std::vector<std::string>& parts) {
+    std::string text;
+    for (const std::string& part : parts) {
+        if (!text.empty()) text += " \xC2\xB7 ";
+        text += Tr(part);
+    }
+    return text;
+}
+
+ClientProject FilterProject(LobbyFilter option) {
+    return option == LobbyFilter::kDragon ? ClientProject::kDragon : ClientProject::kOpenCrown;
+}
+
+// One button per project with its icon and count; true when the choice changed.
+bool DrawLobbyFilter(trg::Ui& ui, const std::vector<LobbyPlayer>& players, LobbyFilter& filter) {
+    bool changed = false;
+    const float touch = trg::TouchHeight();
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    float x = 0.0f;
+    const float width = ImGui::GetContentRegionAvail().x;
+    for (const LobbyFilter option : kLobbyFilters) {
+        const std::string label = std::string(Tr(LobbyFilterLabel(option))) + " (" +
+                                  std::to_string(LobbyFilterCount(option, players)) + ")";
+        const bool icon = option != LobbyFilter::kAll;
+        const float lead = icon ? ProjectIconSize() + std::round(6.0f * ui.scale()) : 0.0f;
+        const ImVec2 size(ButtonWidth(label.c_str()) + lead, touch > 0.0f ? touch : 0.0f);
+        if (x > 0.0f && x + spacing + size.x <= width) {
+            ImGui::SameLine();
+            x += spacing;
+        } else {
+            x = 0.0f;
+        }
+        x += size.x;
+        const bool chosen = option == filter;
+        ImGui::PushID(static_cast<int>(option));
+        if (icon) ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(1.0f, 0.5f));
+        if (chosen ? ui.AccentButton(label.c_str(), size) : ImGui::Button(label.c_str(), size)) {
+            changed = changed || !chosen;
+            filter = option;
+        }
+        if (icon) {
+            ImGui::PopStyleVar();
+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+            const float side = ProjectIconSize();
+            DrawClientIcon(ImGui::GetWindowDrawList(),
+                           ImVec2(min.x + ImGui::GetStyle().FramePadding.x, std::floor((min.y + max.y - side) * 0.5f)), side,
+                           FilterProject(option), ImGui::GetColorU32(ImGuiCol_Text));
+        }
+        if (chosen) {
+            // The chosen view is underlined as well as tinted, so it never depends on colour alone.
+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+            const float t = std::max(2.0f, std::round(2.0f * ui.scale()));
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(min.x + t * 2.0f, max.y - t * 2.0f), ImVec2(max.x - t * 2.0f, max.y - t),
+                                                      ImGui::GetColorU32(ImGuiCol_Text));
+        }
+        ImGui::PopID();
+    }
+    ui.Spacer(4);
+    return changed;
+}
+
 // The name, then the status line in the row's help style with "Incompatible" in the attention colour.
 void FriendRow(trg::Ui& ui, const OnlinePlayer& player) {
     const FriendStatus status = FriendStatusOf(player);
-    ui.RowLeft(player.name.c_str());
+    if (player.client_listed && player.online) ClientName(ui, player.name, player.project);
+    else ui.RowLeft(player.name.c_str());
     ImGui::PushFont(nullptr, trg::layout::kTextHelp);
     std::string status_text = status.text;
     const std::string presence = FriendPresence(player);
@@ -91,6 +218,14 @@ float LobbyActionWidth(const LobbyPlayer& player) {
 
 } // namespace
 
+void SetClientIconSource(std::function<ImTextureID(const FileIconAsset& icon, int pixels)> source) {
+    ClientIconSource() = std::move(source);
+}
+
+void DrawProjectIcon(trg::Ui& ui, ClientProject project) {
+    ProjectIcon(ui, project);
+}
+
 void DrawFriendRows(trg::Ui& ui, const std::vector<OnlinePlayer>& outgoing, const std::vector<OnlinePlayer>& friends,
                     const FriendActions& actions) {
     if (outgoing.empty() && friends.empty()) return;
@@ -99,7 +234,19 @@ void DrawFriendRows(trg::Ui& ui, const std::vector<OnlinePlayer>& outgoing, cons
     if (!friends.empty()) width = std::max(width, ButtonWidth(Tr("Remove")));
     ui.FitControls(width);
     for (const OnlinePlayer& r : outgoing) {
-        ui.Row(r.name.c_str(), "Your request is waiting for an answer.");
+        if (r.client_listed) {
+            ClientName(ui, r.name, r.project);
+            ImGui::PushFont(nullptr, trg::layout::kTextHelp);
+            ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(Tr("Your request is waiting for an answer."));
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            ui.RowControl();
+        } else {
+            ui.Row(r.name.c_str(), "Your request is waiting for an answer.");
+        }
         ImGui::PushID(("out" + r.account).c_str());
         if (RightButton(Tr("Cancel request"))) actions.cancel(r.account);
         ImGui::PopID();
@@ -113,16 +260,22 @@ void DrawFriendRows(trg::Ui& ui, const std::vector<OnlinePlayer>& outgoing, cons
     ui.FitControls(0.0f);
 }
 
-void DrawLobbyRows(trg::Ui& ui, const std::vector<LobbyPlayer>& players, const LobbyRowActions& actions) {
+void DrawLobbyRows(trg::Ui& ui, const std::vector<LobbyPlayer>& players, const LobbyRowActions& actions,
+                   LobbyFilter* filter) {
+    const bool filtered = filter && LobbyListsClients(players);
+    if (filtered) DrawLobbyFilter(ui, players, *filter);
+    const LobbyFilter shown = filtered ? *filter : LobbyFilter::kAll;
+    const bool listing = LobbyListsClients(players);
     float width = 0.0f;
     for (const LobbyPlayer& player : players) width = std::max(width, LobbyActionWidth(player));
     ui.FitControls(width);
     for (const LobbyPlayer& player : players) {
+        if (!LobbyFilterMatches(shown, player)) continue;
         const LobbyAction action = LobbyActionOf(player.relation);
-        ui.RowLeft(player.name.c_str());
+        if (player.client_listed || listing) ClientName(ui, player.name, player.project);
+        else ui.RowLeft(player.name.c_str());
         ImGui::PushFont(nullptr, trg::layout::kTextHelp);
-        std::string client = Tr(LobbyVersionLabel(player));
-        if (const std::string platform = LobbyPlatformLabel(player); !platform.empty()) client += " \xC2\xB7 " + Tr(platform);
+        const std::string client = JoinParts(LobbyClientParts(player));
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(client.c_str());

@@ -453,7 +453,6 @@ void TestOnlineVersion() {
     // The Android package reports the lobby's Android category.
     CHECK(ReadSource("src/net/online_version.cpp").find("static const std::string platform = \"Android\";") !=
           std::string::npos);
-    CHECK(ReadSource("server/lobby/src/metrics.js").find("'Android'") != std::string::npos);
 #ifdef _WIN32
     CHECK(host_platform() == "Windows");
 #else
@@ -465,9 +464,8 @@ void TestOnlineVersion() {
     const size_t end = cmake.find_first_of(" )", at + 9);
     const std::string version = at == std::string::npos ? std::string() : cmake.substr(at + 9, end - at - 9);
     CHECK(!version.empty() && port_version() == version);
-    // The lobby shows only this form as a version (server/lobby/src/metrics.js, reportedVersion).
+    // The lobby shows only this form as a version; server/lobby/test/shared_online.test.js feeds it this project's VERSION.
     CHECK(std::regex_match(port_version(), std::regex(R"(\d{1,3}\.\d{1,3}\.\d{1,3})")));
-    CHECK(ReadSource("server/lobby/src/metrics.js").find(R"(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/)") != std::string::npos);
     CHECK(system_type_text("Windows", port_version()) == "Windows \xC2\xB7 v" + version);
     CHECK(system_type_text("Linux", "0.8.0") == "Linux \xC2\xB7 v0.8.0");
     CHECK(system_type_text("Steam Deck", "0.8.0") == "Steam Deck \xC2\xB7 v0.8.0");
@@ -482,7 +480,7 @@ void TestOnlineVersion() {
     id.secret = std::string(64, 'a');
     const Json hello = hello_body(id, "A", "TEST-1.00", true);
     CHECK(hello["online_protocol"].as_int() == kOnlineProtocolVersion && hello["version"].as_string() == port_version() &&
-          hello["platform"].as_string() == host_platform());
+          hello["platform"].as_string() == host_platform() && hello["client"].as_string() == "DCP-PC");
     // Only a player who chose it asks to be listed; the game passes the saved choice on every socket.
     CHECK(!hello.has("lobby") && !hello_body(id, "A", "TEST-1.00", true, true).has("lobby"));
     CHECK(hello_body(id, "A", "TEST-1.00", true, true, true)["lobby"].as_bool());
@@ -1923,7 +1921,8 @@ void TestRelayCompatibilityMatrix() {
         for (const auto& [key, value] : j.members()) out.push_back(key);
         return out;
     };
-    const std::vector<std::string> old_keys{"proto", "game", "account", "secret", "name", "presence", "online_protocol", "version", "platform"};
+    const std::vector<std::string> old_keys{"proto", "game", "account", "secret", "name", "presence", "online_protocol", "version", "platform",
+                                            "client"};
     CHECK(keys(hello_body(identity, "n", "g", true)) == old_keys);
     std::vector<std::string> new_keys = old_keys;
     new_keys.push_back("relay");
@@ -2581,6 +2580,33 @@ void TestCommsIsIgnoredByTheLinkState() {
     pair.Run(100);
     CHECK(pair.socket[0]->state(pair.socket[0]->connect(TappedPair::kAccount[1])) == LinkState::kConnected);
     CHECK(pair.socket[1]->state(pair.socket[1]->connect(TappedPair::kAccount[0])) == LinkState::kConnected);
+}
+
+// 'DN' types 0x40..0x7f belong to third-party clients: dropped on receipt, so a peer that sends only those is silent to
+// the link and the idle rule still ends it.
+void TestThirdPartyTypesDoNotKeepTheLink() {
+    TappedPair pair;
+    CHECK(pair.Connect());
+    CHECK(pair.socket[0]->send_comms(TappedPair::kAccount[1], kCommsBody, 4));
+    pair.Run(10);
+    CHECK(pair.comms_sent[0].size() == 1);
+    if (pair.comms_sent[0].empty()) return;
+    std::vector<uint8_t> extension = pair.comms_sent[0][0]; // the link's real tags
+    const int link = pair.socket[1]->connect(TappedPair::kAccount[0]);
+    int steps = 0;
+    for (; steps < 2400 && pair.socket[1]->state(link) == LinkState::kConnected; ++steps) {
+        std::erase_if(pair.flight, [](const auto& f) { return f.first == 1; });
+        for (const uint8_t type : {0x40, 0x5a, 0x7f}) {
+            extension[3] = type;
+            pair.Inject(1, extension);
+        }
+        pair.Step();
+    }
+    // The last real packet is at most one ping interval old when the silence starts.
+    constexpr int kIdleSteps = 10000 / 5, kPingSteps = 1000 / 5;
+    CHECK(pair.socket[1]->state(link) == LinkState::kClosed);
+    CHECK(steps > kIdleSteps - kPingSteps - 10 && steps <= kIdleSteps + 10);
+    CHECK(pair.socket[1]->stats(link).end == LinkEnd::kIdleTimeout);
 }
 
 // A game busy in a cutscene, a loading screen or a save neither reads nor writes for 30 s: the socket's own loop keeps
@@ -3334,6 +3360,7 @@ int main(int argc, char** argv) {
         TestCommsOverTheRelay();
         TestCommsRejectsDamagedDatagrams();
         TestCommsIsIgnoredByTheLinkState();
+        TestThirdPartyTypesDoNotKeepTheLink();
     });
     Group("linux-parity", [&] {
         TestSystemCaBundle();

@@ -1482,10 +1482,10 @@ void TestOnlinePage() {
     Check(rows[2].warn && !rows[2].lit, "a limited verdict is flagged");
 
     const dcp::OnlinePlayer players[] = {
-        {"1", "Bob", false, false, "", "", 0},
-        {"2", "Cy", true, false, "Windows", "0.9.0", dcp::net::kOnlineProtocolVersion},
-        {"3", "Di", true, true, "Linux", "0.9.0", dcp::net::kOnlineProtocolVersion},
-        {"4", "Ed", true, true, "Windows", "0.1.0", dcp::net::kOnlineProtocolVersion + 7},
+        {"1", "Bob", false, false, "", "", 0, ""},
+        {"2", "Cy", true, false, "Windows", "0.9.0", dcp::net::kOnlineProtocolVersion, ""},
+        {"3", "Di", true, true, "Linux", "0.9.0", dcp::net::kOnlineProtocolVersion, ""},
+        {"4", "Ed", true, true, "Windows", "0.1.0", dcp::net::kOnlineProtocolVersion + 7, ""},
     };
     dcp::online::FillFriends(page, std::vector<dcp::OnlinePlayer>(std::begin(players), std::end(players)));
     rows = OnlineRowsOf(page);

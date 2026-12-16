@@ -54,8 +54,10 @@ const char* UnreachableText(const std::string& refusal) {
     return kUnreachable;
 }
 const char* kLobbyHiddenHelp =
-    "Enable this option to let other Dragon's Crown Pro players see your Online name and send you a friend request.";
-const char* kLobbyShownHelp = "Other Dragon's Crown Pro players can see your Online name and send you a friend request.";
+    "Enable this option to let other players on the shared server, whatever client they use, see your Online name and send "
+    "you a friend request.";
+const char* kLobbyShownHelp =
+    "Other players on the shared server, whatever client they use, can see your Online name and send you a friend request.";
 const char* kLobbyEmpty = "No players are currently visible in the Lobby.";
 
 bool OnWindows() { return net::host_platform() == "Windows"; }
@@ -464,6 +466,7 @@ void OnlinePage::DrawFriendRequests(trg::Ui& ui) {
         ImGui::PushFont(ui.fonts().semibold, 0.0f);
         ImGui::TextUnformatted(Tr("New friend request"));
         ImGui::PopFont();
+        if (sender.client_listed) DrawProjectIcon(ui, sender.project);
         ImGui::PushStyleColor(ImGuiCol_Text, t.dim);
         ImGui::TextUnformatted((sender.name + Tr(" wants to be your friend")).c_str());
         ImGui::PopStyleColor();
@@ -626,7 +629,8 @@ void OnlinePage::DrawLobbyList(trg::Ui& ui, const OnlineClient::State& state) {
     } else {
         DrawLobbyRows(ui, state.lobby,
                       {[this](const std::string& player) { client_.RequestFromLobby(player); },
-                       [this](const std::string& player) { client_.DeclineFromLobby(player); }});
+                       [this](const std::string& player) { client_.DeclineFromLobby(player); }},
+                      &lobby_filter_);
         ui.EndRows();
         if (state.lobby_total > state.lobby.size()) {
             ui.Help(TrValue(std::to_string(state.lobby_total - state.lobby.size()) + " more players are not shown.").c_str());

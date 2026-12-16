@@ -151,20 +151,20 @@ test('hello ignores a malformed protocol and refuses a non-text version', () => 
   assert.deepEqual([stored.version.length, stored.platform.length], [16, 16]);
 });
 
-test('members, search owners and friends show only an official version form and a known platform', () => {
+test('members, search owners and friends show only a version in its project\'s form and a known platform', () => {
   const env = makeLobby();
   const host = greetedWithCode(env, { ...CURRENT, version: '7.1', platform: 'steam deck', name: 'Odd' });
   const room = host.call('room.create', ROOM).room;
-  assert.deepEqual([room.members[0].version, room.members[0].platform], ['', '']);
+  assert.deepEqual([room.members[0].version, room.members[0].platform], ['', 'Steam Deck']);
   const guest = greetedWithCode(env, { ...CURRENT, version: '1.7.0', platform: 'Android', name: 'Ana' });
   const [brief] = searchAll(guest).rooms;
-  assert.deepEqual([brief.version, brief.platform], ['', '']);
+  assert.deepEqual([brief.version, brief.platform], ['', 'Steam Deck']);
   const joined = guest.call('room.join', { room: room.id });
   assert.equal(joined.code, 'ok');
-  assert.deepEqual(joined.room.members.map((m) => [m.version, m.platform]), [['', ''], ['1.7.0', 'Android']]);
+  assert.deepEqual(joined.room.members.map((m) => [m.version, m.platform]), [['', 'Steam Deck'], ['1.7.0', 'Android']]);
   befriend(host, guest);
   const [friend] = guest.call('friends.list').friends;
-  assert.deepEqual([friend.online, friend.version, friend.platform], [true, '', '']);
+  assert.deepEqual([friend.online, friend.version, friend.platform], [true, '', 'Steam Deck']);
 });
 
 test('rooms of a database made before the protocol columns read as protocol 0', () => {
@@ -176,9 +176,9 @@ test('rooms of a database made before the protocol columns read as protocol 0', 
   const host = new LocalHost(store, { now: () => 1_700_000_000_000, log: (text) => { throw new Error(text); } });
   const lobby = new Lobby(host);
   assert.equal(lobby.roomRow(4096).online_protocol, 0);
-  assert.equal(lobby.meta('schema'), '8');
+  assert.equal(lobby.meta('schema'), '10');
   assert.equal(lobby.roomRow(4096).platforms, 0);
   assert.equal(lobby.roomRow(4096).difficulty, '');
   const again = new Lobby(host);
-  assert.equal(again.meta('schema'), '8');
+  assert.equal(again.meta('schema'), '10');
 });

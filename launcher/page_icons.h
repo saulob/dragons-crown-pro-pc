@@ -22,6 +22,8 @@ struct FileIconAsset {
     float optical_scale;
     // Comma-separated SVG shape ids to draw, placed as in the whole artwork so layers line up; null draws every shape.
     const char* shapes = nullptr;
+    // The artwork's own colours instead of white to be tinted: a project's official icon.
+    bool original_colors = false;
 };
 
 // The Leaderboards' rank medals (coin "primary", numeral "secondary") and the ineligible-result mark.
@@ -42,9 +44,10 @@ inline constexpr FileIconAsset kAvatarIcon{"avatar.svg", 0.88f};
 std::span<const PageIconAsset> PageIconAssets();
 const PageIconAsset* FindPageIcon(PageId page);
 
-// Square RGBA: white, with the artwork as alpha, so one image takes every sidebar colour. Empty on failure.
+// Square RGBA: white, with the artwork as alpha, so one image takes every sidebar colour; with original_colors the artwork
+// as drawn. Empty on failure.
 std::vector<uint8_t> RasterizeIcon(const uint8_t* svg, size_t size, float optical_scale, int pixels,
-                                   const char* shapes = nullptr);
+                                   const char* shapes = nullptr, bool original_colors = false);
 std::vector<uint8_t> RenderFileIcon(const FileIconAsset& asset, int pixels);
 std::vector<uint8_t> RenderPageIcon(PageId page, int pixels);
 

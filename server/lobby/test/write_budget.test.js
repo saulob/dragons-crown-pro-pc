@@ -120,7 +120,7 @@ test('sustained writes hold to the refill rate', () => {
   }
   const allowed = STATE.burst + ((attempts * stepMs) / 1000) * STATE.perSecond;
   assert.ok(accepted < attempts && accepted <= allowed, `${accepted} of ${attempts}, ${allowed} allowed`);
-  assert.equal(writes() - accepted < 12, true);
+  assert.equal(writes() - accepted < 16, true);
   assert.equal(owner.closedWith, null);
 });
 

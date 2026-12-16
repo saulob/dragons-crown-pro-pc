@@ -14,6 +14,10 @@ inline constexpr int kOnlineProtocolVersion = 1;
 // players apart, only kOnlineProtocolVersion does.
 inline constexpr char kOnlineGame[] = "DragonsCrownPro";
 
+// The project this client names in hello (docs/ONLINE.md, Shared Online): self-reported, shown to players and counted, never
+// an authorization. Other projects send their own name; builds before this field send none.
+inline constexpr char kClientName[] = "DCP-PC";
+
 bool online_compatible(int remote_protocol);
 
 // The CMake project VERSION ("0.8.0").

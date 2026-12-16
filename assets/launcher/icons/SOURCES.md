@@ -82,6 +82,30 @@ the Editor's Edit Appearance and Edit Inventory buttons, and are drawn in the bu
 | `wifi.svg` | Wifi Medium | https://www.svgrepo.com/svg/511213/wifi-medium | CC0 |
 | `avatar.svg` | Avatar | https://www.svgrepo.com/svg/374551/avatar | CC0 |
 
+## Project icons of the Online lists
+
+The Friends and Lobby lists, the friend requests and the admin dashboard draw an icon before each player's or room's
+client project, the project a client's lobby connection names (`docs/ONLINE.md`, Shared Online). The two projects'
+official icons are drawn in their own colours and the neutral one in the text colour, all at one size.
+
+| Icon | File | Origin |
+|---|---|---|
+| Dragon's Crown Pro PC | `packaging/icons/app-icon.svg` | This project's application icon, embedded from where it lives; its attribution is in `packaging/licenses/THIRD-PARTY-LICENSES.txt` |
+| OpenCrown | `opencrown.svg` | OpenCrown's official icon, copied byte for byte (903 bytes, SHA-256 `BEE4189797715B9D92C16FDAF9D66FE7C4BF9D021003A3C1F574C6A7A2F82DEE`) |
+| Other and legacy clients | `avatar.svg` | The CC0 Avatar above |
+
+`opencrown.svg`:
+
+- Original: https://github.com/Nezara/OpenCrown-PC/blob/main/linux-port/packaging/opencrown.svg (blob `641919b8102f9821e15a1777a8c9f9590ae0765a`).
+- Source revision: commit `79adadbeb4c9d4a5269ac34e70895c678b25bed3` of Nezara/OpenCrown-PC, the last one to change the file; `main` was at `c8235ca53b95a89735458fc71b03bd7c46cb6a7f` when it was read (2026-12-15).
+- Attribution: the artwork belongs to the OpenCrown project and its author, Nezara; the file says "OpenCrown icon (own artwork)".
+- Permission: Nezara explicitly granted this project permission on December 15, 2026 to use the official OpenCrown icon.
+  The permission covers identifying the OpenCrown project in this launcher and in the lobby's admin dashboard, and nothing
+  else. The artwork is not relicensed here and is not claimed to be under this project's license; the launcher gate
+  (`tests/launcher_gate_tests.ps1`) fails if the file differs from the official one.
+- It is neither redrawn nor simplified. The launcher embeds it with the other icons (`assets/launcher/icons/*.svg`); the admin
+  dashboard repeats its shapes element by element as fixed script data, and a Worker test compares them with the file.
+
 ## Changes from the downloaded files
 
 All files have LF line endings and their canonical names. License pages checked on 2026-11-22. `online.svg` also lost its white background rectangle and

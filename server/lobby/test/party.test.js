@@ -5,24 +5,34 @@ import { test } from 'node:test';
 
 import { handleAdmin, internalMetricsRoute } from '../src/admin.js';
 import { PROTECTION } from '../src/abuse.js';
-import { SAMPLE_MS, metricsDay } from '../src/metrics.js';
+import { SAMPLE_MS, SHARED_DIMENSIONS, metricsDay } from '../src/metrics.js';
 import { MAX_PARTY, PARTY_CLASSES, PARTY_COMPOSITIONS, PARTY_DIMENSIONS, PARTY_ROWS_PER_DAY, PARTY_VALUES, parsePartyReport,
   partyCounts } from '../src/party.js';
 import { BOSS_TELEMETRY_TABLES } from '../src/boss_telemetry.js';
 import { DEVICE_DIAGNOSTICS_TABLES } from '../src/device_diagnostics.js';
 import { LEADERBOARDS_TABLES } from '../src/leaderboards.js';
+import { SHARED_ONLINE_TABLES } from '../src/shared_online.js';
 import { ROOM, makeLobby } from './harness.js';
 
 const REPO = join(import.meta.dirname, '..', '..', '..');
 const GAME = { online_protocol: 1, version: '0.9.2', platform: 'Windows' };
 const ip = (n) => `198.51.100.${n}`;
 
-function hosting(env, address = '203.0.113.7', fields = GAME) {
+let guestAddress = 0;
+
+// A room with `guests` players besides its host: a party report never names more classes than the room has members.
+function hosting(env, address = '203.0.113.7', fields = GAME, guests = MAX_PARTY - 1) {
   const client = env.connect(address);
   assert.equal(client.hello(fields).code, 'ok');
   const created = client.call('room.create', ROOM);
   assert.equal(created.code, 'ok');
   client.room = created.room;
+  for (let i = 0; i < guests; i++) {
+    guestAddress += 1;
+    const guest = env.connect(`198.18.${Math.floor(guestAddress / 250)}.${(guestAddress % 250) + 1}`);
+    assert.equal(guest.hello(GAME).code, 'ok');
+    assert.equal(guest.call('room.join', { code: created.room.code }).code, 'ok');
+  }
   return client;
 }
 
@@ -176,7 +186,7 @@ test('nothing is accepted before sign-in, from a connection outside a room, a gu
   assert.equal(probe.call('room.create', ROOM).code, 'ok');
   assert.equal(report(probe, { classes: [0] }).code, 'not_found');
 
-  const owner = hosting(env, ip(4));
+  const owner = hosting(env, ip(4), GAME, 0);
   const guest = env.connect(ip(5));
   guest.hello(GAME);
   assert.equal(guest.call('room.join', { code: owner.room.code }).code, 'ok');
@@ -185,13 +195,18 @@ test('nothing is accepted before sign-in, from a connection outside a room, a gu
   assert.equal(report(owner, { classes: [0, 1] }).code, 'ok');
 });
 
-test('a party cannot be larger than its room', () => {
+test('a party cannot be larger than its room or than the members it holds', () => {
   const env = makeLobby();
   const a = env.connect();
   a.hello(GAME);
-  a.call('room.create', { ...ROOM, slots: 2 });
+  const { room } = a.call('room.create', { ...ROOM, slots: 2 });
+  assert.equal(report(a, { classes: [0, 1] }).code, 'bad_request');
+  const b = env.connect(ip(9));
+  b.hello(GAME);
+  assert.equal(b.call('room.join', { code: room.code }).code, 'ok');
   assert.equal(report(a, { classes: [0, 1, 2] }).code, 'bad_request');
   assert.equal(report(a, { classes: [0, 1] }).code, 'ok');
+  assert.equal(partyRows(env).length > 0, true);
 });
 
 test('the same snapshot from the same connection and room is counted once and spends no budget', () => {
@@ -206,7 +221,7 @@ test('the same snapshot from the same connection and room is counted once and sp
   assert.deepEqual(dimension(env, 'party_size'), { 2: 2 });
 });
 
-test('a reconnect may be counted again: a small duplicate, with no identity kept to prevent it', () => {
+test('a reconnect does not count the same party of the same room again', () => {
   const env = makeLobby();
   const a = hosting(env);
   report(a, { classes: [0, 2] });
@@ -214,7 +229,11 @@ test('a reconnect may be counted again: a small duplicate, with no identity kept
   Object.assign(again, { account: a.account, secret: a.secret });
   again.hello(GAME);
   assert.equal(again.call('room.resume', { room: a.room.id, member: 0x10 }).code, 'ok');
-  assert.equal(report(again, { classes: [0, 2] }).counted, true);
+  assert.equal(report(again, { classes: [0, 2] }).counted, false);
+  assert.equal(report(again, { classes: [2, 0] }).counted, false);
+  assert.deepEqual(dimension(env, 'party_composition'), { 'Fighter+Elf': 1 });
+  const other = hosting(env, ip(7));
+  assert.equal(report(other, { classes: [0, 2] }).counted, true);
   assert.deepEqual(dimension(env, 'party_composition'), { 'Fighter+Elf': 2 });
 });
 
@@ -292,7 +311,7 @@ test('the per-socket message budget still applies to the new operation', () => {
 
 test('a client that never sends party reports behaves exactly as before and adds no party rows', () => {
   const env = makeLobby();
-  const a = hosting(env, ip(1), { online_protocol: 1, version: '0.9.1', platform: 'Windows' });
+  const a = hosting(env, ip(1), { online_protocol: 1, version: '0.9.1', platform: 'Windows' }, 0);
   const b = env.connect(ip(2));
   assert.equal(b.hello({ online_protocol: 1, version: '0.9.1', platform: 'Linux' }).code, 'ok');
   assert.equal(b.call('room.join', { code: a.room.code }).code, 'ok');
@@ -349,7 +368,8 @@ test('a client cannot name a dimension, a value or a composition', () => {
   }
   assert.equal(partyRows(env).length, 0);
   assert.equal(env.host.sql.all(`SELECT 1 FROM metrics_daily_dimensions WHERE dimension NOT IN
-    ('platform','version','country','integrity','reject','abuse','occupancy','lifetime')`).length, 0);
+    ('platform','version','country','integrity','reject','abuse','occupancy','lifetime',
+    ${SHARED_DIMENSIONS.map((d) => `'${d}'`).join(',')})`).length, 0);
 });
 
 test('history covers the selected range only and names the first day anything was reported', () => {
@@ -392,13 +412,13 @@ test('analytics hold no player, account, address, room or save information after
     .map((r) => r.name).sort();
   assert.deepEqual(tables, ['accounts', ...BOSS_TELEMETRY_TABLES, ...LEADERBOARDS_TABLES, ...DEVICE_DIAGNOSTICS_TABLES, 'boss_parties', 'boss_plays', 'boss_users', 'comms_usage', 'friend_requests', 'friends', 'incident_dump_chunks', 'incident_dumps', 'incident_quota', 'incident_tracking', 'incidents', 'members', 'meta',
     'metrics_daily',
-    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users'].sort());
+    'metrics_daily_dimensions', 'metrics_samples', 'registrations', 'rooms', 'story_users', ...SHARED_ONLINE_TABLES].sort());
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM story_users').n, 0);
   assert.deepEqual(env.host.sql.all('PRAGMA table_info(metrics_daily_dimensions)').map((c) => c.name),
     ['day', 'dimension', 'value', 'count']);
 });
 
-test('the signature that stops repeats lives in the connection only: no SQL column or table holds it', () => {
+test('the signature that stops repeats is a digest held by the room only, and goes with it', () => {
   const env = makeLobby();
   const a = hosting(env);
   report(a, { classes: [0, 1, 2], host: 0 });
@@ -406,7 +426,14 @@ test('the signature that stops repeats lives in the connection only: no SQL colu
     .filter((t) => !BOSS_TELEMETRY_TABLES.includes(t.name) && !LEADERBOARDS_TABLES.includes(t.name)).flatMap((t) =>
     env.host.sql.all(`PRAGMA table_info(${t.name})`).map((c) => c.name));
   assert.ok(!columns.some((c) => /class|character|signature|^party$/i.test(c)), columns.join());
-  assert.ok(a.conn.attachment().party);
+  const held = env.lobby.roomRow(Number(a.room.id)).party_report;
+  assert.match(held, /^[0-9a-f]{32}$/);
+  assert.equal(a.conn.attachment().party, undefined);
+  for (const s of env.lobby.sockets()) {
+    if (s.att.room === Number(a.room.id)) env.lobby.removeMember(s.att.room, s.att.member, 'leave');
+  }
+  assert.equal(env.lobby.roomRow(Number(a.room.id)), null);
+  assert.ok(!JSON.stringify(env.host.sql.all('SELECT * FROM rooms')).includes(held));
 });
 
 test('there is no HTTP route for telemetry and no second WebSocket: it rides the lobby connection', async () => {

@@ -58,6 +58,10 @@
   parsing, reports and read-only guarantees on synthetic folders, the no-window contract, and the saved Controller prompts and
   Arachnophobia Safe Mode of a skipped launcher) and, through WSL, the syntax-only Linux compile of the portable launcher
   sources. No game, no window and no real game data. The normal run includes the same group.
+.PARAMETER LauncherLobby
+  Builds and runs only the unified Lobby launcher tests (the lobby command of dcp-launcher-tests: client identification, the three
+  filters and their counts, project icons, Friends rows, display scales and phone layouts) and, through WSL, tools/build.sh
+  --launcher. No game, no window and no network. The normal run includes the same groups.
 .PARAMETER GameInstall
   Builds and runs the headless installation and version management tests on Windows and on a configured Linux build in WSL.
   The tests use synthetic installations in isolated temporary directories.
@@ -177,10 +181,12 @@
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
 .DESCRIPTION
-  The default run is the current branch's work: Android Game Storage (issue #111): the installation and storage tests,
-  package unpacking, the launcher (mobile-ui), the Android Java parts, the Android package validator, the link closure
-  and, through WSL, tools/build.sh --android-storage. The headless boots are the -StartupBoots selector; every other
-  group stays under -Full, which includes all of them.
+  The default run is the current branch's work: Shared Online with OpenCrown (PR #112) and the unified Lobby. It runs
+  the launcher tests (project icons, Online page, mobile Lobby), the online tests (client identification, peer
+  transport, reserved DN packet types, Comms Wheel, relay), the online HLE and online appearance tests, the Comms Wheel
+  tests, the Worker suites for Shared Online, the Android package validator (icon embedding), the link closure and,
+  through WSL, the Linux network tests and tools/build.sh --launcher. The headless boots are the -StartupBoots
+  selector; every other group stays under -Full, which includes all of them.
   A build that is not installed is staged from the local PKGs by the launcher's headless installer into
   build\test-runtime\staged.
 
@@ -234,7 +240,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$LauncherLobby, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
       [switch]$RecompLauncher, [string]$RecompLauncherBuildDir, [switch]$AndroidAll, [switch]$All, [switch]$AndroidTests, [switch]$ValidationReport, [switch]$FullValidationFix)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -932,9 +938,10 @@ $tests = @(
 )
 
 # The default run checks the current branch's work only; -Full keeps every other suite.
-$defaultFocusName = 'current branch: Android Game Storage, issue #111 (SD card and removable storage install and move, removal safety, install targets and recovery)'
-$defaultFocusSuites = @('dcp-android-install-tests', 'dcp-pkg-extract-tests', 'dcp-launcher-tests')
-$defaultFocusKeys = @('Android Java compile', 'Android diagnostics tests', 'Android package validator tests', 'validation report tests')
+$defaultFocusName = 'current branch: Shared Online with OpenCrown (PR #112) and the unified Lobby: client identification, project icons, Lobby filter, reserved DN packet types, Comms Wheel, appearance, online HLE and the Worker'
+$defaultFocusSuites = @('dcp-launcher-tests', 'dcp-net-tests', 'dcp-online-hle-tests', 'dcp-appearance-online-tests', 'dcp-comms-tests', 'dcp-comms-session-tests')
+$defaultFocusKeys = @('Android package validator tests', 'Linux network tests (WSL)')
+$sharedOnlineWorkerSuites = @('shared_online', 'metrics', 'dashboard', 'party', 'public_lobby', 'compatibility', 'abuse', 'story_usage', 'write_budget', 'relay', 'lobby')
 $androidTestSuites = @('dcp-android-install-tests', 'dcp-pkg-extract-tests', 'dcp-android-host-model-tests', 'dcp-android-pad-tests', 'dcp-videoout-tests',
                        'dcp-equeue-boot-tests', 'dcp-vulkan-smoke-model-tests')
 $androidTestKeys = @('Android diagnostics tests', 'Android Java compile', 'Android log collection tests', 'Android package validator tests',
@@ -942,19 +949,12 @@ $androidTestKeys = @('Android diagnostics tests', 'Android Java compile', 'Andro
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{
-    'dcp-launcher-tests' = @('GROUP|launcher-mobile-ui|PASS')
-    'Android Java compile' = @('Android Java compile: ')
-    'validation report tests' = @('validation tests: ')
-    'Android diagnostics tests' = @('Android diagnostics tests: ')
-    'Android package validator tests' = @('PASS  Android launcher: every Game files install uses the system picker',
-                                         'PASS  Android storage: a picked source is only read until the player confirms',
-                                         'PASS  Android storage: nothing is copied or installed before the destination is confirmed and accepted',
-                                         'PASS  Android storage: the destination is validated and becomes active only with a completed install',
-                                         'PASS  Android storage: the recovery tools import on the active location or not at all',
-                                         'PASS  FEX notices: Windows PowerShell 5.1 collects the same SoftFloat-3e banners',
-                                         'PASS  FEX notices: a source without license terms, or a tree without sources, still fails')
+    'dcp-launcher-tests' = @('GROUP|launcher-icons|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-mobile-ui|PASS')
+    'dcp-net-tests' = @('GROUP|foundations|PASS', 'GROUP|direct|PASS', 'GROUP|relay-fallback|PASS', 'GROUP|protocol|PASS', 'GROUP|comms|PASS')
+    'dcp-online-hle-tests' = @('GROUP|appearance|PASS')
+    'Android package validator tests' = @('PASS  Android launcher: the project icons are the official artwork, embedded like the page icons and never fetched')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -964,6 +964,7 @@ $leaderboardsSuites = @('dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-test
 $earlyStorySessionSuites = 'dcp-net-tests', 'dcp-early-story-tests'
 $launcherRendererSuites = @('dcp-launcher-tests', 'dcp-launcher-startup-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
+$launcherLobbySuites = @('dcp-launcher-tests')
 $fullValidationFixSuites = @('dcp-character-integrity-tests', 'dcp-incident-tests')
 $fullValidationFixTests = @('dcp-character-integrity-tests', 'dcp-incident-tests', 'tests\launcher_gate_tests.ps1', 'tests\angle_dependency_tests.ps1',
                             'tests\test_runner_tests.ps1', 'validation report tests')
@@ -1073,6 +1074,14 @@ if ($VoiceLanguage) {
             -Key 'Linux launcher syntax (WSL)' -Nominal 30)
     )
     $requiredSuites = $headlessCliSuites
+} elseif ($LauncherLobby) {
+    $tests = @(
+        (Test-Step 'unified Lobby, Friends and project icons (dcp-launcher-tests lobby: identification, three filters, counts, icon sizes, DPI and phone layouts)' 'dcp-launcher-tests' -Capture `
+            -Key 'dcp-launcher-tests lobby' -Arguments @('lobby')),
+        (Test-Step 'Linux launcher tests (WSL: tools/build.sh --launcher; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--launcher' } `
+            -Key 'Linux launcher tests (WSL)' -Lane 'linux' -Nominal 300)
+    )
+    $requiredSuites = $launcherLobbySuites
 } elseif ($GameInstall) {
     $tests = @(
         (Test-Step 'game installation tests (ImGui source menus and removal dialogs, packages, recovery, switching, rollback, headless CLI)' 'dcp-game-install-tests'),
@@ -1240,8 +1249,10 @@ if ($VoiceLanguage) {
         ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key })
         ($tests | Where-Object { $defaultFocusKeys -contains $_.Key })
         ($tests | Where-Object { $_.Key -eq 'link closure' })
-        (Test-Step 'Linux Android Game Storage tests (WSL: tools/build.sh --android-storage; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--android-storage' } `
-            -Key 'Linux Android Game Storage tests (WSL)' -Nominal 300)
+        (Test-Step 'Shared Online Worker suites (node --test: client identification, project attribution, Shared Online dashboard, party, Lobby, relay, compatibility; in-process lobby, no network)' `
+            -Block { Invoke-WorkerTests $sharedOnlineWorkerSuites } -Key 'Shared Online Worker suites (node --test)')
+        (Test-Step 'Linux launcher tests (WSL: tools/build.sh --launcher; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--launcher' } `
+            -Key 'Linux launcher tests (WSL)' -Lane 'linux' -Nominal 300)
     )
     $requiredSuites = $defaultFocusSuites
 }
@@ -1254,7 +1265,7 @@ if ($tests.Exe -contains 'dcp-launcher-tests') {
 if ($AiCooking) {
     foreach ($suite in $aiCookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
 & ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
@@ -1421,6 +1432,20 @@ if ($HeadlessCli) {
         exit 1
     }
     Write-Host 'Headless command interface tests passed.' -ForegroundColor Green
+    exit 0
+}
+if ($LauncherLobby) {
+    $lobbyLine = @($captured['dcp-launcher-tests lobby']) | Where-Object { "$_" -like 'GROUP|launcher-lobby|*' } | Select-Object -First 1
+    $lobbyState = if ($lobbyLine) { "$lobbyLine".Split('|')[2] } else { 'FAIL (no result)' }
+    if ($lobbyState -ne 'PASS' -and -not $failed.Contains('dcp-launcher-tests lobby')) { $failed.Add('dcp-launcher-tests lobby') }
+    Write-Host ''
+    Write-Host "Unified Lobby: $lobbyState" -ForegroundColor Cyan
+    foreach ($key in $skipped.Keys) { Write-Host "$key skipped ($($skipped[$key]))" -ForegroundColor Yellow }
+    if ($failed.Count -gt 0) {
+        Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host 'Unified Lobby tests passed.' -ForegroundColor Green
     exit 0
 }
 if ($GameInstall) {

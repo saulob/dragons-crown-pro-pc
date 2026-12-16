@@ -66,6 +66,7 @@
 #include "home_art.h"
 #include "home_page.h"
 #include "integrity_badge.h"
+#include "online_lists.h"
 #include "leaderboard_page.h"
 #include "mobile_dialog.h"
 #include "character_sync.h"
@@ -615,6 +616,7 @@ public:
             },
         });
         SetIntegrityIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
+        SetClientIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
         editor_page_ = std::make_unique<EditorPage>(
             host_, UserDir(), [this] { return EditorGame{RootsOf(paths_), build_}; },
             [this] {
@@ -1560,7 +1562,8 @@ private:
     }
 
     ImTextureID FileIconTexture(const FileIconAsset& asset, int pixels) {
-        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string());
+        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string()) +
+                                (asset.original_colors ? "!" : "");
         const auto [icon, is_new] = file_icons_.try_emplace({key, pixels});
         if (is_new) {
             const std::vector<uint8_t> rgba = RenderFileIcon(asset, pixels);

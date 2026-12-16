@@ -121,7 +121,7 @@ test('the row of a player holds a random handle, the name, the reported client a
   player.call('udp', { port: 3658, lan: [{ ip: '192.168.1.10', port: 3658 }] });
   const answer = viewer.call('lobby.list');
   assert.deepEqual(Object.keys(answer).sort(), ['code', 'players', 're', 'rev', 'total']);
-  assert.deepEqual(Object.keys(answer.players[0]).sort(), ['name', 'platform', 'player', 'state', 'version']);
+  assert.deepEqual(Object.keys(answer.players[0]).sort(), ['client', 'name', 'platform', 'player', 'state', 'version']);
   assert.match(answer.players[0].player, /^[0-9a-f]{32}$/);
   const text = JSON.stringify(answer);
   for (const secret of [player.account, player.secret, player.ip, '192.168.1.10', '3658', 'Windows', env.lobby.meta('salt')]) {
@@ -304,7 +304,7 @@ test('a row carries the version only when it is a plain version, and an older cl
   assert.equal(row(viewer, 'Odd').version_unrecognized, true);
 });
 
-test('official versions and platforms are shown as reported; anything else is flagged or unknown, never rewritten', () => {
+test('a client that names no project shows only MAJOR.MINOR.PATCH, anything else flagged; platform names are normalized', () => {
   const env = makeLobby();
   const viewer = listed(env, 'Viewer');
   const clients = {
@@ -320,7 +320,7 @@ test('official versions and platforms are shown as reported; anything else is fl
   assert.deepEqual(seen, {
     Win: ['1.7.0', 'Windows', false], Lin: ['1.7.0', 'Linux', false], Deck: ['1.7.0', 'Steam Deck', false],
     Droid: ['1.7.0', 'Android', false], Older: ['1.6.1', 'Windows', false], Oldest: ['0.9.0', 'Linux', false],
-    V58: ['', 'Windows', true], V71: ['', 'Linux', true], V74: ['', '', true], Tagged: ['', '', true],
+    V58: ['', 'Windows', true], V71: ['', 'Linux', true], V74: ['', '', true], Tagged: ['', 'Linux', true],
     Missing: ['', '', false], Platformless: ['1.7.0', '', false],
   });
   assert.equal(viewer.call('lobby.list').total, Object.keys(clients).length);

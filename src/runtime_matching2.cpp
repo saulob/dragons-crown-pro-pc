@@ -108,7 +108,7 @@ struct Member {
 };
 
 struct Client {
-    std::string platform, version;
+    std::string platform, version, client;
 };
 
 struct Signal {
@@ -207,7 +207,8 @@ std::string SafeName(const std::string& name) { return net::online_name(name, "P
 
 void Remember(const std::string& name, const Json& client) {
     if (!client["platform"].as_string().empty())
-        g.clients[SafeName(name)] = Client{client["platform"].as_string(), client["version"].as_string()};
+        g.clients[SafeName(name)] =
+            Client{client["platform"].as_string(), client["version"].as_string(), client["client"].as_string()};
 }
 
 bool Compatible(const Json& remote) { return net::online_compatible(int(remote["online_protocol"].as_int())); }
@@ -1898,7 +1899,7 @@ std::string system_type(const std::string& online_id) {
     if (online_id == settings().name) return net::system_type_text(net::host_platform(), net::port_version());
     const auto it = g.clients.find(online_id);
     if (it == g.clients.end()) return "PC";
-    return net::system_type_text(it->second.platform, it->second.version);
+    return MemberSystemType(it->second.client, it->second.platform, it->second.version);
 }
 
 std::string take_notice() {

@@ -9,9 +9,10 @@ import { CAPABILITIES, Relay } from './relay.js';
 import { DIFFICULTIES, difficultyCategory } from './difficulty.js';
 import { parsePartyReport } from './party.js';
 import { CommsUsage, commsSummary, parseCommsReport } from './comms_usage.js';
-import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, reportedPlatform, reportedVersion,
-  sampleBucket, versionCategory, SAMPLE_MS }
-  from './metrics.js';
+import { Metrics, PROJECT_IDS, PROJECT_NAMES, ROOM_CLASSES, clientBit, clientVersionValue, countryCode, integrityCategory,
+  platformBit, platformCategory, projectOf, reportedClient, reportedPlatform, reportedVersion, roomClass, sampleBucket,
+  versionCategory, SAMPLE_MS } from './metrics.js';
+import { SharedOnline } from './shared_online.js';
 import { sha256Hex, toHex } from './sha256.js';
 import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
 import { BATCH_MAX as BOSS_REPORT_MAX, BossTelemetry, HARDEST_MIN_SAMPLE, PERIODS as BOSS_PERIODS, TELEMETRY_FORMAT, TIMING_VERSION }
@@ -49,6 +50,7 @@ export const LIMITS = {
   graceMs: 30000,
   versionChars: 16,
   platformChars: 16,
+  clientChars: 16,
   lobbyPlayers: 100,
   // Three missed keepalives (LobbyLink::Options::keepalive_ms) and a margin.
   lobbyStaleMs: 75000,
@@ -146,6 +148,9 @@ const MIGRATIONS = [
   [`ALTER TABLE rooms ADD COLUMN story_seen TEXT NOT NULL DEFAULT '[]'`],
   [`ALTER TABLE members ADD COLUMN appearance TEXT NOT NULL DEFAULT ''`],
   [`ALTER TABLE rooms ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''`],
+  [`ALTER TABLE members ADD COLUMN client TEXT NOT NULL DEFAULT ''`],
+  [`ALTER TABLE rooms ADD COLUMN clients INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE rooms ADD COLUMN party_report TEXT NOT NULL DEFAULT ''`],
 ];
 
 // ---- input validation ----
@@ -218,15 +223,18 @@ function clientRow(att) {
     : att.presence === true && att.launcher === true ? 'launcher' : 'not stated';
   const flags = HELLO_FLAGS.filter(([key]) => att[key] === true).map(([, label]) => label);
   if (Number.isInteger(att.integrity_flags)) flags.push('integrity_flags');
-  return { version: text(att.version), platform: text(att.platform),
+  return { client: text(att.client), project: projectOf(att.client), version: text(att.version), platform: text(att.platform),
     online_protocol: Number.isInteger(att.online_protocol) ? att.online_protocol : null, game: text(att.game), kind,
     listed: Boolean(att.lobby), in_room: Number.isInteger(att.room) && att.room > 0, flags };
 }
 
-// The port version and platform a client reported, for players to read: empty when not in an official build's form.
+// The client, version and platform a client reported, for players to read: each empty when not in a form shown.
 function clientOf(v) {
-  return { version: reportedVersion(v?.version), platform: reportedPlatform(v?.platform) };
+  return { client: reportedClient(v?.client), version: reportedVersion(v?.version, v?.client),
+    platform: reportedPlatform(v?.platform) };
 }
+
+const SHOWN_ROOMS = 50;
 
 // A lobby row's client: a version that was sent but is not in an official form is flagged, never shown or rewritten.
 function lobbyClientOf(att) {
@@ -311,6 +319,8 @@ export class Lobby {
     if (!this.meta('salt')) this.setMeta('salt', this.randomHex(16));
     this.salt = this.meta('salt');
     this.metrics = new Metrics(host.sql, () => host.now());
+    this.sharedOnline = new SharedOnline(host.sql, () => host.now(), this.salt);
+    if (!this.meta('shared_online_since')) this.setMeta('shared_online_since', host.now());
     this.story = new StoryUsage(host.sql, () => host.now());
     if (!this.meta('story_since')) this.setMeta('story_since', host.now());
     this.boss = new BossUsage(host.sql);
@@ -452,6 +462,7 @@ export class Lobby {
     if (!att || att.abusive) return;
     this.diagnose('ws_text_messages');
     if (!att.hello && !this.beforeHello(conn, att)) return;
+    if (att.hello) this.tally('client_traffic', `${att.project ?? 'unknown'}|text`);
     let seq = null;
     this.current = att;
     try {
@@ -637,12 +648,13 @@ export class Lobby {
     this.track(() => this.bossTelemetry.prune());
     this.track(() => this.leaderboards.prune());
     this.track(() => this.deviceDiagnostics.prune());
+    this.track(() => this.sharedOnline.prune());
   }
 
   // The next seat grace to end, and while anyone is connected the next usage sample.
   scheduleAlarm() {
     const grace = this.host.sql.get('SELECT MIN(grace_until) AS t FROM members WHERE grace_until IS NOT NULL')?.t ?? null;
-    const sample = this.sockets().length || this.metrics.pending.size ? sampleBucket(this.host.now()) + SAMPLE_MS : null;
+    const sample = this.sockets().length || this.metrics.pending.size || this.metrics.tallies.size ? sampleBucket(this.host.now()) + SAMPLE_MS : null;
     const at = grace && sample ? Math.min(grace, sample) : grace ?? sample;
     if (at && at !== this.alarmAt) {
       this.alarmAt = at;
@@ -699,6 +711,16 @@ export class Lobby {
     this.index = null;
   }
 
+  tally(dimension, value, amount = 1) {
+    let first = false;
+    this.track(() => {
+      first = this.metrics.tally(dimension, value, amount);
+    });
+    if (!first) return;
+    this.scheduleAlarm();
+    this.index = null;
+  }
+
   // One rejection per reason and key per window: a reconnect loop must not write on every turn.
   countReject(reason, key) {
     if (this.guards.rejects.take(`${reason}|${key}`, this.host.now())) this.track(() => this.metrics.reject(reason));
@@ -714,12 +736,87 @@ export class Lobby {
 
   observe() {
     this.track(() => this.metrics.observe(this.liveMetrics()));
+    this.track(() => this.sharedOnline.observe(this.onlineByProject()));
     this.scheduleAlarm();
+  }
+
+  onlineByProject() {
+    const counts = new Map(PROJECT_IDS.map((p) => [p, 0]));
+    for (const att of this.countedPlayers().values()) counts.set(att.project ?? 'unknown', counts.get(att.project ?? 'unknown') + 1);
+    return counts;
   }
 
   metricsSummary() {
     return { ...this.metrics.summary(this.liveMetrics()), clients: this.clientsReport(), story: this.storySummary(),
-      boss: this.bossSummary(), comms: this.commsSummary(), clean_online_required: this.cleanOnlineRequired };
+      boss: this.bossSummary(), comms: this.commsSummary(), shared_online: this.sharedOnlineReport(),
+      clean_online_required: this.cleanOnlineRequired };
+  }
+
+  sharedOnlineReport() {
+    try {
+      return this.sharedOnlineSummary();
+    } catch (error) {
+      this.host.log(`lobby: shared online summary failed: ${error?.stack ?? error}`);
+      return { error: String(error?.message ?? error) };
+    }
+  }
+
+  // Live Shared Online figures: what each project's connections reported, and which projects share the rooms. Each
+  // client's project is what its own hello named; nothing here names an account, a player, an address or a room code.
+  sharedOnlineSummary() {
+    const counted = new Set(this.countedPlayers().values());
+    const projects = new Map(PROJECT_IDS.map((id) => [id, { id, name: PROJECT_NAMES[id], online: 0, accounts: new Set(),
+      connections: 0, kinds: new Map(), platforms: new Map(), versions: new Map() }]));
+    const add = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
+    for (const { att } of this.sockets()) {
+      const p = projects.get(att.project ?? 'unknown') ?? projects.get('unknown');
+      p.connections += 1;
+      p.accounts.add(att.account);
+      add(p.kinds, clientRow(att).kind);
+      if (!counted.has(att)) continue;
+      p.online += 1;
+      add(p.platforms, reportedPlatform(att.platform) || 'Other');
+      add(p.versions, clientVersionValue(att).split('|')[1]);
+    }
+    const listed = (map) => [...map].map(([value, count]) => ({ value, count }))
+      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+    const rooms = this.activeRooms();
+    const classes = Object.fromEntries(ROOM_CLASSES.map((c) => [c, 0]));
+    const hosts = new Map();
+    for (const room of rooms) {
+      classes[room.class] += 1;
+      add(hosts, room.host_project);
+    }
+    return {
+      since: Number(this.meta('shared_online_since')),
+      projects: [...projects.values()].map(({ accounts, kinds, platforms, versions, ...p }) => ({ ...p, accounts: accounts.size,
+        kinds: listed(kinds), platforms: listed(platforms), versions: listed(versions) })),
+      rooms: { total: rooms.length, classes, hosts: listed(hosts), shown: rooms.slice(0, SHOWN_ROOMS) },
+    };
+  }
+
+  // Every room with its members' projects and platforms, newest first; no id, code, name or address.
+  activeRooms() {
+    const now = this.host.now();
+    const rows = this.host.sql.all('SELECT id, owner, slots, created, relayed, ints FROM rooms ORDER BY created DESC, id DESC');
+    const members = new Map();
+    for (const m of this.host.sql.all('SELECT room, member, client, platform, conn FROM members')) {
+      if (!members.has(m.room)) members.set(m.room, []);
+      members.get(m.room).push(m);
+    }
+    return rows.map((room) => {
+      const seats = members.get(room.id) ?? [];
+      const projects = seats.map((m) => projectOf(m.client));
+      const ints = JSON.parse(room.ints);
+      return {
+        age_ms: Math.max(0, now - room.created), slots: room.slots, members: seats.length,
+        connected: seats.filter((m) => m.conn).length, class: roomClass(projects),
+        host_project: projectOf(seats.find((m) => m.member === room.owner)?.client),
+        projects: [...new Set(projects)].sort(), platforms: [...new Set(seats.map((m) => reportedPlatform(m.platform) || 'Other'))].sort(),
+        relayed: room.relayed === 1,
+        kind: isStorySession(ints) ? 'story' : bossBattleOf(ints) > 0 ? 'boss_battle' : 'normal',
+      };
+    });
   }
 
   // A failure is reported as such: an empty list must only ever mean that nobody is connected.
@@ -922,7 +1019,15 @@ export class Lobby {
   }
 
   metricsHistory(days) {
-    return this.metrics.history(days);
+    const history = this.metrics.history(days);
+    let shared;
+    try {
+      shared = { since: Number(this.meta('shared_online_since')), ...this.sharedOnline.history(history.first, history.last) };
+    } catch (error) {
+      this.host.log(`lobby: shared online history failed: ${error?.stack ?? error}`);
+      shared = { error: String(error?.message ?? error) };
+    }
+    return { ...history, shared_online: shared };
   }
 
   // ---- helpers ----
@@ -1083,7 +1188,7 @@ export class Lobby {
     const rest = this.memberRows(roomId);
     if (!rest.length) {
       this.track(() => this.metrics.roomClosed({ peak: room.peak_members, lifetimeMs: this.host.now() - room.created,
-        relayed: room.relayed === 1, platforms: room.platforms, difficulty: room.difficulty }));
+        relayed: room.relayed === 1, platforms: room.platforms, difficulty: room.difficulty, clients: room.clients }));
       this.host.sql.run('DELETE FROM rooms WHERE id = ?', roomId);
       this.relays.forgetRoom(roomId);
       return;
@@ -1117,8 +1222,9 @@ export class Lobby {
   insertMember(att, roomId, memberId, bin) {
     const udp = memberEndpoint(att);
     this.host.sql.run(`INSERT INTO members (room, member, account, name, joined, bin, conn, ip, public_ip, port, lan, version,
-      platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, roomId, memberId, att.account, att.name, this.host.now(),
-      JSON.stringify(bin), att.cid, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan), att.version ?? '', att.platform ?? '');
+      platform, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, roomId, memberId, att.account, att.name, this.host.now(),
+      JSON.stringify(bin), att.cid, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan), att.version ?? '', att.platform ?? '',
+      att.client ?? '');
     att.room = roomId;
     att.member = memberId;
   }
@@ -1666,8 +1772,9 @@ const HANDLERS = {
     const online = isInt(msg.online_protocol, 1, 0xffff) ? msg.online_protocol : 0;
     const version = cleanText(msg.version ?? '', LIMITS.versionChars);
     const platform = cleanText(msg.platform ?? '', LIMITS.platformChars);
+    const client = typeof msg.client === 'string' ? cleanText(msg.client, LIMITS.clientChars) : '';
     Object.assign(att, { hello: true, account, name, presence, game: msg.game, room: 0, member: 0, online_protocol: online,
-      version, platform, relay: msg.relay === true, story_session: msg.story_session === true,
+      version, platform, client, project: projectOf(client), relay: msg.relay === true, story_session: msg.story_session === true,
       boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true,
       combat_room: msg.combat_room === true, integrity_flags: integrity,
       launcher: typeof msg.leaderboard_participation === 'boolean' });
@@ -1681,6 +1788,8 @@ const HANDLERS = {
     if (newSession) this.track(() => this.metrics.session(att));
     else if (presence) this.diagnose('hello_reconnect_deduped');
     this.diagnose('hello_accepted');
+    if (presence) this.track(() => this.sharedOnline.account(att.project, account));
+    this.tally('client_connection', `${att.project}|${clientRow(att).kind}`);
     return { account, name, friend_code: formatFriendCode(row.code), ip: att.ip, time: now,
       capabilities: { ...CAPABILITIES, story_session: true, boss_battle_session: true, appearance: true, udp_endpoint: true,
         save_integrity: true, integrity_update: true, clean_online_required: this.cleanOnlineRequired,
@@ -1752,11 +1861,13 @@ const HANDLERS = {
     do code = this.randomCode(6);
     while (this.host.sql.get('SELECT 1 AS x FROM rooms WHERE code = ?', code));
     this.host.sql.run(`INSERT INTO rooms (id, game, world, slots, flags, owner, code, key, ints, bin_int, bin_ext, created,
-      online_protocol, peak_members, platforms, difficulty) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`, id, att.game, msg.world,
-    msg.slots, (flags & ~FLAG_FULL) >>> 0, MEMBER_IDS[0], code, this.randomHex(16), JSON.stringify(ints), JSON.stringify(binInt),
-    JSON.stringify(binExt), this.host.now(), att.online_protocol ?? 0, platformBit(att.platform), difficulty);
+      online_protocol, peak_members, platforms, difficulty, clients) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`, id,
+    att.game, msg.world, msg.slots, (flags & ~FLAG_FULL) >>> 0, MEMBER_IDS[0], code, this.randomHex(16), JSON.stringify(ints),
+    JSON.stringify(binInt), JSON.stringify(binExt), this.host.now(), att.online_protocol ?? 0, platformBit(att.platform), difficulty,
+    clientBit(att.client, att.platform));
     this.insertMember(att, id, MEMBER_IDS[0], memberBin);
     this.track(() => this.metrics.count('rooms_created'));
+    this.track(() => this.metrics.shared('room_host_project', projectOf(att.client)));
     if (isStorySession(ints)) {
       this.track(() => this.metrics.count('story_rooms'));
       this.noteStoryParticipation(id, att, STORY_ROLES.host);
@@ -1852,6 +1963,10 @@ const HANDLERS = {
     this.host.sql.run('UPDATE rooms SET peak_members = MAX(peak_members, ?) WHERE id = ? AND peak_members > 0', members.length + 1,
       room.id);
     this.host.sql.run('UPDATE rooms SET platforms = platforms | ? WHERE id = ? AND platforms > 0', platformBit(att.platform), room.id);
+    this.host.sql.run('UPDATE rooms SET clients = clients | ? WHERE id = ? AND clients > 0', clientBit(att.client, att.platform),
+      room.id);
+    const hostProject = projectOf(members.find((m) => m.member === room.owner)?.client);
+    this.track(() => this.metrics.shared('join_projects', `${hostProject}>${projectOf(att.client)}`));
     const joined = this.memberView(this.memberRow(room.id, memberId));
     this.toRoom(room.id, { ev: 'room.member_joined', room: String(room.id), member: joined }, memberId);
     const roomId = room.id;
@@ -1899,8 +2014,10 @@ const HANDLERS = {
     }
     const udp = memberEndpoint(att);
     this.host.sql.run(`UPDATE members SET conn = ?, grace_until = NULL, held = '[]', name = ?, ip = ?, public_ip = ?, port = ?,
-      lan = ? WHERE room = ? AND member = ?`, att.cid, att.name, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan), roomId,
-      msg.member);
+      lan = ?, client = ? WHERE room = ? AND member = ?`, att.cid, att.name, udp.ip, udp.public_ip, udp.port, JSON.stringify(udp.lan),
+    att.client ?? '', roomId, msg.member);
+    this.host.sql.run('UPDATE rooms SET clients = clients | ? WHERE id = ? AND clients > 0', clientBit(att.client, att.platform),
+      roomId);
     att.room = roomId;
     att.member = msg.member;
     if (roomBossBattle(this.roomRow(roomId)) > 0) this.noteBossParty(roomId);
@@ -2136,7 +2253,7 @@ const HANDLERS = {
 
   // Anonymous party statistics (party.js): optional, sent by the room's owner on its own game connection, so a party is
   // counted once. Only class indexes are read; the sender's identity and room are used to check the request and are
-  // not kept with the counts. An identical repeat on the same connection is not counted again.
+  // not kept with the counts. An identical repeat in the same room is not counted again, whichever connection sends it.
   // Shared Boss Battle results (boss_telemetry.js), from a game or a statistics-only (presence false) connection: always
   // the signed-in account's own. A telemetry failure answers `unavailable` and leaves the rest of the lobby untouched.
   'device.report'(att, msg) {
@@ -2262,12 +2379,15 @@ const HANDLERS = {
     const room = this.roomRow(att.room);
     if (!room) fail('not_found');
     this.requireOwner(att, room);
-    if (party.classes.length > room.slots) fail('bad_request', 'party');
-    const signature = `${room.id}:${party.classes.join('')}:${party.host ?? '-'}`;
-    if (att.party === signature) return { counted: false };
+    const members = this.memberRows(room.id);
+    if (party.classes.length > Math.min(room.slots, members.length)) fail('bad_request', 'party');
+    // A digest held by the room, so a reconnect or a new owner does not count the same party again; gone with the room.
+    const signature = sha256Hex(`${this.salt}\n${room.id}\n${party.classes.join(',')}:${party.host ?? '-'}`).slice(0, 32);
+    if (room.party_report === signature) return { counted: false };
     this.limitPartyReport(att);
-    this.track(() => this.metrics.partyReport(party));
-    att.party = signature;
+    const attribution = { project: projectOf(att.client), room: roomClass(members.map((m) => projectOf(m.client))) };
+    this.track(() => this.metrics.partyReport(party, attribution));
+    this.host.sql.run('UPDATE rooms SET party_report = ? WHERE id = ?', signature, room.id);
     return { counted: true };
   },
 

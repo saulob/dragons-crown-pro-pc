@@ -19,6 +19,7 @@
   fetched at the pinned release and built once per ABI into build\android\openssl by tools\build-openssl-android.sh in an MSYS2 login shell; a build installs whichever
   of its packages (shell utilities, perl, make) is missing with MSYS2's pacman.
   Each run writes one log, build\logs\build\build_NNN.log, shared with tools\build.ps1's numbering.
+  Nothing reaches a device: for a test on one, run tools\build-android-device.ps1.
 .PARAMETER Configuration
   Debug: application ID io.github.dragonscrownpropc.dev, signed with the SDK's local debug keystore, never published.
   Release: application ID io.github.dragonscrownpropc. It is signed only when the four dcpRelease* Gradle properties
@@ -899,7 +900,12 @@ if ($Configuration -eq 'Release' -and $NoDist) {
 }
 
 Write-Host ''
-Write-Host "Install and watch the log (application ID $applicationId; device or emulator connected over ADB):"
-Write-Host "  adb install -r `"$apk`""
-Write-Host '  adb logcat -s DCP:V AndroidRuntime:E DEBUG:V libc:F'
+if ($Abi -eq 'arm64-v8a') {
+    Write-Host 'To test on your device (builds the signed release APK and copies it there):'
+    Write-Host '  .\tools\build-android-device.ps1'
+} else {
+    Write-Host "Install and watch the log (application ID $applicationId; emulator connected over ADB):"
+    Write-Host "  adb install -r `"$apk`""
+    Write-Host '  adb logcat -s DCP:V AndroidRuntime:E DEBUG:V libc:F'
+}
 Stop-BuildLog 0

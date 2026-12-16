@@ -100,6 +100,8 @@ export class Relay {
     if (att.abusive) return;
     this.lobby.diagnose('ws_binary_messages');
     if (!att.hello) return this.lobby.beforeHello(conn, att);
+    this.lobby.tally('client_traffic', `${att.project ?? 'unknown'}|relay`);
+    this.lobby.tally('client_traffic', `${att.project ?? 'unknown'}|relay_bytes`, bytes.length);
     if (!att.relay) return this.fault(conn, att, 'not_negotiated');
     const parsed = parseRelayFrame(bytes);
     if (parsed.error) return this.fault(conn, att, parsed.error);

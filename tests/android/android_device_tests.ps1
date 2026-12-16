@@ -521,6 +521,17 @@ catch { $timedOut = $_.Exception.Message -match 'did not finish within 2 s' }
 Test-Case $timedOut 'a process that does not end is stopped at its limit'
 
 $scriptText = Get-Content -LiteralPath (Join-Path $tools 'build-android-device.ps1') -Raw
+
+# This file loads every helper itself; a child that loads only the script's own shows one it forgot.
+$helpers = @([regex]::Matches($scriptText, "(?m)^\. \(Join-Path \`$PSScriptRoot '([^']+)'\)") | ForEach-Object { ". '$(Join-Path $tools $_.Groups[1].Value)'" })
+$probe = Join-Path $Scratch 'own-helpers.ps1'
+[IO.File]::WriteAllText($probe, (($helpers + @(
+        '$shell = (Get-Process -Id $PID).Path', '$script:Adb = $shell; $script:DeviceSerial = $null; $AdbTimeoutSeconds = 60',
+        '$adbRun = Invoke-Adb @(''-NoProfile'', ''-Command'', ''exit 4'')',
+        'exit ($adbRun.Code + (Invoke-ConsoleProcess $shell @(''-NoProfile'', ''-Command'', ''exit 3'') 60))')) -join "`n"))
+$own = Invoke-BoundedProcess (Get-BuildShell) @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $probe) 90
+Test-Case ($helpers.Count -ge 7 -and -not $own.TimedOut -and $own.ExitCode -eq 7) "build-android-device.ps1 loads what its adb and process calls need ($($own.Lines -join ' '))"
+
 Test-Case ($scriptText -notmatch "'(install|uninstall|monkey|reboot|root)'|shell', 'am'" -and $repo) 'build-android-device.ps1 runs no install, launch or device command of its own'
 
 if ($script:Failures) {

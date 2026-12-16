@@ -777,6 +777,14 @@ $desktopSame = @($desktopIcons | Where-Object { $_ -match '\.png$' -and (Test-Pa
     (Get-FileHash -LiteralPath (Join-Path $root $_)).Hash -eq (Get-FileHash -LiteralPath $iconSource).Hash })
 Test-Case ($desktopMissing.Count -eq 0 -and $desktopSame.Count -eq 0) "Android icon: the desktop icons and launcher art are present and are not the Android icon $($desktopMissing -join ', ')"
 
+# Project icons of the Online lists: the launcher's own embedding, the official artwork, nothing fetched.
+$desktopLauncherCmake = Get-Content -LiteralPath (Join-Path $root 'launcher\CMakeLists.txt') -Raw
+$openCrownIconPath = Join-Path $root 'assets\launcher\icons\opencrown.svg'
+Test-Case ($android.Contains('dcp_android_embed(kPageIconFiles page_icons assets/launcher/icons/*.svg packaging/icons/app-icon.svg)') -and
+    $desktopLauncherCmake.Contains('${PROJECT_SOURCE_DIR}/packaging/icons/app-icon.svg') -and (Test-Path -LiteralPath $openCrownIconPath) -and
+    -not (Test-Path -LiteralPath (Join-Path $root ('assets\launcher\icons\client' + '-crown.svg'))) -and
+    (Get-FileHash -LiteralPath $openCrownIconPath -Algorithm SHA256).Hash -eq 'BEE4189797715B9D92C16FDAF9D66FE7C4BF9D021003A3C1F574C6A7A2F82DEE') 'Android launcher: the project icons are the official artwork, embedded like the page icons and never fetched'
+
 # libpng: the desktop's release, pinned, fetched, built and licensed with the video core.
 $depsText = Get-Content -LiteralPath (Join-Path $root 'android\deps.txt') -Raw
 $noticesText = Get-Content -LiteralPath (Join-Path $root 'android\THIRD_PARTY_NOTICES.md') -Raw
