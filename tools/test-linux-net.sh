@@ -3,6 +3,7 @@
 # code, no window. tools/test.ps1 runs it through WSL; it works on any Linux with g++ and the OpenSSL headers.
 # Usage: tools/test-linux-net.sh [repository root [test group...]]
 set -u
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config test -- bash "$0" "$@"
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 shift $(($# > 0))
 work="$(mktemp -d)"

@@ -364,11 +364,12 @@ function Invoke-ValidationBlock([string]$Name, [string]$Group, [scriptblock]$Blo
     return $step
 }
 
-# The targets ninja still has work for: after a failed build their executables are older than the sources.
+# The targets that do not build: their executables are older than the sources. A dry run cannot tell, ninja stops it at
+# the CMake glob check, so each target is built again on its own.
 function Get-StaleTargets([string]$BuildDir, [string[]]$Targets) {
     foreach ($target in $Targets) {
-        $output = @(& ninja -C $BuildDir -n $target 2>&1)
-        if ($LASTEXITCODE -ne 0 -or -not ($output -match 'no work to do')) { $target }
+        $null = & ninja -C $BuildDir -j 4 $target 2>&1
+        if ($LASTEXITCODE -ne 0) { $target }
     }
 }
 

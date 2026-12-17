@@ -256,13 +256,9 @@ if ($SkipLinux) {
 } elseif (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     Skip $linux 'WSL is not installed'
 } else {
-    $distro = $null
-    foreach ($name in @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })) {
-        & wsl.exe -d $name --exec bash -c 'command -v g++ >/dev/null' 2>$null
-        if ($LASTEXITCODE -eq 0) { $distro = $name; break }
-    }
+    $distro = Find-LinuxDistro
     if (-not $distro) {
-        Skip $linux 'no WSL distribution has g++'
+        Skip $linux 'the WSL distribution UbuntuBuild is not registered'
     } else {
         $wslRoot = (& wsl.exe -d $distro --exec wslpath -u $root | Select-Object -First 1).Trim()
         $lines = @(& wsl.exe -d $distro --exec bash "$wslRoot/tools/test-linux-launcher.sh" $wslRoot 2>&1 | ForEach-Object { "$_" })

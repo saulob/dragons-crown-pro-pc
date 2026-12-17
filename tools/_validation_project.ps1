@@ -132,7 +132,7 @@ function Invoke-LinuxBuildStep([hashtable]$Context) {
     $name = 'Linux build (WSL)'
     if ($Context.SkipLinux) { Add-ValidationSkip $name 'LINUX' 'skipped' 'skipped with -SkipLinux' 'linux-build.log'; return }
     $linux = & $Context.LinuxDistro
-    if (-not $linux) { Add-ValidationSkip $name 'LINUX' 'blocked' 'no WSL distribution has g++ and the OpenSSL headers' 'linux-build.log'; return }
+    if (-not $linux) { Add-ValidationSkip $name 'LINUX' 'blocked' 'the WSL distribution UbuntuBuild is not registered' 'linux-build.log'; return }
     $null = Invoke-ValidationStep $name 'LINUX' 'wsl.exe' @('-d', $linux.Name, '--exec', 'bash', '-c',
         "cd '$($linux.Root)' && DCP_VALIDATION_CHILD=1 bash tools/build.sh 2>&1") 7200 'linux-build.log'
 }
@@ -208,7 +208,7 @@ function Invoke-ValidationReportTests([hashtable]$Context, [bool]$ShowVerbose) {
             $null = Invoke-ValidationStep $name 'WINDOWS' $shells[$name] @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $suite) 600
         }
         $linux = if ($Context.SkipLinux) { $null } else { & $Context.LinuxDistro }
-        if (-not $linux) { Add-ValidationSkip $linuxName 'LINUX' 'skipped' 'no WSL distribution, or -SkipLinux' }
+        if (-not $linux) { Add-ValidationSkip $linuxName 'LINUX' 'skipped' 'the WSL distribution UbuntuBuild is not registered, or -SkipLinux' }
         else {
             $null = Invoke-ValidationStep $linuxName 'LINUX' 'wsl.exe' @('-d', $linux.Name, '--exec', 'bash', '-c',
                 "cd '$($linux.Root)' && bash tests/validation_sh_tests.sh . 2>&1") 300

@@ -681,7 +681,7 @@ static void test_threads(Report *r) {
 #ifdef _WIN32
     HANDLE threads[JOB_THREADS];
     for (int i = 0; i < JOB_THREADS; ++i) {
-        jobs[i] = (ThreadJob){mix, (uint64_t)i << 32, 0};
+        jobs[i] = (ThreadJob){.mix = mix, .seed = (uint64_t)i << 32};
         threads[i] = CreateThread(NULL, STACK, thread_entry, &jobs[i], STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
         if (!threads[i]) break;
         started++;
@@ -696,7 +696,7 @@ static void test_threads(Report *r) {
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, STACK);
     for (int i = 0; i < JOB_THREADS; ++i) {
-        jobs[i] = (ThreadJob){mix, (uint64_t)i << 32, 0};
+        jobs[i] = (ThreadJob){.mix = mix, .seed = (uint64_t)i << 32};
         if (pthread_create(&threads[i], &attr, thread_entry, &jobs[i]) != 0) break;
         started++;
     }
@@ -757,7 +757,7 @@ static void test_host_entries(Report *r) {
     guest_cpu_stats(&before);
     int ran = 0, passed = 0;
     for (int i = 0; i < LIFETIME_THREADS; ++i) {
-        ThreadJob job = {mix, (uint64_t)i << 40, 0, i & 1};
+        ThreadJob job = {.mix = mix, .seed = (uint64_t)i << 40, .exit_twice = i & 1};
         ran += run_one_thread(&job);
         passed += job.ok;
     }

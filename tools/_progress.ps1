@@ -272,7 +272,7 @@ function Complete-ProgressGroup($R, [string]$State, [double]$Now, $Checks = $nul
 
 function Get-SlowestGroups($R, [int]$Count = 10) {
     $finished = Get-FinishedGroups $R
-    $ranked = @($finished | Where-Object { $_.State -ne 'SKIPPED' } | Sort-Object -Property @{ Expression = 'Seconds'; Descending = $true }, @{ Expression = 'Name'; Descending = $false })
+    $ranked = @($finished | Where-Object { $_.State -ne 'SKIPPED' -and $_.State -ne 'BLOCKED' } | Sort-Object -Property @{ Expression = 'Seconds'; Descending = $true }, @{ Expression = 'Name'; Descending = $false })
     return , @($ranked | Select-Object -First $Count)
 }
 

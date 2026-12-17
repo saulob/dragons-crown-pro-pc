@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release build environment of the Linux AppImage: Ubuntu 20.04, whose glibc (2.31) is the oldest the AppImage runs on
 # (tools/package-linux.sh rejects any shipped ELF that needs a newer one). Run once as root on a clean Ubuntu 20.04
-# machine, container or WSL distribution (docs/LINUX.md); it needs network access and changes system packages.
+# machine, container or WSL distribution (docs/LINUX.md); it needs network access and changes system packages. Not for UbuntuBuild: it is provisioned once for all projects.
 # Clang 20 and the GCC 14 C++ library come from apt.llvm.org and the ubuntu-toolchain-r PPA, whose signing keys are
 # checked by fingerprint. What 20.04 lacks or ships too old is built into /usr/local from pinned, verified sources.
 set -euo pipefail
@@ -27,6 +27,10 @@ TOOLCHAIN_KEY=60C317803A41BA51845E371A1E9377A2BA9EF27F
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 
+if [[ ${WSL_DISTRO_NAME:-} == UbuntuBuild && ${UB_FORCE_SETUP:-0} != 1 ]]; then
+    echo 'UbuntuBuild is provisioned once for all projects (ubuntu-build/docs/MIGRATION.md, ub-doctor checks it): nothing to do here.'
+    exit 0
+fi
 [[ $(id -u) == 0 ]] || die 'run as root'
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 20.04 ]] || die "this is $PRETTY_NAME, not Ubuntu 20.04"

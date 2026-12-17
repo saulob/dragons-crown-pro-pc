@@ -5,9 +5,10 @@
 #   tools/package-release-linux.sh [--clean] [--skip-build]
 #
 # A Windows drive is slow to build on and has no Unix file modes, so the sources are mirrored (only what changed) into
-# ${DCP_WSL_BUILD_DIR:-~/.cache/dragons-crown-pro-pc-build}, where tools/package-linux.sh builds and packages them.
-# Needs the build environment of packaging/linux/ci-deps.sh and rsync; nothing is installed here.
+# ${DCP_WSL_BUILD_DIR:-${UB_WORK:-~/.cache/dragons-crown-pro-pc-build}}, where tools/package-linux.sh builds and packages them.
+# Needs the build environment of UbuntuBuild (or of packaging/linux/ci-deps.sh) and rsync; nothing is installed here.
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config release -- bash "$0" "$@"
 source=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 clean=0 skip_build=0
 while (($#)); do
@@ -24,10 +25,10 @@ step() { printf '\n==> %s\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This needs Linux x86_64 (WSL2 on a 64-bit PC).'
-command -v rsync >/dev/null || die 'rsync is missing. Install it (sudo apt-get install rsync) or run packaging/linux/ci-deps.sh.'
+command -v rsync >/dev/null || die 'rsync is missing. UbuntuBuild is provisioned once for all projects (ub-doctor checks it); on another Ubuntu 20.04 machine run packaging/linux/ci-deps.sh.'
 
 cache_root=$(realpath -m -- "${XDG_CACHE_HOME:-$HOME/.cache}")
-mirror=$(realpath -m -- "${DCP_WSL_BUILD_DIR:-$cache_root/dragons-crown-pro-pc-build}")
+mirror=$(realpath -m -- "${DCP_WSL_BUILD_DIR:-${UB_WORK:-$cache_root/dragons-crown-pro-pc-build}}")
 home_dir=$(realpath -m -- "$HOME")
 [[ $mirror != / && $mirror != "$home_dir" && $mirror != "$cache_root" && $mirror != "$source" &&
    $mirror != "$source"/* && $source != "$mirror"/* ]] || die "Unsafe mirror directory: $mirror"

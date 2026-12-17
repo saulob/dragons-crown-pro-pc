@@ -20,7 +20,7 @@ PipeWire headers SDL needs to build those backends (SDL loads both at run time; 
 | `tools/build.sh --run` | starts the loader that was just built |
 | `tools/build.sh --validate-all` | the build, the tests and the Android checks that run on Linux, with one report |
 | `tools/package-linux.sh` | `dist/DragonsCrownProPC-v<version>-x86_64.AppImage` and `.sha256`; debug symbols in `dist/<name>-symbols/` (`--out-dir DIR` writes all three to DIR instead) |
-| `tools\package-release.ps1` (Windows) | the Windows ZIP and this AppImage, in one run: the AppImage is built in the WSL2 distribution `DcpFocalBuild` (`tools/package-release-linux.sh` mirrors the sources into `~/.cache/dragons-crown-pro-pc-build`, runs `package-linux.sh` there and copies the result back) |
+| `tools\package-release.ps1` (Windows) | the Windows ZIP and this AppImage, in one run: the AppImage is built in the WSL2 distribution `UbuntuBuild` (`tools/package-release-linux.sh` mirrors the sources into the build's work directory, `/var/lib/ubuntu-build/work/dcp/release` there and `~/.cache/dragons-crown-pro-pc-build` elsewhere, runs `package-linux.sh` there and copies the result back) |
 
 `tools/build.sh` shows its progress and a final report and keeps the full output in `build/logs/validation`
 (`latest/summary.txt`); `--verbose` prints everything, and CI output is not captured
@@ -36,14 +36,20 @@ systems get the bundled fallback C++ library. `.github/workflows/linux-appimage.
 container and opens its launcher on Debian 13, Fedora 42, Ubuntu 24.04, Arch and openSUSE, whose stock Vulkan loaders
 support 1.3 (20.04's does not); it is started by hand, publishes nothing and has not been run yet.
 
-To make the release environment in WSL2, import the Ubuntu 20.04.5 base image
+The release environment is the WSL2 distribution `UbuntuBuild` (Ubuntu 20.04, glibc 2.31), shared by several projects and
+provisioned once for all of them (`ub-doctor` checks it). A PC that has it needs nothing below: do not run `ci-deps.sh`
+on it. The Linux scripts enter `ub-run --project dcp` themselves (`--config release` for packaging, `--config test` for
+the tests), so each build has its own work directory, `/var/lib/ubuntu-build/work/dcp/<config>`, and a private `TMPDIR`;
+`DCP_WSL_BUILD_DIR` still overrides it.
+
+To make an equivalent environment on another PC, import the Ubuntu 20.04.5 base image
 (`ubuntu-base-20.04.5-base-amd64.tar.gz` from https://cdimage.ubuntu.com/ubuntu-base/releases/20.04/release/, SHA-256
-`60e216b60947653dc8989be3821380268315b99b2959c29882781541bfe5a426`, listed in that folder's signed `SHA256SUMS`) and
-prepare it once:
+`60e216b60947653dc8989be3821380268315b99b2959c29882781541bfe5a426`, listed in that folder's signed `SHA256SUMS`) under the
+name `tools\package-release.ps1` expects, and prepare it once:
 
 ```powershell
-wsl --import DcpFocalBuild <folder> ubuntu-base-20.04.5-base-amd64.tar.gz --version 2
-wsl -d DcpFocalBuild -u root -- bash packaging/linux/ci-deps.sh
+wsl --import UbuntuBuild <folder> ubuntu-base-20.04.5-base-amd64.tar.gz --version 2
+wsl -d UbuntuBuild -u root -- bash packaging/linux/ci-deps.sh
 ```
 
 Run the second command from the repository folder. A Docker `ubuntu:20.04` container works the same way.
@@ -165,7 +171,7 @@ The released upstream runtime stops when FUSE fails, so the project builds its o
 - `tools/build-appimage-runtime.sh` fetches the pinned commit, applies the patch and runs upstream's chroot build; it
   needs root or passwordless `sudo`, `git`, `tar`, `unshare` and network access, and rebuilds only when the pins, the patches or the
   script changed. The result must match the pinned SHA-256, otherwise packaging stops. `--check FILE` verifies a runtime or
-  a finished AppImage. `tools/package-linux.sh` runs both; `DcpFocalBuild` runs as root, so `tools/package-release.ps1` needs
+  a finished AppImage. `tools/package-linux.sh` runs both; `UbuntuBuild` runs as root, so `tools/package-release.ps1` needs
   nothing extra; the CI container is started with `--privileged` for the chroot and mounts.
 
 ## Verification

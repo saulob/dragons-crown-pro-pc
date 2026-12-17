@@ -66,6 +66,9 @@
   Builds and runs only the Android Drivers page launcher tests (the driver-page command of dcp-launcher-tests: driver selection,
   the GPU Memory Mode list in portrait and landscape by touch and controller) and, through WSL, tools/build.sh --launcher. No
   game, no window and no device. The normal run includes the same tests.
+.PARAMETER CharacterHighlight
+  Builds and runs only the Character Highlight tests on Windows and, through WSL, tools/build.sh --character-highlight. No game,
+  no window and no GPU. The -Full run includes the same tests.
 .PARAMETER GameInstall
   Builds and runs the headless installation and version management tests on Windows and on a configured Linux build in WSL.
   The tests use synthetic installations in isolated temporary directories.
@@ -244,7 +247,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$LauncherLobby, [switch]$DriverPage, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$LauncherLobby, [switch]$DriverPage, [switch]$CharacterHighlight, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
       [switch]$RecompLauncher, [string]$RecompLauncherBuildDir, [switch]$AndroidAll, [switch]$All, [switch]$AndroidTests, [switch]$ValidationReport, [switch]$FullValidationFix)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -414,17 +417,18 @@ function Get-EditorParity($Windows, $Linux) {
 }
 
 # Prints both platforms' Character Editor results, the composition rows and the parity line; returns the parity text.
-function Show-EditorValidation($Windows, $Linux, [string]$LinuxReason) {
+function Show-EditorValidation($Windows, $Linux, [string]$LinuxReason, [bool]$WindowsBlocked, [bool]$LinuxBlocked) {
     Write-Host ''
     Write-Host 'Character Editor release groups (the same dcp-save-editor-tests, runtime overlay and online appearance suites on both platforms):' -ForegroundColor Cyan
     Write-EditorRun 'windows' $Windows
-    foreach ($problem in @(Get-EditorProblems $Windows)) { Write-Host "  windows: $problem" -ForegroundColor Red; $failed.Add("Character Editor (windows): $problem") }
-    $parity = "SKIPPED ($LinuxReason)"
-    if ($Linux) {
+    if ($WindowsBlocked) { Write-Host '  windows: BLOCKED (the editor tests did not build)' -ForegroundColor Yellow }
+    else { foreach ($problem in @(Get-EditorProblems $Windows)) { Write-Host "  windows: $problem" -ForegroundColor Red; $failed.Add("Character Editor (windows): $problem") } }
+    $parity = if ($LinuxBlocked) { "BLOCKED ($LinuxReason)" } else { "SKIPPED ($LinuxReason)" }
+    if ($Linux -and -not $LinuxBlocked) {
         Write-EditorRun 'linux' $Linux
         foreach ($problem in @(Get-EditorProblems $Linux)) { Write-Host "  linux: $problem" -ForegroundColor Red; $failed.Add("Character Editor (linux): $problem") }
-        $differences = @(Get-EditorParity $Windows $Linux)
-        $parity = if ($differences.Count) { "FAIL ($($differences -join '; '))" } else {
+        $differences = @(if (-not $WindowsBlocked) { Get-EditorParity $Windows $Linux })
+        $parity = if ($WindowsBlocked) { 'BLOCKED (no Windows result)' } elseif ($differences.Count) { "FAIL ($($differences -join '; '))" } else {
             "PASS ($($Windows.Groups.Count) groups, $($Windows.Rows.Count) composition rows, $($Windows.Saves.Count) save rows, same states and evidence on both platforms)"
         }
         if ($differences.Count) { $failed.Add('Character Editor: Windows/Linux parity') }
@@ -486,7 +490,7 @@ function Get-LinuxTarget {
     else {
         $target.Distro = Find-LinuxDistro
         if ($target.Distro) { $target.Root = (& wsl.exe -d $target.Distro --exec wslpath -u $script:RepoRoot | Select-Object -First 1).Trim() }
-        else { $target.Skip = 'no WSL distribution has g++ and the OpenSSL headers' }
+        else { $target.Skip = 'the WSL distribution UbuntuBuild is not registered' }
     }
     $script:LinuxTarget = $target
     return $target
@@ -958,7 +962,7 @@ $defaultFocusGroups = [ordered]@{
     'dcp-online-hle-tests' = @('GROUP|appearance|PASS')
     'Android package validator tests' = @('PASS  Android launcher: the project icons are the official artwork, embedded like the page icons and never fetched')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $CharacterHighlight -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -970,6 +974,7 @@ $launcherRendererSuites = @('dcp-launcher-tests', 'dcp-launcher-startup-tests')
 $headlessCliSuites = @('dcp-launcher-tests')
 $launcherLobbySuites = @('dcp-launcher-tests')
 $driverPageSuites = @('dcp-launcher-tests')
+$characterHighlightSuites = @('dcp-character-highlight-tests')
 $fullValidationFixSuites = @('dcp-character-integrity-tests', 'dcp-incident-tests')
 $fullValidationFixTests = @('dcp-character-integrity-tests', 'dcp-incident-tests', 'tests\launcher_gate_tests.ps1', 'tests\angle_dependency_tests.ps1',
                             'tests\test_runner_tests.ps1', 'validation report tests')
@@ -1095,6 +1100,13 @@ if ($VoiceLanguage) {
             -Key 'Linux launcher tests (WSL)' -Lane 'linux' -Nominal 300)
     )
     $requiredSuites = $driverPageSuites
+} elseif ($CharacterHighlight) {
+    $tests = @(
+        ($tests | Where-Object { $characterHighlightSuites -contains $_.Exe })
+        (Test-Step 'Linux Character Highlight tests (WSL: tools/build.sh --character-highlight; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--character-highlight' } `
+            -Key 'Linux Character Highlight tests (WSL)' -Lane 'linux' -Nominal 120)
+    )
+    $requiredSuites = $characterHighlightSuites
 } elseif ($GameInstall) {
     $tests = @(
         (Test-Step 'game installation tests (ImGui source menus and removal dialogs, packages, recovery, switching, rollback, headless CLI)' 'dcp-game-install-tests'),
@@ -1278,7 +1290,7 @@ if ($tests.Exe -contains 'dcp-launcher-tests') {
 if ($AiCooking) {
     foreach ($suite in $aiCookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
 & ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
@@ -1374,7 +1386,7 @@ if ($VoiceLanguage) {
 }
 if ($BossBattleOnline) {
     Write-Host ''
-    Write-Host ('Boss Battle Online: {0} PASS, {1} FAIL' -f ($tests.Count - $failed.Count), $failed.Count) -ForegroundColor Cyan
+    Write-Host "Boss Battle Online: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1384,7 +1396,7 @@ if ($BossBattleOnline) {
 }
 if ($BossBattleTelemetry) {
     Write-Host ''
-    Write-Host ('Boss Battle Telemetry: {0} PASS, {1} FAIL' -f ($tests.Count - $failed.Count), $failed.Count) -ForegroundColor Cyan
+    Write-Host "Boss Battle Telemetry: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1394,7 +1406,7 @@ if ($BossBattleTelemetry) {
 }
 if ($Leaderboards) {
     Write-Host ''
-    Write-Host ('Leaderboards: {0} PASS, {1} FAIL' -f ($tests.Count - $failed.Count), $failed.Count) -ForegroundColor Cyan
+    Write-Host "Leaderboards: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1461,6 +1473,17 @@ if ($LauncherLobby) {
     Write-Host 'Unified Lobby tests passed.' -ForegroundColor Green
     exit 0
 }
+if ($CharacterHighlight) {
+    Write-Host ''
+    Write-Host "Character Highlight: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
+    foreach ($key in $skipped.Keys) { Write-Host "$key skipped ($($skipped[$key]))" -ForegroundColor Yellow }
+    if ($failed.Count -gt 0) {
+        Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host 'Character Highlight tests passed.' -ForegroundColor Green
+    exit 0
+}
 if ($DriverPage) {
     $driverLine = @($captured['dcp-launcher-tests driver-page']) | Where-Object { "$_" -like 'GROUP|launcher-driver-page|*' } | Select-Object -First 1
     $driverState = if ($driverLine) { "$driverLine".Split('|')[2] } else { 'FAIL (no result)' }
@@ -1496,7 +1519,7 @@ if ($SavePage) {
         }
     }
     Write-Host ''
-    Write-Host ('Save page: {0} PASS, {1} FAIL, {2} SKIPPED' -f ($tests.Count - $failed.Count - $skipped.Count), $failed.Count, $skipped.Count) -ForegroundColor Cyan
+    Write-Host "Save page: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1513,7 +1536,7 @@ if ($AppearanceStore) {
         }
     }
     Write-Host ''
-    Write-Host ('Appearance store: {0} PASS, {1} FAIL, {2} SKIPPED' -f ($tests.Count - $failed.Count - $skipped.Count), $failed.Count, $skipped.Count) -ForegroundColor Cyan
+    Write-Host "Appearance store: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1532,7 +1555,7 @@ if ($AppearancePoses) {
         }
     }
     Write-Host ''
-    Write-Host ('Appearance poses: {0} PASS, {1} FAIL, {2} SKIPPED' -f ($tests.Count - $failed.Count - $skipped.Count), $failed.Count, $skipped.Count) -ForegroundColor Cyan
+    Write-Host "Appearance poses: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1634,7 +1657,7 @@ if ($BuildParity) {
     }
     foreach ($line in @($parityLines | Where-Object { "$_" -like 'CONTRACT-DIFFERENCE|*' -or "$_" -like 'PARITY-FEATURE|*' -or "$_" -like 'contract: *' })) { Write-Host "  $line" }
     Write-Host ''
-    Write-Host ('Build parity: {0} PASS, {1} FAIL' -f ($tests.Count - $failed.Count), $failed.Count) -ForegroundColor Cyan
+    Write-Host "Build parity: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1680,7 +1703,7 @@ if ($AiCooking) {
         if ($skipped.ContainsKey($name)) { Write-Host "  ${name}: SKIPPED ($($skipped[$name]))" -ForegroundColor Yellow }
     }
     Write-Host ''
-    Write-Host ('AI Companion Cooking: {0} PASS, {1} FAIL' -f ($tests.Count - $failed.Count), $failed.Count) -ForegroundColor Cyan
+    Write-Host "AI Companion Cooking: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
@@ -1774,14 +1797,12 @@ if ($useDefaultFocus) {
     foreach ($test in $tests) {
         $name = Get-TestName $test
         if ($name -like 'Linux *') { continue }
-        $status = if ($skipped.ContainsKey($name)) { "SKIPPED ($($skipped[$name]))" } elseif ($failed.Contains($name)) { "FAIL ($(Format-ExitCode $exitCodes[$name]))" } else { 'PASS' }
+        $status = if (Test-Blocked $name) { "BLOCKED ($($skipped[$name]))" } elseif ($skipped.ContainsKey($name)) { "SKIPPED ($($skipped[$name]))" } elseif ($failed.Contains($name)) { "FAIL ($(Format-ExitCode $exitCodes[$name]))" } else { 'PASS' }
         $color = if ($skipped.ContainsKey($name)) { 'Yellow' } elseif ($failed.Contains($name)) { 'Red' } else { 'Green' }
         Write-Host ("  Windows {0}: {1}" -f $name, $status) -ForegroundColor $color
     }
     $focusNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { $_ -notlike 'Linux *' })
-    $focusSkipped = @($focusNames | Where-Object { $skipped.ContainsKey($_) }).Count
-    $focusFailed = @($focusNames | Where-Object { $failed.Contains($_) }).Count
-    Write-Host ("  Windows: {0} PASS, {1} FAIL, {2} SKIP, 0 BLOCKED (a skipped test did not run and is never counted as PASS)" -f ($focusNames.Count - $focusSkipped - $focusFailed), $focusFailed, $focusSkipped)
+    Write-Host "  Windows: $((Get-RunCounts $focusNames $failed $skipped).Text) (a test that did not run is never counted as PASS)"
     if ($linuxFocus -and $skipped.ContainsKey($linuxFocus)) {
         Write-Host "  ${linuxFocus}: SKIPPED ($($skipped[$linuxFocus]))" -ForegroundColor Yellow
     } elseif ($linuxFocus -and $failed.Contains($linuxFocus)) {
@@ -1797,11 +1818,17 @@ if ($useDefaultFocus) {
     exit 0
 }
 $parityOutput = @($captured['dcp-build-parity-tests'])
+# Verdicts whose data never existed: they keep the run from passing without being counted as regressions.
+$blockedChecks = New-Object System.Collections.Generic.List[string]
+$parityBlocked = Test-Blocked 'dcp-build-parity-tests'
 
 Write-Host ''
 Write-Host 'Build parity:' -ForegroundColor Cyan
 $rows = @($parityOutput | Where-Object { $_ -like 'PARITY-BUILD|*' } | ForEach-Object { ,$_.Split('|') })
-if ($rows.Count -eq 0) {
+if ($parityBlocked) {
+    Write-Host '  BLOCKED: dcp-build-parity-tests did not build' -ForegroundColor Yellow
+    $blockedChecks.Add('build parity')
+} elseif ($rows.Count -eq 0) {
     Write-Host '  no result from dcp-build-parity-tests' -ForegroundColor Red
     if (-not $failed.Contains('dcp-build-parity-tests')) { $failed.Add('dcp-build-parity-tests') }
 }
@@ -1811,7 +1838,7 @@ foreach ($row in $rows) {
     if ($status -notlike 'FAIL*' -and -not $good) { $status = 'FAIL (a shared parity test failed)' }
     Write-Host ('  {0,-34} {1} ({2})' -f $row[1], $status, $row[3]) -ForegroundColor $(if ($good) { 'Green' } else { 'Red' })
 }
-foreach ($name in $supportedBuilds) {
+foreach ($name in @(if (-not $parityBlocked) { $supportedBuilds })) {
     $row = $rows | Where-Object { $_[1] -eq $name } | Select-Object -First 1
     if (-not $row -or $row[2] -ne 'PASS') {
         Write-Host "  $name did not PASS the automated parity contract" -ForegroundColor Red
@@ -1836,7 +1863,13 @@ if ($linuxMatrixName -and $captured.ContainsKey($linuxMatrixName)) { $matrices['
 $windowsEditor = Read-EditorRun @($captured['dcp-save-editor-tests release'] + $captured['dcp-runtime-overlay-tests'] + $captured['dcp-appearance-online-tests'])
 $linuxEditor = if ($matrices.Contains('linux')) { Read-EditorRun @($captured[$linuxMatrixName]) } else { $null }
 $linuxReason = if ($linuxMatrixName -and $skipped.ContainsKey($linuxMatrixName)) { $skipped[$linuxMatrixName] } else { 'the Linux gate did not run' }
-$editorParity = Show-EditorValidation $windowsEditor $linuxEditor $linuxReason
+$editorBlocked = Test-Blocked 'dcp-save-editor-tests release', 'dcp-runtime-overlay-tests', 'dcp-appearance-online-tests'
+# A gate that failed before printing its tables left nothing to compare.
+$linuxGateFailed = $linuxMatrixName -and $failed.Contains($linuxMatrixName)
+$linuxEditorBlocked = $linuxGateFailed -and (-not $linuxEditor -or $linuxEditor.Rows.Count -eq 0)
+$linuxHooksBlocked = $linuxGateFailed -and (-not $matrices.Contains('linux') -or $matrices['linux'].Count -eq 0)
+if ($linuxEditorBlocked -or $linuxHooksBlocked) { $linuxReason = 'the Linux gate failed before it printed its results' }
+$editorParity = Show-EditorValidation $windowsEditor $linuxEditor $linuxReason $editorBlocked $linuxEditorBlocked
 
 # Every supported build, with how deep its validation went: PASS_REAL needs the build's executable and archives, PASS_SYNTHETIC
 # is the same production code on synthetic executables and fixtures.
@@ -1845,7 +1878,9 @@ foreach ($line in @($captured['dcp-online-builds-tests'])) {
     $parts = "$line".Trim().Split('|')
     if ($parts.Count -ge 4 -and $parts[0] -eq 'ONLINE-BUILD') { $onlineStatic[$parts[2]] = ($parts[3] -replace '^structural=', '') -eq 'PASS' }
 }
-$commsSynthetic = -not @('dcp-comms-tests', 'dcp-comms-session-tests', 'dcp-comms-session-runtime-tests', 'dcp-comms-wheel-ui-tests' | Where-Object { $failed.Contains($_) })
+$commsSuites = 'dcp-comms-tests', 'dcp-comms-session-tests', 'dcp-comms-session-runtime-tests', 'dcp-comms-wheel-ui-tests'
+$commsSynthetic = -not @($commsSuites | Where-Object { $failed.Contains($_) -or (Test-Blocked $_) })
+$staticBlocked = Test-Blocked 'dcp-online-builds-tests'
 function Get-EditorState($Run, [string]$Name) {
     if (-not $Run) { return 'SKIPPED' }
     $own = @($Run.Rows | Where-Object { $Name.StartsWith("$($_.Build) ") })
@@ -1867,17 +1902,27 @@ foreach ($name in $matrixBuilds) {
     $save = if (-not $saveKey -or $windowsEditor.Saves[$saveKey].Result -ne 'PASS') { 'FAIL' } elseif ($windowsEditor.Saves[$saveKey].Evidence -eq 'real') { 'PASS_REAL' } else { 'PASS_SYNTHETIC' }
     $windowsState = Get-EditorState $windowsEditor $name
     $linuxState = Get-EditorState $linuxEditor $name
+    if ($editorBlocked) { $windowsState = $composition = $save = 'BLOCKED' }
+    if ($linuxEditorBlocked) { $linuxState = 'BLOCKED' }
+    if ($parityBlocked) { $hooks = $quick = $online = 'BLOCKED' }
+    elseif ($hookRow) {
+        if ($hookRow[3] -eq 'SYNTHETIC' -and ($staticBlocked -or (Test-Blocked $commsSuites))) { $quick = 'BLOCKED' }
+        if ($hookRow[4] -eq 'SYNTHETIC' -and $staticBlocked) { $online = 'BLOCKED' }
+    }
     $cells = @($windowsState, $linuxState, $composition, $save, $quick, $online, $hooks)
-    $level = if ($hooks -eq 'PASS_REAL') { 'REAL' } else { 'SYNTHETIC' }
-    $result = if ($cells -contains 'FAIL') { 'FAIL' } else { 'PASS' }
+    $level = if ($hooks -eq 'BLOCKED') { 'NONE' } elseif ($hooks -eq 'PASS_REAL') { 'REAL' } else { 'SYNTHETIC' }
+    $result = if ($cells -contains 'FAIL') { 'FAIL' } elseif ($cells -contains 'BLOCKED') { 'BLOCKED' } else { 'PASS' }
     if ($result -eq 'FAIL') { $failed.Add("validation matrix: $name") }
-    Write-Host ('  ' + (@($name) + $cells + @($level, $result) -join '|')) -ForegroundColor $(if ($result -eq 'PASS') { 'Green' } else { 'Red' })
+    if ($result -eq 'BLOCKED') { $blockedChecks.Add("validation matrix: $name") }
+    Write-Host ('  ' + (@($name) + $cells + @($level, $result) -join '|')) -ForegroundColor $(if ($result -eq 'PASS') { 'Green' } elseif ($result -eq 'BLOCKED') { 'Yellow' } else { 'Red' })
 }
 foreach ($name in @($matrices['windows'].Keys | Where-Object { $matrixBuilds -notcontains $_ })) {
     Write-Host "  $name|not in the supported build list" -ForegroundColor Red
     $failed.Add("validation matrix: $name unexpected")
 }
-$matrixParity = if (-not $matrices.Contains('linux')) {
+$matrixParity = if ($parityBlocked -or $linuxHooksBlocked) {
+    'BLOCKED (one platform has no hook table to compare)'
+} elseif (-not $matrices.Contains('linux')) {
     "SKIPPED ($linuxReason)"
 } else {
     $differences = @($matrixBuilds | Where-Object {
@@ -1888,10 +1933,13 @@ $matrixParity = if (-not $matrices.Contains('linux')) {
 }
 Write-Host "  Windows/Linux hook matrix parity: $matrixParity" -ForegroundColor $(if ($matrixParity -like 'PASS*') { 'Green' } elseif ($matrixParity -like 'FAIL*') { 'Red' } else { 'Yellow' })
 if ($matrixParity -like 'FAIL*') { $failed.Add('release matrix: Windows/Linux parity') }
+if ($matrixParity -like 'BLOCKED*') { $blockedChecks.Add('release matrix: Windows/Linux parity') }
 Write-Host ''
 Write-Host 'Global feature parity:' -ForegroundColor Cyan
 $features = @($parityOutput | Where-Object { $_ -like 'PARITY-FEATURE|*' } | ForEach-Object { ,$_.Split('|') })
-if ($features.Count -eq 0) {
+if ($parityBlocked) {
+    Write-Host '  BLOCKED: dcp-build-parity-tests did not build' -ForegroundColor Yellow
+} elseif ($features.Count -eq 0) {
     Write-Host '  no result from dcp-build-parity-tests' -ForegroundColor Red
     if (-not $failed.Contains('dcp-build-parity-tests')) { $failed.Add('dcp-build-parity-tests') }
 }
@@ -1904,7 +1952,8 @@ foreach ($row in $features) {
 Write-Host ''
 Write-Host 'Eight-build online parity (structural = same code path and tables; runtime = local boot image inspected; no game is started):' -ForegroundColor Cyan
 $buildRows = @($captured['dcp-online-builds-tests'] | Where-Object { $_ -like 'ONLINE-BUILD|*' } | ForEach-Object { ,$_.Split('|') })
-if ($buildRows.Count -eq 0 -and -not $failed.Contains('dcp-online-builds-tests')) { $failed.Add('dcp-online-builds-tests') }
+if ($staticBlocked) { Write-Host '  BLOCKED: dcp-online-builds-tests did not build' -ForegroundColor Yellow }
+elseif ($buildRows.Count -eq 0 -and -not $failed.Contains('dcp-online-builds-tests')) { $failed.Add('dcp-online-builds-tests') }
 foreach ($row in $buildRows) {
     $structural = $row[3] -replace '^structural=', ''
     $runtime = $row[4] -replace '^runtime=', ''
@@ -1938,6 +1987,7 @@ if ($lobbyProblem -and $net.ContainsKey('lobby-binary')) { $net['lobby-binary'] 
 function Block-Name([string]$Prefix) { @($skipped.Keys + $captured.Keys) | Where-Object { $_ -like "$Prefix*" } | Select-Object -First 1 }
 function Block-State([string]$Name) {
     if (-not $Name) { return 'NOT RUN' }
+    if (Test-Blocked $Name) { return 'BLOCKED' }
     if ($skipped.ContainsKey($Name)) { return 'SKIPPED' }
     if ($failed.Contains($Name)) { return 'FAIL' }
     return 'PASS'
@@ -2026,11 +2076,21 @@ $summary = [ordered]@{
 }
 Write-Host ''
 Write-Host 'Online relay summary:' -ForegroundColor Cyan
-foreach ($entry in $summary.GetEnumerator()) {
-    $good = $entry.Value -like 'PASS*'
-    $color = if ($entry.Value -like 'FAIL*' -or $entry.Value -like 'NOT RUN*') { 'Red' } elseif ($good) { 'Green' } else { 'Yellow' }
-    Write-Host ('  {0,-30} {1}' -f ($entry.Key + ':'), $entry.Value) -ForegroundColor $color
-    if ($entry.Value -like 'FAIL*' -or $entry.Value -like 'NOT RUN*') { if (-not $failed.Contains("summary: $($entry.Key)")) { $failed.Add("summary: $($entry.Key)") } }
+$summarySources = @{
+    'Worker relay' = $workerName; 'Worker address security' = $workerName; 'Public endpoint budget' = $workerName
+    'Endpoint path, global IPv6' = 'endpoint path IPv6'; 'Endpoint path, public IPv4' = 'endpoint path IPv4'; 'Endpoint path, issue #75' = 'endpoint path issue 75'
+    'Online HLE' = 'dcp-online-hle-tests'; 'Linux net tests (WSL)' = $linuxName; 'Linux WebSocket round trip' = $linuxName
+    'Linux gate (build.sh --test-only)' = $linuxGateName; '8-build structural parity' = 'dcp-online-builds-tests'; '8-build runtime validation' = 'dcp-online-builds-tests'
+}
+foreach ($entry in @($summary.GetEnumerator())) {
+    $value = $entry.Value
+    $source = if ($summarySources.ContainsKey($entry.Key)) { $summarySources[$entry.Key] } else { 'dcp-net-tests' }
+    if (Test-Blocked $source) { $value = "BLOCKED ($source did not build)" }
+    $bad = $value -like 'FAIL*' -or $value -like 'NOT RUN*'
+    $color = if ($bad) { 'Red' } elseif ($value -like 'PASS*') { 'Green' } else { 'Yellow' }
+    Write-Host ('  {0,-30} {1}' -f ($entry.Key + ':'), $value) -ForegroundColor $color
+    if ($value -like 'BLOCKED*') { $blockedChecks.Add("summary: $($entry.Key)") }
+    if ($bad) { if (-not $failed.Contains("summary: $($entry.Key)")) { $failed.Add("summary: $($entry.Key)") } }
 }
 $launcherCore = 'dcp-launcher-tests'
 $launcherGate = 'tests\launcher_gate_tests.ps1'
@@ -2051,7 +2111,9 @@ function Get-LauncherRow([string[]]$Groups) {
     $reasons = @()
     foreach ($group in $Groups) {
         $owner = if ($launcherGateGroups -contains $group) { $launcherGate } else { $launcherCore }
-        if (-not $launcherState.ContainsKey($group)) {
+        if (-not $launcherState.ContainsKey($group) -and (Test-Blocked $owner)) {
+            $states += 'BLOCKED'
+        } elseif (-not $launcherState.ContainsKey($group)) {
             $states += 'FAIL'
             $code = if ($exitCodes.ContainsKey($owner)) { ", $(Format-ExitCode $exitCodes[$owner])" } else { '' }
             $reasons += "$group reported nothing from $owner$code"
@@ -2061,11 +2123,13 @@ function Get-LauncherRow([string[]]$Groups) {
         }
     }
     if ($states -contains 'FAIL') { return $(if ($reasons.Count) { "FAIL ($($reasons -join '; '))" } else { 'FAIL' }) }
+    if ($states -contains 'BLOCKED') { return 'BLOCKED (the launcher tests did not build)' }
     if ($states -contains 'SKIPPED') { return "PASS (part skipped: $($reasons -join '; '))" }
     return 'PASS'
 }
 $coreChecks = @($captured[$launcherCore] | Where-Object { $_ -match '^\d+ checks, \d+ failed$' }) | Select-Object -First 1
-$coreRow = if ($failed.Contains($launcherCore)) { "FAIL ($(Format-ExitCode $exitCodes[$launcherCore]))" }
+$coreRow = if (Test-Blocked $launcherCore) { 'BLOCKED (the launcher tests did not build)' }
+           elseif ($failed.Contains($launcherCore)) { "FAIL ($(Format-ExitCode $exitCodes[$launcherCore]))" }
            elseif (-not $coreChecks) { 'FAIL (the launcher test executable printed no result)' }
            else { "PASS ($coreChecks)" }
 $launcherSummary = [ordered]@{
@@ -2095,16 +2159,17 @@ Write-Host 'Launcher UI (structural and geometric invariants; the look itself is
 foreach ($entry in $launcherSummary.GetEnumerator()) {
     $color = if ($entry.Value -like 'FAIL*') { 'Red' } elseif ($entry.Value -eq 'PASS' -or $entry.Value -like 'PASS (*checks*') { 'Green' } else { 'Yellow' }
     Write-Host ('  {0,-28} {1}' -f ($entry.Key + ':'), $entry.Value) -ForegroundColor $color
+    if ($entry.Value -like 'BLOCKED*') { $blockedChecks.Add("launcher: $($entry.Key)") }
     if ($entry.Value -like 'FAIL*') {
         $row = "launcher: $($entry.Key)"
         Add-FailedRow $failed $failedRows $row @($launcherCore, $launcherGate)
     }
 }
-$ranCount = $tests.Count - $skipped.Count
 Write-Host ''
-Write-Host ('Result: {0} PASS, {1} FAIL, {2} SKIPPED, {3} BLOCKED' -f ($ranCount - $failed.Count), $failed.Count, $skipped.Count, 0) -ForegroundColor Cyan
-foreach ($name in $skipped.Keys) { Write-Host "  SKIPPED: $name ($($skipped[$name]))" -ForegroundColor Yellow }
-if ($failed.Count -gt 0) {
+Write-Host "Result: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
+foreach ($name in $skipped.Keys) { Write-Host "  $(if (Test-Blocked $name) { 'BLOCKED' } else { 'SKIPPED' }): $name ($($skipped[$name]))" -ForegroundColor Yellow }
+if ($blockedChecks.Count -gt 0) { Write-Host ('BLOCKED checks (no data to judge): ' + ($blockedChecks -join ', ')) -ForegroundColor Yellow }
+if ($failed.Count -gt 0 -or $blockedChecks.Count -gt 0 -or $script:BlockedGroups.Count -gt 0) {
     Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
     if ($failedRows.Count -gt 0) { Write-Host ('  Failed rows inside those suites: ' + ($failedRows -join ', ')) -ForegroundColor Red }
     exit 1

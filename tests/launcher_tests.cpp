@@ -6596,13 +6596,13 @@ void TestDriverOrderAndMemoryMode() {
             memory_combo = ImGui::GetID("##gpu_memory_mode");
         };
     };
-    WatchImGuiErrors();
     for (const LogicalWindow& window : {kPhonePortrait, kPhoneLandscape}) {
         driver.catalog = android_driver::Parse(kTurnipCatalog);
         driver.device.chip_id = 0x44050001;
         driver.busy = false;
         sent.clear();
         HeadlessLauncher ui(window, 1.0f, display, configure);
+        WatchImGuiErrors();
         ui.Frames(3);
 
         const auto list = [](ImGuiID combo) -> ImGuiWindow* {
@@ -6674,11 +6674,13 @@ void TestDriverOrderAndMemoryMode() {
         driver.catalog.request = "auto";
         ui.Frames(2);
         CHECK(find(column(ui.PageBody()), memory_combo) == nullptr);
+        CHECK(g_imgui_errors == 0);
     }
 
     driver.catalog = android_driver::Parse(kTurnipCatalog);
     driver.busy = false;
     HeadlessLauncher ui(kPhonePortrait, 1.0f, display, configure);
+    WatchImGuiErrors();
     ui.Frames(3);
     driver.OpenDetails();
     ui.Frames(3);

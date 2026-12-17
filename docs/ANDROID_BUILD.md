@@ -34,7 +34,7 @@ FEXCore (its libc++ has no `std::atomic_ref`), so the project uses NDK r30 (see
 | compileSdk / targetSdk | 35 / 35 | `android/app/build.gradle` |
 | minSdk | 30 | `memfd_create` and stable scoped storage from API 30 |
 | build-tools | 35.0.0 | `zipalign`, `apksigner` in the verification step |
-| Package version | the project `VERSION` in `CMakeLists.txt` (currently 2.0.0), name suffix `-android-dev` | parsed by `android/app/build.gradle` |
+| Package version | the project `VERSION` in `CMakeLists.txt` (currently 2.1.0), name suffix `-android-dev` | parsed by `android/app/build.gradle` |
 | Application id | `io.github.dragonscrownpropc.dev` (development id) | `android/app/build.gradle` |
 
 No `gradle-wrapper.jar` is committed. `tools/build-android.ps1` runs an installed Gradle 8.9 (on `PATH`, or the
@@ -341,9 +341,9 @@ is not rebuilt for this.
 
 **Bundled drivers** (catalog, pins and licenses in `android/drivers/` and `android/licenses/drivers/`; described in
 [ANDROID_VULKAN.md](ANDROID_VULKAN.md#drivers)): Mesa Turnip 26.3.1, Mesa Turnip Legacy 26.3.1, Turnip faux123 1.3.1,
-PanVK Faux123 2.0.0, PanVK JimVulkan r10 and PanVK Kbase 26.3.1. The build stops if a descriptor is invalid
-(exactly one `bundled` and one `legacy` driver, no repeated package or library), or a package, library or license does
-not match it. The six take 28.5 MB of the APK, an estimated 26.6 MB more than in 2.0.0. They are stored once each in the APK and extracted on
+Stable Turnip v2 (Mesa 26.2.3), PanVK Faux123 2.0.0, PanVK JimVulkan r10 and PanVK Kbase 26.3.1. The build stops if a
+descriptor is invalid (exactly one `bundled` and one `legacy` driver, no repeated package or library), or a package,
+library or license does not match it. The seven take an estimated 31.2 MB of the APK, 29.3 MB more than in 2.0.0. They are stored once each in the APK and extracted on
 the device only when a start needs one; nothing is downloaded at run time.
 
 A build with all of them, and the tests:
@@ -420,8 +420,8 @@ Two messages in the log are not errors and are left as they are:
 |---|---|---|
 | Application ID | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc` |
 | Launcher label | Dragon's Crown Pro PC (Android dev) | Dragon's Crown Pro PC |
-| versionName | `<version>-android-dev` | `<version>` (2.0.0) |
-| versionCode | major × 10000 + minor × 100 + patch (20000) | the same |
+| versionName | `<version>-android-dev` | `<version>` (2.1.0) |
+| versionCode | major × 10000 + minor × 100 + patch (20100) | the same |
 | Signed with | the SDK's local debug keystore | the maintainer's release key, configured outside the repository |
 
 The version comes only from `project(VERSION)` in `CMakeLists.txt`. Debug keeps the development ID through

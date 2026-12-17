@@ -1,14 +1,14 @@
 # Android Vulkan
 
 Status: **the Android app runs the desktop Vulkan video core. Seven driver packages (Turnip for Adreno, experimental
-PanVK for Mali) are bundled from 2.1.0, in preparation; none of them is validated with this game on a device.**
+PanVK for Mali) are bundled from 2.1.0; none of them is validated with this game on a device.**
 Renderer behaviour on the desktop is described in [GRAPHICS.md](GRAPHICS.md); this document covers what changes on
 Android phones. Drivers, their selection, import, compatibility and recovery are in [Drivers](#drivers); the sections
 under [Bring-up records](#bring-up-records) are dated and superseded where they disagree with the rest.
 
 ## Drivers
 
-From 2.1.0 (in preparation) every `-Gpu` arm64 APK carries seven Vulkan driver packages next to the phone's own driver.
+From 2.1.0 every `-Gpu` arm64 APK carries seven Vulkan driver packages next to the phone's own driver.
 The player downloads nothing extra, needs no root, and the driver installed in Android is never changed: a bundled or
 imported driver is loaded only into the game's own process through libadrenotools. Only PanVK Faux123 2.0.0 has run the
 game correctly on a phone so far, on one Mali-G57 model ([results](#driver-results-on-the-realme-10)); the rest of what

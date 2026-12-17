@@ -5,13 +5,11 @@ $ErrorActionPreference = 'Stop'
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
-# A WSL distribution that can build the Linux side, or $null.
+# UbuntuBuild when it is registered, or $null: the Linux side builds nowhere else.
 function Find-LinuxDistro {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
-    foreach ($name in @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })) {
-        & wsl.exe -d $name --exec bash -c 'command -v g++ >/dev/null && test -f /usr/include/openssl/ssl.h' 2>$null
-        if ($LASTEXITCODE -eq 0) { return $name }
-    }
+    $registered = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
+    if ($registered -contains 'UbuntuBuild') { return 'UbuntuBuild' }
     return $null
 }
 

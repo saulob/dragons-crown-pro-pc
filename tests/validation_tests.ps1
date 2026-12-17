@@ -347,10 +347,10 @@ function Invoke-AndroidDeviceDeploy($options) {
     $distro = $null
     if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
         $listed = Invoke-Wsl @('--list', '--quiet')
-        $distro = $listed.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -notlike 'docker*' } |
+        $distro = $listed.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -eq 'UbuntuBuild' } |
             Where-Object { (Invoke-Wsl @('-d', $_, '--exec', 'bash', '-c', 'true')).Code -eq 0 } | Select-Object -First 1
     }
-    if (-not $distro) { Write-Output 'WSL interruption: SKIPPED (no WSL distribution)' }
+    if (-not $distro) { Write-Output 'WSL interruption: SKIPPED (UbuntuBuild is not registered)' }
     else {
         function Test-LinuxAlive([string]$Id) { return (Invoke-Wsl @('-d', $distro, '--exec', 'bash', '-c', "kill -0 $Id")).Code -eq 0 }
         $outside = New-Object System.Diagnostics.ProcessStartInfo('wsl.exe')
@@ -456,6 +456,15 @@ exit 0
     $noLinux = Invoke-Orchestration $true '' $false
     Check ($noLinux.Results['Linux build (WSL)'] -eq 'blocked' -and $noLinux.Code -eq 1) 'a required Linux build without WSL is blocked, not passed'
     Check ("$(Get-RealApkState)" -ceq $realApks) 'the real APKs and their records are untouched'
+
+    # After a failed build only the targets that fail on their own are stale. A dry run would name them all.
+    function Get-Stale {
+        function ninja { $global:LASTEXITCODE = $(if ($args[-1] -eq 'broken') { 1 } else { 0 }); if ($args -contains '-n') { $global:LASTEXITCODE = 0; '[1/2] Re-running CMake...' } }
+        . (Join-Path $PSScriptRoot '..\tools\_validation.ps1')
+        @(Get-StaleTargets $work @('built', 'broken', 'also-built'))
+    }
+    $stale = @(Get-Stale)
+    Check (($stale -join ',') -eq 'broken') "only the target that does not build is stale: $($stale -join ',')"
 } finally {
     [Console]::SetOut($console)
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }

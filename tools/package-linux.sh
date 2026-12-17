@@ -8,10 +8,11 @@
 #   tools/package-linux.sh --verify DIR check an existing AppDir
 #
 # Needs patchelf, binutils, curl, git and dpkg (Debian/Ubuntu: licence texts come from the packages of the bundled
-# libraries). Build on Ubuntu 20.04 (packaging/linux/ci-deps.sh): the glibc of the build host is the oldest one the
+# libraries). Build on Ubuntu 20.04 (UbuntuBuild; elsewhere packaging/linux/ci-deps.sh): the glibc of the build host is the oldest one the
 # AppImage runs on. GPU drivers, the Vulkan loader, X11/Wayland and glibc always come from the player's system.
 # The patched AppImage runtime is built by tools/build-appimage-runtime.sh, which needs root or sudo (docs/LINUX.md).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config release -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 skip_build=0 verify_dir= out_dir=
 while (($#)); do
@@ -264,9 +265,18 @@ check_appdir "$appdir"
 step 'Writing the AppImage'
 tool=$work/appimagetool-$appimagetool_version-x86_64.AppImage
 if [[ ! -x $tool ]]; then
-    curl -fL --retry 3 -o "$tool.part" \
-        "https://github.com/AppImage/appimagetool/releases/download/$appimagetool_version/appimagetool-x86_64.AppImage"
+    dl_cache=${UB_DL_CACHE:-}
+    if [[ -n $dl_cache && -f $dl_cache/$appimagetool_sha256 ]] && echo "$appimagetool_sha256  $dl_cache/$appimagetool_sha256" | sha256sum -c --status -; then
+        cp -p -- "$dl_cache/$appimagetool_sha256" "$tool.part"
+    else
+        curl -fL --retry 3 -o "$tool.part" \
+            "https://github.com/AppImage/appimagetool/releases/download/$appimagetool_version/appimagetool-x86_64.AppImage"
+    fi
     echo "$appimagetool_sha256  $tool.part" | sha256sum -c - || die 'appimagetool does not match the pinned checksum'
+    if [[ -n $dl_cache ]]; then
+        mkdir -p -- "$dl_cache"
+        cp -p -- "$tool.part" "$dl_cache/$appimagetool_sha256.part.$$" && mv -f -- "$dl_cache/$appimagetool_sha256.part.$$" "$dl_cache/$appimagetool_sha256"
+    fi
     chmod +x "$tool.part"
     mv "$tool.part" "$tool"
 fi

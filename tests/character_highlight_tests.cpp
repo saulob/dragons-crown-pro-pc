@@ -920,7 +920,20 @@ void TestSources() {
           Contains(draw_record, "if (highlight.active && !HighlightGroupContinues(highlight_slot))") &&
           Contains(draw_record, "if (highlight.active && !HighlightContinuesEarly(pipeline))") &&
           Contains(draw_record, "FlushHighlightOutline();") && Contains(draw_record, "StartHighlightGroup(highlight_slot, pipeline, state)") &&
-          Contains(draw_record, "RecordHighlightMask(pipeline, is_indexed, num_indices"));
+          Contains(draw_record, "RecordHighlightMask(pipeline, draw_indexed, num_indices, num_instances, first_vertex,"));
+    // The quad-list triangles route replaces the index buffer and count; the mask must draw exactly what the guest draw does.
+    CHECK(Contains(draw_record, "num_indices = ResolveQuadListTriangles(pipeline, is_indexed, index_offset);") &&
+          Contains(draw_record, "draw_indexed = num_indices != 0;") &&
+          Contains(draw_record, "cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex),"));
+    CHECK(draw_record.find("ResolveQuadListTriangles(") < draw_record.find("EmitIndexBuffer();") &&
+          draw_record.find("EmitIndexBuffer();") < draw_record.find("RecordHighlightMask(pipeline"));
+    CHECK(Contains(mask_draw, "if (is_indexed) {\n            cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex), first_instance);"));
+    const std::string mask_pipeline = Between(pipeline_cpp, "bool GraphicsPipeline::CreateHighlightMaskPipeline() const {",
+                                              "void GraphicsPipeline::BuildDescSetLayout(");
+    CHECK(Contains(mask_pipeline, ".topology = PipelineTopology(key),") &&
+          Contains(mask_pipeline, "!key.quad_list_geometry && !key.quad_list_triangles;") &&
+          Contains(mask_pipeline, ": mask_geometry_module);"));
+    CHECK(Contains(Between(rasterizer, "void Rasterizer::DrawIndirectRecord(", "DrawPipe::OnStageB()"), "FlushHighlightOutline();"));
     CHECK(draw_record.find("HighlightContinuesEarly(pipeline)") < draw_record.find("PrepareRenderState(pipeline)"));
     CHECK(Contains(rasterizer, "character_highlight_slot_for_address(address) == highlight.slot"));
     CHECK(draw_record.find("if (highlight.active && !HighlightGroupContinues(highlight_slot))") < draw_record.find("BeginRendering(pipeline)"));

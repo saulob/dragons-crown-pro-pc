@@ -39,11 +39,36 @@ check_runtime() {
 }
 
 download() {  # url file sha256
+  local cache="${UB_DL_CACHE:-}"
   if [ ! -f "$2" ] || ! echo "$3  $2" | sha256sum -c --status -; then
     rm -f "$2"
-    if command -v curl >/dev/null; then curl -fsSL -o "$2" "$1"; else wget -q -O "$2" "$1"; fi
+    if [ -n "$cache" ] && [ -f "$cache/$3" ] && echo "$3  $cache/$3" | sha256sum -c --status -; then
+      cp -p "$cache/$3" "$2"
+    elif command -v curl >/dev/null; then curl -fsSL -o "$2" "$1"; else wget -q -O "$2" "$1"; fi
   fi
   echo "$3  $2" | sha256sum -c --status - || fail "$2 does not match its pinned SHA-256"
+  if [ -n "$cache" ] && [ ! -f "$cache/$3" ]; then
+    mkdir -p "$cache"
+    cp -p "$2" "$cache/$3.part.$$" && mv -f "$cache/$3.part.$$" "$cache/$3"
+  fi
+}
+
+store_seed() {  # out
+  local file="${UB_RUNTIME_STORE:-}/$RUNTIME_SHA256/runtime-x86_64"
+  [ -n "${UB_RUNTIME_STORE:-}" ] && [ -f "$file" ] && [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$RUNTIME_SHA256" ] || return 1
+  mkdir -p "$(dirname "$1")"
+  cp -p "$file" "$1.new" && mv -f "$1.new" "$1"
+  if [ -f "${file%/*}/runtime.manifest" ]; then cp -p "${file%/*}/runtime.manifest" "$1.manifest"; fi
+  return 0
+}
+
+store_keep() {  # out
+  local dir="${UB_RUNTIME_STORE:-}/$RUNTIME_SHA256"
+  [ -n "${UB_RUNTIME_STORE:-}" ] && [ ! -f "$dir/runtime-x86_64" ] || return 0
+  mkdir -p "$dir"
+  cp -p "$1" "$dir/runtime-x86_64"
+  if [ -f "$1.manifest" ]; then cp -p "$1.manifest" "$dir/runtime.manifest"; fi
+  return 0
 }
 
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
@@ -145,16 +170,23 @@ case "${1:-}" in
     STAMP="$OUT.stamp"
     if [ -f "$OUT" ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(fingerprint)" ] && check_runtime "$OUT" >/dev/null 2>&1 &&
       [ "$(sha256sum "$OUT" | cut -d' ' -f1)" = "$RUNTIME_SHA256" ]; then
+      store_keep "$OUT"
       echo "AppImage runtime: current ($(fingerprint))"
     else
       rm -f "$STAMP"
-      build_runtime "$OUT" "$WORK"
-      check_runtime "$OUT"
-      BUILT="$(sha256sum "$OUT" | cut -d' ' -f1)"
-      [ "$BUILT" = "$RUNTIME_SHA256" ] ||
-        fail "the runtime built here has SHA-256 $BUILT, not the reviewed $RUNTIME_SHA256 (patches/appimage-runtime/baseline.env). If the Alpine packages changed, review the new build and update RUNTIME_SHA256."
-      fingerprint > "$STAMP"
-      echo "AppImage runtime: built ($(fingerprint)), sha256 $BUILT"
+      if store_seed "$OUT" && (check_runtime "$OUT") >/dev/null 2>&1; then
+        fingerprint > "$STAMP"
+        echo "AppImage runtime: preserved copy ($(fingerprint)), sha256 $RUNTIME_SHA256"
+      else
+        build_runtime "$OUT" "$WORK"
+        check_runtime "$OUT"
+        BUILT="$(sha256sum "$OUT" | cut -d' ' -f1)"
+        [ "$BUILT" = "$RUNTIME_SHA256" ] ||
+          fail "the runtime built here has SHA-256 $BUILT, not the reviewed $RUNTIME_SHA256 (patches/appimage-runtime/baseline.env). If the Alpine packages changed, review the new build and update RUNTIME_SHA256."
+        store_keep "$OUT"
+        fingerprint > "$STAMP"
+        echo "AppImage runtime: built ($(fingerprint)), sha256 $BUILT"
+      fi
     fi
     ;;
 esac

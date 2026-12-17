@@ -32,6 +32,7 @@
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
 #   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
 #                              supported-build parity tests (no game build)
+#   tools/build.sh --character-highlight build and run only the Character Highlight tests (no game build)
 #   tools/build.sh --ai-cooking       rebuild and run only the AI Companion Cooking tests with every research image required,
 #                              the recipe catalog check and the supported-build parity contract (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
@@ -41,10 +42,11 @@
 #
 # Missing tools or libraries are listed; packaging/linux/ci-deps.sh installs them on Ubuntu 20.04 (the release baseline).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config test -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
 original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
@@ -67,12 +69,13 @@ while (($#)); do
         --vulkan-pipeline) vulkan_pipeline=1 ;;
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
+        --character-highlight) character_highlight=1 ;;
         --android-storage) android_storage=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -111,7 +114,7 @@ if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z
     else
         kind=build
         ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
-            vulkan_pipeline || native_frames || ai_cooking || localization || korean || manual_visual || android_storage))) || kind=tests
+            vulkan_pipeline || native_frames || ai_cooking || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
         validation_start "Linux $kind" "$command" 1
         validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
     fi
@@ -590,6 +593,12 @@ if ((native_frames)); then
     run_test 'present tests (swapchain images, present mode, flip pacing)' "$build_dir/bin/dcp-present-tests" || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
+fi
+if ((character_highlight)); then
+    step 'Building the Character Highlight tests'
+    ninja -C "$build_dir" dcp-character-highlight-tests
+    run_test 'Character Highlight tests (setting, F7 hotkey, atlas signature table, runtime image match, mask outline)' "$build_dir/bin/dcp-character-highlight-tests"
+    exit
 fi
 if ((ai_cooking)); then
     step 'Building the AI Companion Cooking tests'

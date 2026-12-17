@@ -235,6 +235,34 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# A target that did not build (run of 2026-12-16): its groups are blocked, never skipped, failed or passed.
+$work = Join-Path ([IO.Path]::GetTempPath()) "dcp-test-runner-blocked-$PID"
+New-Item -ItemType Directory -Force -Path $work | Out-Null
+try {
+    $buildDir = $work
+    $script:StaleExecutables = @('dcp-guest-cpu-tests')
+    $tests = @(
+        (Test-Step 'guest CPU' 'dcp-guest-cpu-tests'),
+        (New-Synthetic 'built' "'ran'"),
+        (New-Synthetic 'broken' "exit 1")
+    )
+    Start-Run $tests $false
+    $failed.Add('test build')
+    $names = @($tests | ForEach-Object { Get-TestName $_ })
+    Check ((State 'dcp-guest-cpu-tests') -eq 'BLOCKED') 'the group of a target that did not build is BLOCKED'
+    Check (($output -join "`n") -match 'BLOCKED: blocked: dcp-guest-cpu-tests did not build') 'and it is printed as BLOCKED'
+    $report = (Format-TimingReport $script:Progress 1 0 $null) -join "`n"
+    Check ($report -match 'Groups: 1 PASS, 1 FAIL, 0 SKIPPED, 1 BLOCKED') "the group totals say so: $report"
+    foreach ($derived in 'supported build: A', 'supported build: B', 'validation matrix: A', 'summary: Online HLE') { $failed.Add($derived) }
+    $counts = Get-RunCounts $names $failed $skipped
+    Check ($counts.Text -eq '1 PASS, 2 FAIL, 0 SKIPPED, 1 BLOCKED') "derived verdicts are not counted again and nothing goes negative: $($counts.Text)"
+    Check (Test-Blocked 'nothing', 'dcp-guest-cpu-tests') 'a verdict finds its blocked source'
+} finally {
+    Stop-LiveNative
+    $script:StaleExecutables = @()
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # The full run of 2026-12-14: 146 suites, three failed, and the TRG patch chain row inside the launcher gate.
 $suites = New-Object System.Collections.Generic.List[string]
 $rows = New-Object System.Collections.Generic.List[string]

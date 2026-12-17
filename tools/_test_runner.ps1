@@ -118,7 +118,7 @@ function Invoke-Wsl([string[]]$Arguments) {
     return @{ Code = $process.ExitCode; Lines = @($output.Result -split '\r?\n' | Where-Object { $_.Trim() }) }
 }
 
-# Ends only the Linux processes marked with $Owner, in the distributions that are already running.
+# Ends only the Linux processes marked with $Owner, in UbuntuBuild when it is already running.
 function Stop-WslOwned([string]$Owner) {
     if (-not $Owner -or -not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return }
     $script = 'owner=$1; list() { for f in /proc/[0-9]*/environ; do p=${f%/environ}; p=${p#/proc/}; [ $p = $$ ] && continue; ' +
@@ -128,7 +128,7 @@ function Stop-WslOwned([string]$Owner) {
     try {
         $running = Invoke-Wsl @('--list', '--running', '--quiet')
         if ($running.Code -ne 0) { return }
-        foreach ($distro in $running.Lines) { $null = Invoke-Wsl @('-d', $distro.Trim(), '--exec', 'bash', '-c', $script, 'dcp-stop', $Owner) }
+        foreach ($distro in @($running.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -eq 'UbuntuBuild' })) { $null = Invoke-Wsl @('-d', $distro, '--exec', 'bash', '-c', $script, 'dcp-stop', $Owner) }
     } catch { Write-Warning "Linux processes of this run could not be stopped: $($_.Exception.Message)" }
 }
 
@@ -255,6 +255,27 @@ $script:LaneStep = 0.0
 
 # Executables a failed build left behind: an old one must never report for the new sources.
 $script:StaleExecutables = @()
+# Groups that could not run for that reason: missing validation, neither a skip nor a failure of their own.
+$script:BlockedGroups = @{}
+
+function Test-Blocked([string[]]$Names) { return [bool]@($Names | Where-Object { $_ -and $script:BlockedGroups.ContainsKey($_) }).Count }
+
+function Get-NotRunState($Run) { if ($Run.PSObject.Properties['Blocked'] -and $Run.Blocked) { 'BLOCKED' } else { 'SKIPPED' } }
+
+# Counts test groups only (and the two steps that fail on their own), so verdicts derived from them are never added twice.
+function Get-RunCounts([string[]]$Names, $Failed, [hashtable]$Skipped) {
+    $blocked = @($Names | Where-Object { Test-Blocked $_ })
+    $ran = @($Names | Where-Object { $blocked -notcontains $_ -and -not $Skipped.ContainsKey($_) })
+    $independent = @('test build', 'development lobby' | Where-Object { $Failed -contains $_ })
+    $counts = [ordered]@{
+        Pass = @($ran | Where-Object { $Failed -notcontains $_ }).Count
+        Fail = @($ran | Where-Object { $Failed -contains $_ }).Count + $independent.Count
+        Skipped = @($Names | Where-Object { $Skipped.ContainsKey($_) -and $blocked -notcontains $_ }).Count
+        Blocked = $blocked.Count
+    }
+    $counts.Text = '{0} PASS, {1} FAIL, {2} SKIPPED, {3} BLOCKED' -f $counts.Pass, $counts.Fail, $counts.Skipped, $counts.Blocked
+    return [pscustomobject]$counts
+}
 
 function Get-NativeCommand($Test) {
     if ($Test.Exe -and $script:StaleExecutables -contains $Test.Exe) {
@@ -292,8 +313,9 @@ function Start-LaneNext($Lane) {
         if ($command.Skip) {
             Write-SkipResult $Lane.Test $command
             $skipped[$name] = $command.Skip
+            if ((Get-NotRunState $command) -eq 'BLOCKED') { $script:BlockedGroups[$name] = $command.Skip }
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
-            Complete-ProgressGroup $script:Progress 'SKIPPED' $script:Clock.Elapsed.TotalSeconds $null $name
+            Complete-ProgressGroup $script:Progress (Get-NotRunState $command) $script:Clock.Elapsed.TotalSeconds $null $name
             $script:FinishedRuns.Enqueue([pscustomobject]@{ Test = $Lane.Test; Run = $command })
             continue
         }
@@ -392,7 +414,7 @@ function Complete-Test($Test, $Run) {
 
 function Write-TestResult($Test, $Run, [bool]$Background) {
     Clear-ProgressLine $script:Progress
-    if ($Run.Skip) { Write-Host "    SKIPPED: $($Run.Skip)" -ForegroundColor Yellow; return }
+    if ($Run.Skip) { Write-Host "    $(Get-NotRunState $Run): $($Run.Skip)" -ForegroundColor Yellow; return }
     $name = Get-TestName $Test
     if ($Background) { foreach ($line in $(if ($Run.Code -ne 0) { $Run.Lines } else { $Run.Shown })) { Write-Host $line } }
     elseif ($Run.Code -ne 0) { foreach ($line in $Run.Hidden) { Write-Host $line } }
@@ -422,7 +444,8 @@ function Invoke-Test($Test) {
     if ($run.Skip) {
         Write-SkipResult $Test $run
         $skipped[$name] = $run.Skip
-        Complete-ProgressGroup $script:Progress 'SKIPPED' $script:Clock.Elapsed.TotalSeconds $null $name
+        if ((Get-NotRunState $run) -eq 'BLOCKED') { $script:BlockedGroups[$name] = $run.Skip }
+        Complete-ProgressGroup $script:Progress (Get-NotRunState $run) $script:Clock.Elapsed.TotalSeconds $null $name
     } else {
         Complete-Test $Test $run
     }

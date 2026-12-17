@@ -3,6 +3,7 @@
 # window, nothing linked or run. tools/test.ps1 runs it through WSL; it works on any Linux with g++.
 # Usage: tools/test-linux-launcher.sh [repository root] [--game-install]
 set -u
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config test -- bash "$0" "$@"
 root="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$root" || exit 2
 
