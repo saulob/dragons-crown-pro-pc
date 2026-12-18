@@ -643,6 +643,51 @@ void TestAiCompanionCooking(const fs::path& folder) {
           "the loader seeds AI Companion Cooking from the file");
 }
 
+void TestStopCookingTimer(const fs::path& folder) {
+    using namespace DcpOptions;
+    size_t timer = 0, cooking = 0, position = 0;
+    for (const Setting& setting : kSettings) {
+        if (setting.page != Page::Gameplay) continue;
+        timer = setting.id == Id::StopCookingTimer ? position : timer;
+        cooking = setting.id == Id::AiCompanionCooking ? position : cooking;
+        ++position;
+    }
+    const Setting& setting = SettingOf(Id::StopCookingTimer);
+    Check(timer == cooking + 1 && setting.apply == Apply::Live && setting.choices.size() == 2 &&
+              std::string(setting.choices[0].value) == "0" && std::string(setting.choices[1].value) == "1" &&
+              std::string(setting.key) == "stop_cooking_timer" && setting.feature == DcpSettings::StopCookingTimer &&
+              std::string(setting.label) == "Stop Cooking Timer" &&
+              std::string(setting.help) ==
+                  "Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.",
+          "Stop Cooking Timer is one live Off/On Gameplay row after AI Companion Cooking");
+    for (const Setting& other : kSettings)
+        Check(other.id == Id::StopCookingTimer || std::string(other.key) != "stop_cooking_timer", "the row is not duplicated");
+    Check(Current(DcpSettings::Values{}, Id::StopCookingTimer) == "0", "Stop Cooking Timer is Off by default");
+    Check(Contains(Source("launcher/settings.cpp"), "{kStopCookingTimerKey, \"0\"}"), "the launcher default is Off");
+
+    const fs::path file = folder / "stop_cooking_timer.ini";
+    WriteFile(file, "stop_cooking_timer = 1\n");
+    DcpSettings::Load(file.string());
+    DcpSettings::Values& live = DcpSettings::Get();
+    Check(live.stop_cooking_timer, "the saved launcher value seeds F1");
+    Options options(live);
+    const Outcome outcome = options.Choose(Id::StopCookingTimer, "0");
+    Check(outcome.changed && outcome.saved && !live.stop_cooking_timer && !options.Pending(Id::StopCookingTimer),
+          "Off takes effect without a restart");
+    const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
+    const size_t change = menu.find("outcome.changed && id == DcpOptions::Id::StopCookingTimer");
+    Check(change != std::string::npos && menu.find("cooking_timer_set_enabled(", change) < change + 160,
+          "F1 tells the game when Stop Cooking Timer changes");
+    Check(Contains(Source("src/loader.c"), "cooking_timer_set_enabled(dcp_stop_cooking_timer(settings_file));"),
+          "the loader seeds Stop Cooking Timer from the file");
+    const std::string launcher = Source("launcher/launcher.cpp");
+    const size_t ai_row = launcher.find("\"AI Companion Cooking\"");
+    Check(ai_row != std::string::npos && launcher.find("\"Stop Cooking Timer\"", ai_row) != std::string::npos,
+          "the launcher's Gameplay page offers it after AI Companion Cooking");
+    Check(Contains(Source("launcher/localization/pt_br_ui_text.cpp"), "Stop Cooking Timer\tParar cronômetro do cooking"),
+          "the launcher text is translated");
+}
+
 void TestTrophyNotifications(const fs::path& folder) {
     using namespace DcpOptions;
     namespace notice = dcp::trophies::notice;
@@ -1165,7 +1210,8 @@ void TestBuildFeatureRows() {
     none.features = 0;
     DcpSettings::Values all;
     const Id gated[] = {Id::AspectRatio,   Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage, Id::UnlockGallery,
-                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom,    Id::AiCompanionCooking};
+                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom,    Id::AiCompanionCooking,
+                        Id::StopCookingTimer};
     for (const Setting& setting : kSettings) {
         const bool is_gated = std::find(std::begin(gated), std::end(gated), setting.id) != std::end(gated);
         Check(Available(setting, all), "a build with every feature offers every row");
@@ -1182,7 +1228,7 @@ void TestBuildFeatureRows() {
     for (const char* feature : {"DCP_GPU_FEATURE_RENDER_RESOLUTION", "DCP_GPU_FEATURE_TRUE_ULTRAWIDE",
                                 "DCP_GPU_FEATURE_VOICE_LANGUAGE", "DCP_GPU_FEATURE_UNLOCK_GALLERY",
                                 "DCP_GPU_FEATURE_BOSS_BATTLE", "DCP_GPU_FEATURE_ADVANCED_CAMERA",
-                                "DCP_GPU_FEATURE_AI_COMPANION_COOKING"}) {
+                                "DCP_GPU_FEATURE_AI_COMPANION_COOKING", "DCP_GPU_FEATURE_STOP_COOKING_TIMER"}) {
         Check(Contains(loader, feature) && Contains(Source("src/dcpgpu.h"), feature), "the loader reports every feature");
     }
     Check(Contains(loader, "dcp_voice_language_resources(app0,DCP_VOICE_ENGLISH) || dcp_voice_language_resources(app0,DCP_VOICE_JAPANESE)"),
@@ -1806,6 +1852,7 @@ int main() {
     TestMouseControls(folder);
     TestEnableBossBattle(folder);
     TestAiCompanionCooking(folder);
+    TestStopCookingTimer(folder);
     TestEndgameUnlocks(folder);
     TestLauncherParity();
     TestRendererRow(folder);

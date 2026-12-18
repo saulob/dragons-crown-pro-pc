@@ -95,6 +95,8 @@ typedef struct {
     int object_count;
     uint32_t frame;  /* camp manager frames since the camp opened */
     int frames_left; /* the camp timer, in frames */
+    uint64_t timer;  /* the camp's timer object, 0 when unread */
+    int time_frozen; /* Stop Cooking Timer is holding this camp's countdown: remaining time limits nothing */
     int camp;        /* 0..2 for camp A..C, -1 when unread */
     int playing;     /* the cooking phase runs and the timer is not paused */
     const char *gate; /* why `playing` is 0; NULL while it is 1 */
@@ -231,12 +233,18 @@ int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char
 int ai_cooking_available(void);
 /* Called once per camp when an AI companion first served a dish: its buffs and score count as assistance. */
 void ai_cooking_set_assist_observer(void (*observer)(void));
+/* Every readable camp manager frame, AI setting on or off: the camp's timer object, its frames, the cooking phase and a
+ * seated remote player (Stop Cooking Timer, src/cooking_timer.h). */
+void ai_cooking_set_camp_observer(void (*observer)(uint64_t timer, int frames_left, int cooking, int remote));
+/* Asked once per camp frame, after the camp observer, whether the countdown of `timer` is being held. */
+void ai_cooking_set_time_frozen_query(int (*query)(uint64_t timer));
 /* For the tests: the profiles the next camp assigns instead of the random assignment (NULL restores it). */
 void ai_cooking_set_profiles_for_tests(const int8_t profiles[AI_COOK_SEATS]);
 /* For the tests: selects a build without patching anything and runs one site's handler on host memory. */
 int ai_cooking_select_build_for_tests(const char *game);
 void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs);
 int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
+int ai_cooking_camp_time_frozen_for_tests(void);
 /* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
 int ai_cooking_confirm_button_for_tests(void);
 /* The game's food table: where it is (0 unless found exactly once), and its cooking times and values. */

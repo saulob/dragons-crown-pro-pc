@@ -3,7 +3,7 @@
 # only: nothing is published, tagged or uploaded. The Linux counterpart of tools/package.ps1.
 #
 #   tools/package-linux.sh              build with tools/build.sh, then package
-#   tools/package-linux.sh --skip-build package the existing build/cmake/linux/bin/dragons_crown_pro
+#   tools/package-linux.sh --skip-build package the dragons_crown_pro that tools/build.sh --release built
 #   tools/package-linux.sh --out-dir DIR  write the AppImage, .sha256 and symbols to DIR instead of dist/
 #   tools/package-linux.sh --verify DIR check an existing AppDir
 #
@@ -130,7 +130,10 @@ newer_than "$host_glibc" "$max_glibc" &&
 version=$(sed -nE 's/^project\(dragons_crown_pro_pc VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)
 [[ -n $version ]] || die 'project VERSION not found in CMakeLists.txt'
 name=DragonsCrownProPC-v$version-x86_64
-loader=$root/build/cmake/linux/bin/dragons_crown_pro
+# shellcheck source=_linux_build.sh
+. "$root/tools/_linux_build.sh"
+build_dir=$(linux_build_dir "$root")
+loader=$build_dir/bin/dragons_crown_pro
 dist=${out_dir:-$root/dist}
 work=$root/build/appimage
 appdir=$work/AppDir
@@ -139,7 +142,7 @@ symbols=$dist/$name-symbols
 step "Dragon's Crown Pro PC $version - Linux AppImage (local only)"
 ((skip_build)) || "$root/tools/build.sh" --release --keep-image
 [[ -x $loader ]] || die "Missing $loader (run without --skip-build)"
-grep -qsx 'CMAKE_BUILD_TYPE:STRING=Release' "$root/build/cmake/linux/CMakeCache.txt" ||
+grep -qsx 'CMAKE_BUILD_TYPE:STRING=Release' "$build_dir/CMakeCache.txt" ||
     die 'The loader must be built in Release configuration (run without --skip-build).'
 
 rm -rf "$appdir"

@@ -165,7 +165,7 @@ void ai_cook_evaluate_recipe(const AiCookWeights *w, const AiCookFood *food, con
         return;
     }
     const int need = in->safe_frames > in->prep_frames ? in->safe_frames : in->prep_frames;
-    if (need + in->margin_frames > in->frames_left) {
+    if (!in->time_unbounded && need + in->margin_frames > in->frames_left) {
         out->reject = "cannot finish before the timer";
         return;
     }

@@ -726,7 +726,7 @@ struct Model {
     void Step(int enabled = 1) {
         ++w.frame;
         g_frame = w.frame;
-        --w.frames_left;
+        if (!w.time_frozen) --w.frames_left;
         w.playing = w.frames_left > 0;
         for (int s = 0; s < 4; ++s) w.seats[s].hover_unit = w.seats[s].has_cursor ? Hover(s) : -1;
         if (plate_hover_states)
@@ -2835,7 +2835,7 @@ void EstimateAgainstCaptureTest() {
 }
 
 // Capture 697 camp B: Harpy Egg started with 24 seconds left (levels of 640 frames) and never finished.
-void LateCampFeasibilityTest() {
+void SetLongDishTable() {
     AiCookFood table[40] = {};
     for (int i = 5; i < 40; ++i) {
         table[i] = {{640, 640, 300}, 1580, 8000, 0, {}, {}};
@@ -2846,6 +2846,10 @@ void LateCampFeasibilityTest() {
         for (float& m : table[i].seasoning) m = 1.2f;
     }
     ai_cooking_set_food_table(table, 113, 40);
+}
+
+void LateCampFeasibilityTest() {
+    SetLongDishTable();
     for (const int frames_left : {1450, 2300}) {
         g_events.clear();
         ai_cooking_set_event_sink(PendingSink);
@@ -2866,6 +2870,99 @@ void LateCampFeasibilityTest() {
         } else {
             CHECK(s->placed >= 1 && s->served == s->placed);
         }
+    }
+    SetFoodTable();
+}
+
+// Stop Cooking Timer holds the countdown: the time limits stop applying, and come back with the countdown.
+struct FrozenRun {
+    int placed = 0, served = 0, rejections = 0, frames_left_after = 0, driven = 0;
+};
+
+FrozenRun RunFrozen(int frames_left, int profile, int frozen, int steps, int unfreeze_after = -1) {
+    g_events.clear();
+    ai_cooking_set_event_sink(PendingSink);
+    Model model(1, frames_left);
+    model.w.time_frozen = frozen;
+    g_model = &model;
+    Forced forced({{1, profile}});
+    const AiCookCamp camp = Camp(9);
+    FrozenRun run;
+    {
+        Quiet quiet;
+        ai_cooking_begin(&camp, &model.w);
+        for (int frame = 0; frame < steps; ++frame) {
+            if (frame == unfreeze_after) model.w.time_frozen = 0;
+            model.Step();
+            run.driven += ai_cooking_driven_mask() != 0;
+        }
+    }
+    g_model = nullptr;
+    const AiCookSeatSummary* s = ai_cooking_summary(1);
+    run.placed = s->placed;
+    run.served = s->served;
+    run.rejections = Count("TIME_REJECTION");
+    run.frames_left_after = model.w.frames_left;
+    return run;
+}
+
+void FrozenTimerTest() {
+    SetLongDishTable();
+    for (const int seconds : {1, 5, 10}) {
+        const int frames = seconds * 60;
+        const FrozenRun normal = RunFrozen(frames, 5, 0, 600);
+        CHECK(normal.placed == 0 && normal.served == 0); // the original limit: nothing fits
+        const FrozenRun frozen = RunFrozen(frames, 5, 1, 3500);
+        CHECK(frozen.placed >= 1 && frozen.served >= 1 && frozen.rejections == 0);
+        CHECK(frozen.frames_left_after == frames); // the AI never moves the countdown
+    }
+    for (int profile = 0; profile < 6; ++profile) {
+        const FrozenRun frozen = RunFrozen(300, profile, 1, 3500);
+        CHECK(frozen.placed >= 1 && frozen.rejections == 0);
+    }
+    // A companion that already gave up for lack of time resumes as soon as the countdown is held.
+    {
+        g_events.clear();
+        ai_cooking_set_event_sink(PendingSink);
+        Model model(1, 1450);
+        g_model = &model;
+        Forced forced({{1, 5}});
+        const AiCookCamp camp = Camp(9);
+        int placed_before = -1, first_after = -1;
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &model.w);
+            for (int frame = 0; frame < 400; ++frame) model.Step();
+            placed_before = ai_cooking_summary(1)->placed;
+            const int waits = Count("WAIT") + Count("TIME_REJECTION");
+            CHECK(placed_before == 0 && waits >= 1);
+            model.w.time_frozen = 1;
+            for (int frame = 0; frame < 1200 && first_after < 0; ++frame) {
+                model.Step();
+                if (ai_cooking_summary(1)->placed > 0) first_after = frame;
+            }
+        }
+        CHECK(first_after >= 0 && model.w.frames_left == 1450 - 400);
+        // The restrictions return with the countdown: what is in the pot finishes, nothing new starts.
+        const int placed_frozen = ai_cooking_summary(1)->placed;
+        model.w.time_frozen = 0;
+        model.w.frames_left = 1350;
+        {
+            Quiet quiet;
+            for (int frame = 0; frame < 1300; ++frame) model.Step();
+        }
+        CHECK(ai_cooking_summary(1)->placed == placed_frozen);
+        g_model = nullptr;
+    }
+    // Held, released and held again.
+    {
+        const FrozenRun repeated = RunFrozen(300, 5, 1, 3000, 1200);
+        CHECK(repeated.placed >= 1 && repeated.frames_left_after < 300);
+    }
+    // An ended countdown is never revived by the flag.
+    {
+        const FrozenRun ended = RunFrozen(0, 5, 1, 600);
+        CHECK(ended.placed == 0 && ended.driven == 0);
     }
     SetFoodTable();
 }
@@ -3040,6 +3137,7 @@ int main(int argc, char** argv) {
     ReplanConsistencyTest();
     EstimateAgainstCaptureTest();
     LateCampFeasibilityTest();
+    FrozenTimerTest();
     MultitaskingTest();
     PlateCacheTest();
     LateCampTest();

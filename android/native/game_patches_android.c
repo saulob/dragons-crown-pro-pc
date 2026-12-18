@@ -2,6 +2,7 @@
 #include "game_patches_android.h"
 
 #include "ai_cooking.h"
+#include "cooking_timer.h"
 #include "boss_battle.h"
 #include "boss_battle_telemetry.h"
 #include "dcp_launcher.h"
@@ -75,6 +76,7 @@ static const DcpAndroidFeature kFeatures[] = {
     SHARED("native_frames_install", "Native frames above 60 FPS"),
     SHARED("install_advanced_camera", "Advanced Camera"),
     SHARED("ai_cooking_install", "AI Companion Cooking"),
+    SHARED("cooking_timer_install", "Stop Cooking Timer"),
     SHARED("boss_battle_install", "Boss Battle"),
     SHARED("combat_hook_install", "Combat Statistics"),
     SHARED("combat_statistics_service_start", "Combat Statistics service"),
@@ -158,6 +160,7 @@ void dcp_android_patches_plan(const char *image_dir, const char *app0, const cha
                                            : 0;
 #endif
     bytes[DCP_PATCH_AI_COOKING] = known ? ai_cooking_stub_bytes(plan->build_key) : 0;
+    bytes[DCP_PATCH_COOKING_TIMER] = known ? cooking_timer_stub_bytes(plan->build_key) : 0;
     bytes[DCP_PATCH_BOSS_BATTLE] = known ? boss_battle_stub_bytes() : 0;
 #ifdef DCP_ANDROID_GPU
     /* The desktop loader's order: online settings before the imports are bound and the stub area is sized. */
@@ -612,6 +615,8 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     int voice_located = 0;
     AiCookSites cooking_sites;
     const char *cooking_failure = "not a supported build";
+    CookingTimerSite timer_site;
+    const char *timer_failure = "not a supported build";
     {
         DcpExecRange ranges[64];
         size_t range_count = 0;
@@ -635,6 +640,7 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
         if (plan->region_bytes[DCP_PATCH_VOICE])
             voice_located = dcp_resolve_voice_language(&build, &view, &voice_sites, voice_failure, sizeof(voice_failure));
         if (known) cooking_failure = ai_cooking_locate(image, size, plan->build_key, &cooking_sites);
+        if (known) timer_failure = cooking_timer_locate(image, size, plan->build_key, &timer_site);
     }
 
     if (plan->render_resolution || plan->aspect_ratio) apply_resolution(plan, &build, image, size, out);
@@ -810,6 +816,16 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING, cooking);
     if (cooking) applied(out, "AI Companion Cooking");
     else if (known) unavailable(out, "AI Companion Cooking", cooking_failure ? cooking_failure : "hooks refused");
+    cooking_timer_set_enabled(s->stop_cooking_timer);
+    cooking_timer_set_assist_observer(runtime_cheat_used_party);
+    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
+    ai_cooking_set_time_frozen_query(cooking_timer_holding);
+    const int timer = plan->region_bytes[DCP_PATCH_COOKING_TIMER] &&
+                      cooking_timer_install(image, size, entry, plan->build_key, plan->online_play, cooking,
+                                            timer_failure ? NULL : &timer_site, timer_failure, REGION(DCP_PATCH_COOKING_TIMER));
+    dcpgpu_set_feature(DCP_GPU_FEATURE_STOP_COOKING_TIMER, timer);
+    if (timer) applied(out, "Stop Cooking Timer");
+    else if (known) unavailable(out, "Stop Cooking Timer", timer_failure ? timer_failure : cooking ? "hooks refused" : "the camp manager frame is not hooked");
 #ifdef DCP_ANDROID_GPU
     if (app0)
         install_text_translation(plan->settings_file, image_dir, app0, image, size, entry, REGION(DCP_PATCH_MESSAGES), out);

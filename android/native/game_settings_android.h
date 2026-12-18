@@ -10,7 +10,7 @@ extern "C" {
 
 typedef struct {
     int file_read;
-    int skip_intro, japanese_menu_buttons, unlock_gallery, ai_companion_cooking, boss_battle, true_ultrawide;
+    int skip_intro, japanese_menu_buttons, unlock_gallery, ai_companion_cooking, stop_cooking_timer, boss_battle, true_ultrawide;
     unsigned skip_offers;  /* 1: story, 2: tutorial (dcp_skip_offers) */
     unsigned endgame;      /* 1: Labyrinth of Chaos, 2: Ultimate Tower (dcp_endgame_unlocks) */
     unsigned cheat_mask;   /* dcp_saved_cheats */

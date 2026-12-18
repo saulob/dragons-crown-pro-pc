@@ -209,6 +209,9 @@ int dcp_enable_boss_battle(const char *settings_file);
 /* 1 when AI companions cook at the camp (ai_companion_cooking; 0 by default). */
 int dcp_ai_companion_cooking(const char *settings_file);
 
+/* 1 when the camp countdown holds its value (stop_cooking_timer; 0 by default). */
+int dcp_stop_cooking_timer(const char *settings_file);
+
 /* 1 when the player shares Boss Battle results with the community server (share_boss_battle_statistics; 0 by default). */
 int dcp_share_boss_battle_statistics(const char *settings_file);
 

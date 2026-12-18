@@ -81,6 +81,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kUnlockGalleryKey, "0"},
     {kEnableBossBattleKey, "0"},
     {kAiCompanionCookingKey, "0"},
+    {kStopCookingTimerKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
     {kShareDeviceDiagnosticsKey, "0"},
     {kQuadListRouteKey, "default"},
@@ -647,6 +648,12 @@ extern "C" int dcp_ai_companion_cooking(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kAiCompanionCookingKey, false) ? 1 : 0;
+}
+
+extern "C" int dcp_stop_cooking_timer(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kStopCookingTimerKey, false) ? 1 : 0;
 }
 
 extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {

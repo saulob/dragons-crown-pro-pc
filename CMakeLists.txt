@@ -121,6 +121,7 @@ set(DCP_RUNTIME_SOURCES
     src/gallery_unlock.c
     src/appearance_hooks.c
     src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
+    src/cooking_timer.c
     src/appearance_net.cpp
     src/appearance_session.cpp
     src/hp_override_hooks.c
@@ -499,6 +500,15 @@ target_include_directories(dcp-ai-cooking-tests PRIVATE src)
 target_compile_definitions(dcp-ai-cooking-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-ai-cooking-tests PRIVATE -Wall -Wextra)
 
+# Focused tests of Stop Cooking Timer: the held decrement on the camp's own timer only, the camp observer, the site in every
+# build, integrity and online refusal (tools/test.ps1 -Cooking).
+add_executable(dcp-cooking-timer-tests EXCLUDE_FROM_ALL tests/cooking_timer_tests.cpp src/cooking_timer.c
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/guest_hook.c)
+set_target_properties(dcp-cooking-timer-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-cooking-timer-tests PRIVATE src)
+target_compile_definitions(dcp-cooking-timer-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-cooking-timer-tests PRIVATE -Wall -Wextra)
+
 # Focused tests of the native high refresh rate hooks: transform interpolation, the per-tick schedule, a simulated main
 # thread, render thread and workers over long runs, and the sites in synthetic and local boot images (tools/test.ps1).
 add_executable(dcp-native-frames-tests EXCLUDE_FROM_ALL tests/native_frames_tests.cpp src/native_frames.c src/guest_hook.c)
@@ -589,7 +599,7 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     src/boss_battle_record.cpp src/boss_battle_text.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c
     src/party_hook.cpp src/comms_text.c src/advanced_camera.c
-    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/cooking_timer.c
     tests/parity/build_contract.cpp tests/parity/fixture.cpp tests/parity/scan_fixture.cpp
     tests/parity/boss_battle_fixture.c tests/parity/item_attack_cap_fixture.c tests/parity/kraken_fixture.c
     tests/parity/party_pass_guard_fixture.c tests/parity/native_frames_fixture.c

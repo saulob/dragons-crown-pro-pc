@@ -22,6 +22,7 @@
 #include "cheat_hooks.h"
 #include "combat_hooks.h"
 #include "comms_bridge.h"
+#include "cooking_timer.h"
 #include "cyrillic_glyphs.h"
 #include "dcp_launcher.h"
 #include "dcp_resolution.h"
@@ -756,6 +757,7 @@ constexpr LauncherBuildUse kLauncherBuildUses[] = {
     {"UnlockGalleryAvailable(build_)", true},
     {"BossBattleAvailable(build_)", true},
     {"AiCompanionCookingAvailable(build_)", true},
+    {"StopCookingTimerAvailable(build_)", true},
     {"xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());", true},
     {"if (build_ && !xbox_available_) {"},
     {"const bool xbox_allowed = !build_ || xbox_available_;"},
@@ -852,6 +854,7 @@ constexpr Installer kInstallers[] = {
     {"character_override_hooks_install", "Character stat hooks"},
     {"combat_hook_install", "Combat Statistics"},
     {"comms_bridge_install", "Quick Chat"},
+    {"cooking_timer_install", nullptr},              // located and verified against the timer code (CheckCookingTimer)
     {"cyrillic_glyphs_install", "Text fonts"},
     {"dcp_crash_dump_install", nullptr},
     {"dcp_apply_resolution", "Render resolution and 4K"},
@@ -944,6 +947,25 @@ void CheckAiCooking() {
     }
 }
 
+// Stop Cooking Timer follows AI Companion Cooking's camp hook on every supported build; its timer decrement is pinned
+// where the executable was read and searched elsewhere, and an image without the verified timer code is refused.
+void CheckCookingTimer() {
+    g_scope = "contract";
+    const std::set<std::string> read = {"CUSA10454-1.00", "CUSA10454-1.01", "CUSA07001-1.00",
+                                        "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10209-1.00"};
+    std::vector<uint8_t> blank(0x100000, 0xcc);
+    for (const GameBuild& build : SupportedBuilds()) {
+        const std::string key = BuildKey(build);
+        Check(cooking_timer_stub_bytes(key.c_str()) != 0 && StopCookingTimerAvailable(&build),
+              key + " offers Stop Cooking Timer and the loader reserves its hook");
+        Check((cooking_timer_build_known(key.c_str()) != 0) == (read.count(key) != 0),
+              key + " has a pinned timer decrement exactly when its executable was read");
+        CookingTimerSite site;
+        Check(cooking_timer_locate(blank.data(), blank.size(), key.c_str(), &site) != nullptr,
+              key + " refuses an image without the verified timer code");
+    }
+}
+
 std::string BuildsWith(const std::function<bool(const GameBuild&)>& test) {
     std::string out;
     for (const GameBuild& build : SupportedBuilds()) {
@@ -1025,6 +1047,7 @@ ContractResult RunBuildContract() {
     CheckLauncherBuildUses();
     CheckBuildTables();
     CheckAiCooking();
+    CheckCookingTimer();
     ListDifferences();
     for (const Feature& feature : Features()) g_result.features.push_back(feature.name);
     for (const GameBuild& build : SupportedBuilds()) {

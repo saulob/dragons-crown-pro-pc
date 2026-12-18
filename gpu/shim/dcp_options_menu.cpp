@@ -20,6 +20,7 @@
 #include "runtime_pad_rumble.h"
 #include "boss_battle.h"
 #include "ai_cooking.h"
+#include "cooking_timer.h"
 #include "imgui.h"
 
 namespace DcpOptionsUi {
@@ -275,6 +276,9 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
         }
         if (outcome.changed && id == DcpOptions::Id::AiCompanionCooking) {
             ai_cooking_set_enabled(DcpSettings::Get().ai_companion_cooking ? 1 : 0);
+        }
+        if (outcome.changed && id == DcpOptions::Id::StopCookingTimer) {
+            cooking_timer_set_enabled(DcpSettings::Get().stop_cooking_timer ? 1 : 0);
         }
         break;
     }

@@ -54,6 +54,42 @@ Food a companion served counts as assistance. After a camp where a companion ser
 Battle results of that session are marked as assisted and stay off the competitive boards. The feature only runs
 offline, so nothing from such a camp is part of Online Play or the Leaderboards.
 
+## Stop Cooking Timer
+
+A separate option that stops the Cooking Camp countdown, so you can cook at your own pace. It is independent of AI
+Companion Cooking: either works without the other, and neither changes how fast the companions or you cook. There is no
+speed setting.
+
+| | |
+| --- | --- |
+| Default | Off |
+| Where | Launcher, **Gameplay** page, after AI Companion Cooking, and the in-game Options menu (F1), **Gameplay** page. The F1 change applies at once, also during a camp |
+| Setting | `stop_cooking_timer` in `dcp.ini` (`0` or `1`) |
+| Online Play | Not available. With Online Play on, or a remote player seated at the camp, the countdown runs as usual |
+| Builds | All eight supported builds |
+
+On, the camp's countdown keeps its current value. The rest of the camp runs as usual: cursors, ingredients, cookware,
+cooking progress, seasonings, the companions and the score. The timer on screen shows the same value. Off, the countdown
+continues from that value, with no reset and no extra time, and the camp ends the game's usual way. The game's own
+pauses (tutorial and message windows) and the camp's own early end are left as they are. Only the camp's countdown is
+affected; other timers keep running.
+
+At startup the port finds the timer code in the build's own executable and checks it before it changes anything, the
+same way as for AI Companion Cooking; the option needs AI Companion Cooking's camp code to be found as well (the option
+itself does not need to be On). The code was checked in the USA 1.00/1.01, Japan 1.00/1.02/1.03 and Asia/Hong Kong 1.00
+executables. Asia/Hong Kong 1.02 and Europe 1.03 are only found and verified at startup. If a check fails, nothing is
+installed, the log says why, and the in-game Options menu does not list the option.
+
+While the countdown is actually being held, companions no longer stop for lack of time: they keep picking ingredients,
+cooking, seasoning and serving, each with their own cook, and one that had stopped resumes at once. The remaining time
+is not changed or replaced. With the option Off, with Online Play, or on a build where the timer code was not found, the
+original limits apply, and they return on the next frame when the option is turned Off.
+
+A camp where the countdown was actually stopped counts as assisted, the same way as a cheat: Combat Statistics, Boss
+Battle results and the party's Character Integrity are marked, and those results stay off the competitive boards. Turning
+the option Off again does not clear that mark. Turning it On without a camp, or during a camp the game itself has paused,
+marks nothing. The log has `Stop Cooking Timer:` lines for each camp.
+
 ## Limits
 
 - Online Play and camps with a remote player are not covered.

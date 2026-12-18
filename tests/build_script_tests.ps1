@@ -180,7 +180,7 @@ $expectedLanes = 'headless: DCP-YE8YUH JP boot reaches title', 'headless: DCP-YE
     'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
     'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)', 'linux: Linux appearance poses tests (WSL)',
     'linux: Linux native high refresh rate tests (WSL)', 'linux: Linux AI Companion Cooking tests (WSL)',
-    'linux: Linux Character Highlight tests (WSL)'
+    'linux: Linux Character Highlight tests (WSL)', 'linux: Linux cooking tests (WSL)'
 # One per focused list (LauncherLobby, DriverPage, default); only -Full runs lanes side by side.
 $expectedLanes += @('linux: Linux launcher tests (WSL)') * 3
 if ($testText -notmatch [regex]::Escape('$parallel = $Full -and -not $FullSequential')) {

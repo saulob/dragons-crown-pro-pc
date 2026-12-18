@@ -248,7 +248,8 @@ static_assert(DCP_GPU_FEATURE_RENDER_RESOLUTION == DcpSettings::RenderResolution
               DCP_GPU_FEATURE_UNLOCK_GALLERY == DcpSettings::UnlockGallery &&
               DCP_GPU_FEATURE_BOSS_BATTLE == DcpSettings::BossBattle &&
               DCP_GPU_FEATURE_ADVANCED_CAMERA == DcpSettings::AdvancedCamera &&
-              DCP_GPU_FEATURE_AI_COMPANION_COOKING == DcpSettings::AiCompanionCooking);
+              DCP_GPU_FEATURE_AI_COMPANION_COOKING == DcpSettings::AiCompanionCooking &&
+              DCP_GPU_FEATURE_STOP_COOKING_TIMER == DcpSettings::StopCookingTimer);
 
 static void StartWindow(const std::string& title, s32 width, s32 height) {
     g_window_thread = std::thread([title, width, height] {

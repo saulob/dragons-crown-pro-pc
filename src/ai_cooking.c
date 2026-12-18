@@ -906,7 +906,7 @@ static int dish_remaining(const Dish *d) {
 }
 
 static int late(const Agent *a) {
-    return cur->frames_left * 100 < camp_frames * a->profile->late_percent;
+    return !cur->time_frozen && cur->frames_left * 100 < camp_frames * a->profile->late_percent;
 }
 
 static int stirs_in_flow(const Agent *a) {
@@ -1013,9 +1013,10 @@ static int season_apply_frames(const AiCookWorld *w, int seat, const Dish *d) {
 
 /* An optional seasoning must be finished before the dish stops being perfect and still leave time to lift and serve it. */
 static int season_time_ok(const AiCookWorld *w, const Agent *a, const Dish *d, int need) {
-    if (w->frames_left < a->profile->season_min_frames || late(a) || d->level >= AI_COOK_LEVEL_DONE) return 0;
+    if (d->level >= AI_COOK_LEVEL_DONE) return 0;
+    if (!w->time_frozen && (w->frames_left < a->profile->season_min_frames || late(a))) return 0;
     if (d->level >= AI_COOK_BEST_LEVEL && removal_level >= AI_COOK_LEVEL_DONE) return 0;
-    if (dish_remaining(d) + need + REMOVE_FRAMES + SERVE_FRAMES > w->frames_left) return 0;
+    if (!w->time_frozen && dish_remaining(d) + need + REMOVE_FRAMES + SERVE_FRAMES > w->frames_left) return 0;
     return need <= dish_deadline(d);
 }
 
@@ -1516,6 +1517,7 @@ static int pending_claims(int self, int plate) {
 /* Bites a meal served now can still deliver: the first comes about EAT_FIRST_BITE_FRAMES after the plate is filled, the
  * others every 64 frames. */
 static int bites_possible(const AiCookWorld *w) {
+    if (w->time_frozen) return 3;
     const int left = w->frames_left - SERVE_FRAMES - EAT_FIRST_BITE_FRAMES;
     if (left < 0) return 0;
     const int bites = 1 + left / 64;
@@ -1766,10 +1768,11 @@ static int plan_recipe(const AiCookWorld *w, int seat, int slot, int fixed_pot, 
             in.variant = c->variant;
             in.special = c->special;
             in.frames_left = w->frames_left;
+            in.time_unbounded = w->time_frozen;
             in.prep_frames = new_dish_frames(a, o->item);
             in.safe_frames = new_dish_safe_frames(a, o->item);
             in.margin_frames = p->finish_margin;
-            in.seasonings_present = w->frames_left >= p->season_min_frames ? present : 0;
+            in.seasonings_present = w->time_frozen || w->frames_left >= p->season_min_frames ? present : 0;
             in.seasonings_wanted = weights ? weights->seasonings : 0;
             in.recipient = recipient;
             for (int k = 0; k < AI_COOK_BONUS_KINDS && recipient >= 0 && recipient < AI_COOK_SEATS; ++k)
@@ -3223,7 +3226,7 @@ static int fastest_new_dish(const AiCookWorld *w, const Agent *a) {
 }
 
 static int feasible_new_dish(const AiCookWorld *w, const Agent *a) {
-    return fastest_new_dish(w, a) + a->profile->finish_margin <= w->frames_left;
+    return w->time_frozen || fastest_new_dish(w, a) + a->profile->finish_margin <= w->frames_left;
 }
 
 static void time_rejection(const AiCookWorld *w, int seat) {

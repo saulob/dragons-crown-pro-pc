@@ -293,6 +293,8 @@ static int selected;
 static const char *active_game;
 static int installed;
 static void (*assist_observer)(void);
+static void (*camp_observer)(uint64_t timer, int frames_left, int cooking, int remote);
+static int (*time_frozen_query)(uint64_t timer);
 
 /* Game thread only (the camp manager frame and the hooks it reaches). */
 static uint64_t camp_manager;
@@ -318,6 +320,14 @@ int ai_cooking_available(void) {
 
 void ai_cooking_set_assist_observer(void (*observer)(void)) {
     assist_observer = observer;
+}
+
+void ai_cooking_set_camp_observer(void (*observer)(uint64_t timer, int frames_left, int cooking, int remote)) {
+    camp_observer = observer;
+}
+
+void ai_cooking_set_time_frozen_query(int (*query)(uint64_t timer)) {
+    time_frozen_query = query;
 }
 
 static uint64_t u64_at(uint64_t a) {
@@ -616,6 +626,7 @@ static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint
     }
     const uint64_t timer = u64_at(ui + l->ui_timer);
     w->frames_left = timer ? i32_at(timer + l->timer_frames) : 0;
+    w->timer = timer;
     w->tutorial_step = u8_at(manager + l->manager_tutorial);
     w->tutorial_active = w->tutorial_step != 0 && w->tutorial_step != l->tutorial_done;
     w->score_total = i32_at(manager + l->manager_score);
@@ -646,10 +657,10 @@ static void print_status(uint64_t manager, const AiCookWorld *w, int enabled, co
         ingredients += w->objects[i].group == AI_COOK_FOOD && w->objects[i].state == AI_COOK_IDLE;
     for (int pot = 0; pot < AI_COOK_POTS; ++pot) pots_free += ai_cooking_pot_state(w, pot) == AI_COOK_POT_AVAILABLE;
     printf(LOG "camp status: frames %u, AI driving frames %u, setting %s, state 0x%02x phase %d, timer %d frames (%.1f s), "
-               "tutorial step %d%s, objects %d (idle food %d, free cookware %d), AI seats %d, gate %s\n",
+               "tutorial step %d%s, objects %d (idle food %d, free cookware %d), AI seats %d, gate %s%s\n",
            manager_frames, driving_frames, enabled ? "on" : "off", u8_at(manager + l->manager_state),
            u8_at(manager + l->manager_phase), w->frames_left, w->frames_left / (double)FRAMES_PER_SECOND, w->tutorial_step,
-           w->tutorial_active ? " (tutorial running)" : "", w->object_count, ingredients, pots_free, ai_seats, gate ? gate : "open");
+           w->tutorial_active ? " (tutorial running)" : "", w->object_count, ingredients, pots_free, ai_seats, gate ? gate : "open", w->time_frozen ? ", countdown held (time limits off)" : "");
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         if (w->seats[seat].kind != AI_COOK_SEAT_AI) continue;
         SeatCounters *c = &counters[seat];
@@ -710,6 +721,10 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     int remote = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) remote |= camp_world.seats[seat].kind == AI_COOK_SEAT_REMOTE;
     if (remote && !online_logged++) puts(LOG "a remote player is seated; AI Cooking stays off in online camps");
+    if (camp_observer)
+        camp_observer(camp_world.timer, camp_world.frames_left,
+                      u8_at(manager + kLayout.manager_phase) == kLayout.cooking_phase, remote);
+    camp_world.time_frozen = time_frozen_query && camp_world.timer && time_frozen_query(camp_world.timer);
     const int enabled = ai_cooking_enabled() && !remote;
     AiCookInput out[AI_COOK_SEATS];
     ai_cooking_frame(&camp_world, enabled, out);
@@ -949,6 +964,10 @@ int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world) {
     SeatNative native[AI_COOK_SEATS];
     uint64_t game = 0, records[AI_COOK_SEATS];
     return selected && read_world(manager, world, &game, records, native);
+}
+
+int ai_cooking_camp_time_frozen_for_tests(void) {
+    return camp_world.time_frozen;
 }
 
 int ai_cooking_confirm_button_for_tests(void) {

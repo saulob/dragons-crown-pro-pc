@@ -169,6 +169,12 @@ inline bool AiCompanionCookingAvailable(const GameBuild* build) {
     return build != nullptr && build->ai_companion_cooking;
 }
 
+// Stop Cooking Timer follows the camp through AI Companion Cooking's camp hook; src/cooking_timer.c locates its own
+// timer site on the same builds.
+inline bool StopCookingTimerAvailable(const GameBuild* build) {
+    return AiCompanionCookingAvailable(build);
+}
+
 // False only for a known build whose pass projection sites are not verified; the unknown build is not restricted here,
 // and the loader refuses to patch it anyway.
 inline bool TrueUltrawideAvailable(const GameBuild* build) {

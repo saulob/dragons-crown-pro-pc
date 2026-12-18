@@ -43,7 +43,11 @@ rsync -rl --checksum --no-times --delete --chmod=D755,F644 \
 chmod +x "$mirror"/tools/*.sh "$mirror"/packaging/linux/*.sh "$mirror"/packaging/linux/AppRun
 
 cd "$mirror"
-((clean)) && rm -rf build/cmake/linux
+if ((clean)); then
+    # shellcheck source=_linux_build.sh
+    . tools/_linux_build.sh
+    linux_clean_tree "$(linux_build_dir "$mirror")"
+fi
 rm -rf dist
 args=()
 ((skip_build)) && args+=(--skip-build)

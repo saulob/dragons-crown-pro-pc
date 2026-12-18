@@ -42,6 +42,7 @@
 - **Aspect Ratio**: 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4
 - **Experimental True Ultrawide** (off by default): 21:9 and 32:9 show more of the world at the sides on the supported builds
 - **AI Companion Cooking** (off by default, every supported build): AI companions cook, season, serve and eat at offline Cooking Camps through their own cursors, with six cooking personalities; see [AI Companion Cooking](docs/AI_COOKING.md)
+- **Stop Cooking Timer** (off by default, every supported build): stops the Cooking Camp countdown so you can cook at your own pace; turn it off and the countdown continues from where it stopped. Offline only; see [Stop Cooking Timer](docs/AI_COOKING.md#stop-cooking-timer)
 - **Advanced Camera**: Camera Mode (Original, Stable, Follow Player) and Camera Zoom (Dynamic, 50%, 75%, 85%, 100%, 125%), set in the launcher or live in the F1 Options menu; local presentation only, also online
 - **Frame rate** option: 30, 60 (Original, default), 90, 120, 144, 165, 240 or Unlimited; the game's speed stays at 60. From 120 up, the game's render thread draws extra frames with characters, scenery and the camera interpolated between its own (90, and displays or builds without support, repeat the last frame)
 - **Local PS4 trophies**, offline on this PC, shown on the launcher's Trophies page, with an animated in-game notification and chime when you earn one
@@ -352,6 +353,7 @@ The launcher opens before the game. Your choices are saved to `user\dcp.ini`. To
 - **Unlock Labyrinth of Chaos** (Off by default): once the character's story has opened the Stables, the Stables list the Labyrinth of Chaos from its first floor, with the game's own floors, rewards and saves
 - **Unlock Ultimate + Tower of Mirages** (Off by default): once the Stables are open, the Temple offers the game's own change to Ultimate difficulty (and back to Normal); on Ultimate the Labyrinth entry is the Tower of Mirages. It does not need Unlock Labyrinth of Chaos, and that option does not need it. A character left on Ultimate stays on it when the option is turned Off, so change back to Normal at the Temple first. Both unlocks apply at the next game start and mark nothing as cleared
 - **AI Companion Cooking** (Off by default): at an offline cooking camp, AI companions cook with their own cursors and serve the party; you keep cooking as usual. Applies at once in the F1 Options menu
+- **Stop Cooking Timer** (Off by default): stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown from the same value. Offline only; a camp where the countdown was stopped counts as assisted. Applies at once in the F1 Options menu
 - **Allow overlay programs** (Windows, Off by default): starts the game as a separate process from the launcher, which recording, chat, store and performance overlays can attach to cleanly. Turn it on if the game closes right after Play while such a program is running
 
 The game runs at its own 60 frames per second unless the Frame rate setting asks for more; its logic stays at 60 either way.

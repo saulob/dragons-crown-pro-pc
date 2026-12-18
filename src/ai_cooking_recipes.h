@@ -84,6 +84,7 @@ typedef struct {
     int item, pot, variant;
     int special;
     int frames_left, prep_frames, margin_frames;
+    int time_unbounded;          /* the camp countdown is held: frames_left limits nothing */
     int safe_frames;             /* the time the dish must fit into; prep_frames when 0 */
     unsigned seasonings_present; /* bit per seasoning type */
     int seasonings_wanted;

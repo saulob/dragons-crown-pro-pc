@@ -298,6 +298,8 @@ constexpr char kEnableBossBattleHelp[] =
     "progress. Online, only the host needs this option; guests with a compatible version join automatically.";
 constexpr char kAiCompanionCookingHelp[] = "Allow AI-controlled companions to prepare and serve food during cooking camps.";
 constexpr char kAiCompanionCookingUnverifiedText[] = "Not available for this build yet: its cooking camp has not been checked.";
+constexpr char kStopCookingTimerHelp[] =
+    "Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.";
 constexpr char kShareBossBattleStatisticsHelp[] =
     "Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the "
     "community server, also without Online Play. No save, inventory or name is sent, and these statistics are never "
@@ -2470,6 +2472,11 @@ private:
             ui.Toggle("AI Companion Cooking", kAiCompanionCookingHelp, kAiCompanionCookingKey, false, "Off", "On");
         } else {
             ui.Info("AI Companion Cooking", kAiCompanionCookingUnverifiedText);
+        }
+        if (StopCookingTimerAvailable(build_)) {
+            ui.Toggle("Stop Cooking Timer", kStopCookingTimerHelp, kStopCookingTimerKey, false, "Off", "On");
+        } else {
+            ui.Info("Stop Cooking Timer", kAiCompanionCookingUnverifiedText);
         }
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");

@@ -29,6 +29,7 @@ $cookingUnits = @(
     @{ Source = 'src/ai_cooking.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/ai_cooking_hooks.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/ai_cooking_recipes.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/cooking_timer.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
 )
 $units = @(

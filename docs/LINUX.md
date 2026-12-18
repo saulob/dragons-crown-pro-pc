@@ -40,7 +40,9 @@ The release environment is the WSL2 distribution `UbuntuBuild` (Ubuntu 20.04, gl
 provisioned once for all of them (`ub-doctor` checks it). A PC that has it needs nothing below: do not run `ci-deps.sh`
 on it. The Linux scripts enter `ub-run --project dcp` themselves (`--config release` for packaging, `--config test` for
 the tests), so each build has its own work directory, `/var/lib/ubuntu-build/work/dcp/<config>`, and a private `TMPDIR`;
-`DCP_WSL_BUILD_DIR` still overrides it.
+`DCP_WSL_BUILD_DIR` still overrides it. There `tools/build.sh` run from a checkout builds in
+`<work directory>/build/cmake/linux-checkout` instead of the checkout's `build/cmake/linux`. A build tree made by another
+distribution, CMake, compiler or glibc is refused and left untouched; `tools/build.sh --clean` deletes and rebuilds it.
 
 To make an equivalent environment on another PC, import the Ubuntu 20.04.5 base image
 (`ubuntu-base-20.04.5-base-amd64.tar.gz` from https://cdimage.ubuntu.com/ubuntu-base/releases/20.04/release/, SHA-256

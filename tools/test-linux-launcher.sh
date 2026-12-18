@@ -9,7 +9,9 @@ cd "$root" || exit 2
 
 if [[ ${2:-} == --game-install ]]; then
     set -e
-    build_dir="$root/build/cmake/linux"
+    . "$root/tools/_linux_build.sh"
+    build_dir=$(linux_build_dir "$root")
+    linux_configure "$root" "$build_dir" RelWithDebInfo "${CC:-clang}" "${CXX:-clang++}"
     ninja -C "$build_dir" dcp-game-install-tests dcp-executable-identity-tests \
         launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.o
     "$build_dir/bin/dcp-game-install-tests"

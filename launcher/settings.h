@@ -98,6 +98,8 @@ inline constexpr char kUnlockGalleryKey[] = "unlock_gallery";
 inline constexpr char kEnableBossBattleKey[] = "enable_boss_battle";
 // AI companions cook at the camp (src/ai_cooking.h); Off by default.
 inline constexpr char kAiCompanionCookingKey[] = "ai_companion_cooking";
+// Stop Cooking Timer: the camp countdown holds its value (src/cooking_timer.h); Off by default.
+inline constexpr char kStopCookingTimerKey[] = "stop_cooking_timer";
 // Share Boss Battle Statistics (src/boss_battle_telemetry.h): Off by default, independent of Online Play.
 inline constexpr char kShareBossBattleStatisticsKey[] = "share_boss_battle_statistics";
 // Share Device Diagnostics (Android): one anonymous report per finished game run; Off by default.

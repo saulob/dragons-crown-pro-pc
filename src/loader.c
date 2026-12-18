@@ -40,6 +40,7 @@
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
 #include "ai_cooking.h"
+#include "cooking_timer.h"
 #include "boss_battle_telemetry.h"
 #include "combat_hooks.h"
 #include "cyrillic_glyphs.h"
@@ -1161,7 +1162,9 @@ int main(int argc, char **argv) {
     const size_t ai_cooking_stub_area = known_build ? ai_cooking_stub_bytes(build_key) : 0;
     const size_t party_pass_guard_stub_offset = ai_cooking_stub_offset + ai_cooking_stub_area;
     const size_t party_pass_guard_stub_area = known_build && runtime_online_active() ? party_pass_guard_stub_bytes() : 0;
-    const size_t hook_bytes = round_page(party_pass_guard_stub_offset + party_pass_guard_stub_area);
+    const size_t cooking_timer_stub_offset = party_pass_guard_stub_offset + party_pass_guard_stub_area;
+    const size_t cooking_timer_stub_area = known_build ? cooking_timer_stub_bytes(build_key) : 0;
+    const size_t hook_bytes = round_page(cooking_timer_stub_offset + cooking_timer_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1263,6 +1266,8 @@ int main(int argc, char **argv) {
     char camera_pointer_failure[192]="";
     AiCookSites ai_cooking_sites;
     const char *ai_cooking_failure="not a supported build";
+    CookingTimerSite cooking_timer_site;
+    const char *cooking_timer_failure="not a supported build";
     {
         DcpExecRange ranges[64];
         size_t range_count=0;
@@ -1283,6 +1288,7 @@ int main(int argc, char **argv) {
         if (known_build)
             early_story_located=dcp_resolve_early_story(&game_build,&view,&early_story_sites,early_story_failure,sizeof(early_story_failure));
         if (known_build) ai_cooking_failure=ai_cooking_locate(image,size,build_key,&ai_cooking_sites);
+        if (known_build) cooking_timer_failure=cooking_timer_locate(image,size,build_key,&cooking_timer_site);
     }
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
@@ -1466,6 +1472,16 @@ int main(int argc, char **argv) {
                        ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,online_play,
                                                                   ai_cooking_failure ? NULL : &ai_cooking_sites,ai_cooking_failure,
                                                                   image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
+    cooking_timer_set_enabled(dcp_stop_cooking_timer(settings_file));
+    cooking_timer_set_assist_observer(runtime_cheat_used_party);
+    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
+    ai_cooking_set_time_frozen_query(cooking_timer_holding);
+    dcpgpu_set_feature(DCP_GPU_FEATURE_STOP_COOKING_TIMER,
+                       cooking_timer_stub_area && cooking_timer_install(image,size,entry,build_key,online_play,ai_cooking_available(),
+                                                                        cooking_timer_failure ? NULL : &cooking_timer_site,
+                                                                        cooking_timer_failure,
+                                                                        image+round_page(size)+cooking_timer_stub_offset,
+                                                                        cooking_timer_stub_area));
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());
     if (app0) install_custom_appearance(paths.image_dir,app0,user_dir ? user_dir : "user",runtime_online_active(),image,size,entry,
