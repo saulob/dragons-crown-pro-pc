@@ -49,6 +49,8 @@ final class NativeBridge {
     static native String nativeVulkanDriver(String request, String hookDir, String healthDir, String blocked,
             String[] bundled, String[] legacy, String[] custom, String[] extra, String recommendation, String memoryMode);
     static native String nativeVulkanDriverReport();
+    /** The Adreno model (830) from the KGSL chip id, else from the GPU name the app kept in {@code healthDir}; 0 if unknown. */
+    static native int nativeAdrenoModel(String healthDir);
     /** key=value lines naming the driver this process loads or loaded (vulkan_driver.h). */
     static native String nativeVulkanDriverIdentity();
     /** A gamepad key of an input device; true when it maps to a PS4 button. */

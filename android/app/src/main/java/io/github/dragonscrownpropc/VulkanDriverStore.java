@@ -301,7 +301,7 @@ final class VulkanDriverStore {
 
     /**
      * {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size, models,
-     * memory modes, SYSMEM GPUs, experimental GPUs} for NativeBridge.nativeVulkanDriver.
+     * memory modes, SYSMEM GPUs, experimental GPUs, automatic GPUs} for NativeBridge.nativeVulkanDriver.
      */
     static String[] fields(DriverPackage.Installed pkg, String error, DriverPackage.Pin pin) {
         String generations = pin == null ? "" : pin.generations;
@@ -310,16 +310,17 @@ final class VulkanDriverStore {
         String memoryModes = pin == null ? "" : pin.memoryModes;
         String sysmemGpus = pin == null ? "" : pin.sysmemGpus;
         String experimentalGpus = pin == null ? "" : pin.experimentalGpus;
+        String autoGpus = pin == null ? "" : pin.autoGpus;
         if (pkg == null) {
             return new String[] {"", "", pin == null ? "" : pin.name + " " + pin.version, error, "",
                     pin == null ? "" : pin.family.key, generations, pin == null ? "0" : Integer.toString(pin.minApi),
                     pin == null ? "" : pin.version, pin == null ? "" : pin.librarySha256, pageSize, models, memoryModes,
-                    sysmemGpus, experimentalGpus};
+                    sysmemGpus, experimentalGpus, autoGpus};
         }
         String name = pin == null ? pkg.name : pin.name + " " + pin.version;
         return new String[] {pkg.dir.getAbsolutePath(), pkg.library, name, error, pkg.id(), pkg.family().key,
                 generations, Integer.toString(pin != null ? pin.minApi : pkg.minApi()), pin != null ? pin.version : pkg.version,
-                pkg.sha256, pageSize, models, memoryModes, sysmemGpus, experimentalGpus};
+                pkg.sha256, pageSize, models, memoryModes, sysmemGpus, experimentalGpus, autoGpus};
     }
 
     /** The GPU's Vulkan identity the game process kept at its last start (vulkan_driver.cpp); empty before one. */
@@ -389,8 +390,9 @@ final class VulkanDriverStore {
         DriverHealth.Record health = DriverHealth.record(root);
         DriverRecommendation.Rule recommended = AUTO.equals(selected.request) ? DriverRecommendation.find(
                 new DriverRecommendation.Device(Build.MANUFACTURER, Build.MODEL, socModel(), Build.VERSION.SDK_INT,
-                        gpuIdentity(root))) : null;
+                        gpuIdentity(root), NativeBridge.nativeAdrenoModel(root.getAbsolutePath())), pins) : null;
         String recommendation = "";
+        DriverRecommendation.Rule offered = null;
         DriverCatalog.Bundled turnip = bundled(context, pinOf(pins, "bundled", null), device, true);
         boolean turnipUsable = turnip.installed != null && !blockedKey(blocked, "bundled:" + turnip.installed.id());
         DriverCatalog.Bundled legacy = bundled(context, pinOf(pins, "legacy", null), device,
@@ -411,6 +413,7 @@ final class VulkanDriverStore {
             if (preferred && !ratedBad) {
                 extra = fields(entry.installed, entry.error, pin);
                 recommendation = recommended.evidence;
+                if (entry.installed == null || !blockedKey(blocked, "extra:" + entry.installed.id())) offered = recommended;
             }
         }
         String[] custom = fields(null, "", null);
@@ -426,7 +429,7 @@ final class VulkanDriverStore {
                 root.getAbsolutePath(), blocked, fields(turnip.installed, turnip.error, turnip.pin),
                 fields(legacy.installed, legacy.error, legacy.pin), custom, extra, recommendation, selected.memory);
         String catalog = DriverCatalog.format(selected, socName(), gpuIdentity(root), bundled, packages, integrity,
-                health, recommended);
+                health, offered);
         return new Applied(result, catalog);
     }
 

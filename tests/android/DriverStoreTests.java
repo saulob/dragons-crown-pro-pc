@@ -33,6 +33,7 @@ final class DriverStoreTests {
         kills(new File(dir, "kills"));
         ratings(new File(dir, "ratings"));
         recommendations();
+        adrenoAutoSelection(new File(dir, "adreno-auto"));
         memoryModes(new File(dir, "memory"));
         catalog(new File(dir, "catalog"));
         bundledStates(new File(dir, "bundled-states"));
@@ -290,6 +291,84 @@ final class DriverStoreTests {
                 "Adreno phones keep the default Automatic");
         check(DriverRecommendation.find(new DriverRecommendation.Device(null, null, null, 0, null)) == null,
                 "missing facts recommend nothing");
+    }
+
+    private static final String STABLE_PIN = "id turnip-stable-v2\nrole extra\nname Stable Turnip v2\nversion 26.2.3\nfamily turnip\n"
+            + "experimental yes\nauthor whitebelyash\npackage stable-turnip-V2.zip\nsha256 ee\nlibrary libvulkan_freedreno.so\n"
+            + "library-sha256 ff\nmin-api 34\ngenerations 6 7 8\nmemory-modes sysmem gmem\nsysmem-gpus 710 720 722 830\n"
+            + "experimental-gpus 710 720 722 812\nsuggest-gpus 830\nauto-gpus 830\n";
+
+    private static DriverRecommendation.Device adreno(int api, int model, String[] gpu) {
+        return new DriverRecommendation.Device("samsung", "SM-F966N", "SM8750", api, gpu, model);
+    }
+
+    /** Issue #84: Automatic offers Stable Turnip v2 on Adreno 830 only, on Android 14 or newer, from the descriptor. */
+    private static void adrenoAutoSelection(File root) throws Exception {
+        DriverPackage.Pin stable = DriverPackage.Pin.parse(STABLE_PIN);
+        List<DriverPackage.Pin> pins = Collections.singletonList(stable);
+        String[] none = {"", "", ""};
+        check(stable.autoGpus.equals("830") && stable.suggestGpus.equals("830"), "the descriptor's auto-gpus is read");
+        for (int api : new int[] {34, 35, 36, 37}) {
+            DriverRecommendation.Rule rule = DriverRecommendation.find(adreno(api, 830, none), pins);
+            check(rule != null && rule.pinId.equals("turnip-stable-v2") && rule.evidence.contains("Adreno 830")
+                    && rule.evidence.contains("Stable Turnip v2 26.2.3"), "Adreno 830 on API " + api + " is offered Stable Turnip v2");
+        }
+        check(DriverRecommendation.find(adreno(33, 830, none), pins) == null
+                && DriverRecommendation.find(adreno(30, 830, none), pins) == null
+                && DriverRecommendation.find(adreno(0, 830, none), pins) == null,
+                "below Android 14 nothing is offered");
+        for (int model : new int[] {0, 83, 710, 720, 722, 810, 812, 825, 829, 840, 8300, 1830}) {
+            check(DriverRecommendation.find(adreno(35, model, none), pins) == null, "Adreno " + model + " is not offered the driver");
+        }
+        check(DriverRecommendation.find(adreno(35, 830, none), Collections.emptyList()) == null,
+                "a build that bundles no such driver offers nothing");
+        check(DriverRecommendation.find(new DriverRecommendation.Device("samsung", "SM-F966N", "SM8750", 35,
+                new String[] {"0x5143", "0x44050001", "Adreno (TM) 830"}), pins) == null,
+                "a device the native side did not identify as Adreno 830 offers nothing, whatever the Vulkan name says");
+        DriverPackage.Pin bundledRole = DriverPackage.Pin.parse(STABLE_PIN.replace("role extra", "role bundled"));
+        DriverPackage.Pin panvk = DriverPackage.Pin.parse("id panvk-x\nrole extra\nname PanVK X\nversion 1\nfamily panvk\nmodels G57\n"
+                + "package p.zip\nsha256 ee\nlibrary libvulkan_panfrost.so\nlibrary-sha256 ff\nmin-api 29\nauto-gpus 830\n");
+        check(DriverRecommendation.find(adreno(35, 830, none), Arrays.asList(bundledRole, panvk)) == null,
+                "only a Turnip driver chosen by hand can be offered by its GPU list");
+        DriverPackage.Pin plain = DriverPackage.Pin.parse(STABLE_PIN.replace("auto-gpus 830\n", ""));
+        check(plain.autoGpus.isEmpty() && DriverRecommendation.find(adreno(35, 830, none), Collections.singletonList(plain)) == null,
+                "suggesting a GPU is not offering it");
+        DriverRecommendation.Rule exact = DriverRecommendation.find(
+                new DriverRecommendation.Device("realme", "RMX3630", "MT6789", 34, new String[] {"", ""}, 0), pins);
+        check(exact == DriverRecommendation.RULES[0], "a device rule keeps its own recommendation");
+
+        // Recovery: a driver that failed before its first frame is blocked and not offered again by itself.
+        String key = "extra:turnip-stable-v2";
+        File health = new File(root, "health");
+        if (!health.mkdirs()) throw new IOException("cannot create " + health);
+        write(new File(health, DriverHealth.HEALTH), "last_presented\tsystem\nlast_presented_name\tSystem driver\n");
+        check(DriverHealth.blocked(health).isEmpty() && DriverHealth.record(health).lastPresented.equals("system"),
+                "a 2.1.0 record whose last frame came from the system driver blocks nothing");
+        write(new File(health, DriverHealth.ATTEMPT), "key=" + key + "\nsource=extra\nfamily=turnip\nname=Stable Turnip v2 26.2.3\n"
+                + "library=libvulkan_freedreno.so\nstage=loading\nreason=\npid=" + GAME_PID + "\nstarted=1\n");
+        check(DriverHealth.settle(health, null, pid -> true, 10) == null && DriverHealth.blocked(health).isEmpty(),
+                "a start still running is not a failure");
+        String failure = DriverHealth.settle(health, new DriverHealth.Ending(GAME_PID, true, "SIGSEGV"), pid -> false, 11);
+        check(failure != null && DriverHealth.blocked(health).equals(key + "\n"),
+                "a crash while the driver loaded blocks Stable Turnip v2");
+        check(DriverHealth.record(health).lastPresented.equals("system"), "the earlier frame stays a history, not a recovery");
+        check(DriverHealth.settle(health, null, pid -> false, 12) == null && DriverHealth.record(health).failures.size() == 1,
+                "nothing retries or records it again by itself");
+        write(new File(health, DriverHealth.ATTEMPT), "key=" + key + "\nsource=extra\nfamily=turnip\nname=Stable Turnip v2 26.2.3\n"
+                + "library=libvulkan_freedreno.so\nstage=device\nreason=\npid=" + GAME_PID + "\nstarted=2\n");
+        check(DriverHealth.settle(health, new DriverHealth.Ending(GAME_PID, true, "SIGSEGV\n#00 pc 0x10 libvulkan_freedreno.so"),
+                pid -> false, 13) != null && DriverHealth.record(health).failures.size() == 1,
+                "a crash inside the driver library after the device exists blames it, once");
+        DriverHealth.retry(health, key);
+        check(DriverHealth.blocked(health).isEmpty(), "the player's Retry is the only way back");
+        write(new File(health, DriverHealth.ATTEMPT), "key=" + key + "\nsource=extra\nfamily=turnip\nname=Stable Turnip v2 26.2.3\n"
+                + "library=libvulkan_freedreno.so\nstage=device\nreason=\npid=" + GAME_PID + "\nstarted=3\n");
+        check(DriverHealth.succeeded(health, GAME_PID, "1.4", "Adreno (TM) 830")
+                && DriverHealth.record(health).lastPresented.equals(key) && DriverHealth.blocked(health).isEmpty(),
+                "after a retry the first frame makes it the last driver that presented");
+        DriverHealth.rate(health, key, DriverHealth.BAD);
+        check(DriverHealth.BAD.equals(DriverHealth.record(health).rating(key)),
+                "a picture the player rates bad is kept apart from the failure record, and VulkanDriverStore stops offering it");
     }
 
     private static void memoryModes(File root) throws Exception {

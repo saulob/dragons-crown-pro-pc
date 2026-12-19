@@ -1,4 +1,5 @@
-# Stable Turnip v2: whitebelyash's community build of Mesa 26.2.3 for Adreno, experimental. Chosen by the player only.
+# Stable Turnip v2: whitebelyash's community build of Mesa 26.2.3 for Adreno, experimental. Automatic loads it on the
+# auto-gpus models only; on every other Adreno it is chosen by the player.
 # Its meta.json says API 28, but the library is built for API 34: min-api is the real requirement.
 id              turnip-stable-v2
 role            extra
@@ -28,6 +29,7 @@ memory-modes    sysmem gmem
 sysmem-gpus     710 720 722 830
 experimental-gpus 710 720 722 812
 suggest-gpus    830
+auto-gpus       830
 needs           libhardware.so
 needs           liblog.so
 needs           libnativewindow.so

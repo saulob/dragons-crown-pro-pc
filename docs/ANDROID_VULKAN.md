@@ -113,13 +113,16 @@ SHA-256, renderer profile, fallback reason and missing Vulkan features of the la
 
 1. On a phone listed in the device recommendations below: the bundled driver recommended for it, unless it failed at an
    earlier start, cannot run there, or you marked its picture as a problem.
-2. On Adreno 6xx and 7xx with Android 14 or newer: Turnip (Mesa).
-3. Otherwise, on Adreno 6xx and 7xx: Turnip Legacy (Mesa) (Android 11 to 13, or when the current Turnip failed at an
+2. On Adreno 830 with Android 14 or newer: Stable Turnip v2 with SYSMEM, by the `auto-gpus` line of its descriptor,
+   unless it failed at an earlier start, cannot run there, or you marked its picture as a problem.
+3. On Adreno 6xx and 7xx with Android 14 or newer: Turnip (Mesa).
+4. Otherwise, on Adreno 6xx and 7xx: Turnip Legacy (Mesa) (Android 11 to 13, or when the current Turnip failed at an
    earlier start).
-4. Otherwise the System Driver: Mali, Adreno 8xx and other generations, other GPUs, or every bundled Turnip failed.
+5. Otherwise the System Driver: Mali, the other Adreno 8xx and other generations, other GPUs, or every bundled
+   Turnip failed.
 
-Turnip faux123, Stable Turnip v2, the PanVK builds and imported drivers are not chosen automatically, except a
-recommended driver on its own phone.
+Turnip faux123, the PanVK builds and imported drivers are not chosen automatically, except a recommended driver on its
+own phone. Stable Turnip v2 is chosen automatically only on Adreno 830, and by hand on the other Adreno GPUs it supports.
 
 **Device recommendations** (`DriverRecommendation.java`, one table): a recommendation needs a hardware test of this game
 on that phone in which the System Driver failed and the bundled driver drew the game correctly. The manufacturer, model,
@@ -153,10 +156,20 @@ translucent layers and transitions and reported them gone on a Galaxy Z Fold 7 (
 Android 17) with this driver and `TU_DEBUG=sysmem`, in their own fork. That is a workaround shown on one phone, not yet
 confirmed with this app's build or on other Adreno 830 phones.
 
-**Automatic keeps the System Driver on Adreno 830.** One report on one phone is not enough to change the default for
-every Adreno 830 phone, and recovery only detects a driver that fails before the first frame, never a wrong picture. The
-driver list marks Stable Turnip v2 as *(suggested for this GPU)* there; choose it by hand. Turnip faux123 is not an
-automatic fallback either.
+**Automatic loads Stable Turnip v2 on Adreno 830.** The descriptor (`android/drivers/turnip-stable-v2.txt`) names the
+model in `auto-gpus 830`; the Android part of the app reads the GPU from the KGSL chip id (`0x440500xx`), and only
+when the kernel gives none from the Vulkan name an earlier start stored, so the rule follows the GPU and not the phone
+model. The game process checks the same model again before it loads the package, requires Android 14 (API 34), the
+package's memory page size and libadrenotools, and requests SYSMEM (below). Adreno 810, 812, 825, 829, 840 and every
+other GPU keep their previous Automatic choice, because the only evidence is for the 830. The evidence is a report on
+one phone, not a validation on every Adreno 830 phone: recovery detects a driver that fails before the first frame, never
+a wrong picture, so a picture you mark as a problem (in the **Last game start** details) makes Automatic skip the driver, and
+**System Driver** stays available by hand. A start that failed blocks the driver: it is not tried again until you press
+**Retry**. A normal earlier start on the System Driver is only history and does not prevent the change after an update.
+The driver list still marks Stable Turnip v2 as *(suggested for this GPU)* when you have not selected it and Automatic
+does not load it. Turnip faux123 is not an automatic fallback.
+
+The Windows report of the same issue (Qualcomm Adreno X2-45) is a different driver and is not covered by this change.
 
 **GPU Memory Mode** is the list below the driver selection on the Drivers page, shown when the selected driver is a
 bundled Turnip. The **i** beside **GPU Driver** only explains the options.
@@ -168,7 +181,8 @@ bundled Turnip. The **i** beside **GPU Driver** only explains the options.
 | SYSMEM (System Memory) | asks the driver to render in system memory |
 
 The choice belongs to the selected driver: choosing another one starts at Automatic, and it does not apply to Automatic
-driver selection or to the recovery start after a failure. The app asks through `TU_DEBUG`, set in the game process
+driver selection or to the recovery start after a failure. Under Automatic on Adreno 830 the app still asks for SYSMEM,
+whatever was stored: the Stable Turnip v2 descriptor requires it there, and GMEM is never requested. The app asks through `TU_DEBUG`, set in the game process
 before the driver library is opened, keeping any other flag already there (also one set with the
 `debug.mesa.tu.debug` system property) and only for that driver: the System Driver, PanVK and imported drivers get
 nothing. Turnip does not report the mode it used, so the log and the **About** page state what was requested. Shader and
@@ -220,7 +234,7 @@ A driver that loads is not necessarily one the game can run on.
 |---|---|---|---|
 | 11 (30) | Auto: Turnip Legacy; can choose faux123 | Auto: system; can choose faux123 | Auto: system; can choose PanVK faux123 or Kbase |
 | 12, 12L (31, 32) and 13 (33) | as above | as above | as above, plus PanVK JimVulkan |
-| 14 and newer (34+) | Auto: Turnip; can choose Legacy, faux123 or Stable Turnip v2 | Auto: system; can choose faux123 or Stable Turnip v2 | as for 12 |
+| 14 and newer (34+) | Auto: Turnip; can choose Legacy, faux123 or Stable Turnip v2 | Auto: Stable Turnip v2 with SYSMEM on Adreno 830, system on the other 8xx; can choose faux123 or Stable Turnip v2 | as for 12 |
 
 | Device group | GPU | Rows above that apply |
 |---|---|---|

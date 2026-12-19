@@ -108,10 +108,17 @@ function Read-DriverPin([string]$Descriptor) {
     if ($pin['memory-modes'] -and ($pin.family -ne 'turnip' -or $pin['memory-modes'] -cnotmatch '^(sysmem|gmem)( (sysmem|gmem))?$')) {
         throw "${Descriptor}: memory-modes are sysmem and gmem, for Turnip only"
     }
-    foreach ($key in 'sysmem-gpus', 'experimental-gpus', 'suggest-gpus') {
+    foreach ($key in 'sysmem-gpus', 'experimental-gpus', 'suggest-gpus', 'auto-gpus') {
         if ($pin[$key] -and $pin[$key] -notmatch '^\d{3}( \d{3})*$') { throw "${Descriptor}: $key lists Adreno models (830 ...)" }
     }
     if ($pin['sysmem-gpus'] -and $pin['memory-modes'] -cnotmatch '\bsysmem\b') { throw "${Descriptor}: sysmem-gpus needs the sysmem memory mode" }
+    if ($pin['auto-gpus']) {
+        if ($pin.role -ne 'extra' -or $pin.family -ne 'turnip') { throw "${Descriptor}: only a Turnip driver chosen by hand can be loaded by Automatic on named GPUs" }
+        foreach ($model in $pin['auto-gpus'] -split ' ') {
+            if (@($pin['suggest-gpus'] -split ' ') -notcontains $model) { throw "${Descriptor}: auto-gpus names Adreno $model, which suggest-gpus does not" }
+            if (@($pin['experimental-gpus'] -split ' ') -contains $model) { throw "${Descriptor}: auto-gpus names Adreno $model, which the driver calls experimental" }
+        }
+    }
     foreach ($key in 'sha256', 'library-sha256') {
         if ($pin[$key] -cnotmatch '^[0-9a-f]{64}$') { throw "${Descriptor}: $key is not a lowercase SHA-256" }
     }

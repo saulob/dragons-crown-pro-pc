@@ -10,6 +10,7 @@
 #include "dcp_touch_gesture.h"
 #include "game_surface_model.h"
 #include "pad_android_map.h"
+#include "vulkan_driver_load.h"
 #include "vulkan_driver_policy.h"
 #include "runtime_wait.h"
 #include "trophies/trophy_sound.h"
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -622,7 +624,7 @@ static void driver_memory_cases() {
         return PlanMemory(request, Choose(request, facts), facts);
     };
 
-    check(!Choose(Request::Auto, phone).Custom(), "memory: Automatic keeps the System Driver on Adreno 830");
+    check(!Choose(Request::Auto, phone).Custom(), "memory: Adreno 830 with no recommendation and no auto-gpus on the package keeps the System Driver");
     check(plan(phone, Request::Auto).mode.empty() && plan(phone, Request::System).mode.empty(),
           "memory: the System Driver is never given TU_DEBUG");
     check(plan(phone, Request::Extra).mode == "sysmem", "memory: Automatic mode is SYSMEM on Adreno 830");
@@ -1582,6 +1584,397 @@ static void odin3_portal_cases() {
           "odin3: Faux123 is refused below its minimum API");
 }
 
+// A bundled driver exactly as VulkanDriverStore.fields hands its descriptor to the native policy.
+static DcpVulkanDriver::Package production_package(const char* file) {
+    std::ifstream in(std::string(DCP_SOURCE_DIR) + "/android/drivers/" + file, std::ios::binary);
+    DcpVulkanDriver::Package package;
+    std::string line, name, version;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream fields(line);
+        std::string key, value;
+        if (!(fields >> key) || key[0] == '#') continue;
+        std::getline(fields >> std::ws, value);
+        if (key == "id") package.id = value;
+        else if (key == "name") name = value;
+        else if (key == "version") package.version = value;
+        else if (key == "family") package.family = DcpVulkanDriver::ParseFamily(value);
+        else if (key == "min-api") package.min_api = std::stoi(value);
+        else if (key == "page-size") package.page_size = std::stoul(value);
+        else if (key == "library-sha256") package.library_sha256 = value;
+        else if (key == "models") package.models = value;
+        else if (key == "memory-modes") package.memory_modes = value;
+        else if (key == "sysmem-gpus") package.sysmem_gpus = value;
+        else if (key == "experimental-gpus") package.experimental_gpus = value;
+        else if (key == "auto-gpus") package.auto_gpus = value;
+        else if (key == "generations") {
+            for (const char c : value) {
+                if (c != ' ') package.generations += c;
+            }
+        }
+    }
+    package.name = name + " " + package.version;
+    package.ready = !package.id.empty();
+    return package;
+}
+
+namespace {
+
+struct FakeEnvironment final : DcpVulkanDriver::Environment {
+    std::map<std::string, std::string> vars;
+    std::map<std::string, std::string> properties;
+    std::vector<std::string> events;
+    bool refuse_set = false;
+
+    std::optional<std::string> Get(const char* name) override {
+        const auto found = vars.find(name);
+        if (found == vars.end()) return std::nullopt;
+        return found->second;
+    }
+    bool Set(const char* name, const std::string& value) override {
+        if (refuse_set) return false;
+        vars[name] = value;
+        events.push_back(std::string("set ") + name + "=" + value);
+        return true;
+    }
+    void Unset(const char* name) override {
+        vars.erase(name);
+        events.push_back(std::string("unset ") + name);
+    }
+    std::string Property(const char* name) override {
+        const auto found = properties.find(name);
+        return found == properties.end() ? std::string() : found->second;
+    }
+};
+
+struct LoadTrace {
+    std::string at_open;
+    std::string at_verify;
+    bool announced = false;
+    bool announced_applied = false;
+    std::vector<std::string> steps;
+};
+
+static DcpVulkanDriver::LoadOutcome<void*> traced_load(FakeEnvironment& env, const std::string& mode, LoadTrace& trace,
+                                                       bool opens, const std::string& verdict) {
+    static int library;
+    const auto announce = [&](const DcpVulkanDriver::TurnipDebugFlags& flags) {
+        trace.announced = true;
+        trace.announced_applied = flags.Applied();
+        trace.steps.push_back("announce");
+    };
+    const auto open = [&](std::string& error) -> void* {
+        trace.steps.push_back("open");
+        trace.at_open = env.vars.count("TU_DEBUG") ? env.vars["TU_DEBUG"] : "<unset>";
+        if (!opens) error = "libadrenotools could not load the library";
+        return opens ? &library : nullptr;
+    };
+    const auto verify = [&](void*) {
+        trace.steps.push_back("verify");
+        trace.at_verify = env.vars.count("TU_DEBUG") ? env.vars["TU_DEBUG"] : "<unset>";
+        return verdict;
+    };
+    return DcpVulkanDriver::LoadWithMemoryMode<void*>(env, mode, announce, open, verify);
+}
+
+} // namespace
+
+// Issue #84: Adreno 830 (Galaxy Z Fold 7, POCO F7 Ultra, AYN Odin 3) draws solid triangles over translucent layers on
+// the Qualcomm driver. Automatic loads Stable Turnip v2 in SYSMEM there and nowhere else; the production descriptors
+// and the production policy decide.
+static void adreno830_auto_turnip_cases() {
+    using namespace DcpVulkanDriver;
+    const Package stable = production_package("turnip-stable-v2.txt");
+    const Package turnip = production_package("turnip.txt");
+    const Package legacy = production_package("turnip-legacy.txt");
+    check(stable.id == "turnip-stable-v2" && stable.version == "26.2.3" && stable.name == "Stable Turnip v2 26.2.3" &&
+              stable.family == Family::Turnip && stable.min_api == 34 && stable.page_size == 16384 &&
+              stable.generations == "678" && stable.memory_modes == "sysmem gmem" && stable.auto_gpus == "830" &&
+              DeclaresModel(stable.sysmem_gpus, "830") && !DeclaresModel(stable.experimental_gpus, "830") &&
+              stable.library_sha256 == "c2dc3ff00a1016bfc96e1513a7b0e21b92ea79d33fc8076b34e5fa70b0af8e9e",
+          "issue84: the Stable Turnip v2 descriptor carries Mesa 26.2.3, API 34, SYSMEM and auto-gpus 830 only");
+    for (const char* file : {"turnip.txt", "turnip-legacy.txt", "turnip-faux123.txt", "panvk-faux123.txt",
+                             "panvk-jimvulkan.txt", "panvk-kbase.txt"}) {
+        check(production_package(file).auto_gpus.empty(), "issue84: no other bundled driver is loaded by Automatic on a GPU model");
+    }
+
+    const auto phone = [&](std::uint32_t chip, int api) {
+        Facts facts;
+        facts.kgsl_device = true;
+        facts.chip_id = chip;
+        facts.api_level = api;
+        facts.page_size = 4096;
+        facts.hooks_ready = true;
+        facts.bundled = turnip;
+        facts.legacy = legacy;
+        facts.extra = stable;
+        return facts;
+    };
+
+    // Adreno 830 under Automatic on Android 14, 15, 16 and 17 (API 34 to 37), with no history and a 4 or 16 KiB page.
+    for (const int api : {34, 35, 36, 37}) {
+        for (const std::size_t page : {std::size_t(4096), std::size_t(16384)}) {
+            Facts facts = phone(0x44050001, api);
+            facts.page_size = page;
+            const Choice choice = Choose(Request::Auto, facts);
+            check(choice.source == Source::Extra && choice.family == Family::Turnip && !choice.recovery && !choice.refused &&
+                      choice.reason.find("Stable Turnip v2 26.2.3") != std::string::npos &&
+                      choice.reason.find("Adreno 830") != std::string::npos,
+                  "issue84: Automatic loads Stable Turnip v2 on Adreno 830 and says why");
+            const MemoryPlan plan = PlanMemory(Request::Auto, choice, facts);
+            check(plan.mode == "sysmem" && plan.why.find("Adreno 830 needs SYSMEM") != std::string::npos,
+                  "issue84: Automatic asks the driver for SYSMEM on Adreno 830");
+            check(DriverKey(choice.source, facts) == "extra:turnip-stable-v2", "issue84: its recovery key is its own");
+        }
+    }
+    for (const std::uint32_t chip : {0x44050000u, 0x44050001u, 0x44050002u}) {
+        check(Choose(Request::Auto, phone(chip, 35)).source == Source::Extra, "issue84: every 0x440500xx chip id is Adreno 830");
+    }
+    for (const int api : {33, 31, 30, 29}) {
+        const Choice choice = Choose(Request::Auto, phone(0x44050001, api));
+        check(!choice.Custom() && choice.reason.find("API 34") != std::string::npos,
+              "issue84: below Android 14 Automatic keeps the system driver and names the API");
+    }
+
+    // The GPU is read from the chip id; the Vulkan name of an earlier start only stands in when the kernel gave none.
+    Facts by_name = phone(0, 35);
+    by_name.gpu = {kQualcommVendorId, 0x44050001, "Adreno (TM) 830"};
+    check(ResolveAdrenoModel(by_name) == 830 && Choose(Request::Auto, by_name).source == Source::Extra,
+          "issue84: without a chip id the stored Vulkan name \"Adreno (TM) 830\" identifies the GPU");
+    by_name.gpu.name = "Turnip Adreno (TM) 830";
+    check(ResolveAdrenoModel(by_name) == 830, "issue84: the name a Turnip start stored identifies it too");
+    by_name.gpu.name = "Adreno830";
+    check(ResolveAdrenoModel(by_name) == 830, "issue84: the sysfs spelling Adreno830 identifies it");
+    for (const char* name : {"Adreno (TM) 840", "Adreno (TM) 8300", "Adreno (TM) 83", "Adreno (TM) 830L", "XAdreno 830",
+                             "Mali-G830", "Adreno (TM) 1830", "Adreno", "", "Qualcomm 830", "Adreno (TM) 899"}) {
+        Facts other = by_name;
+        other.gpu.name = name;
+        check(ResolveAdrenoModel(other) != 830 && !Choose(Request::Auto, other).Custom(),
+              "issue84: a name that is not exactly Adreno 830 never selects the driver");
+    }
+    Facts arm = by_name;
+    arm.gpu = {kArmVendorId, 0x44050001, "Adreno (TM) 830"};
+    Facts no_kgsl = by_name;
+    no_kgsl.kgsl_device = false;
+    Facts conflict = phone(0x44050a31, 35);
+    conflict.gpu = {kQualcommVendorId, 0x44050001, "Adreno (TM) 830"};
+    check(ResolveAdrenoModel(arm) == 0 && ResolveAdrenoModel(no_kgsl) == 0 && ResolveAdrenoModel(conflict) == 840 &&
+              !Choose(Request::Auto, conflict).Custom(),
+          "issue84: the name needs a Qualcomm vendor id and a KGSL device, and the chip id wins over it");
+    Facts unknown = phone(0, 35);
+    const Choice unidentified = Choose(Request::Auto, unknown);
+    check(!unidentified.Custom() && unidentified.reason.find("not identified") != std::string::npos,
+          "issue84: an unidentified GPU keeps the system driver");
+
+    // The player's choice is never replaced.
+    const Facts f830 = phone(0x44050001, 35);
+    const Choice system = Choose(Request::System, f830);
+    check(system.source == Source::System && !system.refused && PlanMemory(Request::System, system, f830).mode.empty(),
+          "issue84: System Driver chosen by hand stays the system driver, without TU_DEBUG");
+    const Choice manual = Choose(Request::Extra, f830);
+    check(manual.source == Source::Extra && !manual.recovery && PlanMemory(Request::Extra, manual, f830).mode == "sysmem",
+          "issue84: Stable Turnip v2 chosen by hand stays available and starts in SYSMEM");
+    check(Choose(Request::Turnip, f830).refused && Choose(Request::TurnipLegacy, f830).refused,
+          "issue84: the other Turnips chosen by hand are still refused on Adreno 830");
+    Facts imported = f830;
+    imported.custom = driver_package("mine-0123456789ab", Family::Turnip, 0);
+    imported.custom_present = true;
+    check(Choose(Request::Custom, imported).source == Source::Custom && Choose(Request::Auto, imported).source == Source::Extra,
+          "issue84: an imported driver stays selectable and Automatic never loads it");
+
+    // GMEM cannot be requested on Adreno 830 with this driver, from Automatic or by hand.
+    Facts gmem = f830;
+    gmem.memory_mode = "gmem";
+    const Choice auto_gmem = Choose(Request::Auto, gmem);
+    check(auto_gmem.source == Source::Extra && PlanMemory(Request::Auto, auto_gmem, gmem).mode == "sysmem",
+          "issue84: a stored GMEM request does not reach Automatic on Adreno 830");
+    const Choice hand_gmem = Choose(Request::Extra, gmem);
+    const MemoryPlan refused = PlanMemory(Request::Extra, hand_gmem, gmem);
+    check(refused.mode == "sysmem" && refused.why.find("GMEM is not supported on Adreno 830") != std::string::npos,
+          "issue84: GMEM asked by hand on Adreno 830 is turned into SYSMEM");
+    gmem.memory_mode = "sysmem";
+    check(PlanMemory(Request::Extra, Choose(Request::Extra, gmem), gmem).mode == "sysmem", "issue84: SYSMEM asked by hand is SYSMEM");
+
+    // Missing, invalid or failed drivers fall back safely, and a failed one is not tried again by itself.
+    Facts missing = f830;
+    missing.extra.ready = false;
+    missing.extra.error = "this build does not carry stable-turnip-V2.zip";
+    const Choice absent = Choose(Request::Auto, missing);
+    check(!absent.Custom() && absent.reason.find("does not carry stable-turnip-V2.zip") != std::string::npos,
+          "issue84: a driver the build does not carry keeps the system driver and says why");
+    Facts invalid = f830;
+    invalid.extra.ready = false;
+    invalid.extra.error = "driver package Stable Turnip v2 26.2.3: " + CheckElf(reinterpret_cast<const unsigned char*>("PK\3\4"), 4);
+    check(!Choose(Request::Auto, invalid).Custom() && invalid.extra.error.find("not an ELF file") != std::string::npos,
+          "issue84: a library that is not an ELF file is not loaded");
+    Facts no_hooks = f830;
+    no_hooks.hooks_ready = false;
+    no_hooks.hooks_error = "libadrenotools hook libhook_impl.so: No such file or directory";
+    check(!Choose(Request::Auto, no_hooks).Custom() &&
+              Choose(Request::Auto, no_hooks).reason.find("libhook_impl.so") != std::string::npos,
+          "issue84: without the libadrenotools hooks Automatic keeps the system driver");
+    check(LoadedDriverError(Family::Turnip, true, 1, kQualcommDriverId, true).find("another driver answered") != std::string::npos &&
+              !LoadedDriverError(Family::Turnip, true, 1, kTurnipDriverId, false).empty() &&
+              !LoadedDriverError(Family::Turnip, false, 0, 0, true).empty() &&
+              LoadedDriverError(Family::Turnip, true, 1, kTurnipDriverId, true).empty(),
+          "issue84: a load that the Qualcomm driver answered, or that is not mapped, or finds no device, fails");
+    Facts crashed = f830;
+    crashed.blocked = "extra:turnip-stable-v2\n";
+    const Choice recovered = Choose(Request::Auto, crashed);
+    check(!recovered.Custom() && !recovered.recovery && recovered.reason.find("failed at an earlier start") != std::string::npos &&
+              PlanMemory(Request::Auto, recovered, crashed).mode.empty(),
+          "issue84: after a failed start Automatic uses the system driver, without TU_DEBUG");
+    for (int start = 0; start < 3; ++start) {
+        check(!Choose(Request::Auto, crashed).Custom() && PlanMemory(Request::Auto, Choose(Request::Auto, crashed), crashed).mode.empty(),
+              "issue84: the failed driver is not retried by itself on any later start");
+    }
+    const Choice hand_recovery = Choose(Request::Extra, crashed);
+    check(hand_recovery.recovery && !hand_recovery.Custom() && PlanMemory(Request::Extra, hand_recovery, crashed).mode.empty(),
+          "issue84: the same driver chosen by hand recovers to the system driver, without TU_DEBUG");
+    crashed.blocked.clear();
+    check(Choose(Request::Auto, crashed).source == Source::Extra, "issue84: the player's retry makes Automatic use it again");
+    crashed.blocked = "bundled:turnip\nlegacy:turnip-legacy\n";
+    check(Choose(Request::Auto, crashed).source == Source::Extra,
+          "issue84: other drivers' failures do not affect it");
+
+    // Every other GPU keeps what it had, even if the Java side wrongly offered the driver.
+    struct Other {
+        std::uint32_t chip;
+        Source expected;
+        const char* what;
+    };
+    for (const Other& other : {Other{0x06030500, Source::Bundled, "Adreno 642L"}, Other{0x43050a01, Source::Bundled, "Adreno 740"},
+                               Other{0x07010000, Source::Bundled, "Adreno 710"}, Other{0x44010000, Source::System, "Adreno 810"},
+                               Other{0x44010200, Source::System, "Adreno 812"}, Other{0x44030000, Source::System, "Adreno 825"},
+                               Other{0x44030a00, Source::System, "Adreno 829"}, Other{0x44050a00, Source::System, "Adreno 840"},
+                               Other{0x44060000, Source::System, "unknown Adreno 8xx"}}) {
+        Facts quiet = phone(other.chip, 35);
+        quiet.extra = {};
+        Facts offered = phone(other.chip, 35);
+        check(Choose(Request::Auto, quiet).source == other.expected && Choose(Request::Auto, offered).source == other.expected,
+              other.what);
+        check(PlanMemory(Request::Auto, Choose(Request::Auto, offered), offered).mode.empty(),
+              "issue84: no TU_DEBUG is requested for another Adreno under Automatic");
+    }
+    Facts mali = phone(0, 35);
+    mali.kgsl_device = false;
+    mali.mali_device = true;
+    mali.gpu = {kArmVendorId, 0x90930010, "Mali-G57 MC2"};
+    check(!Choose(Request::Auto, mali).Custom() && Choose(Request::Extra, mali).refused,
+          "issue84: Mali never gets Stable Turnip v2");
+    Facts panvk = mali;
+    panvk.extra = production_package("panvk-faux123.txt");
+    panvk.recommendation = "realme RMX3630 with Android 14";
+    panvk.page_size = 4096;
+    check(Choose(Request::Auto, panvk).source == Source::Extra && Choose(Request::Auto, panvk).family == Family::PanVK &&
+              PlanMemory(Request::Auto, Choose(Request::Auto, panvk), panvk).mode.empty(),
+          "issue84: the PanVK Faux123 recommendation is unchanged and never gets TU_DEBUG");
+
+    // The launcher tells the player which driver and memory mode Automatic loads next, and why it fell back.
+    using dcp::android_driver::AutoUses;
+    using dcp::android_driver::ParseNext;
+    using dcp::android_driver::PredictedMemory;
+    const dcp::android_driver::Catalog catalog = dcp::android_driver::Parse(
+        "selected\tauto\t\n"
+        "extra\t1\tst-1\tStable Turnip v2 26.2.3\t26.2.3\t34\t678\tsha\t\tturnip-stable-v2\tturnip\t1\tAdreno\t\t16384\n"
+        "traits\tturnip-stable-v2\tsysmem gmem\t710 720 722 830\t710 720 722 812\t830\twhitebelyash\n");
+    const dcp::android_driver::Entry& entry = catalog.drivers[0];
+    const dcp::android_driver::Next next = ParseNext(
+        "driver_key=extra:st-1\ndriver_source=extra\ndriver_family=turnip\ndriver_name=Stable Turnip v2 26.2.3\n"
+        "driver_request=auto\ndriver_reason=Auto: bundled package Stable Turnip v2 26.2.3 (recommended for this device: "
+        "Adreno 830)\ndriver_memory_mode=sysmem\n");
+    check(AutoUses(catalog, next, entry) && std::string(PredictedMemory(catalog, next)) == "SYSMEM (System Memory)" &&
+              dcp::android_driver::PredictedDriver(catalog, next) == "Stable Turnip v2 26.2.3" &&
+              next.reason.find("Adreno 830") != std::string::npos,
+          "issue84: the launcher names the driver, the memory mode and the reason Automatic loads next");
+    dcp::android_driver::Device launcher_device;
+    launcher_device.api_level = 35;
+    launcher_device.kgsl = true;
+    launcher_device.gpu = {kQualcommVendorId, 0x44050001, "Adreno (TM) 830"};
+    check(dcp::android_driver::NamesGpu(entry.suggest_gpus, launcher_device) &&
+              dcp::android_driver::Suggested(entry, launcher_device),
+          "issue84: the launcher identifies the GPU by the stored Vulkan name when the chip id is unknown");
+    const dcp::android_driver::Next recovery = ParseNext(
+        "driver_key=system\ndriver_source=system\ndriver_family=system\ndriver_name=System driver\ndriver_request=auto\n"
+        "driver_reason=system driver (recommended driver not used: Stable Turnip v2 26.2.3 failed at an earlier start)\n");
+    check(!AutoUses(catalog, recovery, entry) && std::string(PredictedMemory(catalog, recovery)).empty() &&
+              dcp::android_driver::PredictedDriver(catalog, recovery) == "System Driver",
+          "issue84: after a failed start the launcher shows the system driver and no memory mode");
+    dcp::android_driver::Catalog by_hand = catalog;
+    by_hand.request = "extra";
+    by_hand.selected_id = "turnip-stable-v2";
+    check(!AutoUses(by_hand, next, entry) && std::string(PredictedMemory(by_hand, next)).empty(),
+          "issue84: a driver chosen by hand is not described as Automatic's");
+}
+
+// The rendering mode is in TU_DEBUG before the driver library opens, survives only a package that answered, and leaves
+// every other flag alone.
+static void turnip_load_order_cases() {
+    FakeEnvironment clean;
+    LoadTrace trace;
+    auto loaded = traced_load(clean, "sysmem", trace, true, "");
+    check(loaded.gipa && loaded.error.empty() && trace.steps == std::vector<std::string>{"announce", "open", "verify"} &&
+              trace.at_open == "sysmem" && trace.at_verify == "sysmem" && clean.vars["TU_DEBUG"] == "sysmem" &&
+              trace.announced_applied,
+          "load order: TU_DEBUG=sysmem is set before the library opens and kept after the package answered");
+
+    FakeEnvironment flags;
+    flags.vars["TU_DEBUG"] = "startup,nir,gmem";
+    LoadTrace kept;
+    loaded = traced_load(flags, "sysmem", kept, true, "");
+    check(loaded.gipa && kept.at_open == "startup,nir,sysmem" && flags.vars["TU_DEBUG"] == "startup,nir,sysmem",
+          "load order: other TU_DEBUG flags stay and GMEM is replaced by SYSMEM");
+
+    FakeEnvironment property;
+    property.properties["debug.mesa.tu.debug"] = "noubwc";
+    LoadTrace from_property;
+    loaded = traced_load(property, "sysmem", from_property, true, "");
+    check(loaded.gipa && from_property.at_open == "noubwc,sysmem",
+          "load order: the system property Turnip falls back to is merged, not lost");
+
+    FakeEnvironment opens_not;
+    LoadTrace failed_open;
+    loaded = traced_load(opens_not, "sysmem", failed_open, false, "");
+    check(!loaded.gipa && loaded.error.find("could not load") != std::string::npos && failed_open.at_open == "sysmem" &&
+              failed_open.steps == std::vector<std::string>{"announce", "open"} && !opens_not.vars.count("TU_DEBUG"),
+          "load order: a library that does not open leaves no TU_DEBUG behind");
+
+    FakeEnvironment restored;
+    restored.vars["TU_DEBUG"] = "startup,gmem";
+    LoadTrace wrong_driver;
+    loaded = traced_load(restored, "sysmem", wrong_driver, true, "another driver answered (driver id 8, expected 18)");
+    check(!loaded.gipa && loaded.error.find("another driver answered") != std::string::npos &&
+              wrong_driver.at_verify == "startup,sysmem" && restored.vars["TU_DEBUG"] == "startup,gmem",
+          "load order: a package the Qualcomm driver answered for restores the player's TU_DEBUG");
+
+    FakeEnvironment empty_value;
+    empty_value.vars["TU_DEBUG"] = "";
+    LoadTrace empty_trace;
+    loaded = traced_load(empty_value, "sysmem", empty_trace, true, "no Vulkan device");
+    check(!loaded.gipa && empty_value.vars.count("TU_DEBUG") && empty_value.vars["TU_DEBUG"].empty(),
+          "load order: a variable that was set to nothing is set to nothing again, not removed");
+
+    FakeEnvironment system_after;
+    LoadTrace fallback;
+    loaded = traced_load(system_after, "sysmem", fallback, true, "vkCreateInstance failed on the loaded driver");
+    check(!loaded.gipa && !system_after.vars.count("TU_DEBUG") && system_after.events.back() == "unset TU_DEBUG",
+          "load order: the system driver that follows a failed package never sees TU_DEBUG");
+
+    FakeEnvironment untouched;
+    untouched.vars["TU_DEBUG"] = "startup";
+    LoadTrace no_mode;
+    loaded = traced_load(untouched, "", no_mode, true, "");
+    check(loaded.gipa && untouched.events.empty() && untouched.vars["TU_DEBUG"] == "startup" && no_mode.at_open == "startup",
+          "load order: without a rendering mode the environment is not touched");
+
+    FakeEnvironment refused;
+    refused.refuse_set = true;
+    LoadTrace refused_trace;
+    loaded = traced_load(refused, "sysmem", refused_trace, true, "");
+    check(loaded.gipa && refused_trace.announced && !refused_trace.announced_applied && refused.events.empty(),
+          "load order: a TU_DEBUG that could not be set is reported to the log, and nothing is undone that was not done");
+}
+
 int main() {
     background_cases();
     adpf_cases();
@@ -1598,6 +1991,8 @@ int main() {
     driver_cache_cases();
     retroid_pocket6_cases();
     odin3_portal_cases();
+    adreno830_auto_turnip_cases();
+    turnip_load_order_cases();
     pad_cases();
     virtual_pad_cases();
     surface_cases();

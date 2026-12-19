@@ -14,9 +14,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "dcp_android_log.h"
+#include "vulkan_driver_load.h"
 #include "vulkan_driver_policy.h"
 #include "vulkan_loader.h"
 #ifdef DCP_ADRENOTOOLS
@@ -126,6 +128,7 @@ Package ReadPackage(const dcp_driver_package& in, Location& location) {
     package.memory_modes = Text(in.memory_modes);
     package.sysmem_gpus = Text(in.sysmem_gpus);
     package.experimental_gpus = Text(in.experimental_gpus);
+    package.auto_gpus = Text(in.auto_gpus);
     if (!package.error.empty() || location.library.empty()) return package;
     if (!SafeLibraryName(location.library) || location.dir.empty() || !SafePackageId(package.id)) {
         package.error = "driver package " + package.name + " names an invalid library or id";
@@ -241,41 +244,19 @@ void* LoadSystem(State& s) {
 }
 
 #ifdef DCP_ADRENOTOOLS
-// Turnip reads TU_DEBUG once, at the process's first instance, and only falls back to these system properties when
-// the variable is unset: it is set before the library opens and taken back if that library does not stay loaded.
-class TurnipDebugFlags {
+class ProcessEnvironment final : public Environment {
 public:
-    explicit TurnipDebugFlags(const std::string& mode) {
-        if (mode.empty()) return;
-        const char* current = std::getenv("TU_DEBUG");
-        had_ = current != nullptr;
-        previous_ = Text(current);
-        std::string flags = previous_;
-        for (const char* name : {"debug.mesa.tu.debug", "vendor.mesa.tu.debug", "mesa.tu.debug"}) {
-            if (had_ || !flags.empty()) break;
-            char value[PROP_VALUE_MAX] = "";
-            if (__system_property_get(name, value) > 0) flags = value;
-        }
-        value_ = MergeTuDebug(flags, mode);
-        applied_ = setenv("TU_DEBUG", value_.c_str(), 1) == 0;
+    std::optional<std::string> Get(const char* name) override {
+        const char* value = std::getenv(name);
+        if (!value) return std::nullopt;
+        return std::string(value);
     }
-    TurnipDebugFlags(const TurnipDebugFlags&) = delete;
-    TurnipDebugFlags& operator=(const TurnipDebugFlags&) = delete;
-    ~TurnipDebugFlags() {
-        if (!applied_ || kept_) return;
-        if (had_) setenv("TU_DEBUG", previous_.c_str(), 1);
-        else unsetenv("TU_DEBUG");
+    bool Set(const char* name, const std::string& value) override { return setenv(name, value.c_str(), 1) == 0; }
+    void Unset(const char* name) override { unsetenv(name); }
+    std::string Property(const char* name) override {
+        char value[PROP_VALUE_MAX] = "";
+        return __system_property_get(name, value) > 0 ? std::string(value) : std::string();
     }
-    void Keep() { kept_ = true; }
-    bool Applied() const { return applied_; }
-    const std::string& Value() const { return value_; }
-
-private:
-    std::string previous_;
-    std::string value_;
-    bool had_ = false;
-    bool applied_ = false;
-    bool kept_ = false;
 };
 
 std::string ReadMaps() {
@@ -335,8 +316,11 @@ void* LoadPackage(State& s) {
     const std::string hooks = WithSlash(s.hook_dir);
     const std::string drivers = WithSlash(location.dir);
     WriteAttempt(s, "loading", "");
-    TurnipDebugFlags flags(s.memory.mode);
-    if (!s.memory.why.empty()) {
+    ProcessEnvironment environment;
+    std::string identity;
+    const std::string mapped = "/" + package->id + "/" + location.library;
+    const auto announce = [&](const TurnipDebugFlags& flags) {
+        if (s.memory.why.empty()) return;
         const std::string asked = s.facts.memory_mode.empty() ? std::string("automatic") : s.facts.memory_mode;
         s.memory_log = "requested " + asked + ", " +
                        (s.memory.mode.empty() ? std::string("TU_DEBUG left as it was")
@@ -346,33 +330,34 @@ void* LoadPackage(State& s) {
                        "; " + s.memory.why;
         dcp_log("Vulkan driver: %s on chip %s: GPU memory mode %s", name.c_str(), ChipText(s.facts.chip_id).c_str(),
                 s.memory_log.c_str());
-    }
-    dlerror();
-    void* library = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(),
-                                               drivers.c_str(), location.library.c_str(), nullptr, nullptr);
-    if (!library) {
-        const char* why = dlerror();
-        s.error = "libadrenotools could not load " + location.library + " from package " + name + ": " +
-                  (why ? why : "no linker message (namespace setup or hook load failed)");
+    };
+    const auto open = [&](std::string& error) -> void* {
+        dlerror();
+        void* library = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(),
+                                                   drivers.c_str(), location.library.c_str(), nullptr, nullptr);
+        if (!library) {
+            const char* why = dlerror();
+            error = "libadrenotools could not load " + location.library + " from package " + name + ": " +
+                    (why ? why : "no linker message (namespace setup or hook load failed)");
+            return nullptr;
+        }
+        void* gipa = dlsym(library, "vkGetInstanceProcAddr");
+        if (!gipa) error = "the libadrenotools Vulkan loader has no vkGetInstanceProcAddr";
+        return gipa;
+    };
+    const auto verify = [&](void* gipa) {
+        const std::string why =
+            VerifyPackage(reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa), s.choice.family, mapped, identity);
+        return why.empty() ? why : "package " + name + ": " + why;
+    };
+    const LoadOutcome<void*> outcome = LoadWithMemoryMode<void*>(environment, s.memory.mode, announce, open, verify);
+    if (!outcome.gipa) {
+        s.error = outcome.error;
         return nullptr;
     }
-    void* gipa = dlsym(library, "vkGetInstanceProcAddr");
-    if (!gipa) {
-        s.error = "the libadrenotools Vulkan loader has no vkGetInstanceProcAddr";
-        return nullptr;
-    }
-    std::string identity;
-    const std::string mapped = "/" + package->id + "/" + location.library;
-    const std::string why =
-        VerifyPackage(reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa), s.choice.family, mapped, identity);
-    if (!why.empty()) {
-        s.error = "package " + name + ": " + why;
-        return nullptr;
-    }
-    flags.Keep();
     s.loaded = std::string(FamilyKey(s.choice.family)) + " " + name + " (" + location.library + "): " + identity;
     WriteAttempt(s, "instance", "");
-    return gipa;
+    return outcome.gipa;
 #else
     s.error = "this build has no libadrenotools";
     return nullptr;
@@ -458,9 +443,9 @@ extern "C" int dcp_vulkan_driver_configure(const dcp_driver_selection* in, char*
     s.configured = true;
     Decide(s);
     Copy(s.choice.reason, message, cap);
-    dcp_log("Vulkan driver: request=%s api=%d kgsl=%d chip=%s mali=%d -> %s", RequestKey(s.request),
+    dcp_log("Vulkan driver: request=%s api=%d kgsl=%d chip=%s adreno=%d gpu=\"%s\" mali=%d -> %s", RequestKey(s.request),
             s.facts.api_level, s.facts.kgsl_device ? 1 : 0, ChipText(s.facts.chip_id).c_str(),
-            s.facts.mali_device ? 1 : 0, s.choice.reason.c_str());
+            ResolveAdrenoModel(s.facts), s.facts.gpu.name.c_str(), s.facts.mali_device ? 1 : 0, s.choice.reason.c_str());
     return 0;
 }
 
@@ -472,9 +457,9 @@ extern "C" void* dcp_vulkan_driver_gipa(char* error, size_t cap) {
         if (!s.configured) Decide(s);
         Load(s);
         if (s.gipa) {
-            dcp_log("Vulkan driver: loaded %s", s.loaded.c_str());
+            dcp_log("Vulkan driver: loaded %s; selection: %s", s.loaded.c_str(), s.choice.reason.c_str());
         } else {
-            dcp_log("Vulkan driver: load failed: %s", s.error.c_str());
+            dcp_log("Vulkan driver: load failed: %s; selection: %s", s.error.c_str(), s.choice.reason.c_str());
         }
     }
     if (!s.gipa) Copy(s.error, error, cap);
@@ -489,8 +474,9 @@ extern "C" void dcp_vulkan_driver_describe(char* text, size_t cap) {
     out += "Android API: " + std::to_string(s.facts.api_level) + "\n";
     out += "KGSL GPU device: " + std::string(s.facts.kgsl_device ? "present" : "absent");
     if (s.facts.kgsl_device) {
+        const int model = ResolveAdrenoModel(s.facts);
         out += " (chip id " + ChipText(s.facts.chip_id) + ", Adreno generation " +
-               std::to_string(ChipGeneration(s.facts.chip_id)) + ")";
+               std::to_string(ChipGeneration(s.facts.chip_id)) + (model ? ", Adreno " + std::to_string(model) : "") + ")";
     }
     out += "\nMali GPU device: " + std::string(s.facts.mali_device ? "present" : "absent") +
            (s.facts.drm_render_node ? ", DRM render node present" : "");
@@ -543,6 +529,14 @@ extern "C" void dcp_vulkan_driver_identity(char* text, size_t cap) {
     if (s.choice.recovery) out += "driver_recovery=1\n";
     if (custom && !s.memory.mode.empty()) out += "driver_memory_mode=" + s.memory.mode + "\n";
     Copy(out, text, cap);
+}
+
+extern "C" int dcp_vulkan_driver_adreno_model(const char* health_dir) {
+    Facts facts;
+    facts.kgsl_device = access("/dev/kgsl-3d0", F_OK) == 0;
+    facts.chip_id = facts.kgsl_device ? ReadChipId() : 0;
+    facts.gpu = ReadGpu(Text(health_dir));
+    return ResolveAdrenoModel(facts);
 }
 
 extern "C" void dcp_vulkan_driver_device_ready(unsigned vendor_id, unsigned device_id, const char* device_name) {

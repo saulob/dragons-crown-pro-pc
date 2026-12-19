@@ -12,7 +12,8 @@ extern "C" {
  * directory name, `family` "turnip", "panvk", "qualcomm" or "other"; `generations` limits a bundled package to those
  * Adreno generations ("67"); `models` names the Mali models its upstream declares; `page_size` is the largest memory
  * page its library loads on (0: not declared). `memory_modes` are the TU_DEBUG rendering modes it accepts,
- * `sysmem_gpus` and `experimental_gpus` Adreno models ("830"). All strings may be empty. */
+ * `sysmem_gpus`, `experimental_gpus` and `auto_gpus` (the models Automatic loads it for) Adreno models ("830"). All
+ * strings may be empty. */
 typedef struct {
     const char *dir;
     const char *library;
@@ -29,6 +30,7 @@ typedef struct {
     const char *memory_modes;
     const char *sysmem_gpus;
     const char *experimental_gpus;
+    const char *auto_gpus;
 } dcp_driver_package;
 
 /* The launcher's selection for this process. `request` is "auto", "system", "turnip", "turnip-legacy", "custom" or
@@ -95,6 +97,9 @@ typedef struct {
 } dcp_driver_device;
 /* What the policy knows about this device's GPU. */
 void dcp_vulkan_driver_device(dcp_driver_device *out);
+/* The Adreno model (830) of this device before any driver loads: the KGSL chip id, else the Vulkan name kept in
+ * `health_dir` by an earlier start; 0 when unknown. */
+int dcp_vulkan_driver_adreno_model(const char *health_dir);
 
 #ifdef __cplusplus
 }

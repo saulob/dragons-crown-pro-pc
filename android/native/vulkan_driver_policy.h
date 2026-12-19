@@ -102,6 +102,41 @@ inline std::string ChipText(std::uint32_t chip_id) {
     return text;
 }
 
+inline bool KnownAdrenoModel(int model) {
+    switch (model) {
+    case 710: case 720: case 722: case 810: case 812: case 825: case 829: case 830: case 840: return true;
+    default: return false;
+    }
+}
+
+/// The Adreno model a Qualcomm Vulkan device name states ("Adreno (TM) 830", "Turnip Adreno (TM) 830"); 0 when the name
+/// has no whole, known model number.
+inline int AdrenoModelOfName(std::string_view name) {
+    constexpr std::string_view kBrand = "ADRENO";
+    std::string upper;
+    for (const char c : name) upper += (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+    std::size_t at = 0;
+    while ((at = upper.find(kBrand, at)) != std::string::npos) {
+        const bool word_start = at == 0 || !((upper[at - 1] >= 'A' && upper[at - 1] <= 'Z') ||
+                                             (upper[at - 1] >= '0' && upper[at - 1] <= '9'));
+        std::size_t i = at + kBrand.size();
+        at = i;
+        if (!word_start) continue;
+        while (i < upper.size() && upper[i] == ' ') ++i;
+        if (upper.compare(i, 4, "(TM)") == 0) {
+            i += 4;
+            while (i < upper.size() && upper[i] == ' ') ++i;
+        }
+        std::size_t end = i;
+        int model = 0;
+        while (end < upper.size() && upper[end] >= '0' && upper[end] <= '9' && end - i < 4) model = model * 10 + (upper[end++] - '0');
+        const bool whole = end - i == 3 && (end == upper.size() || !((upper[end] >= 'A' && upper[end] <= 'Z') ||
+                                                                     (upper[end] >= '0' && upper[end] <= '9')));
+        if (whole && KnownAdrenoModel(model)) return model;
+    }
+    return 0;
+}
+
 /// A driver package: ready to load, or `error` saying why not. `generations` (one digit per Adreno generation, "67")
 /// limits a bundled package to the GPUs it was chosen for; empty means any GPU of its family.
 struct Package {
@@ -119,6 +154,7 @@ struct Package {
     std::string memory_modes;      // TU_DEBUG rendering modes it accepts ("sysmem gmem"); empty when not proven
     std::string sysmem_gpus;       // Adreno models it cannot render with GMEM ("830")
     std::string experimental_gpus; // Adreno models its upstream calls experimental or unstable
+    std::string auto_gpus;         // Adreno models Automatic loads it for; empty: no GPU restriction on a recommendation
 };
 
 /// The GPU as the Vulkan driver of an earlier start reported it (empty before the first start).
@@ -159,6 +195,20 @@ struct Choice {
     std::string reason;
     bool Custom() const { return !refused && source != Source::System; }
 };
+
+/// The Adreno model of this device: the KGSL chip id is authoritative; only when the kernel gave none, the Vulkan name a
+/// Qualcomm driver reported at an earlier start. 0 when unknown.
+inline int ResolveAdrenoModel(const Facts& facts) {
+    if (facts.chip_id) return AdrenoModel(facts.chip_id);
+    if (!facts.kgsl_device || facts.gpu.vendor_id != kQualcommVendorId) return 0;
+    return AdrenoModelOfName(facts.gpu.name);
+}
+
+/// The Adreno generation of this device (6, 7 or 8); 0 when unknown. Follows the chip id, else the identified model.
+inline int AdrenoGeneration(const Facts& facts) {
+    if (facts.chip_id) return ChipGeneration(facts.chip_id);
+    return ResolveAdrenoModel(facts) / 100;
+}
 
 inline const Package* PackageOf(Source source, const Facts& facts) {
     switch (source) {
@@ -262,7 +312,7 @@ inline ModelVerdict ModelFit(const Package& package, const Facts& facts) {
     switch (package.family) {
     case Family::Turnip:
     case Family::Qualcomm: {
-        const int generation = ChipGeneration(facts.chip_id);
+        const int generation = AdrenoGeneration(facts);
         if (!generation) return {Fit::Unknown, "the Adreno model is not identified (chip id " + ChipText(facts.chip_id) + ")"};
         const std::string adreno = "Adreno " + std::to_string(generation) + "xx";
         if (package.generations.empty()) return {Fit::Unknown, "the package declares no Adreno generations"};
@@ -300,7 +350,7 @@ inline std::string GpuIncompatibility(const Package& package, const Facts& facts
     case Family::Qualcomm:
         if (!facts.kgsl_device) return "runs only on Qualcomm Adreno GPUs (no KGSL device /dev/kgsl-3d0)";
         if (!package.generations.empty()) {
-            const int generation = ChipGeneration(facts.chip_id);
+            const int generation = AdrenoGeneration(facts);
             if (!generation || package.generations.find(static_cast<char>('0' + generation)) == std::string::npos) {
                 return "not enabled for this Adreno GPU (chip id " + ChipText(facts.chip_id) + ")";
             }
@@ -370,20 +420,34 @@ inline std::string Label(Source source, const Facts& facts) {
     return what + package->name;
 }
 
+/// Whether a recommended package may be loaded on this GPU: one that names Adreno models in `auto_gpus` only on those.
+inline std::string AutoGpuMismatch(const Package& package, const Facts& facts) {
+    if (package.auto_gpus.empty()) return {};
+    const int model = ResolveAdrenoModel(facts);
+    if (model && DeclaresModel(package.auto_gpus, std::to_string(model))) return {};
+    return DisplayName(Source::Extra, package) + " is recommended only for Adreno " + package.auto_gpus +
+           (model ? "; this GPU is Adreno " + std::to_string(model) : "; this GPU is not identified");
+}
+
 /// Auto: the bundled driver recommended for this exact device, then bundled Turnip on the Adreno GPUs it is enabled for,
 /// then bundled Turnip Legacy, then the system driver. It never loads an imported package or another bundled one meant
 /// for a choice by hand, and skips a driver that failed at an earlier start.
 inline Choice ChooseAuto(const Facts& facts, std::string notes) {
     Choice choice;
-    if (!facts.recommendation.empty()) {
-        const std::string blocker = Blocked(DriverKey(Source::Extra, facts), facts)
-                                        ? Label(Source::Extra, facts) + " failed at an earlier start"
-                                        : Blocker(Source::Extra, facts);
+    const bool offered = !facts.recommendation.empty() || !facts.extra.auto_gpus.empty();
+    if (offered) {
+        std::string blocker = AutoGpuMismatch(facts.extra, facts);
+        if (blocker.empty()) {
+            blocker = Blocked(DriverKey(Source::Extra, facts), facts) ? Label(Source::Extra, facts) + " failed at an earlier start"
+                                                                       : Blocker(Source::Extra, facts);
+        }
         if (blocker.empty()) {
             choice.source = Source::Extra;
             choice.family = facts.extra.family;
             choice.reason = "Auto: " + Label(Source::Extra, facts) + " (recommended for this device: " +
-                            facts.recommendation + ")";
+                            (facts.recommendation.empty() ? "Adreno " + std::to_string(ResolveAdrenoModel(facts))
+                                                          : facts.recommendation) +
+                            ")";
             return choice;
         }
         notes = "recommended driver not used: " + blocker;
@@ -454,7 +518,7 @@ inline MemoryPlan PlanMemory(Request request, const Choice& choice, const Facts&
                                              (request == Request::Extra && choice.source == Source::Extra));
     const std::string asked =
         chosen && package->memory_modes.find(facts.memory_mode) != std::string::npos ? facts.memory_mode : std::string();
-    const int model = AdrenoModel(facts.chip_id);
+    const int model = ResolveAdrenoModel(facts);
     const bool needs_sysmem = model && DeclaresModel(package->sysmem_gpus, std::to_string(model));
     if (needs_sysmem) {
         const std::string adreno = "Adreno " + std::to_string(model);

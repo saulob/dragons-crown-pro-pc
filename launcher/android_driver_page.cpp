@@ -16,8 +16,9 @@ namespace {
 
 constexpr char kAutomaticTopic[] =
     "Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 "
-    "to 13 or after Turnip (Mesa) failed, and the system driver everywhere else, Mali included. On a phone tested with this "
-    "game where the system driver fails, it uses the bundled driver shown to work there.";
+    "to 13 or after Turnip (Mesa) failed, Stable Turnip v2 with SYSMEM on Adreno 830 with Android 14 or newer, and the system "
+    "driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the "
+    "bundled driver shown to work there.";
 constexpr char kSystemTopic[] = "The Vulkan driver of your phone's own Android system.";
 constexpr char kTurnipTopic[] = "Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.";
 constexpr char kPanVkTopic[] =
@@ -264,12 +265,21 @@ void AndroidDriverPage::Selector(trg::Ui& ui) {
         ImGui::TextWrapped("%s", TrValue(predicted).c_str());
         ImGui::PopStyleColor();
     }
+    if (const std::string memory = android_driver::PredictedMemory(catalog, next); !memory.empty()) {
+        const std::string text = std::string(Tr("GPU Memory Mode")) + ": " + Tr(memory.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
+        ImGui::TextWrapped("%s", text.c_str());
+        ImGui::PopStyleColor();
+    }
 }
 
 void AndroidDriverPage::Suggestion(trg::Ui& ui) {
     for (const android_driver::Entry* listed : DriversByName(catalog)) {
         const android_driver::Entry& entry = *listed;
-        if (!android_driver::Suggested(entry, device) || catalog.Selected() == &entry) continue;
+        if (!android_driver::Suggested(entry, device) || catalog.Selected() == &entry ||
+            android_driver::AutoUses(catalog, next, entry)) {
+            continue;
+        }
         const std::string text = std::string(Tr("Suggested for this GPU (experimental, chosen by you):")) + " " +
                                  entry.Label();
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);

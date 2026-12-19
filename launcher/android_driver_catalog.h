@@ -256,11 +256,11 @@ inline bool Relevant(const Entry& entry, const Device& device) {
 
 // Whether an Adreno model list of a descriptor ("710 830") names this GPU.
 inline bool NamesGpu(const std::string& list, const Device& device) {
-    const int model = DcpVulkanDriver::AdrenoModel(device.chip_id);
+    const int model = DcpVulkanDriver::ResolveAdrenoModel(FactsOf(device));
     return model != 0 && DcpVulkanDriver::DeclaresModel(list, std::to_string(model));
 }
 
-// A bundled driver suggested for this GPU; Automatic does not load it on that suggestion.
+// A bundled driver suggested for this GPU. Automatic loads it only where the driver's descriptor names the GPU for it.
 inline bool Suggested(const Entry& entry, const Device& device) {
     return !entry.Imported() && NamesGpu(entry.suggest_gpus, device) && Incompatibility(entry, device).empty();
 }
@@ -274,7 +274,7 @@ inline const Entry* MemoryEntry(const Catalog& catalog, const Device& device) {
 
 // key=value lines of dcp_vulkan_driver_identity: the driver the next game start loads.
 struct Next {
-    std::string key, family, name, reason;
+    std::string key, family, name, reason, memory_mode;
     bool recovery = false;
 };
 
@@ -294,6 +294,7 @@ inline Next ParseNext(std::string_view text) {
         else if (key == "driver_family") next.family = value;
         else if (key == "driver_name") next.name = value;
         else if (key == "driver_reason") next.reason = value;
+        else if (key == "driver_memory_mode") next.memory_mode = value;
         else if (key == "driver_recovery") next.recovery = value == "1";
     }
     return next;
@@ -314,6 +315,17 @@ inline std::string ChoiceName(const Catalog& catalog) {
 inline std::string PredictedDriver(const Catalog& catalog, const Next& next) {
     if (catalog.request != "auto" || next.name.empty()) return {};
     return next.family == "system" ? "System Driver" : next.name;
+}
+
+// Whether Automatic loads this bundled driver at the next start (not a recovery start).
+inline bool AutoUses(const Catalog& catalog, const Next& next, const Entry& entry) {
+    return catalog.request == "auto" && !next.recovery && !entry.Imported() && !entry.id.empty() && next.key == entry.Key();
+}
+
+// The TU_DEBUG rendering mode the next start asks of the driver Automatic loads ("SYSMEM (System Memory)"); empty when none.
+inline const char* PredictedMemory(const Catalog& catalog, const Next& next) {
+    if (catalog.request != "auto" || next.recovery || next.family != "turnip") return "";
+    return next.memory_mode == "sysmem" ? "SYSMEM (System Memory)" : next.memory_mode == "gmem" ? "GMEM (GPU Internal Memory)" : "";
 }
 
 // Why the next start does not load what the player chose: a safe driver after a failure, or a choice that cannot load.
