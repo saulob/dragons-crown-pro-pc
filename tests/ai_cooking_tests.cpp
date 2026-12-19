@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "ai_cooking.h"
+#include "cooking_timer.h"
 #include "ai_cooking_profiles.h"
 #include "ai_cooking_recipes.h"
 #include "guest_hook.h"
@@ -1906,8 +1907,9 @@ std::set<size_t> Changed(int site, GuestRegs regs) {
     return changed;
 }
 
-int g_assists = 0;
+int g_assists = 0, g_timer_assists = 0;
 void CountAssist() { ++g_assists; }
+void CountTimerAssist() { ++g_timer_assists; }
 
 // One build's camp through the real hook handlers: entry, a distinct cook per companion, register use, a remote player,
 // the setting, assistance, the end of the camp and the next camp.
@@ -1916,9 +1918,9 @@ bool NativeLifecycleTest(const char* game) {
     CHECK(ai_cooking_select_build_for_tests(game));
     ai_cooking_set_enabled(1);
     ai_cooking_set_event_sink(Sink);
-    ai_cooking_set_assist_observer(CountAssist);
+    cooking_assist_wire(CountAssist, CountTimerAssist);
     g_events.clear();
-    g_assists = 0;
+    g_assists = g_timer_assists = 0;
     NativeCamp camp;
     int timer = 5000;
     auto frames = [&](int count) {
@@ -2006,9 +2008,10 @@ bool NativeLifecycleTest(const char* game) {
     CHECK(Count("FLOW_ASSIGNED") == flows + 3 && !ai_cooking_served_any() && ai_cooking_driven_mask() == 0xe && g_assists == 1);
     for (int seat = 1; seat < 4; ++seat) CHECK(ai_cooking_summary(seat)->picked == 0 && ai_cooking_summary(seat)->served == 0);
 
+    CHECK(g_assists == 1 && g_timer_assists == 0);
     ai_cooking_set_enabled(0);
     frames(2);
-    ai_cooking_set_assist_observer(nullptr);
+    cooking_assist_wire(nullptr, nullptr);
     ai_cooking_select_build_for_tests(nullptr);
     return g_failures == failures;
 }
@@ -2944,7 +2947,7 @@ void FrozenTimerTest() {
         }
         CHECK(first_after >= 0 && model.w.frames_left == 1450 - 400);
         // The restrictions return with the countdown: what is in the pot finishes, nothing new starts.
-        const int placed_frozen = ai_cooking_summary(1)->placed;
+        const unsigned placed_frozen = ai_cooking_summary(1)->placed;
         model.w.time_frozen = 0;
         model.w.frames_left = 1350;
         {

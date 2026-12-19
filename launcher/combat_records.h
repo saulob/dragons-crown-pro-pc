@@ -3,12 +3,15 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "character_sync.h"
 #include "net/json.h"
 
 namespace dcp::combat {
@@ -60,7 +63,7 @@ struct Adventure {
 };
 // nullptr when the interval may rank; otherwise the first reason it may not, in words.
 const char* IneligibleReason(const Adventure& a);
-// nullptr when the character's own integrity (character_integrity.h ScopeIntegrity) is clean.
+// nullptr when the character's own integrity (CharacterIntegrityReader) is clean.
 const char* CharacterIneligibleReason(int integrity);
 inline bool Eligible(const Adventure& a, int integrity) {
     return !IneligibleReason(a) && !CharacterIneligibleReason(integrity);
@@ -73,6 +76,8 @@ bool Merge(Totals& into, const Totals& add);
 // A wire amount: a decimal string of 0..INT64_MAX without sign, spaces or leading zeros.
 std::optional<int64_t> ParseAmount(std::string_view text);
 std::vector<Record> ReadLocalRecords(const std::filesystem::path& user_dir);
+// The records kept under a copy's own id join the character's: one row per character.
+std::vector<Record> MergeCopies(std::vector<Record> records, const std::map<std::string, std::string, std::less<>>& copies);
 enum class Saved { kNothing, kSaved, kAlreadySaved, kFailed };
 // Adds one adventure's records once: `adventure` (32 hex) is remembered, so saving it again changes nothing.
 Saved AddLocalRecords(const std::filesystem::path& user_dir, std::span<const Record> results, const std::string& adventure);
@@ -90,6 +95,29 @@ struct Recovered {
 };
 // A checkpoint the last run left: added to the local records (once) and removed.
 Saved RecoverOpenAdventure(const std::filesystem::path& user_dir, Recovered* recovered);
+// One character's totals in an adventure that ended before any save held the character. They stay out of every record, and
+// are never sent, until its campaign's save names it.
+struct WaitingTotals {
+    std::string adventure; // the id its batch will have, its own
+    std::string title_id, save_dir, native;
+    int klass = -1;
+    Totals totals{};
+    bool eligible = false; // the adventure may rank
+    character_sync::Campaign campaign;
+};
+// Also notes which DATA slots the container holds now. false when it could not be written.
+bool KeepWaitingTotals(const std::filesystem::path& user_dir, WaitingTotals totals);
+std::vector<WaitingTotals> ReadWaitingTotals(const std::filesystem::path& user_dir);
+struct ResolvedTotals {
+    std::string adventure;
+    Record record;
+    bool eligible = false; // and the character is clean
+};
+// Adds the totals whose character is saved now to the local records, once, and returns them. Those of a campaign this
+// process no longer plays (every one with `ended`) that its save does not name are dropped.
+std::vector<ResolvedTotals> ResolveWaitingTotals(const std::filesystem::path& user_dir, bool ended);
+// Once the returned totals were handed to the sender.
+bool ForgetWaitingTotals(const std::filesystem::path& user_dir, std::span<const ResolvedTotals> resolved);
 // One adventure's `leaderboards.combat` event (format 2), every amount a decimal string.
 net::Json BatchOf(std::span<const Record> records, const std::string& id);
 

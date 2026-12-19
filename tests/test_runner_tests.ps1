@@ -257,6 +257,20 @@ try {
     $counts = Get-RunCounts $names $failed $skipped
     Check ($counts.Text -eq '1 PASS, 2 FAIL, 0 SKIPPED, 1 BLOCKED') "derived verdicts are not counted again and nothing goes negative: $($counts.Text)"
     Check (Test-Blocked 'nothing', 'dcp-guest-cpu-tests') 'a verdict finds its blocked source'
+
+    # Required groups (run of 2026-12-18): a blocked suite was also reported as failed for the groups it could not print.
+    $two = @('GROUP|a|PASS', 'GROUP|b|PASS')
+    $problems = @(Get-GroupProblems 'dcp-guest-cpu-tests' $two @() $failed $skipped)
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'BLOCKED' -and -not $problems[0].Fails) 'a blocked suite is not failed again for its missing groups'
+    $problems = @(Get-GroupProblems 'wsl' $two @('x.cpp:5:1: error: no matching function', 'ninja: build stopped: subcommand failed.') @('wsl') @{})
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'BLOCKED' -and $problems[0].Fails -and $problems[0].Text -like '*2 required*x.cpp:5:1: error:*') 'a step whose own build stopped says so once, with the compile error, and still fails'
+    $problems = @(Get-GroupProblems 'suite' $two @('GROUP|a|FAIL') @('suite') @{})
+    Check (($problems.State -join ',') -eq 'FAILED,NOT RUN' -and -not @($problems | Where-Object { -not $_.Fails }).Count) 'a group that failed is told from one its failed suite never reached'
+    $problems = @(Get-GroupProblems 'suite' $two @('  GROUP|a|PASS|checks=3') @() @{})
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'MISSING' -and $problems[0].Fails) 'a required group a passing suite did not print fails the run'
+    $problems = @(Get-GroupProblems 'suite' $two $null @() @{ suite = 'no WSL' })
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'UNAVAILABLE' -and $problems[0].Text -like '*no WSL*') 'a missing dependency is neither a failure nor a pass'
+    Check (@(Get-GroupProblems 'suite' $two $two @() @{}).Count -eq 0) 'groups that passed have no problems'
 } finally {
     Stop-LiveNative
     $script:StaleExecutables = @()

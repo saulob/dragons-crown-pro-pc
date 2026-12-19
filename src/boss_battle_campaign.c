@@ -7,10 +7,12 @@
 
 enum {
     CONTEXT_SAVE = 0xe8,
+    SAVE_MAGIC = 4,
+    SAVE_DATA_SLOT = 0x20eb14,
     SAVE_USER = 0x20eb15
 };
 
-static _Atomic uint64_t play_data_table, context_in_use;
+static _Atomic uint64_t play_data_table, context_in_use, context_shown;
 /* Game thread only. */
 static uint64_t kept_save, kept_play_data;
 static uint8_t *save_copy, *play_data_copy;
@@ -44,6 +46,19 @@ static uint64_t current_save(void) {
 
 uint64_t boss_battle_campaign_play_data(void) {
     return play_data_of(current_save());
+}
+
+void boss_battle_campaign_show(uint64_t context) {
+    atomic_store(&context_shown, context);
+}
+
+uint64_t boss_battle_campaign_live(int *data_slot) {
+    const uint64_t context = atomic_load(&context_shown);
+    const uint64_t save = context ? read_u64(context + CONTEXT_SAVE) : 0;
+    if (data_slot) *data_slot = -1;
+    if (!save || memcmp((const void *)(uintptr_t)(save + SAVE_MAGIC), "DCSD", 4)) return 0;
+    if (data_slot) *data_slot = *(const int8_t *)(uintptr_t)(save + SAVE_DATA_SLOT);
+    return play_data_of(save);
 }
 
 int boss_battle_campaign_snapshot(void) {
@@ -98,5 +113,6 @@ void boss_battle_campaign_reset(void) {
     atomic_store(&held, 0);
     atomic_store(&unrestored, 0);
     atomic_store(&context_in_use, 0);
+    atomic_store(&context_shown, 0);
     kept_save = kept_play_data = 0;
 }

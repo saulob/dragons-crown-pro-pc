@@ -468,7 +468,7 @@ void GUEST_HOOK_ABI SkillPointsHook(GuestRegs* regs) {
     const bool human = index == kPlayerOneSlot || (index > kPlayerOneSlot && index <= kLastPartySlot && SlotHuman(index));
     const int32_t kept = ProtectedSkillPoints(true, human, before, after);
     if (kept != after) {
-        runtime_cheat_used_party();
+        runtime_cheat_used_record(regs->r14);
     }
     regs->r13 = (regs->r13 & ~uint64_t{0xffff}) | static_cast<uint16_t>(kept);
 }
@@ -517,7 +517,8 @@ void GUEST_HOOK_ABI SkillItemWearHook(GuestRegs* regs) {
 }
 
 // In the record's skill budget check, before it compares what the record owns with what it may own (r12 = level
-// allowance, r14 = quest bonus, r13 = points in bought levels, the points held at [rbp-0x5c]).
+// allowance, r14 = quest bonus, r13 = points in bought levels, r15 = the record, the points held at [rbp-0x5c]). The game
+// checks every character of the save, not only the party.
 void GUEST_HOOK_ABI SkillBudgetHook(GuestRegs* regs) {
     if (!Enabled(Cheat::InfiniteSkillPoints)) {
         return;
@@ -527,17 +528,85 @@ void GUEST_HOOK_ABI SkillBudgetHook(GuestRegs* regs) {
     const int32_t raised = SkillAllowance(true, allowance, static_cast<int32_t>(regs->r14),
                                           static_cast<int32_t>(regs->r13), available);
     if (raised != allowance) {
-        runtime_cheat_used_party();
+        runtime_cheat_used_record(regs->r15);
     }
     regs->r12 = static_cast<uint32_t>(raised);
 }
 
+std::atomic<uint32_t> g_mana_layout_notices{0};
+
 void SetGuestFunctions(const GuestFunctions& functions) {
     g_guest = functions;
     g_party.store(0, std::memory_order_release);
+    g_mana_layout_notices.store(0, std::memory_order_release);
+}
+
+uint32_t ManaLayoutNotices() {
+    return g_mana_layout_notices.load(std::memory_order_acquire);
+}
+
+// vcvttss2si eax,[rbx+max]; movsx ecx,word [rbx+mp]; cmp ecx,eax; jge; xor ecx,ecx; test eax,eax; cmovg cx,ax;
+// mov [rbx+mp],cx. Displacements and the jge distance are wildcards.
+std::optional<FillManaLayout> ReadFillManaLayout(const uint8_t* function, size_t available) {
+    constexpr size_t kSearchLimit = 0x100;
+    constexpr uint8_t kSequence[] = {0xc5, 0xfa, 0x2c, 0x83, 0, 0, 0, 0, 0x0f, 0xbf, 0x8b, 0, 0, 0, 0, 0x39, 0xc1,
+                                     0x7d, 0,    0x31, 0xc9, 0x85, 0xc0, 0x66, 0x0f, 0x4f, 0xc8, 0x66, 0x89, 0x8b,
+                                     0,    0,    0,    0};
+    constexpr bool kWildcard[] = {false, false, false, false, true,  true,  true,  true,  false, false, false, true,
+                                  true,  true,  true,  false, false, false, true,  false, false, false, false, false,
+                                  false, false, false, false, false, false, true,  true,  true,  true};
+    static_assert(sizeof(kSequence) == sizeof(kWildcard));
+    constexpr uint32_t kFieldLimit = 0x1000;
+    if (function == nullptr) {
+        return std::nullopt;
+    }
+    const size_t span = std::min(available, kSearchLimit);
+    std::optional<FillManaLayout> found;
+    for (size_t at = 0; at + sizeof(kSequence) <= span; ++at) {
+        bool match = true;
+        for (size_t i = 0; i < sizeof(kSequence) && match; ++i) {
+            match = kWildcard[i] || function[at + i] == kSequence[i];
+        }
+        if (!match) {
+            continue;
+        }
+        const auto displacement = [&](size_t index) {
+            uint32_t value;
+            std::memcpy(&value, function + at + index, sizeof(value));
+            return value;
+        };
+        const uint32_t maximum = displacement(4);
+        const uint32_t current = displacement(11);
+        if (found || current != displacement(30) || current == 0 || maximum == 0 || current == maximum ||
+            current >= kFieldLimit || maximum >= kFieldLimit) {
+            return std::nullopt;
+        }
+        found = FillManaLayout{current, maximum};
+    }
+    return found;
 }
 
 namespace {
+
+void NoteUnverifiedManaLayout() {
+    uint32_t expected = 0;
+    if (g_mana_layout_notices.compare_exchange_strong(expected, 1)) {
+        std::printf("Cheats: the Infinite Mana refill is off, the fill function's mana layout is not recognized\n");
+    }
+}
+
+// A refill is a mana benefit only when the signed 16-bit current MP rose: a unit already full, or any change the fill
+// makes elsewhere, is not. Without a verified layout the rise cannot be told, so the refill is not run.
+bool FillRaisesMana(uint64_t unit) {
+    if (g_guest.mana_offset == 0) {
+        NoteUnverifiedManaLayout();
+        return false;
+    }
+    const uint64_t address = unit + g_guest.mana_offset;
+    const int16_t before = HostMemory::Load<int16_t>(address);
+    CallGame(g_guest.refill, unit, 0u, 1u, 1u);
+    return HostMemory::Load<int16_t>(address) > before;
+}
 
 void ApplyRefills(uint64_t unit, unsigned pending) {
     if (g_guest.refill == nullptr || g_guest.is_dead == nullptr) {
@@ -551,8 +620,8 @@ void ApplyRefills(uint64_t unit, unsigned pending) {
     if (plan.take_mana) {
         runtime_cheat_take_refill(static_cast<int>(Cheat::InfiniteMana));
     }
-    if (plan.fill_health || plan.fill_mana) {
-        CallGame(g_guest.refill, unit, plan.fill_health, plan.fill_mana, 1u);
+    if (plan.fill_mana && FillRaisesMana(unit)) {
+        runtime_cheat_used_by(unit);
     }
 }
 
@@ -620,7 +689,9 @@ void ApplyAllyManaRefill(uint64_t unit) {
     if (class_index != kSorceressClass && class_index != kWizardClass) {
         return;
     }
-    CallGame(g_guest.refill, unit, 0u, 1u, 1u);
+    if (FillRaisesMana(unit)) {
+        runtime_cheat_used_by(unit);
+    }
 }
 
 bool UnitAlive(const HostMemory& memory, uint64_t unit) {
@@ -1169,6 +1240,9 @@ void BindFunctions(uint8_t* image, uint64_t size, const FunctionOffsets& f, bool
     if (fits(PrologueMatches(image, kIsDeadOffset, kIsDeadPrologue) && PrologueMatches(image, kRefillOffset, kRefillPrologue))) {
         functions.is_dead = reinterpret_cast<uint8_t(GUEST_HOOK_ABI*)(uint64_t)>(at(DCP_CHEAT_FN_IS_DEAD));
         functions.refill = reinterpret_cast<void(GUEST_HOOK_ABI*)(uint64_t, uint32_t, uint32_t, uint32_t)>(at(DCP_CHEAT_FN_REFILL));
+        const uint64_t refill_at = f.at[DCP_CHEAT_FN_REFILL];
+        const auto mana = dcp::cheats::ReadFillManaLayout(image + refill_at, refill_at < size ? size - refill_at : 0);
+        functions.mana_offset = mana ? mana->current : 0;
     } else {
         std::printf("Cheats: the Health and Mana refill is not available, the game's fill functions differ\n");
     }

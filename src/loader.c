@@ -1033,6 +1033,7 @@ int main(int argc, char **argv) {
     runtime_cheats_set_online(runtime_online_play_enabled());
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_integrity_recover();
     runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
@@ -1467,15 +1468,12 @@ int main(int argc, char **argv) {
                             camera_pointer_located ? &camera_pointer_site : NULL,camera_pointer_failure,
                             image+round_page(size)+camera_pointer_stub_offset,camera_pointer_stub_area,gpu_enabled);
     ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));
-    ai_cooking_set_assist_observer(cheat_used);
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING,
                        ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,online_play,
                                                                   ai_cooking_failure ? NULL : &ai_cooking_sites,ai_cooking_failure,
                                                                   image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
     cooking_timer_set_enabled(dcp_stop_cooking_timer(settings_file));
-    cooking_timer_set_assist_observer(runtime_cheat_used_party);
-    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
-    ai_cooking_set_time_frozen_query(cooking_timer_holding);
+    cooking_assist_wire(cheat_used, runtime_cheat_used_party);
     dcpgpu_set_feature(DCP_GPU_FEATURE_STOP_COOKING_TIMER,
                        cooking_timer_stub_area && cooking_timer_install(image,size,entry,build_key,online_play,ai_cooking_available(),
                                                                         cooking_timer_failure ? NULL : &cooking_timer_site,

@@ -657,6 +657,7 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     runtime_cheats_set_online(runtime_online_play_enabled());
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_integrity_recover();
     runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
 #else
@@ -817,9 +818,11 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     if (cooking) applied(out, "AI Companion Cooking");
     else if (known) unavailable(out, "AI Companion Cooking", cooking_failure ? cooking_failure : "hooks refused");
     cooking_timer_set_enabled(s->stop_cooking_timer);
-    cooking_timer_set_assist_observer(runtime_cheat_used_party);
-    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
-    ai_cooking_set_time_frozen_query(cooking_timer_holding);
+#ifdef DCP_ANDROID_GPU
+    cooking_assist_wire(cheat_used, runtime_cheat_used_party);
+#else
+    cooking_assist_wire(boss_battle_telemetry_cheat_used, runtime_cheat_used_party);
+#endif
     const int timer = plan->region_bytes[DCP_PATCH_COOKING_TIMER] &&
                       cooking_timer_install(image, size, entry, plan->build_key, plan->online_play, cooking,
                                             timer_failure ? NULL : &timer_site, timer_failure, REGION(DCP_PATCH_COOKING_TIMER));

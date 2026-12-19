@@ -84,9 +84,13 @@ static void reasons_text(unsigned reasons, char *out, size_t size) {
         if (reasons & (1u << i)) used += (size_t)snprintf(out + used, size - used, "%s%s", used ? "," : "", kReasons[i]);
 }
 
+static int integrity_now(void) {
+    return probes.save_integrity ? probes.save_integrity() : -1;
+}
+
 void boss_battle_telemetry_session_begin(void) {
     atomic_store(&cheat_used, 0);
-    now.session_integrity = probes.save_integrity ? probes.save_integrity() : -1;
+    now.session_integrity = integrity_now();
 }
 
 void boss_battle_telemetry_cheat_used(void) {
@@ -148,6 +152,8 @@ static const char *mode_text(BossBattleTelemetryMode mode) {
 
 void boss_battle_telemetry_attempt_begin(const BossBattleTelemetryStart *start) {
     if (!boss_battle_telemetry_enabled() || !start || !start->boss) return;
+    /* The party may not have been seated when the session began. */
+    if (now.session_integrity < 0) now.session_integrity = integrity_now();
     BossBattleTelemetryAttempt *a = &now.attempt;
     memset(a, 0, sizeof(*a));
     sink.new_id(a->attempt);
@@ -238,7 +244,7 @@ void boss_battle_telemetry_scene(int act, int round, int end_kind) {
         if (!stage.open) {
             stage.open = 1;
             stage.round = round;
-            stage.save_integrity = probes.save_integrity ? probes.save_integrity() : -1;
+            stage.save_integrity = integrity_now();
             stage.attempt_flags = 0;
             atomic_store(&stage_cheat_used, 0);
         }
@@ -259,12 +265,15 @@ void boss_battle_telemetry_scene(int act, int round, int end_kind) {
     BossBattleTelemetryOnline online = {0};
     s.mode = online_source && online_source(&online) && online.online && online.members > 1 ? BOSS_BATTLE_TELEMETRY_MODE_ONLINE_COOP
                                                                                           : BOSS_BATTLE_TELEMETRY_MODE_UNKNOWN;
-    s.save_integrity = stage.save_integrity;
+    /* The party may not have been seated on the stage's first frame. */
+    s.save_integrity = stage.save_integrity < 0 ? integrity_now() : stage.save_integrity;
     s.attempt_flags = stage.attempt_flags;
     if (atomic_exchange(&stage_cheat_used, 0)) s.attempt_flags |= BOSS_BATTLE_ATTEMPT_CHEAT_USED;
     s.ineligible = boss_battle_telemetry_ineligible(s.save_integrity, s.attempt_flags, 0, 1);
-    printf("Boss Battle Telemetry: stage ended id=%.8s round=%d outcome=%d end kind=%d%s\n", s.id, round, (int)s.outcome,
-           end_kind, s.ineligible ? " (not ranked)" : "");
+    char reasons[128];
+    reasons_text(s.ineligible, reasons, sizeof(reasons));
+    printf("Boss Battle Telemetry: stage ended id=%.8s round=%d outcome=%d end kind=%d%s%s%s\n", s.id, round, (int)s.outcome,
+           end_kind, s.ineligible ? " (not ranked: " : "", reasons, s.ineligible ? ")" : "");
     sink.stage_finished(&s);
 }
 

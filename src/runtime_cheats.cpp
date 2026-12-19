@@ -211,6 +211,10 @@ extern "C" void runtime_cheat_used_by(uint64_t unit_or_owner) {
     CheatBenefit(CHEAT_BENEFIT_UNIT, unit_or_owner);
 }
 
+extern "C" void runtime_cheat_used_record(uint64_t record) {
+    CheatBenefit(CHEAT_BENEFIT_RECORD, record);
+}
+
 extern "C" void runtime_cheat_used_shared(void) {
     CheatBenefit(CHEAT_BENEFIT_SHARED, 0);
 }

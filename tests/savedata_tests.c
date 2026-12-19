@@ -42,7 +42,7 @@ int dcp_session_integrity_flags(const char *user, const char *title, const char 
     snprintf(flags_asked, sizeof(flags_asked), "%s/%s", title, dir ? dir : "*");
     return 2;
 }
-static struct { int calls, fail, count; unsigned bits; char ids[8][33], title[16], dir[33]; } character_marks;
+static struct { int calls, fail, count; unsigned bits; char ids[8][33], title[16], dir[33], campaign[33]; } character_marks;
 int dcp_character_integrity_mark(const char *user, const char *title, const char *dir, const char *const *scopes, int count,
                                    unsigned bits) {
     (void)user;
@@ -50,10 +50,23 @@ int dcp_character_integrity_mark(const char *user, const char *title, const char
     character_marks.bits = bits;
     snprintf(character_marks.title, sizeof(character_marks.title), "%s", title);
     snprintf(character_marks.dir, sizeof(character_marks.dir), "%s", dir);
+    character_marks.campaign[0] = 0;
     if (character_marks.fail) return 0;
     for (int i = 0; i < count && character_marks.count < 8; ++i)
         snprintf(character_marks.ids[character_marks.count++], 33, "%s", scopes[i]);
     return 1;
+}
+
+static const char *live_campaign = "";
+int dcp_live_campaign(char *generation, size_t size) {
+    snprintf(generation, size, "%s", live_campaign);
+    return live_campaign[0] != 0;
+}
+int dcp_character_integrity_mark_in(const char *user, const char *title, const char *dir, const char *generation,
+                                    const char *const *scopes, int count, unsigned bits) {
+    const int marked = dcp_character_integrity_mark(user, title, dir, scopes, count, bits);
+    snprintf(character_marks.campaign, sizeof(character_marks.campaign), "%s", generation);
+    return marked;
 }
 
 /* a... units are this PC's human seats, b... an AI ally, anything else unknown. */
@@ -65,12 +78,21 @@ static int fake_unit_character(uint64_t unit, char id[RUNTIME_INTEGRITY_ID]) {
     return unit == 0xb ? 0 : -1;
 }
 static struct { int calls, fail; char title[16], dir[33]; } settles;
+static int befores, afters, settles_at_before, settles_at_after;
+static void before_save(void) { ++befores, settles_at_before = settles.calls; }
+static void after_save(void) { ++afters, settles_at_after = settles.calls; }
 int dcp_character_integrity_settle(const char *user, const char *title, const char *dir) {
     (void)user;
     ++settles.calls;
     snprintf(settles.title, sizeof(settles.title), "%s", title);
     snprintf(settles.dir, sizeof(settles.dir), "%s", dir);
     return !settles.fail;
+}
+static int recoveries;
+int dcp_character_integrity_recover(const char *user) {
+    (void)user;
+    ++recoveries;
+    return 1;
 }
 int dcp_character_integrity(const char *user, const char *title, const char *dir, const char *character) {
     (void)user, (void)title, (void)dir;
@@ -637,6 +659,14 @@ static void test_cheat_use_marks_the_party_characters(void) {
     end();
 }
 
+static void print_marks(void) {
+    printf("  save %s/%s: %d call(s), %d id(s), last bits %u:", character_marks.title, character_marks.dir, character_marks.calls,
+           character_marks.count, character_marks.bits);
+    for (int i = 0; i < character_marks.count; ++i) printf(" %s", character_marks.ids[i]);
+    printf("\n");
+}
+#define CHECK_MARKS(condition) do { const int before = failures; CHECK(condition); if (failures != before) print_marks(); } while (0)
+
 /* Each cheat marks only what gained: one character, the shared gold, or nothing beyond the session for an AI ally. */
 static void test_cheat_marks_only_its_beneficiary(void) {
     begin("integrity-benefit", "CUSA10209");
@@ -656,6 +686,53 @@ static void test_cheat_marks_only_its_beneficiary(void) {
     CHECK(character_marks.calls == 3 && !strcmp(character_marks.ids[2], "shared") && character_marks.bits == UNRESOLVED_CHEAT);
     runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xc);
     CHECK(character_marks.calls == 3 && !strcmp(character_marks.dir, "SAVEDATA04"));
+    runtime_integrity_set_unit_character(NULL);
+    end();
+}
+
+/* d... is a character's save record, e... an AI ally's, anything else unknown. */
+static int fake_record_character(uint64_t record, char id[RUNTIME_INTEGRITY_ID]) {
+    if (record == 0xd) {
+        snprintf(id, RUNTIME_INTEGRITY_ID, "%s", "d0000000000000000000000000000000");
+        return 1;
+    }
+    return record == 0xe ? 0 : -1;
+}
+
+/* A unit and a record each mark their own character once; an AI ally and the others' marks stay untouched, and a beneficiary
+ * that cannot be told marks the shared scope as unresolved. The same save mounted again is not marked twice; another is. */
+static void test_each_benefit_kind_marks_its_own_character(void) {
+    begin("integrity-kinds", "CUSA10209");
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    runtime_integrity_set_unit_character(fake_unit_character);
+    runtime_integrity_set_record_character(fake_record_character);
+    CHECK(mount_save(1, "SAVEDATA07", GUEST_CREATE_MODE, &mounted) == 0);
+    unmount_save(&mounted);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xe);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xb);
+    CHECK_MARKS(character_marks.calls == 0);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xd);
+    CHECK_MARKS(character_marks.calls == 1 && character_marks.count == 1 && !strcmp(character_marks.ids[0], "d0000000000000000000000000000000"));
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK_MARKS(character_marks.calls == 2 && character_marks.count == 2 && !strcmp(character_marks.ids[1], "a0000000000000000000000000000000"));
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xd);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK_MARKS(character_marks.calls == 2 && character_marks.count == 2);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xf);
+    CHECK_MARKS(character_marks.calls == 3 && !strcmp(character_marks.ids[2], "shared") && character_marks.bits == UNRESOLVED_CHEAT);
+
+    CHECK(mount_save(1, "SAVEDATA07", MODE_RDONLY, &mounted) == 0);
+    unmount_save(&mounted);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xd);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK_MARKS(character_marks.calls == 3 && character_marks.count == 3);
+    CHECK(mount_save(1, "SAVEDATA08", GUEST_CREATE_MODE, &mounted) == 0);
+    unmount_save(&mounted);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK_MARKS(character_marks.calls == 4 && character_marks.count == 4 && character_marks.bits == 1 &&
+                !strcmp(character_marks.ids[3], "a0000000000000000000000000000000") && !strcmp(character_marks.dir, "SAVEDATA08"));
+    runtime_integrity_set_record_character(NULL);
     runtime_integrity_set_unit_character(NULL);
     end();
 }
@@ -703,6 +780,150 @@ static void test_written_campaign_save_settles_unattributed_cheats(void) {
     write_text(save_file, "no sink, no settle");
     unmount_save(&mounted);
     CHECK(settles.calls == 2);
+    end();
+}
+
+/* A store that refused every attempt gets the missed cheats at the next save of that campaign, told that the save came
+ * first; a save also lets the same identity be marked again, since a New Game can have taken it. */
+static void test_refused_cheats_are_recorded_at_the_next_save(void) {
+    begin("integrity-retry", "CUSA10454");
+    char save[1200], save_file[1300];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA05");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    memset(&settles, 0, sizeof(settles));
+    runtime_integrity_set_unit_character(fake_unit_character);
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+
+    character_marks.fail = 1;
+    CHECK(mount_save(1, "SAVEDATA05", GUEST_CREATE_MODE, &mounted) == 0);
+    for (int i = 0; i < 5; ++i) runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 3 && character_marks.count == 0);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xc);
+    CHECK(character_marks.calls == 3);
+    write_text(save_file, "first save");
+    unmount_save(&mounted);
+    CHECK(character_marks.calls == 5 && character_marks.count == 0 && settles.calls == 1);
+
+    character_marks.fail = 0;
+    CHECK(mount_save(1, "SAVEDATA05", 0, &mounted) == 0);
+    write_text(save_file, "second save, longer");
+    unmount_save(&mounted);
+    CHECK(character_marks.calls == 7 && character_marks.count == 2 && settles.calls == 2);
+    CHECK(!strcmp(character_marks.ids[0], "a0000000000000000000000000000000") && !strcmp(character_marks.ids[1], "shared"));
+    CHECK(character_marks.bits == (UNRESOLVED_CHEAT | 16u));
+
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 8 && character_marks.count == 3 && character_marks.bits == 1);
+    CHECK(mount_save(1, "SAVEDATA05", 0, &mounted) == 0);
+    write_text(save_file, "third save, longer again");
+    unmount_save(&mounted);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 9 && settles.calls == 3);
+
+    runtime_integrity_recover();
+    CHECK(recoveries == 1);
+    runtime_savedata_set_campaign_written(NULL);
+    runtime_integrity_set_unit_character(NULL);
+    end();
+}
+
+#define CAMPAIGN_OLD "11111111111111111111111111111111"
+#define CAMPAIGN_NEW "22222222222222222222222222222222"
+
+/* The save a New Game was started over is not its own: every mark names the campaign that earned it, the same identity is
+ * marked again in another campaign, and a cheat the store refused keeps the campaign it was used in. */
+static void test_marks_belong_to_the_campaign_that_earned_them(void) {
+    begin("integrity-campaign", "CUSA10454");
+    char save[1200], save_file[1300];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA06");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    memset(&settles, 0, sizeof(settles));
+    runtime_integrity_set_unit_character(fake_unit_character);
+    CHECK(mount_save(1, "SAVEDATA06", GUEST_CREATE_MODE, &mounted) == 0);
+    unmount_save(&mounted);
+
+    live_campaign = CAMPAIGN_OLD;
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 1 && !strcmp(character_marks.campaign, CAMPAIGN_OLD));
+    live_campaign = CAMPAIGN_NEW;
+    runtime_integrity_campaign_changed();
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    CHECK(character_marks.calls == 2 && character_marks.bits == 1 && !strcmp(character_marks.campaign, CAMPAIGN_NEW));
+
+    /* Which character gained is unknown: only this PC's players can be it. */
+    runtime_integrity_set_roster(fake_roster);
+    roster_size = 2;
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xc);
+    CHECK(character_marks.calls == 3 && character_marks.bits == UNRESOLVED_CHEAT && character_marks.count == 4 &&
+          !strcmp(character_marks.ids[2], "a0000000000000000000000000000000") &&
+          !strcmp(character_marks.ids[3], "b0000000000000000000000000000000"));
+    roster_size = 0;
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xd);
+    CHECK(character_marks.calls == 4 && !strcmp(character_marks.ids[4], "shared") && character_marks.bits == UNRESOLVED_CHEAT);
+    runtime_integrity_set_roster(NULL);
+
+    runtime_integrity_set_record_character(fake_unit_character);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_RECORD, 0xb);
+    CHECK(character_marks.calls == 4);
+    runtime_integrity_set_record_character(NULL);
+
+    live_campaign = CAMPAIGN_OLD;
+    character_marks.count = 0, character_marks.fail = 1;
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    character_marks.fail = 0;
+    live_campaign = CAMPAIGN_NEW;
+    const int refused = character_marks.calls;
+    const int recovered = recoveries;
+    runtime_integrity_campaign_changed();
+    CHECK(character_marks.calls == refused + 1 && character_marks.count == 1 && recoveries == recovered + 1 &&
+          !strcmp(character_marks.campaign, CAMPAIGN_OLD) && character_marks.bits == 17u);
+
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+    runtime_integrity_set_save_observers(before_save, after_save);
+    CHECK(mount_save(1, "SAVEDATA06", 0, &mounted) == 0);
+    write_text(save_file, "first save of the new campaign");
+    unmount_save(&mounted);
+    CHECK(befores == 1 && afters == 1 && settles.calls == 1 && settles_at_before == 0 && settles_at_after == 1);
+    runtime_integrity_set_save_observers(NULL, NULL);
+    runtime_savedata_set_campaign_written(NULL);
+    runtime_integrity_set_unit_character(NULL);
+    live_campaign = "";
+    end();
+}
+
+/* The first New Game of a PC plays before any save is mounted: its cheats are kept for the save it creates. */
+static void test_cheats_before_the_first_save_are_kept(void) {
+    begin("integrity-first-save", "CUSA10454");
+    char save[1200], save_file[1300];
+    save_dir_path(save, sizeof(save), "CUSA10454", "SAVEDATA00");
+    snprintf(save_file, sizeof(save_file), "%s/SAVE0.DAT", save);
+    MountResult mounted;
+    memset(&character_marks, 0, sizeof(character_marks));
+    campaign_title[0] = campaign_dir[0] = 0; /* a process that mounted nothing yet */
+    atomic_store(&campaign_generation, 0);
+    CHECK(!runtime_savedata_campaign_marker());
+    live_campaign = CAMPAIGN_NEW;
+    runtime_integrity_set_unit_character(fake_unit_character);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xa);
+    runtime_integrity_cheat_benefit(CHEAT_BENEFIT_UNIT, 0xb);
+    CHECK(character_marks.calls == 0);
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+    CHECK(mount_save(1, "SAVEDATA00", GUEST_CREATE_MODE, &mounted) == 0);
+    write_text(save_file, "first save");
+    unmount_save(&mounted);
+    CHECK(character_marks.calls == 1 && character_marks.count == 1 && character_marks.bits == 17u &&
+          !strcmp(character_marks.ids[0], "a0000000000000000000000000000000") &&
+          !strcmp(character_marks.dir, "SAVEDATA00") && !strcmp(character_marks.campaign, CAMPAIGN_NEW));
+    runtime_savedata_set_campaign_written(NULL);
+    runtime_integrity_set_unit_character(NULL);
+    live_campaign = "";
     end();
 }
 
@@ -896,9 +1117,15 @@ static void test_journal_commit_and_recovery_order(void) {
 
 int main(void) {
     test_cheat_use_marks_only_the_campaign_save();
+    const int before_benefits = failures;
     test_cheat_use_marks_the_party_characters();
     test_cheat_marks_only_its_beneficiary();
+    test_each_benefit_kind_marks_its_own_character();
+    printf("GROUP|runtime-integrity-benefits|%s\n", failures == before_benefits ? "PASS" : "FAIL");
     test_written_campaign_save_settles_unattributed_cheats();
+    test_refused_cheats_are_recorded_at_the_next_save();
+    test_marks_belong_to_the_campaign_that_earned_them();
+    test_cheats_before_the_first_save_are_kept();
     test_read_write_mounts_report_busy();
     test_journal_restores_a_stopped_save();
     test_journal_commit_and_recovery_order();

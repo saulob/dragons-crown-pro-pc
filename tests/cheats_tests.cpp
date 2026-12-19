@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <span>
@@ -929,12 +930,18 @@ void TestArrowsAndSkillPoints() {
     runtime_cheats_start(0, 1);
 }
 
+// The game's fill function (0xe3be0) keeps the mana word at +0xb8 and its float maximum at +0x108.
+constexpr uint32_t kFakeManaOffset = 0xb8;
+constexpr uint32_t kFakeManaMaxOffset = 0x108;
+
 struct FakeRefill {
     int calls = 0;
     uint64_t unit = 0;
     uint32_t health = 0, mana = 0, only_below_max = 0;
     bool dead = false;
     int32_t fill_hp = 0; // when set, a health fill stores it as the unit's HP
+    uint32_t noise_offset = 0; // when set, every call also changes the byte at this unit offset, as a fill's other writes would
+    uint32_t noise_hp_delta = 0; // when set, every call also changes the unit's HP by this amount
 };
 FakeRefill g_refill;
 int64_t g_now_ms = 1000;
@@ -955,6 +962,29 @@ void GUEST_HOOK_ABI FakeRefillFunction(uint64_t unit, uint32_t health, uint32_t 
     if (health != 0 && g_refill.fill_hp > 0) {
         FakeGame::Store<int32_t>(reinterpret_cast<uint8_t*>(unit) + kUnitHpOffset, g_refill.fill_hp);
     }
+    if (mana != 0) {
+        uint8_t* bytes = reinterpret_cast<uint8_t*>(unit);
+        const int32_t maximum = static_cast<int32_t>(FakeGame::Load<float>(bytes + kFakeManaMaxOffset));
+        if (only_below_max == 0 || FakeGame::Load<int16_t>(bytes + kFakeManaOffset) < maximum) {
+            FakeGame::Store<int16_t>(bytes + kFakeManaOffset, static_cast<int16_t>(maximum > 0 ? maximum : 0));
+        }
+    }
+    uint8_t* bytes = reinterpret_cast<uint8_t*>(unit);
+    if (g_refill.noise_offset != 0) {
+        ++bytes[g_refill.noise_offset];
+    }
+    if (g_refill.noise_hp_delta != 0) {
+        FakeGame::Store<int32_t>(bytes + kUnitHpOffset,
+                                 FakeGame::Load<int32_t>(bytes + kUnitHpOffset) + static_cast<int32_t>(g_refill.noise_hp_delta));
+    }
+}
+
+GuestFunctions ManaFunctions(bool verified) {
+    GuestFunctions functions;
+    functions.is_dead = FakeIsDead;
+    functions.refill = FakeRefillFunction;
+    functions.mana_offset = verified ? kFakeManaOffset : 0;
+    return functions;
 }
 
 GuestRegs TickRegs(const FakeGame& game) {
@@ -2549,7 +2579,7 @@ void TestRefillOnEnable() {
     plan = PlanRefill(true, true, kSorceressClass, true); // dead: everything waits for the revive
     CHECK(!plan.fill_health && !plan.fill_mana && !plan.take_health && !plan.take_mana);
 
-    SetGuestFunctions({FakeIsDead, FakeRefillFunction});
+    SetGuestFunctions(ManaFunctions(true));
     FakeGame player1(true, 0), player2(true, 1), enemy(false, 0);
     player1.SetClass(kSorceressClass);
     player2.SetClass(kSorceressClass);
@@ -2620,13 +2650,13 @@ void TestRefillOnEnable() {
     regs = TickRegs(player1);
     PlayerTickHook(&regs);
     CHECK(g_refill.calls == 0);
-    SetGuestFunctions({FakeIsDead, FakeRefillFunction});
+    SetGuestFunctions(ManaFunctions(true));
     runtime_cheats_start(0, 1);
     SetGuestFunctions({nullptr, nullptr});
 }
 
 void TestAllyRefill() {
-    SetGuestFunctions({FakeIsDead, FakeRefillFunction});
+    SetGuestFunctions(ManaFunctions(true));
     FakeGame player1(true, 0), ally(true, 1), fighter(true, 2), human2(true, 1), enemy(false, 0);
     ally.SetClass(kSorceressClass);
     fighter.SetClass(0);
@@ -3157,6 +3187,8 @@ int CheckImage(const char* path) {
     } item_functions[] = {
         {0x281ba0, {0x48, 0x8b, 0x8f, 0xb8, 0x09, 0x00, 0x00, 0x48, 0x85, 0xc9, 0x74, 0x0b}},
         {0xe3be0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x41, 0x89, 0xd6}},
+        {0xe3c47, {0xc5, 0xfa, 0x2c, 0x83, 0x08, 0x01, 0x00, 0x00, 0x0f, 0xbf, 0x8b, 0xb8, 0x00, 0x00, 0x00, 0x39, 0xc1, 0x7d, 0x0f,
+                   0x31, 0xc9, 0x85, 0xc0, 0x66, 0x0f, 0x4f, 0xc8, 0x66, 0x89, 0x8b, 0xb8, 0x00, 0x00, 0x00}},
         {0x224b40, {0x48, 0x8b, 0x87, 0x10, 0x05, 0x00, 0x00}},
         {0x2251b0, {0x85, 0xf6, 0x78, 0x3b}},
         {0x21d20, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb}},
@@ -3167,6 +3199,11 @@ int CheckImage(const char* path) {
             std::printf("the game functions differ at 0x%llx\n", static_cast<unsigned long long>(function.offset));
             return 1;
         }
+    }
+    const auto mana_layout = ReadFillManaLayout(image.data() + 0xe3be0, size - 0xe3be0);
+    if (!mana_layout || mana_layout->current != kFakeManaOffset || mana_layout->maximum != kFakeManaMaxOffset) {
+        std::printf("the fill function's mana layout differs\n");
+        return 1;
     }
     // The level-up helpers Level Up (+1 Level) uses.
     const struct {
@@ -5001,6 +5038,34 @@ void TestCheatUseSignal() {
     CHECK(g_gold.gold == 1100 && g_cheat_uses == 1);
     CHECK((g_benefits == std::vector<std::pair<int, uint64_t>>{{CHEAT_BENEFIT_SHARED, 0}}));
 
+    // Skill points are one character's: its own record is named, and the budget check runs over every saved character.
+    uint8_t record[0x40] = {}, frame[0x100] = {};
+    const int16_t held = 30;
+    std::memcpy(record + kSkillPointsOffset, &held, sizeof(held));
+    const uint64_t record_at = reinterpret_cast<uint64_t>(record);
+    runtime_cheats_start(Bit(Cheat::InfiniteSkillPoints), 1);
+    const auto buy = [&](uint16_t left) {
+        GuestRegs regs{};
+        regs.r13 = left;
+        regs.r14 = record_at;
+        SkillPointsHook(&regs);
+    };
+    const auto budget = [&](uint32_t spent) {
+        GuestRegs regs{};
+        regs.rbp = reinterpret_cast<uint64_t>(frame) + 0x80;
+        regs.r12 = 40;
+        regs.r13 = spent;
+        regs.r15 = record_at;
+        SkillBudgetHook(&regs);
+    };
+    g_benefits.clear();
+    buy(45);
+    budget(30);
+    CHECK(g_benefits.empty());
+    buy(20);
+    budget(50);
+    CHECK((g_benefits == std::vector<std::pair<int, uint64_t>>{{CHEAT_BENEFIT_RECORD, record_at}, {CHEAT_BENEFIT_RECORD, record_at}}));
+
     // Online Play keeps every cheat off: nothing changes, nothing is signalled, not even a direct call.
     runtime_cheats_set_online(1);
     g_cheat_uses = 0;
@@ -5033,6 +5098,994 @@ void TestCheatUseSignal() {
           loader.find("combat_statistics_integrity_changed();", relay) < loader.find('}', relay));
     CHECK(loader.find("runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());") !=
           std::string::npos);
+}
+
+// CHARACTER-INTEGRITY-AUTOMATED-COVERAGE-E7B4D9: each hook names the one it benefited, only where it changed a value, and
+// nothing is named for an enemy, for a cheat that is Off or while Online Play locks cheats.
+using Proofs = std::map<std::string, std::set<std::string>>;
+
+void Prove(Proofs& proofs, const std::string& cheat, const char* path, int failures_before) {
+    if (g_failures == failures_before) proofs[cheat].insert(path);
+}
+
+void TestCheatBenefitsByHook(Proofs& proofs) {
+    using Benefits = std::vector<std::pair<int, uint64_t>>;
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_benefit_sink(RecordBenefit);
+    FakeGame player1(true, 0), player2(true, 1), ally(true, 1), enemy(false, 0);
+    ally.SetClass(kSorceressClass);
+    alignas(16) uint8_t item[0x60] = {};
+    alignas(16) static uint8_t frame[0x400];
+    const auto seen = [](const std::function<void()>& act) {
+        g_benefits.clear();
+        act();
+        return g_benefits;
+    };
+    const auto unit_of = [](uint64_t who) { return Benefits{{CHEAT_BENEFIT_UNIT, who}}; };
+    const auto use = [&](const FakeGame& game, uint8_t uses) {
+        FakeGame::Store<uint8_t>(item + kItemUsesOffset, uses);
+        GuestRegs regs{};
+        regs.rdi = reinterpret_cast<uint64_t>(item);
+        regs.r12 = game.Owner();
+        SkillUseHook(&regs);
+    };
+    alignas(16) uint8_t bag[kEquipmentSlotLimit * kBagItemSize] = {};
+    const auto mirror = [&](const FakeGame& game, uint8_t uses) {
+        FakeGame::Store<uint8_t>(bag + kItemUsesOffset, uses);
+        GuestRegs regs{};
+        regs.rdi = reinterpret_cast<uint64_t>(bag);
+        regs.rsi = 0;
+        regs.r12 = game.Owner();
+        SkillUseMirrorHook(&regs);
+    };
+    const auto wear = [&](const FakeGame& game, uint16_t effect, uint8_t uses) {
+        FakeGame::Store<uint16_t>(item, effect);
+        FakeGame::Store<uint32_t>(item + kItemFlagsOffset, kItemEffectCountMask);
+        FakeGame::Store<uint8_t>(item + kItemUsesOffset, uses);
+        GuestRegs regs{};
+        regs.rdi = reinterpret_cast<uint64_t>(item);
+        regs.rbx = game.Unit() + kUnitEquipmentOffset;
+        SkillItemWearHook(&regs);
+    };
+    const auto durability = [&](const FakeGame& game, int32_t delta) {
+        std::memset(frame, 0, sizeof(frame));
+        const uint64_t unit = game.Unit();
+        std::memcpy(frame + 0x400 - 0x308 - 0x40, &unit, 8);
+        std::memcpy(frame + 0x400 - 0x2fc - 0x40, &delta, 4);
+        GuestRegs regs{};
+        regs.rbp = reinterpret_cast<uint64_t>(frame) + 0x400 - 0x40;
+        DurabilityHook(&regs);
+    };
+    const auto each_site = [&](const FakeGame& game, uint16_t effect) {
+        return seen([&] {
+            use(game, 5);
+            mirror(game, 5);
+            wear(game, effect, 5);
+        });
+    };
+
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { use(player1, 5); mirror(player1, 5); wear(player1, 0x1d7, 5); durability(player1, -1000); }).empty());
+
+    int from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteSkillUses), 1);
+    CHECK(each_site(player1, 0x1d7) == (Benefits{{CHEAT_BENEFIT_UNIT, player1.Owner()}, {CHEAT_BENEFIT_UNIT, player1.Owner()},
+                                                 {CHEAT_BENEFIT_UNIT, player1.Unit()}}));
+    CHECK(seen([&] { use(player1, 0); mirror(player1, 0); wear(player1, 0x1d7, 0); }).empty());
+    CHECK(each_site(player2, 0x1d7).empty() && each_site(enemy, 0x1d7).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(seen([&] { use(player2, 5); }) == unit_of(player2.Owner()));
+    runtime_cheats_set_slot_human(nullptr);
+    for (const char* path : {"use", "mirror", "wear"}) Prove(proofs, kInfiniteSkillUsesKey, path, from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteItems), 1);
+    CHECK(seen([&] { wear(player1, 0x1dc, 5); }) == unit_of(player1.Unit()));
+    CHECK(seen([&] { wear(player1, 0x1d7, 5); wear(player2, 0x1dc, 5); wear(enemy, 0x1dc, 5); }).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(seen([&] { wear(player2, 0x1dc, 5); }) == unit_of(player2.Unit()));
+    runtime_cheats_set_slot_human(nullptr);
+    CHECK(seen([&] {
+              FakeGame::Store<uint16_t>(item, 0x1dc);
+              FakeGame::Store<uint32_t>(item + kItemFlagsOffset, kItemEffectCountMask);
+              FakeGame::Store<uint8_t>(item + kItemUsesOffset, 5);
+              GuestRegs regs{};
+              regs.rdi = reinterpret_cast<uint64_t>(item);
+              regs.rbx = kUnitEquipmentOffset;
+              SkillItemWearHook(&regs);
+          }).empty()); // the unit cannot be read: nothing is credited
+    Prove(proofs, kInfiniteItemsKey, "wear", from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllySkillUses), 1);
+    CHECK(each_site(player2, 0x1d7) == (Benefits{{CHEAT_BENEFIT_UNIT, player2.Owner()}, {CHEAT_BENEFIT_UNIT, player2.Owner()},
+                                                 {CHEAT_BENEFIT_UNIT, player2.Unit()}}));
+    CHECK(each_site(player1, 0x1d7).empty() && each_site(enemy, 0x1d7).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(each_site(player2, 0x1d7).empty());
+    runtime_cheats_set_slot_human(nullptr);
+    for (const char* path : {"use", "mirror", "wear"}) Prove(proofs, kInfiniteAllySkillUsesKey, path, from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyItems), 1);
+    CHECK(seen([&] { wear(player2, 0x1dc, 5); }) == unit_of(player2.Unit()));
+    CHECK(seen([&] { wear(player2, 0x1d7, 5); wear(player1, 0x1dc, 5); wear(enemy, 0x1dc, 5); }).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(seen([&] { wear(player2, 0x1dc, 5); }).empty());
+    runtime_cheats_set_slot_human(nullptr);
+    Prove(proofs, kInfiniteAllyItemsKey, "wear", from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteDurability), 1);
+    CHECK(seen([&] { durability(player1, -1000); }) == unit_of(player1.Unit()));
+    CHECK(seen([&] { durability(player1, 700); durability(player2, -1000); durability(enemy, -1000); }).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(seen([&] { durability(player2, -1000); }) == unit_of(player2.Unit()));
+    runtime_cheats_set_slot_human(nullptr);
+    CHECK(seen([&] { durability(ally, 0); }).empty());
+    Prove(proofs, kInfiniteDurabilityKey, "wear", from);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyDurability), 1);
+    CHECK(seen([&] { durability(ally, -1000); }) == unit_of(ally.Unit()));
+    CHECK(seen([&] { durability(player1, -1000); durability(enemy, -1000); }).empty());
+    runtime_cheats_set_slot_human(FakeHumanSlot);
+    CHECK(seen([&] { durability(ally, -1000); }).empty());
+    runtime_cheats_set_slot_human(nullptr);
+    Prove(proofs, kInfiniteAllyDurabilityKey, "wear", from);
+
+    runtime_cheats_set_online(1);
+    runtime_cheats_start((1u << kCheatCount) - 1, 100, 4, 0, 100);
+    CHECK(seen([&] { use(player1, 5); mirror(player1, 5); wear(player1, 0x1d7, 5); durability(player1, -1000); }).empty());
+
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_benefit_sink(nullptr);
+    runtime_cheats_start(0, 1);
+}
+
+// CHARACTER-INTEGRITY-COMPLETE-COVERAGE-F3A8C7: every cheat, action and setting of the catalog against the hook that
+// applies it. Each one names the character that gained only where a game value changed, never for an enemy, an AI ally of
+// another cheat, a unit the game cannot identify at that moment, a cheat that is Off, or while Online Play locks cheats.
+// What the catalog lists must be proved here, so a new entry fails until it is classified and tested.
+void TestCheatBenefitMatrix() {
+    using Benefits = std::vector<std::pair<int, uint64_t>>;
+    Proofs proofs;
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_slot_human(nullptr);
+    runtime_cheats_set_benefit_sink(RecordBenefit);
+    SetGuestFunctions(GuestFunctions{});
+    TestCheatBenefitsByHook(proofs);
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_benefit_sink(RecordBenefit);
+
+    FakeGame player1(true, 0), second(true, 1), ally(true, 1), elf2(true, 1), enemy(false, 0);
+    ally.SetClass(kSorceressClass);
+    second.SetClass(kSorceressClass);
+    const auto seen = [](const std::function<void()>& act) {
+        g_benefits.clear();
+        act();
+        return g_benefits;
+    };
+    const auto by = [](const FakeGame& game) { return Benefits{{CHEAT_BENEFIT_UNIT, game.Unit()}}; };
+    const auto party = Benefits{{CHEAT_BENEFIT_PARTY, 0}};
+    const auto human_second = [&](const std::function<void()>& act) {
+        runtime_cheats_set_slot_human(FakeHumanSlot);
+        const Benefits result = seen(act);
+        runtime_cheats_set_slot_human(nullptr);
+        return result;
+    };
+    const auto locked = [&](unsigned mask, const std::function<void()>& act) {
+        runtime_cheats_set_online(1);
+        runtime_cheats_start(mask, 100, 4, 0, 100);
+        const Benefits result = seen(act);
+        runtime_cheats_set_online(0);
+        return result;
+    };
+    const auto tick = [](const FakeGame& game) {
+        GuestRegs regs = TickRegs(game);
+        PlayerTickHook(&regs);
+    };
+    const auto hit = [](FakeGame& game, int32_t amount) {
+        GuestRegs regs = game.DamageRegs(amount);
+        HealthDamageHook(&regs);
+    };
+
+    // Infinite Health and Infinite Ally Health: the damage function, and the tick that puts back what changed HP otherwise.
+    int from = g_failures;
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { hit(player1, 50); hit(ally, 50); hit(enemy, 50); }).empty());
+    runtime_cheats_start(Bit(Cheat::InfiniteHealth), 1);
+    CHECK(seen([&] { hit(player1, 0); }).empty());
+    CHECK(seen([&] { hit(player1, 50); }) == by(player1) && seen([&] { hit(player1, -30); }) == by(player1));
+    CHECK(seen([&] { hit(ally, 50); hit(enemy, 50); }).empty());
+    CHECK(human_second([&] { hit(second, 50); }) == by(second));
+    FakeGame::Store<uint64_t>(player1.frame + 0x100, 0);
+    CHECK(seen([&] { hit(player1, 50); }).empty());
+    FakeGame::Store<uint64_t>(player1.frame + 0x100, player1.Unit());
+    CHECK(seen([&] {
+              GuestRegs regs = player1.DamageRegs(50);
+              regs.r15 = 0x1234;
+              HealthDamageHook(&regs);
+          }).empty());
+    CHECK(locked(Bit(Cheat::InfiniteHealth), [&] { hit(player1, 50); }).empty());
+    Prove(proofs, kInfiniteHealthKey, "hit", from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyHealth), 1);
+    CHECK(seen([&] { hit(ally, 50); }) == by(ally) && seen([&] { hit(ally, -30); }) == by(ally));
+    CHECK(seen([&] { hit(ally, 0); hit(player1, 50); hit(enemy, 50); }).empty());
+    CHECK(human_second([&] { hit(ally, 50); }).empty());
+    CHECK(locked(Bit(Cheat::InfiniteAllyHealth), [&] { hit(ally, 50); }).empty());
+    Prove(proofs, kInfiniteAllyHealthKey, "hit", from);
+
+    SetGuestFunctions(HealthFunctions());
+    g_refill = {};
+    g_now_ms = 1000000; // far past any snapshot an earlier test left in the hooks
+    const auto advance = [&] { g_now_ms += 16; };
+    runtime_cheats_start(0, 1);
+    tick(player1); // with both health cheats Off the hooks forget every snapshot
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteHealth), 1);
+    SetHp(player1, 734);
+    advance();
+    CHECK(seen([&] { tick(player1); }).empty()); // the snapshot itself changes nothing
+    SetHp(player1, 10);
+    advance();
+    CHECK(seen([&] { tick(player1); }) == by(player1) && Hp(player1) == 734);
+    advance();
+    CHECK(seen([&] { tick(player1); }).empty()); // nothing left to put back
+    SetHp(enemy, 900);
+    advance();
+    CHECK(seen([&] { tick(enemy); SetHp(enemy, 5); tick(enemy); }).empty() && Hp(enemy) == 5);
+    g_refill.dead = true;
+    SetHp(player1, 0);
+    advance();
+    CHECK(seen([&] { tick(player1); }).empty()); // a dead unit is not brought back
+    g_refill.dead = false;
+    runtime_cheats_set_online(1);
+    runtime_cheats_start(Bit(Cheat::InfiniteHealth), 1);
+    SetHp(player1, 400);
+    CHECK(seen([&] { tick(player1); SetHp(player1, 20); tick(player1); }).empty());
+    runtime_cheats_set_online(0);
+    Prove(proofs, kInfiniteHealthKey, "hold", from);
+
+    runtime_cheats_start(0, 1);
+    tick(player1);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyHealth), 1);
+    SetHp(ally, 400);
+    advance();
+    CHECK(seen([&] { tick(ally); }).empty());
+    SetHp(ally, 1000);
+    advance();
+    CHECK(seen([&] { tick(ally); }) == by(ally) && Hp(ally) == 400);
+    CHECK(human_second([&] { SetHp(ally, 9); tick(ally); SetHp(ally, 90); tick(ally); }).empty());
+    Prove(proofs, kInfiniteAllyHealthKey, "hold", from);
+
+    // Fill Health, Set Low Health and their ally forms: only Player 1's tick runs them, only for a living unit.
+    runtime_cheats_start(0, 1);
+    g_refill.fill_hp = 1000;
+    const auto press = [&](Action action) {
+        advance();
+        tick(ally);
+        runtime_cheat_action(int(action));
+        tick(player1);
+    };
+    for (const Action action : {Action::FillHealth, Action::SetLowHealth}) {
+        from = g_failures;
+        SetHp(player1, 500);
+        CHECK(seen([&] { tick(player1); }).empty());
+        CHECK(seen([&] { runtime_cheat_action(int(action)); tick(ally); tick(second); tick(enemy); }).empty());
+        CHECK(seen([&] { tick(player1); }) == by(player1));
+        g_refill.dead = true;
+        CHECK(seen([&] { runtime_cheat_action(int(action)); tick(player1); }).empty());
+        g_refill.dead = false;
+        runtime_cheats_set_online(1);
+        runtime_cheats_start(0, 1);
+        CHECK(seen([&] { runtime_cheat_action(int(action)); tick(player1); }).empty());
+        runtime_cheats_set_online(0);
+        runtime_cheats_start(0, 1);
+        Prove(proofs, action == Action::FillHealth ? "Fill Health" : "Set Low Health", "run", from);
+    }
+    for (const Action action : {Action::FillAllyHealth, Action::SetAllyLowHealth}) {
+        from = g_failures;
+        SetHp(ally, 300);
+        CHECK(seen([&] { press(action); }) == by(ally));
+        CHECK(human_second([&] { press(action); }).empty());
+        g_now_ms += 1000; // the ally has not ticked lately
+        CHECK(seen([&] { runtime_cheat_action(int(action)); tick(player1); }).empty());
+        Prove(proofs, action == Action::FillAllyHealth ? "Fill Ally Health" : "Set Ally Low Health", "run", from);
+    }
+    SetGuestFunctions(GuestFunctions{});
+    g_refill = {};
+
+    // Damage Taken scales a local player's loss only; a hit that still lands at the smallest scale changes nothing.
+    from = g_failures;
+    runtime_cheats_start(0, 1, 1, 100);
+    CHECK(seen([&] { hit(player1, 50); }).empty());
+    runtime_cheats_start(0, 1, 1, 50);
+    CHECK(seen([&] { hit(player1, 50); }) == by(player1));
+    CHECK(seen([&] { hit(player1, -30); hit(player1, 0); hit(enemy, 50); hit(ally, 50); }).empty());
+    CHECK(human_second([&] { hit(second, 50); }) == by(second));
+    runtime_cheats_start(0, 1, 1, 25);
+    CHECK(seen([&] { hit(player1, 1); }).empty());
+    CHECK(locked(0, [&] { hit(player1, 50); }).empty());
+    Prove(proofs, "damage_taken", "hit", from);
+
+    // Infinite Mana and Infinite Ally Mana: the cast's cost and the sustained drain.
+    const auto cast = [](FakeGame& game, uint32_t consume) {
+        GuestRegs regs{};
+        regs.rdi = game.Unit();
+        regs.rcx = consume;
+        ManaCostHook(&regs);
+    };
+    const auto drain = [](FakeGame& game, int32_t delta) {
+        GuestRegs regs{};
+        regs.rdi = game.Unit();
+        regs.rsi = static_cast<uint32_t>(delta);
+        ManaDrainHook(&regs);
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { cast(player1, 1); drain(player1, -1); }).empty());
+    runtime_cheats_start(Bit(Cheat::InfiniteMana), 1);
+    CHECK(seen([&] { cast(player1, 0); }).empty() && seen([&] { cast(player1, 1); }) == by(player1));
+    CHECK(seen([&] { cast(ally, 1); cast(enemy, 1); drain(ally, -1); drain(enemy, -1); }).empty());
+    CHECK(human_second([&] { cast(second, 1); }) == by(second));
+    CHECK(locked(Bit(Cheat::InfiniteMana), [&] { cast(player1, 1); drain(player1, -1); }).empty());
+    Prove(proofs, kInfiniteManaKey, "cost", from);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteMana), 1);
+    CHECK(seen([&] { drain(player1, 5); drain(player1, 0); }).empty() && seen([&] { drain(player1, -1); }) == by(player1));
+    CHECK(human_second([&] { drain(second, -1); }) == by(second));
+    Prove(proofs, kInfiniteManaKey, "drain", from);
+
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyMana), 1);
+    CHECK(seen([&] { cast(ally, 0); }).empty() && seen([&] { cast(ally, 1); }) == by(ally));
+    CHECK(seen([&] { cast(player1, 1); cast(enemy, 1); drain(player1, -1); drain(enemy, -1); }).empty());
+    CHECK(human_second([&] { cast(ally, 1); cast(second, 1); drain(ally, -1); }).empty());
+    CHECK(locked(Bit(Cheat::InfiniteAllyMana), [&] { cast(ally, 1); }).empty());
+    Prove(proofs, kInfiniteAllyManaKey, "cost", from);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteAllyMana), 1);
+    CHECK(seen([&] { drain(ally, 5); }).empty() && seen([&] { drain(ally, -1); }) == by(ally));
+    Prove(proofs, kInfiniteAllyManaKey, "drain", from);
+
+    // Infinite Mana and Infinite Ally Mana refill through the game's own fill function: a benefit only where mana was
+    // missing, for the unit that received it.
+    SetGuestFunctions(ManaFunctions(true));
+    FakeGame fighter(true, 0);
+    fighter.SetClass(0);
+    player1.SetClass(kSorceressClass);
+    const auto set_mana = [](FakeGame& game, int16_t current, int32_t maximum) {
+        FakeGame::Store<int16_t>(game.unit + kFakeManaOffset, current);
+        FakeGame::Store<float>(game.unit + kFakeManaMaxOffset, static_cast<float>(maximum));
+    };
+    const auto mana_of = [](const FakeGame& game) { return FakeGame::Load<int16_t>(game.unit + kFakeManaOffset); };
+    const auto restart = [](unsigned mask) {
+        g_refill = {};
+        runtime_cheats_start(mask, 1);
+    };
+    for (FakeGame* game : {&player1, &second, &ally, &enemy, &fighter}) {
+        FakeGame::Store<int32_t>(game->unit + kUnitHpOffset, 500);
+        set_mana(*game, 120, 300);
+    }
+    from = g_failures;
+    restart(0);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 120 && g_refill.calls == 0);
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(player1, 300, 300);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 300 && runtime_cheat_refills_pending() == 0);
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(player1, 120, 300);
+    CHECK(seen([&] { tick(enemy); tick(ally); }).empty() && runtime_cheat_refills_pending() != 0);
+    CHECK(human_second([&] { tick(second); }).empty() && mana_of(second) == 120);
+    CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300 && runtime_cheat_refills_pending() == 0);
+    CHECK(seen([&] { tick(player1); }).empty() && g_refill.calls == 1);
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(fighter, 0, 0);
+    CHECK(seen([&] { tick(fighter); }).empty() && mana_of(fighter) == 0 && runtime_cheat_refills_pending() == 0);
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(player1, 10, 300);
+    g_refill.dead = true;
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 10 && runtime_cheat_refills_pending() != 0);
+    g_refill.dead = false;
+    CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300);
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(player1, 10, 300);
+    FakeGame orphan(true, 0);
+    FakeGame::Store<uint64_t>(orphan.unit + kUnitOwnerOffset, 0);
+    CHECK(seen([&] { tick(orphan); }).empty() && runtime_cheat_refills_pending() != 0);
+    set_mana(player1, 10, 300);
+    CHECK(locked(Bit(Cheat::InfiniteMana), [&] { tick(player1); }).empty() && mana_of(player1) == 10);
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { tick(ally); }).empty());
+    SetGuestFunctions({nullptr, nullptr});
+    restart(Bit(Cheat::InfiniteMana));
+    set_mana(player1, 10, 300);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 10);
+    SetGuestFunctions(ManaFunctions(true));
+    Prove(proofs, kInfiniteManaKey, "refill", from);
+
+    from = g_failures;
+    restart(Bit(Cheat::InfiniteAllyMana));
+    set_mana(player1, 120, 300);
+    set_mana(fighter, 120, 300);
+    set_mana(ally, 300, 300);
+    CHECK(seen([&] { tick(ally); }).empty() && mana_of(ally) == 300);
+    set_mana(ally, 50, 200);
+    CHECK(seen([&] { tick(player1); tick(enemy); tick(fighter); }).empty() && mana_of(player1) == 120);
+    CHECK(human_second([&] { tick(second); }).empty() && mana_of(second) == 120);
+    CHECK(seen([&] { tick(ally); }) == by(ally) && mana_of(ally) == 200);
+    CHECK(seen([&] { tick(ally); }).empty());
+    set_mana(ally, 20, 200);
+    CHECK(seen([&] { tick(ally); }) == by(ally) && mana_of(ally) == 200);
+    FakeGame fighter_ally(true, 2);
+    fighter_ally.SetClass(0);
+    set_mana(fighter_ally, 5, 100);
+    CHECK(seen([&] { tick(fighter_ally); }).empty() && mana_of(fighter_ally) == 5);
+    set_mana(ally, 20, 200);
+    g_refill.dead = true;
+    CHECK(seen([&] { tick(ally); }).empty() && mana_of(ally) == 20);
+    g_refill.dead = false;
+    FakeGame::Store<int32_t>(ally.unit + kUnitHpOffset, 0);
+    CHECK(seen([&] { tick(ally); }).empty() && mana_of(ally) == 20);
+    FakeGame::Store<int32_t>(ally.unit + kUnitHpOffset, 500);
+    CHECK(locked(Bit(Cheat::InfiniteAllyMana), [&] { tick(ally); }).empty() && mana_of(ally) == 20);
+    restart(Bit(Cheat::InfiniteMana));
+    CHECK(seen([&] { tick(ally); }).empty() && mana_of(ally) == 20);
+    Prove(proofs, kInfiniteAllyManaKey, "refill", from);
+
+    // The refill is a mana benefit only when the 16-bit current MP rose: whatever else the fill changes inside the unit,
+    // or nothing at all, is not.
+    const auto window = [](const FakeGame& game) {
+        return std::vector<uint8_t>(game.unit + 0x80, game.unit + 0x120);
+    };
+    const auto noise_offsets = {0x80u, 0xb7u, 0xbau, 0xc0u, 0x104u, 0x10cu, 0x11fu};
+    const auto prepare = [&](unsigned mask, FakeGame& game, int16_t current, int32_t maximum) {
+        restart(mask);
+        set_mana(game, current, maximum);
+    };
+    const auto noisy = [&](uint32_t offset, uint32_t hp_delta) {
+        g_refill.noise_offset = offset;
+        g_refill.noise_hp_delta = hp_delta;
+    };
+    SetGuestFunctions(ManaFunctions(true));
+    from = g_failures;
+    for (const uint32_t offset : noise_offsets) {
+        prepare(Bit(Cheat::InfiniteMana), player1, 300, 300);
+        noisy(offset, 0);
+        const std::vector<uint8_t> before = window(player1);
+        CHECK(seen([&] { tick(player1); }).empty() && g_refill.calls == 1 && runtime_cheat_refills_pending() == 0);
+        CHECK(window(player1) != before && mana_of(player1) == 300); // the previous whole-window comparison would have marked this
+        prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+        noisy(offset, 0);
+        CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300);
+        CHECK(seen([&] { tick(player1); }).empty());
+    }
+    prepare(Bit(Cheat::InfiniteMana), player1, 300, 300);
+    noisy(0, 7);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 300 && FakeGame::Load<int32_t>(player1.unit + kUnitHpOffset) == 507);
+    FakeGame::Store<int32_t>(player1.unit + kUnitHpOffset, 500);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+    noisy(0, 7);
+    CHECK(seen([&] { tick(player1); }) == by(player1));
+    FakeGame::Store<int32_t>(player1.unit + kUnitHpOffset, 500);
+    g_refill.noise_offset = g_refill.noise_hp_delta = 0;
+    prepare(Bit(Cheat::InfiniteMana), player1, 299, 300);
+    CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300);
+    prepare(Bit(Cheat::InfiniteMana), player1, -5, 300);
+    CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300);
+    prepare(Bit(Cheat::InfiniteMana), player1, 400, 300);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 400 && g_refill.calls == 1);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 0);
+    CHECK(seen([&] { tick(player1); }).empty() && mana_of(player1) == 120);
+    prepare(Bit(Cheat::InfiniteMana), fighter, 0, 0);
+    noisy(0xc0, 3);
+    CHECK(seen([&] { tick(fighter); }).empty() && g_refill.calls == 0 && runtime_cheat_refills_pending() == 0);
+    FakeGame::Store<int32_t>(fighter.unit + kUnitHpOffset, 500);
+    prepare(Bit(Cheat::InfiniteMana), player1, 300, 300);
+    noisy(0xc0, 0);
+    const Benefits twice_player1{{CHEAT_BENEFIT_UNIT, player1.Unit()}, {CHEAT_BENEFIT_UNIT, player1.Unit()}};
+    CHECK(seen([&] { cast(player1, 1); drain(player1, -1); }) == twice_player1);
+    prepare(0, player1, 120, 300);
+    noisy(0xc0, 3);
+    CHECK(seen([&] { tick(player1); tick(ally); tick(second); }).empty() && g_refill.calls == 0 && mana_of(player1) == 120);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+    noisy(0xc0, 0);
+    CHECK(human_second([&] { tick(second); tick(enemy); tick(ally); }).empty() && g_refill.calls == 0);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+    CHECK(locked(Bit(Cheat::InfiniteMana), [&] { tick(player1); }).empty() && mana_of(player1) == 120);
+    FakeGame orphan_mana(true, 0);
+    FakeGame::Store<uint64_t>(orphan_mana.unit + kUnitOwnerOffset, 0);
+    prepare(Bit(Cheat::InfiniteMana), orphan_mana, 10, 300);
+    noisy(0xc0, 0);
+    CHECK(seen([&] { tick(orphan_mana); }).empty() && g_refill.calls == 0 && runtime_cheat_refills_pending() != 0 &&
+          mana_of(orphan_mana) == 10);
+    Prove(proofs, kInfiniteManaKey, "refill-specific", from);
+
+    from = g_failures;
+    for (const uint32_t offset : noise_offsets) {
+        prepare(Bit(Cheat::InfiniteAllyMana), ally, 200, 200);
+        noisy(offset, 0);
+        const std::vector<uint8_t> before = window(ally);
+        CHECK(seen([&] { tick(ally); }).empty() && g_refill.calls == 1 && window(ally) != before && mana_of(ally) == 200);
+        set_mana(ally, 20, 200);
+        CHECK(seen([&] { tick(ally); }) == by(ally) && mana_of(ally) == 200);
+        CHECK(seen([&] { tick(ally); }).empty());
+    }
+    prepare(Bit(Cheat::InfiniteAllyMana), ally, 200, 200);
+    noisy(0, 9);
+    CHECK(seen([&] { tick(ally); }).empty() && mana_of(ally) == 200);
+    FakeGame::Store<int32_t>(ally.unit + kUnitHpOffset, 500);
+    g_refill.noise_offset = g_refill.noise_hp_delta = 0;
+    set_mana(player1, 120, 300);
+    set_mana(ally, 20, 200);
+    CHECK(seen([&] { tick(player1); tick(ally); tick(enemy); }) == by(ally) && mana_of(player1) == 120);
+    prepare(Bit(Cheat::InfiniteAllyMana), ally, 200, 200);
+    noisy(0xc0, 0);
+    const Benefits twice_ally{{CHEAT_BENEFIT_UNIT, ally.Unit()}, {CHEAT_BENEFIT_UNIT, ally.Unit()}};
+    CHECK(seen([&] { cast(ally, 1); drain(ally, -1); }) == twice_ally);
+    prepare(0, ally, 20, 200);
+    CHECK(seen([&] { tick(ally); }).empty() && g_refill.calls == 0);
+    prepare(Bit(Cheat::InfiniteAllyMana), enemy, 20, 200);
+    CHECK(seen([&] { tick(enemy); }).empty() && g_refill.calls == 0 && mana_of(enemy) == 20);
+    prepare(Bit(Cheat::InfiniteAllyMana), fighter_ally, 0, 0);
+    noisy(0xc0, 0);
+    CHECK(seen([&] { tick(fighter_ally); }).empty() && g_refill.calls == 0);
+    FakeGame ally_without_identity(true, 1);
+    ally_without_identity.SetClass(kSorceressClass);
+    FakeGame::Store<uint64_t>(ally_without_identity.unit + kUnitOwnerOffset, 0);
+    FakeGame::Store<int32_t>(ally_without_identity.unit + kUnitHpOffset, 500);
+    set_mana(ally_without_identity, 10, 100);
+    CHECK(seen([&] { tick(ally_without_identity); }).empty() && g_refill.calls == 0 && mana_of(ally_without_identity) == 10);
+    set_mana(ally, 20, 200);
+    CHECK(locked(Bit(Cheat::InfiniteAllyMana), [&] { tick(ally); }).empty() && mana_of(ally) == 20);
+    Prove(proofs, kInfiniteAllyManaKey, "refill-specific", from);
+
+    // A build whose fill function was not verified cannot tell a mana rise from another change: the refill is not run,
+    // nothing is marked, the cost and drain hooks keep working, and one diagnostic is printed per installation.
+    from = g_failures;
+    SetGuestFunctions(ManaFunctions(false));
+    CHECK(ManaLayoutNotices() == 0);
+    for (const int16_t current : {int16_t(300), int16_t(120)}) {
+        prepare(Bit(Cheat::InfiniteMana), player1, current, 300);
+        noisy(0xc0, 3);
+        CHECK(seen([&] { tick(player1); tick(player1); }).empty() && g_refill.calls == 0 && mana_of(player1) == current &&
+              runtime_cheat_refills_pending() == 0);
+        FakeGame::Store<int32_t>(player1.unit + kUnitHpOffset, 500);
+    }
+    CHECK(ManaLayoutNotices() == 1);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+    CHECK(seen([&] { cast(player1, 1); }) == by(player1) && seen([&] { drain(player1, -1); }) == by(player1) && g_refill.calls == 0);
+    CHECK(locked(Bit(Cheat::InfiniteMana), [&] { tick(player1); cast(player1, 1); drain(player1, -1); }).empty() && g_refill.calls == 0);
+    prepare(Bit(Cheat::InfiniteMana), fighter, 0, 0);
+    CHECK(seen([&] { tick(fighter); }).empty() && g_refill.calls == 0 && runtime_cheat_refills_pending() == 0);
+    SetGuestFunctions(ManaFunctions(false));
+    for (const int16_t current : {int16_t(200), int16_t(20)}) {
+        prepare(Bit(Cheat::InfiniteAllyMana), ally, current, 200);
+        noisy(0xc0, 3);
+        CHECK(seen([&] { tick(ally); tick(ally); tick(ally); }).empty() && g_refill.calls == 0 && mana_of(ally) == current);
+        FakeGame::Store<int32_t>(ally.unit + kUnitHpOffset, 500);
+    }
+    CHECK(ManaLayoutNotices() == 1);
+    prepare(Bit(Cheat::InfiniteAllyMana), ally, 20, 200);
+    CHECK(seen([&] { cast(ally, 1); }) == by(ally) && seen([&] { drain(ally, -1); }) == by(ally));
+    CHECK(locked(Bit(Cheat::InfiniteAllyMana), [&] { tick(ally); cast(ally, 1); drain(ally, -1); }).empty() && g_refill.calls == 0);
+    SetGuestFunctions(ManaFunctions(true));
+    CHECK(ManaLayoutNotices() == 0);
+    prepare(Bit(Cheat::InfiniteMana), player1, 300, 300);
+    CHECK(seen([&] { tick(player1); }).empty() && g_refill.calls == 1);
+    prepare(Bit(Cheat::InfiniteMana), player1, 120, 300);
+    CHECK(seen([&] { tick(player1); }) == by(player1) && mana_of(player1) == 300);
+    prepare(Bit(Cheat::InfiniteAllyMana), ally, 20, 200);
+    CHECK(seen([&] { tick(ally); }) == by(ally) && mana_of(ally) == 200 && ManaLayoutNotices() == 0);
+    Prove(proofs, kInfiniteManaKey, "unverified-layout", from);
+    Prove(proofs, kInfiniteAllyManaKey, "unverified-layout", from);
+
+    // The layout is read from the fill function's own mana half, once, with one offset for the read and the write.
+    from = g_failures;
+    const std::vector<uint8_t> sequence = {0xc5, 0xfa, 0x2c, 0x83, 0x08, 0x01, 0x00, 0x00, 0x0f, 0xbf, 0x8b, 0xb8, 0x00, 0x00, 0x00,
+                                           0x39, 0xc1, 0x7d, 0x0f, 0x31, 0xc9, 0x85, 0xc0, 0x66, 0x0f, 0x4f, 0xc8, 0x66, 0x89, 0x8b,
+                                           0xb8, 0x00, 0x00, 0x00};
+    const auto place = [&](size_t at, size_t size, const std::vector<uint8_t>& bytes) {
+        std::vector<uint8_t> function(size, 0x90);
+        std::copy(bytes.begin(), bytes.end(), function.begin() + at);
+        return function;
+    };
+    const auto layout_of = [](const std::vector<uint8_t>& function) {
+        return ReadFillManaLayout(function.data(), function.size());
+    };
+    const auto verified = layout_of(place(0x67, 0x180, sequence));
+    CHECK(verified && verified->current == 0xb8 && verified->maximum == 0x108);
+    CHECK(layout_of(place(0x10, 0x180, sequence)) && layout_of(place(0x10, 0x180, sequence))->current == 0xb8);
+    std::vector<uint8_t> moved = sequence;
+    moved[4] = 0x38;
+    moved[5] = 0x02;
+    moved[11] = moved[30] = 0xc0;
+    moved[18] = 0x20;
+    const auto relocated = layout_of(place(0x40, 0x180, moved));
+    CHECK(relocated && relocated->current == 0xc0 && relocated->maximum == 0x238);
+    CHECK(!layout_of(place(0x67, 0x180, std::vector<uint8_t>(sequence.size(), 0x90))));
+    for (const size_t index : {0u, 3u, 8u, 10u, 15u, 16u, 17u, 19u, 22u, 25u, 28u, 29u}) {
+        std::vector<uint8_t> broken = sequence;
+        broken[index] ^= 0x01;
+        CHECK(!layout_of(place(0x67, 0x180, broken)));
+    }
+    std::vector<uint8_t> split = sequence;
+    split[30] = 0xbc;
+    CHECK(!layout_of(place(0x67, 0x180, split)));
+    std::vector<uint8_t> same = sequence;
+    same[4] = 0xb8;
+    same[5] = 0x00;
+    CHECK(!layout_of(place(0x67, 0x180, same)));
+    std::vector<uint8_t> outside_unit = sequence;
+    outside_unit[11] = outside_unit[30] = 0x00;
+    outside_unit[12] = outside_unit[31] = 0x10;
+    CHECK(!layout_of(place(0x67, 0x180, outside_unit)));
+    std::vector<uint8_t> twice = place(0x20, 0x180, sequence);
+    std::copy(sequence.begin(), sequence.end(), twice.begin() + 0x80);
+    CHECK(!layout_of(twice));
+    CHECK(!layout_of(place(0x101, 0x200, sequence)));
+    CHECK(layout_of(place(0xde, 0x200, sequence)).has_value());
+    CHECK(!ReadFillManaLayout(place(0x67, 0x180, sequence).data(), 0x67 + sequence.size() - 1));
+    CHECK(ReadFillManaLayout(place(0x67, 0x180, sequence).data(), 0x67 + sequence.size()).has_value());
+    CHECK(!ReadFillManaLayout(nullptr, 0x180) && !ReadFillManaLayout(sequence.data(), 0));
+    Prove(proofs, kInfiniteManaKey, "layout", from);
+    Prove(proofs, kInfiniteAllyManaKey, "layout", from);
+
+    player1.SetClass(kElfClass);
+    SetGuestFunctions(GuestFunctions{});
+    g_refill = {};
+    runtime_cheats_start(0, 1);
+
+    // Infinite Arrows: the shot (named by the Elf's owner) and the tick that holds the count.
+    const auto shot = [](FakeGame& game, int32_t arrows) {
+        GuestRegs regs{};
+        regs.rdi = game.Owner();
+        regs.rsi = static_cast<uint32_t>(arrows);
+        ArrowHook(&regs);
+    };
+    const auto set_arrows = [](FakeGame& game, int32_t count) { FakeGame::Store<int32_t>(game.owner + kArrowCountOffset, count); };
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { shot(player1, 1); set_arrows(player1, 3); tick(player1); }).empty());
+    runtime_cheats_start(Bit(Cheat::InfiniteArrows), 1);
+    const Benefits owner_of_elf{{CHEAT_BENEFIT_UNIT, player1.Owner()}};
+    CHECK(seen([&] { shot(player1, 0); }).empty() && seen([&] { shot(player1, 1); }) == owner_of_elf);
+    player1.SetClass(0);
+    CHECK(seen([&] { shot(player1, 1); }).empty());
+    player1.SetClass(kElfClass);
+    CHECK(seen([&] { shot(elf2, 1); shot(enemy, 1); }).empty());
+    const Benefits owner_of_elf2{{CHEAT_BENEFIT_UNIT, elf2.Owner()}};
+    CHECK(human_second([&] { shot(elf2, 1); }) == owner_of_elf2);
+    CHECK(locked(Bit(Cheat::InfiniteArrows), [&] { shot(player1, 1); }).empty());
+    Prove(proofs, kInfiniteArrowsKey, "shot", from);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteArrows), 1);
+    set_arrows(player1, 4);
+    CHECK(seen([&] { tick(player1); }) == by(player1));
+    CHECK(seen([&] { tick(player1); }).empty());
+    set_arrows(elf2, 3);
+    CHECK(seen([&] { tick(elf2); tick(enemy); }).empty());
+    Prove(proofs, kInfiniteArrowsKey, "hold", from);
+
+    // Movement Speed: the walk multiplier of a local player.
+    const auto walk = [](FakeGame& game) {
+        alignas(16) static uint8_t frame[0x200];
+        std::memset(frame, 0, sizeof(frame));
+        const uint64_t unit = game.Unit();
+        const float multiplier = 1.0f;
+        std::memcpy(frame + 0x1c0 - 0x80, &unit, 8);
+        std::memcpy(frame + 0x1c0 - 0x48, &multiplier, 4);
+        GuestRegs regs{};
+        regs.rbp = reinterpret_cast<uint64_t>(frame) + 0x1c0;
+        MovementHook(&regs);
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1, 1);
+    CHECK(seen([&] { walk(player1); }).empty());
+    runtime_cheats_start(0, 1, 2);
+    CHECK(seen([&] { walk(player1); }) == by(player1));
+    CHECK(seen([&] { walk(ally); walk(enemy); }).empty());
+    CHECK(human_second([&] { walk(second); }) == by(second));
+    CHECK(locked(0, [&] { walk(player1); }).empty());
+    Prove(proofs, "movement_speed", "walk", from);
+
+    // Infinite Lives: the respawn's life count, for a local player.
+    const auto respawn = [](FakeGame& game) {
+        GuestRegs regs{};
+        regs.r13 = game.Unit();
+        regs.rax = 2;
+        LivesHook(&regs);
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { respawn(player1); }).empty());
+    runtime_cheats_start(Bit(Cheat::InfiniteLives), 1);
+    CHECK(seen([&] { respawn(player1); }) == by(player1));
+    CHECK(seen([&] { respawn(ally); respawn(enemy); }).empty());
+    CHECK(human_second([&] { respawn(second); }) == by(second));
+    CHECK(locked(Bit(Cheat::InfiniteLives), [&] { respawn(player1); }).empty());
+    Prove(proofs, kInfiniteLivesKey, "respawn", from);
+
+    // Experience Multiplier is the party's: nobody in particular is named, and a gain of nothing is no gain.
+    const auto gain = [](uint64_t experience) {
+        GuestRegs regs{};
+        regs.rax = experience;
+        ExperienceHook(&regs);
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    CHECK(seen([&] { gain(100); }).empty());
+    runtime_cheats_start(0, 5);
+    CHECK(seen([&] { gain(100); }) == party && seen([&] { gain(0); }).empty());
+    CHECK(locked(0, [&] { gain(100); }).empty());
+    Prove(proofs, "experience_multiplier", "gain", from);
+
+    // Damage Multiplier is the party's too, and only against what is not a player.
+    const auto lethal = [](FakeGame& game, int32_t amount) {
+        GuestRegs regs{};
+        regs.rax = static_cast<uint32_t>(amount);
+        regs.r15 = game.Owner();
+        LethalCheckHook(&regs);
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1, 1, 100, 1);
+    CHECK(seen([&] { lethal(enemy, 50); SetHp(enemy, 200); hit(enemy, 50); }).empty());
+    runtime_cheats_start(0, 1, 1, 100, 2);
+    CHECK(seen([&] { lethal(enemy, 50); }) == party);
+    CHECK(seen([&] { lethal(enemy, 0); lethal(enemy, -30); lethal(player1, 50); lethal(ally, 50); }).empty());
+    SetHp(enemy, 200);
+    CHECK(seen([&] { hit(enemy, 50); }) == party);
+    SetHp(enemy, 0);
+    CHECK(seen([&] { hit(enemy, 50); }).empty());
+    SetHp(player1, 200);
+    CHECK(seen([&] { hit(player1, 50); hit(ally, 50); }).empty());
+    CHECK(locked(0, [&] { lethal(enemy, 50); SetHp(enemy, 200); hit(enemy, 50); }).empty());
+    Prove(proofs, "damage_multiplier", "lethal", from);
+
+    // Infinite Gold: a store that would lower the save's gold. Gold is the save's, so the shared scope is named.
+    const GuestHook* shop = nullptr;
+    for (const GuestHook& candidate : Hooks()) {
+        if (std::string(candidate.name) == "gold shop") shop = &candidate;
+    }
+    CHECK(shop != nullptr);
+    alignas(16) static uint8_t save[kGoldOffset + 64];
+    const auto spend = [&](int32_t before, int32_t after) {
+        std::memcpy(save + kGoldOffset, &before, 4);
+        GuestRegs regs{};
+        regs.r12 = reinterpret_cast<uint64_t>(save);
+        regs.rcx = static_cast<uint32_t>(after);
+        shop->handler(&regs);
+    };
+    const Benefits shared{{CHEAT_BENEFIT_SHARED, 0}};
+    if (shop != nullptr) {
+        from = g_failures;
+        runtime_cheats_start(0, 1);
+        CHECK(seen([&] { spend(500, 350); }).empty());
+        runtime_cheats_start(Bit(Cheat::InfiniteGold), 1);
+        CHECK(seen([&] { spend(500, 900); spend(500, 500); }).empty());
+        CHECK(seen([&] { spend(500, 350); }) == shared);
+        CHECK(locked(Bit(Cheat::InfiniteGold), [&] { spend(500, 350); }).empty());
+        Prove(proofs, kInfiniteGoldKey, "spend", from);
+    }
+
+    // The menu's one-shot actions, run by Player 1's tick: Add 1,000 Gold, Add 100 Skill Points and Level Up.
+    uint8_t record[0x40] = {}, budget_frame[0x100] = {};
+    const uint64_t record_at = reinterpret_cast<uint64_t>(record);
+    const auto points = [&](int16_t value) { std::memcpy(record + kSkillPointsOffset, &value, sizeof(value)); };
+    const auto buy = [&](uint32_t slot, uint16_t left, uint64_t at) {
+        GuestRegs regs{};
+        regs.r12 = slot;
+        regs.r13 = left;
+        regs.r14 = at;
+        SkillPointsHook(&regs);
+    };
+    const auto budget = [&](uint32_t spent, uint64_t at) {
+        GuestRegs regs{};
+        regs.rbp = reinterpret_cast<uint64_t>(budget_frame) + 0x80;
+        regs.r12 = 40;
+        regs.r13 = spent;
+        regs.r15 = at;
+        SkillBudgetHook(&regs);
+    };
+    const Benefits of_record{{CHEAT_BENEFIT_RECORD, record_at}};
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    points(30);
+    CHECK(seen([&] { buy(0, 20, record_at); budget(50, record_at); }).empty());
+    runtime_cheats_start(Bit(Cheat::InfiniteSkillPoints), 1);
+    CHECK(seen([&] { buy(0, 45, record_at); buy(0, 30, record_at); buy(0, 20, 0); }).empty());
+    CHECK(seen([&] { buy(0, 20, record_at); }) == of_record);
+    CHECK(seen([&] { buy(1, 20, record_at); }).empty());
+    runtime_cheats_set_slot_human(MaskHumanSlot);
+    g_human_mask = 3;
+    CHECK(seen([&] { buy(1, 20, record_at); }) == of_record);
+    CHECK(seen([&] { buy(2, 20, record_at); }).empty());
+    runtime_cheats_set_slot_human(nullptr);
+    g_human_mask = 1;
+    CHECK(locked(Bit(Cheat::InfiniteSkillPoints), [&] { buy(0, 20, record_at); budget(50, record_at); }).empty());
+    Prove(proofs, kInfiniteSkillPointsKey, "buy", from);
+    from = g_failures;
+    runtime_cheats_start(Bit(Cheat::InfiniteSkillPoints), 1);
+    CHECK(seen([&] { budget(30, record_at); }).empty() && seen([&] { budget(50, record_at); }) == of_record);
+    Prove(proofs, kInfiniteSkillPointsKey, "budget", from);
+
+    {
+        GuestFunctions functions;
+        functions.is_dead = FakeIsDead;
+        functions.refill = FakeRefillFunction;
+        functions.gold_context = FakeGoldContext;
+        functions.get_gold = FakeGetGold;
+        functions.add_gold = FakeAddGold;
+        functions.save_record = FakeSaveRecord;
+        SetGuestFunctions(functions);
+    }
+    g_skill_record_address = reinterpret_cast<uint64_t>(g_skill_record);
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    g_gold = {};
+    g_gold.gold = 100;
+    CHECK(seen([&] { tick(player1); }).empty());
+    runtime_cheat_action(int(Action::AddGold));
+    CHECK(seen([&] { tick(ally); tick(second); tick(enemy); }).empty() && runtime_cheat_action_pending(int(Action::AddGold)) == 1);
+    CHECK(seen([&] { tick(player1); }) == shared && g_gold.gold == 1100);
+    g_gold.gold = kGoldMaximum;
+    runtime_cheat_action(int(Action::AddGold));
+    CHECK(seen([&] { tick(player1); }).empty());
+    runtime_cheats_set_online(1);
+    runtime_cheats_start(0, 1);
+    g_gold.gold = 100;
+    runtime_cheat_action(int(Action::AddGold));
+    CHECK(seen([&] { tick(player1); }).empty() && g_gold.gold == 100);
+    runtime_cheats_set_online(0);
+    runtime_cheats_start(0, 1);
+    Prove(proofs, "Add 1,000 Gold", "run", from);
+
+    from = g_failures;
+    SetSkillPoints(10);
+    runtime_cheat_action(int(Action::AddSkillPoints));
+    CHECK(seen([&] { tick(ally); tick(second); tick(enemy); }).empty() && SkillPoints() == 10);
+    CHECK(seen([&] { tick(player1); }) == by(player1) && SkillPoints() == 110);
+    SetSkillPoints(kSkillPointsMaximum);
+    runtime_cheat_action(int(Action::AddSkillPoints));
+    CHECK(seen([&] { tick(player1); }).empty());
+    runtime_cheats_set_online(1);
+    runtime_cheats_start(0, 1);
+    SetSkillPoints(10);
+    runtime_cheat_action(int(Action::AddSkillPoints));
+    CHECK(seen([&] { tick(player1); }).empty() && SkillPoints() == 10);
+    runtime_cheats_set_online(0);
+    runtime_cheats_start(0, 1);
+    Prove(proofs, "Add 100 Skill Points", "run", from);
+    g_skill_record_address = 0;
+    SetSkillPoints(0);
+    g_gold = {};
+
+    for (int32_t level = 0; level < 256; ++level) {
+        FakeGame::Store<int32_t>(g_level_entries[level] + kLevelXpOffset, level == 0 ? 0 : 100);
+    }
+    {
+        GuestFunctions functions;
+        functions.save_record = FakeLevelRecord;
+        functions.record_mode = FakeRecordMode;
+        functions.record_stage = FakeRecordStage;
+        functions.max_level = FakeMaxLevel;
+        functions.level_entry = FakeLevelEntry;
+        functions.level_pattern = FakeLevelPattern;
+        functions.set_level = FakeSetLevel;
+        functions.write_stats = FakeWriteStats;
+        SetGuestFunctions(functions);
+    }
+    g_level_record_address = reinterpret_cast<uint64_t>(g_level_record);
+    const auto at_level = [&](int level) {
+        std::memset(g_level_record, 0, sizeof(g_level_record));
+        FakeGame::Store<uint8_t>(g_level_record + kRecordLevelOffset, static_cast<uint8_t>(level));
+        FakeGame::Store<uint8_t>(player1.unit + kUnitLevelOffset, static_cast<uint8_t>(level));
+    };
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    at_level(12);
+    runtime_cheat_action(int(Action::AddLevel));
+    CHECK(seen([&] { tick(ally); tick(second); tick(enemy); }).empty());
+    CHECK(seen([&] { tick(player1); }) == by(player1) && FakeGame::Load<uint8_t>(g_level_record + kRecordLevelOffset) == 13);
+    g_max_level = 13;
+    runtime_cheat_action(int(Action::AddLevel));
+    CHECK(seen([&] { tick(player1); }).empty() && FakeGame::Load<uint8_t>(g_level_record + kRecordLevelOffset) == 13);
+    g_max_level = 98;
+    runtime_cheats_set_online(1);
+    runtime_cheats_start(0, 1);
+    runtime_cheat_action(int(Action::AddLevel));
+    CHECK(seen([&] { tick(player1); }).empty() && FakeGame::Load<uint8_t>(g_level_record + kRecordLevelOffset) == 13);
+    runtime_cheats_set_online(0);
+    runtime_cheats_start(0, 1);
+    Prove(proofs, "Level Up (+1 Level)", "run", from);
+    g_level_record_address = 0;
+    std::memset(g_level_record, 0, sizeof(g_level_record));
+
+    // Infinite Durability's refill when it turns On: each repaired piece names the wearer, a piece at its maximum does not.
+    UseFakeEquipment();
+    g_equipment = {};
+    g_refill = {};
+    from = g_failures;
+    runtime_cheats_start(0, 1);
+    GiveEquipment(player1, 2);
+    SetItem(player1, 0, 835, 1000);
+    SetItem(player1, 1, 1000, 1000);
+    CHECK(seen([&] { tick(player1); }).empty() && Durability(player1, 0) == 835);
+    runtime_cheat_toggle(int(Cheat::InfiniteDurability));
+    CHECK(seen([&] { tick(enemy); }).empty());
+    CHECK(seen([&] { tick(player1); }) == by(player1) && Durability(player1, 0) == 1000);
+    CHECK(seen([&] { tick(player1); }).empty());
+    runtime_cheats_set_online(1);
+    runtime_cheats_start(0, 1);
+    runtime_cheat_toggle(int(Cheat::InfiniteDurability));
+    SetItem(player1, 0, 700, 1000);
+    CHECK(seen([&] { tick(player1); }).empty() && Durability(player1, 0) == 700);
+    runtime_cheats_set_online(0);
+    runtime_cheats_start(0, 1);
+    Prove(proofs, kInfiniteDurabilityKey, "refill", from);
+    SetGuestFunctions(GuestFunctions{});
+    g_equipment = {};
+    g_refill = {};
+
+    // The catalog: every cheat, action and setting it lists has its proofs, so one added without them fails here.
+    const std::map<std::string, std::set<std::string>> required = {
+        {kInfiniteHealthKey, {"hit", "hold"}},
+        {kInfiniteAllyHealthKey, {"hit", "hold"}},
+        {kInfiniteManaKey, {"cost", "drain", "refill", "refill-specific", "unverified-layout", "layout"}},
+        {kInfiniteAllyManaKey, {"cost", "drain", "refill", "refill-specific", "unverified-layout", "layout"}},
+        {kInfiniteLivesKey, {"respawn"}},
+        {kInfiniteDurabilityKey, {"wear", "refill"}},
+        {kInfiniteAllyDurabilityKey, {"wear"}},
+        {kInfiniteArrowsKey, {"shot", "hold"}},
+        {kInfiniteSkillPointsKey, {"buy", "budget"}},
+        {kInfiniteSkillUsesKey, {"use", "mirror", "wear"}},
+        {kInfiniteItemsKey, {"wear"}},
+        {kInfiniteAllySkillUsesKey, {"use", "mirror", "wear"}},
+        {kInfiniteAllyItemsKey, {"wear"}},
+        {kInfiniteGoldKey, {"spend"}},
+        {"Add 100 Skill Points", {"run"}},
+        {"Add 1,000 Gold", {"run"}},
+        {"Level Up (+1 Level)", {"run"}},
+        {"Fill Health", {"run"}},
+        {"Set Low Health", {"run"}},
+        {"Fill Ally Health", {"run"}},
+        {"Set Ally Low Health", {"run"}},
+        {"damage_taken", {"hit"}},
+        {"damage_multiplier", {"lethal"}},
+        {"experience_multiplier", {"gain"}},
+        {"movement_speed", {"walk"}},
+    };
+    std::set<std::string> catalog;
+    for (const CheatInfo& info : kCheats) catalog.insert(info.key);
+    for (const ActionInfo& info : kActions) catalog.insert(info.label);
+    for (const char* setting : {"damage_taken", "damage_multiplier", "experience_multiplier", "movement_speed"}) catalog.insert(setting);
+    for (const std::string& name : catalog) {
+        const auto wanted = required.find(name);
+        if (wanted == required.end()) std::printf("cheat benefit matrix: %s is in the catalog and has no classification\n", name.c_str());
+        CHECK(wanted != required.end());
+        if (wanted == required.end()) continue;
+        for (const std::string& path : wanted->second) {
+            const bool proved = proofs.contains(name) && proofs.at(name).contains(path);
+            if (!proved) std::printf("cheat benefit matrix: %s has no passing proof for %s\n", name.c_str(), path.c_str());
+            CHECK(proved);
+        }
+    }
+    for (const auto& [name, paths] : required) {
+        (void)paths;
+        if (!catalog.contains(name)) std::printf("cheat benefit matrix: %s is classified but no longer in the catalog\n", name.c_str());
+        CHECK(catalog.contains(name));
+    }
+    CHECK(catalog.size() == kCheatCount + kActionCount + 4);
+
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_slot_human(nullptr);
+    runtime_cheats_set_benefit_sink(nullptr);
+    SetGuestFunctions(GuestFunctions{});
+    runtime_cheats_start(0, 1);
+    g_now_ms = 1000;
 }
 
 int main(int argc, char** argv) {
@@ -5086,6 +6139,9 @@ int main(int argc, char** argv) {
     const int before_integrity = g_failures;
     TestCheatUseSignal();
     std::printf("GROUP|online-integrity-cheat-use|%s\n", g_failures == before_integrity ? "PASS" : "FAIL");
+    const int before_benefits = g_failures;
+    TestCheatBenefitMatrix();
+    std::printf("GROUP|online-integrity-cheat-benefits|%s\n", g_failures == before_benefits ? "PASS" : "FAIL");
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

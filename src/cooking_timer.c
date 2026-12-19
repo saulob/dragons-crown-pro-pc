@@ -1,5 +1,7 @@
 #include "cooking_timer.h"
 
+#include "ai_cooking.h"
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,6 +76,13 @@ int cooking_timer_enabled(void) {
 
 void cooking_timer_set_assist_observer(void (*observer)(void)) {
     assist_observer = observer;
+}
+
+void cooking_assist_wire(void (*ai_assist)(void), void (*timer_assist)(void)) {
+    ai_cooking_set_assist_observer(ai_assist);
+    cooking_timer_set_assist_observer(timer_assist);
+    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
+    ai_cooking_set_time_frozen_query(cooking_timer_holding);
 }
 
 int cooking_timer_available(void) {

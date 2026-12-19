@@ -14,6 +14,7 @@
 
 #include <cmath>
 
+#include "boss_trace.h"
 #include "character_sync.h"
 #include "character_integrity.h"
 #include "combat_records.h"
@@ -539,6 +540,22 @@ void TestCharacterSnapshot() {
     bool ambiguous = false;
     CHECK(george_raw && doubled.Resolve(same_container.title_id, same_container.dir_name, *george_raw, &ambiguous).empty() && ambiguous);
     CHECK(doubled.Resolve(same_container.title_id, same_container.dir_name, "unknown", &ambiguous).empty() && !ambiguous);
+    // The same record in two DATA slots is one character: the game's id names it, and the lobby gets it once.
+    CHECK(george_raw && doubled.ResolveCanonical(same_container.title_id, same_container.dir_name, *george_raw, &ambiguous) == george_a &&
+          !ambiguous);
+    CHECK(doubled.Canonical(same_container, *same_container.model.Character(1, 0)) == george_a);
+    CHECK(doubled.Copies(george_a) == (std::vector<std::string>{george_a, george_b}));
+    const auto joined = snapshot();
+    CHECK(std::ranges::count(joined.characters, std::string("George"), &cs::Character::name) == 1);
+    CHECK(joined.copies.contains(george_b) && joined.copies.at(george_b) == george_a);
+    dcp::combat::Record first_row{george_a, 3, {}}, duplicate{george_b, 3, {}};
+    dcp::combat::At(first_row.totals, dcp::combat::Metric::kTotalDamage) = 100;
+    dcp::combat::At(duplicate.totals, dcp::combat::Metric::kTotalDamage) = 40;
+    dcp::combat::At(duplicate.totals, dcp::combat::Metric::kHighestHit) = 9;
+    const auto one_row = dcp::combat::MergeCopies({duplicate, first_row}, joined.copies);
+    CHECK(one_row.size() == 1 && one_row[0].id == george_a && dcp::combat::At(one_row[0].totals, dcp::combat::Metric::kTotalDamage) == 140 &&
+          dcp::combat::At(one_row[0].totals, dcp::combat::Metric::kHighestHit) == 9);
+    CHECK(dcp::combat::MergeCopies({duplicate, first_row}, {}).size() == 2);
 
     dcp::combat::Record record{george_b, 3, {}};
     dcp::combat::At(record.totals, dcp::combat::Metric::kDamageTaken) = 15;
@@ -569,6 +586,8 @@ void TestCharacterSnapshot() {
     std::ofstream(file, std::ios::binary) << "x";
     const std::string one = cs::SavesStamp(dir.path());
     CHECK(empty.empty() && one.find("SAVE0.DAT 1 ") != std::string::npos && one == cs::SavesStamp(dir.path()));
+    std::ofstream(dir.path() / "online_integrity.dat", std::ios::binary) << "mark";
+    CHECK(cs::SavesStamp(dir.path()) != one);
 }
 
 // Rarity needs a difference in popularity: one collection (everything 100%) or equal shares say "Not enough data yet".
@@ -931,6 +950,13 @@ void TestCombatRecords() {
     CHECK((town_after_stage == std::vector{S::kOpen, S::kFinishStage}));
     const std::vector<S> continued = steps({{0, 3, true}, {5, 3, true}, {0, 4, true}, {5, 4, true}, {0, 9, true}});
     CHECK((continued == std::vector{S::kOpen, S::kFinishStage, S::kOpen, S::kFinishStage}));
+    // Tower of Mirages: one round for every floor. The stage-end act runs on each cleared floor and the game raises the
+    // floor inside it, so a floor is an adventure of its own; leaving and a game over end it the same way.
+    constexpr int kTower = dcp::bosstrace::kRandomDungeonRound;
+    static_assert(kTower == 17 && kStageEndAct == 5 && kTownRound == 9);
+    const std::vector<S> floors = steps({{0, kTower, true}, {1, kTower, true}, {5, kTower, true}, {5, kTower, true},
+                                         {0, kTower, true}, {5, kTower, true}, {0, kTower, true}, {0, 9, true}});
+    CHECK((floors == std::vector{S::kOpen, S::kFinishStage, S::kOpen, S::kFinishStage, S::kOpen, S::kFinishTown}));
     const std::vector<S> abandoned = steps({{0, 3, true}, {0, 9, true}});
     CHECK((abandoned == std::vector{S::kOpen, S::kFinishTown}));
     const std::vector<S> title = steps({{0, 3, true}, {-1, -1, false}, {0, 9, true}});
@@ -945,6 +971,16 @@ void TestCombatRecords() {
     }
     const std::string service = ReadAll(source / "src" / "boss_battle_telemetry_service.cpp");
     CHECK(service.find("Combat Statistics: adventure ended: %s; competitive: %s") != std::string::npos);
+    // A batch is refused for good by the characters the lobby last received, so they are sent before it.
+    const size_t send = service.find("Delivery SendCombat(");
+    const size_t characters = service.find("SendCharacters(session, g_combat_dir, account, *update)", send);
+    CHECK(send != std::string::npos && characters != std::string::npos && characters < service.find("\"leaderboards.combat\"", send));
+    CHECK(service.find("character_sync::ResolveRuntimeIdentity(") != std::string::npos);
+    // The Editor and the Saves page read a character's integrity where the Online page and the game do.
+    for (const char* file : {"launcher/editor_page.cpp", "launcher/save_page.cpp"}) {
+        const std::string text = ReadAll(source / file);
+        CHECK(text.find("reader.CharactersOf(*save)") != std::string::npos && text.find("ScopeIntegrity(") == std::string::npos);
+    }
     for (const char* file : {"launcher/leaderboard_page.cpp", "launcher/launcher.cpp"}) {
         const std::string text = ReadAll(source / file);
         CHECK(text.find("Share (Recommended)") == std::string::npos && text.find("Share Boss Battle Statistics?") == std::string::npos &&

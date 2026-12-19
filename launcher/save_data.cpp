@@ -1,6 +1,7 @@
 #include "save_data.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -59,13 +60,26 @@ bool RecordPresent(std::span<const uint8_t> bytes, size_t offset) {
 } // namespace
 
 uint32_t SaveCrc32(std::span<const uint8_t> bytes) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 4; i < bytes.size(); ++i) {
-        crc ^= bytes[i];
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    static const auto tables = [] {
+        std::array<std::array<uint32_t, 256>, 8> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t crc = i;
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+            t[0][i] = crc;
         }
+        for (uint32_t i = 0; i < 256; ++i) {
+            for (size_t k = 1; k < 8; ++k) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xFFu];
+        }
+        return t;
+    }();
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i = 4;
+    for (; i + 8 <= bytes.size(); i += 8) {
+        const uint32_t low = crc ^ ReadU32(bytes, i);
+        crc = tables[7][low & 0xFFu] ^ tables[6][(low >> 8) & 0xFFu] ^ tables[5][(low >> 16) & 0xFFu] ^ tables[4][low >> 24] ^
+              tables[3][bytes[i + 4]] ^ tables[2][bytes[i + 5]] ^ tables[1][bytes[i + 6]] ^ tables[0][bytes[i + 7]];
     }
+    for (; i < bytes.size(); ++i) crc = (crc >> 8) ^ tables[0][(crc ^ bytes[i]) & 0xFFu];
     return crc ^ 0xFFFFFFFFu;
 }
 

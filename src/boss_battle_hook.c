@@ -2412,6 +2412,7 @@ void GUEST_HOOK_ABI boss_battle_scene_hook(GuestRegs *regs) {
     if (valid && (!active || scene_observer)) {
         const BossBattleScene state = scene_state(scene);
         const int end_kind = guest_i32(scene + SCENE_END_KIND);
+        boss_battle_campaign_show(scene_context(scene));
         if (scene_observer) scene_observer(state.act, state.round, end_kind, scene_server(scene));
         if (!active) boss_battle_telemetry_scene(state.act, state.round, end_kind);
     }
@@ -4270,6 +4271,7 @@ void GUEST_HOOK_ABI boss_battle_save_copy_hook(GuestRegs *regs) {
 void GUEST_HOOK_ABI boss_battle_title_hook(GuestRegs *regs) {
     (void)regs;
     if (scene_observer) scene_observer(-1, -1, -1, 0);
+    boss_battle_campaign_show(0);
     atomic_store(&black_held, 0);
     atomic_store(&return_cover, 0);
     atomic_store(&join_cover, 0);

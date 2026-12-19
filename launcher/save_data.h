@@ -22,8 +22,12 @@ inline constexpr size_t kSaveMagicOffset = 0x04;
 
 inline constexpr size_t kDataSlotCount = 3;
 inline constexpr size_t kDataSlotStride = 0xAF8D4;
+inline constexpr size_t kDataSlotCreatedOffset = 0xAF230; // u32, characters created in this playthrough; a New Game restarts it
+inline constexpr size_t kDataSlotPlayTimeOffset = 0xAF284; // u32, seconds
+inline constexpr uint32_t kMaxPlayTime = 3600000;        // the game stops counting here
 inline constexpr size_t kDataSlotGoldOffset = 0xAF288; // u32 little-endian
 inline constexpr size_t kCharacterCount = 16;
+inline constexpr size_t kRosterCount = 74;              // the player's 16 characters, then the AI companions
 inline constexpr size_t kCharacterStride = 0x21D0;
 inline constexpr size_t kCharacterOffset = 0xA400;     // first record within a data slot
 

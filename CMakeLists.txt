@@ -494,7 +494,7 @@ target_compile_options(dcp-party-pass-guard-tests PRIVATE -Wall -Wextra)
 
 # Focused tests of AI Companion Cooking: native semantics on capture 693 keyframes, the flows against a camp model built
 # from the verified contracts, and the camp hook sites (tools/test.ps1).
-add_executable(dcp-ai-cooking-tests EXCLUDE_FROM_ALL tests/ai_cooking_tests.cpp src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/guest_hook.c)
+add_executable(dcp-ai-cooking-tests EXCLUDE_FROM_ALL tests/ai_cooking_tests.cpp src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/cooking_timer.c src/guest_hook.c)
 set_target_properties(dcp-ai-cooking-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-ai-cooking-tests PRIVATE src)
 target_compile_definitions(dcp-ai-cooking-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -502,7 +502,7 @@ target_compile_options(dcp-ai-cooking-tests PRIVATE -Wall -Wextra)
 
 # Focused tests of Stop Cooking Timer: the held decrement on the camp's own timer only, the camp observer, the site in every
 # build, integrity and online refusal (tools/test.ps1 -Cooking).
-add_executable(dcp-cooking-timer-tests EXCLUDE_FROM_ALL tests/cooking_timer_tests.cpp src/cooking_timer.c
+add_executable(dcp-cooking-timer-tests EXCLUDE_FROM_ALL tests/cooking_timer_tests.cpp src/cooking_timer.c src/runtime_cheats.cpp
     src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/guest_hook.c)
 set_target_properties(dcp-cooking-timer-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-cooking-timer-tests PRIVATE src)

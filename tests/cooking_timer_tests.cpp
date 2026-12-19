@@ -10,6 +10,7 @@
 #include <fstream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -17,6 +18,7 @@
 #include "ai_cooking.h"
 #include "cooking_timer.h"
 #include "guest_hook.h"
+#include "runtime_cheats.h"
 
 namespace fs = std::filesystem;
 
@@ -165,10 +167,8 @@ void CountAssist() { ++g_assists; }
 void Select(const char* game, int online = 0) {
     ai_cooking_select_build_for_tests(game);
     ai_cooking_set_enabled(0);
-    ai_cooking_set_camp_observer(cooking_timer_camp_frame);
-    ai_cooking_set_time_frozen_query(cooking_timer_holding);
+    cooking_assist_wire(nullptr, CountAssist);
     cooking_timer_select_build_for_tests(game, online);
-    cooking_timer_set_assist_observer(CountAssist);
     cooking_timer_set_enabled(0);
     g_assists = 0;
 }
@@ -622,14 +622,149 @@ std::string Source(const char* path) {
 
 bool Contains(const std::string& text, const char* needle) { return text.find(needle) != std::string::npos; }
 
+std::vector<std::pair<int, uint64_t>> g_benefits;
+int g_cheat_uses = 0;
+void RecordBenefit(int benefit, uint64_t who) { g_benefits.emplace_back(benefit, who); }
+void CountUse() { ++g_cheat_uses; }
+
+// The camp's countdown helps everyone who cooks, so what the hook reports is the local party's benefit, once per camp, only
+// after a decrement was really held, and never while Online Play locks cheats or a remote player is seated.
+void IntegrityBenefitTest() {
+    using Benefits = std::vector<std::pair<int, uint64_t>>;
+    const Benefits party{{CHEAT_BENEFIT_PARTY, 0}};
+    runtime_cheats_set_benefit_sink(RecordBenefit);
+    runtime_cheats_set_use_sink(CountUse);
+    const auto begin = [](const char* game, int online = 0) {
+        Select(game, online);
+        cooking_assist_wire(nullptr, runtime_cheat_used_party);
+        runtime_cheats_set_online(online);
+        runtime_cheats_start(0, 1);
+        g_benefits.clear();
+        g_cheat_uses = 0;
+    };
+
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.00");
+        Camp camp;
+        for (int f = 0; f < 120; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5999 - 120 && g_benefits.empty() && g_cheat_uses == 0); // Off: the game's own countdown
+    }
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.00");
+        cooking_timer_set_enabled(1);
+        Camp camp;
+        camp.Paused(1);
+        for (int f = 0; f < 30; ++f) Frame(camp);
+        CHECK(g_benefits.empty() && g_cheat_uses == 0); // On, but the game itself stops the countdown: nothing was held
+        camp.Paused(0);
+        camp.Phase(1);
+        for (int f = 0; f < 5; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5994 && g_benefits.empty()); // outside the cooking phase nothing is held either
+        camp.Phase(0);
+        camp.ManagerFrame();
+        CHECK(g_benefits.empty()); // the camp is known, the decrement has not come yet
+        TimerUpdate(camp.timer);
+        CHECK(camp.Frames() == 5994 && g_benefits == party && g_cheat_uses == 1); // the first decrement prevented is the benefit
+        for (int f = 0; f < 600; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5994 && g_benefits == party && g_cheat_uses == 1); // frozen: no repeated mark
+        cooking_timer_set_enabled(0);
+        for (int f = 0; f < 50; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5944 && g_benefits == party); // thawed: counting again, nothing new to mark
+        cooking_timer_set_enabled(1);
+        for (int f = 0; f < 50; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5944 && g_benefits == party && g_cheat_uses == 1); // the same camp is marked once
+    }
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.01");
+        Camp ended(3);
+        for (int f = 0; f < 10; ++f) Frame(ended);
+        cooking_timer_set_enabled(1);
+        for (int f = 0; f < 10; ++f) Frame(ended);
+        CHECK(ended.Frames() == 0 && g_benefits.empty()); // an ended countdown is never revived, so nothing gained
+        Camp held;
+        for (int f = 0; f < 10; ++f) Frame(held);
+        held.Frames(0);
+        for (int f = 0; f < 10; ++f) Frame(held);
+        CHECK(held.Frames() == 0 && g_benefits == party); // the camp ended while held: the hold was already marked once
+    }
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.00");
+        cooking_timer_set_enabled(1);
+        std::vector<std::unique_ptr<Camp>> camps;
+        for (int n = 0; n < 3; ++n) {
+            Camp& camp = *camps.emplace_back(std::make_unique<Camp>());
+            for (int f = 0; f < 20; ++f) Frame(camp);
+        }
+        CHECK(g_benefits == (Benefits{party[0], party[0], party[0]})); // one report per camp; the integrity layer keeps one mark
+    }
+    struct Seating {
+        const char* label;
+        int seats[3];
+        int ai[3];
+        bool benefits;
+    };
+    for (const Seating& seating : {Seating{"local player alone", {SEAT_EMPTY, SEAT_EMPTY, SEAT_EMPTY}, {0, 0, 0}, true},
+                                   Seating{"local party", {SEAT_LOCAL, SEAT_LOCAL, SEAT_LOCAL}, {0, 0, 0}, true},
+                                   Seating{"AI allies", {SEAT_LOCAL, SEAT_LOCAL, SEAT_EMPTY}, {1, 1, 0}, true},
+                                   Seating{"a remote player", {SEAT_REMOTE, SEAT_EMPTY, SEAT_EMPTY}, {0, 0, 0}, false},
+                                   Seating{"a remote player beside AI allies", {SEAT_LOCAL, SEAT_REMOTE, SEAT_EMPTY}, {1, 0, 0}, false}}) {
+        Quiet quiet;
+        begin("CUSA10454-1.00");
+        cooking_timer_set_enabled(1);
+        Camp camp;
+        for (int seat = 1; seat < 4; ++seat) camp.Seat(seat, seating.seats[seat - 1], seating.ai[seat - 1]);
+        for (int f = 0; f < 40; ++f) Frame(camp);
+        const bool held = camp.Frames() == 5999;
+        CHECK(held == seating.benefits && (g_benefits == party) == seating.benefits);
+    }
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.00", 1);
+        cooking_timer_set_enabled(1);
+        Camp camp;
+        for (int f = 0; f < 40; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5999 - 40 && g_benefits.empty() && g_cheat_uses == 0); // Online Play refuses the hook
+    }
+    {
+        Quiet quiet;
+        begin("CUSA10454-1.00");
+        cooking_timer_set_enabled(1);
+        runtime_cheats_set_online(1);
+        Camp camp;
+        for (int f = 0; f < 40; ++f) Frame(camp);
+        CHECK(g_benefits.empty() && g_cheat_uses == 0); // a held decrement is never marked while Online Play locks cheats
+    }
+    for (const char* game : kAllBuilds) {
+        Quiet quiet;
+        begin(game);
+        cooking_timer_set_enabled(1);
+        Camp camp;
+        for (int f = 0; f < 60; ++f) Frame(camp);
+        CHECK(camp.Frames() == 5999 && g_benefits == party);
+    }
+    // AI Companion Cooking's assistance takes the session off the boards through the same sinks on every platform.
+    const std::string loader = Source("src/loader.c"), android = Source("android/native/game_patches_android.c");
+    CHECK(Contains(loader, "cooking_assist_wire(cheat_used, runtime_cheat_used_party);"));
+    CHECK(Contains(android, "cooking_assist_wire(cheat_used, runtime_cheat_used_party);") &&
+          Contains(android, "cooking_assist_wire(boss_battle_telemetry_cheat_used, runtime_cheat_used_party);"));
+    cooking_timer_set_enabled(0);
+    cooking_assist_wire(nullptr, nullptr);
+    runtime_cheats_set_online(0);
+    runtime_cheats_set_benefit_sink(nullptr);
+    runtime_cheats_set_use_sink(nullptr);
+}
+
 // Windows, Linux and Android run the same installer, setting and runners.
 void ParityTest() {
     const std::string loader = Source("src/loader.c"), android = Source("android/native/game_patches_android.c");
     for (const std::string* boot : {&loader, &android}) {
         CHECK(Contains(*boot, "cooking_timer_locate(") && Contains(*boot, "cooking_timer_install("));
-        CHECK(Contains(*boot, "ai_cooking_set_camp_observer(cooking_timer_camp_frame);"));
-        CHECK(Contains(*boot, "ai_cooking_set_time_frozen_query(cooking_timer_holding);"));
-        CHECK(Contains(*boot, "cooking_timer_set_assist_observer(runtime_cheat_used_party);"));
+        CHECK(Contains(*boot, "cooking_assist_wire("));
+        CHECK(!Contains(*boot, "ai_cooking_set_assist_observer(") && !Contains(*boot, "cooking_timer_set_assist_observer("));
         CHECK(Contains(*boot, "DCP_GPU_FEATURE_STOP_COOKING_TIMER"));
     }
     CHECK(Contains(android, "SHARED(\"cooking_timer_install\", \"Stop Cooking Timer\")"));
@@ -654,10 +789,14 @@ int main(int argc, char** argv) {
     AiCompanionCookingTest();
     LocalAndOnlineTest();
     AiTimeIntegrationTest();
+    const int before_integrity = g_failures;
+    IntegrityBenefitTest();
+    const int after_integrity = g_failures;
     SiteTests();
     ParityTest();
     PrintMatrix();
     for (const std::string& line : g_failed) std::puts(line.c_str());
+    std::printf("GROUP|cooking-timer-integrity|%s\n", after_integrity == before_integrity ? "PASS" : "FAIL");
     std::printf("GROUP|cooking-timer|%s\n", g_failures ? "FAIL" : "PASS");
     std::printf("Cooking timer tests: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

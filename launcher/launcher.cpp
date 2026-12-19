@@ -2975,10 +2975,11 @@ private:
         return [user = UserDir(), app0 = files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path()] {
             LocalSnapshot snapshot;
             snapshot.records = leaderboards::ReadLocalRecords(user);
-            const auto combat_records = combat::ReadLocalRecords(user);
+            auto combat_records = combat::ReadLocalRecords(user);
             if (!combat_records.empty()) {
-                const auto characters = character_sync::ReadSnapshot(user).characters;
-                for (const auto& record : combat_records) {
+                const auto saved = character_sync::ReadSnapshot(user);
+                const auto& characters = saved.characters;
+                for (const auto& record : combat::MergeCopies(std::move(combat_records), saved.copies)) {
                     const auto character = std::ranges::find(characters, record.id, &character_sync::Character::id);
                     const bool known = character != characters.end();
                     snapshot.combat.push_back({record.id, known ? character->name : std::string{},

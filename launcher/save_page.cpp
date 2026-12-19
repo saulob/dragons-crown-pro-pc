@@ -213,21 +213,17 @@ void SavePage::Select(int index) {
     RebuildBackups();
 }
 
-// Each character of the save once, with its integrity over its copies (containers holding the same characters).
+// Each character of the save once, with its integrity over its copies.
 void SavePage::ReadIntegrity(const DiscoveredSave* save) {
     character_integrity_.clear();
     shared_integrity_.reset();
     if (!save || !save->model.valid()) return;
     CharacterIntegrityReader reader(user_dir_, saves_);
     std::vector<std::string> seen;
-    for (const DataSlotView& slot : save->model.slots()) {
-        for (const CharacterView& character : slot.characters) {
-            const std::string id = character.present ? reader.Ids().Published(*save, character) : std::string{};
-            if (id.empty() || std::ranges::find(seen, id) != seen.end()) continue;
-            seen.push_back(id);
-            character_integrity_.push_back(
-                reader.Character({save->title_id, save->dir_name}, id));
-        }
+    for (const CharacterState& state : reader.CharactersOf(*save)) {
+        if (state.id.empty() || std::ranges::find(seen, state.id) != seen.end()) continue;
+        seen.push_back(state.id);
+        character_integrity_.push_back(state.integrity);
     }
     shared_integrity_ = reader.Scope({save->title_id, save->dir_name}, kSharedScope);
 }

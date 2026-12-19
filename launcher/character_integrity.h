@@ -34,7 +34,8 @@ inline constexpr uint32_t kIntegrityUnattributed = 1u << 2;
 // that character reads as unknown until it has marks of its own (file version 3).
 inline constexpr uint32_t kIntegrityUnresolved = 1u << 3;
 // On the shared scope, with kIntegrityUnresolved: the cheat may have reached a character the game had not saved yet, so
-// the mark is narrowed to the save's characters only after the game writes the save (file version 4).
+// the mark is narrowed only after the game writes the save. On a game identity: the cheat of a character the save did not
+// hold yet; without this bit kIntegrityUnattributed there is history no later character inherits (file version 4).
 inline constexpr uint32_t kIntegrityAwaitingSave = 1u << 4;
 inline constexpr uint32_t kIntegrityScopedBits =
     kIntegrityKnownBits | kIntegrityUnattributed | kIntegrityUnresolved | kIntegrityAwaitingSave;
@@ -62,6 +63,7 @@ enum class IntegrityUnknown {
     kAwaitingSave,      // such a cheat, until the game writes the save
     kAmbiguousCheat,    // a cheat one of the characters sharing this game identity received
     kSharedIdentity,    // another character with the same game identity has marks
+    kOlderState,        // possibly an earlier state of a marked character: an old save and a New Game look alike
     kNoIdentity,        // no published id for the character
 };
 const char* IntegrityUnknownText(IntegrityUnknown why);
@@ -96,6 +98,8 @@ public:
     // A character's or the shared scope's integrity in this container as the Leaderboards read it: 0 clean, the bits it
     // carries, or -1 when it cannot be told (a save-wide mark not migrated yet, an unresolved cheat).
     int ScopeIntegrity(const SaveKey& key, std::string_view scope, IntegrityUnknown* why = nullptr) const;
+    // The same for one character whose copies keep marks under several ids.
+    int ScopesIntegrity(const SaveKey& key, std::span<const std::string> scopes, IntegrityUnknown* why = nullptr) const;
     // Turns a save-wide mark into scoped ones: the characters with evidence are edited; the shared scope keeps the old
     // bits with kIntegrityUnattributed; every other character stays clean. false when nothing changed.
     bool MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited);
@@ -118,6 +122,8 @@ private:
 };
 
 std::filesystem::path CharacterIntegrityStorePath(const std::filesystem::path& user_dir);
+// The cheats waiting for the game's next save, with the state each container's save had before them.
+std::filesystem::path PendingIntegrityPath(const std::filesystem::path& user_dir);
 
 enum class MarkResult { kAlreadySet, kMarked, kFailed };
 
@@ -134,6 +140,10 @@ MarkResult MarkIntegrityScopes(const std::filesystem::path& user_dir, const Save
 
 // Takes back exactly what MarkIntegrityScopes added, keeping every mark written since by anyone else.
 bool UnmarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey& key, std::span<const AddedMark> added);
+
+// For a new lineage ledger: marks under the ids of one that is gone name nobody, so every character their containers hold
+// reads as unknown instead of clean. false when that could not be recorded.
+bool KeepMarksOfLostLineage(const std::filesystem::path& user_dir);
 
 // A present character's id: the game's own identity block and the class, hashed as the Leaderboards sync it.
 std::optional<std::string> CharacterScope(const SaveModel& model, const CharacterView& character);
@@ -162,31 +172,47 @@ std::optional<uint32_t> SaveIntegrityFlags(const std::filesystem::path& user_dir
 // SaveIntegrityFlags over the saves found under user_dir, as the hello's integrity_flags: -1 when unknown.
 int SessionIntegrityFlags(const std::filesystem::path& user_dir, std::string_view title_id, std::string_view save_dir);
 
-// One character's integrity over its copies (the same native id and name in containers holding the same characters): the
-// marks of all copies, so evidence in one is never hidden by another; -1 only when a copy cannot be told and none has
-// marks.
+// One character's integrity over its copies (other DATA slots, or containers holding the same characters): the marks of all
+// copies, so evidence in one is never hidden by another; -1 only when a copy cannot be told and none has marks.
 int MergeCharacterIntegrity(int a, int b);
 
-// Every character `key`'s container holds, by published id: nullopt when the container cannot be read or a character has
+// The integrity of a result whose character may not be known yet: a save with no marks proves it clean, but another
+// character's marks never stand for it.
+int ResultIntegrity(std::optional<int> character, int save);
+
+// Every character `key`'s container holds, by canonical id: nullopt when the container cannot be read or a character has
 // no id, so an unresolved cheat is never narrowed past a character it may have reached.
 std::optional<std::vector<std::string>> UnresolvedCandidates(std::span<const DiscoveredSave> saves,
                                                              const character_sync::CharacterIds& ids, const SaveKey& key);
 
-// Reads each title's store once, migrated as LoadCharacterIntegrity does.
+struct CharacterState {
+    size_t record_offset = 0;
+    std::string id; // canonical; empty when the character has none
+    int integrity = -1;
+    IntegrityUnknown why = IntegrityUnknown::kNone;
+};
+
+// The one place a character's integrity is decided: the Editor, the Saves and Online pages, the Leaderboards and the
+// running game all read it here. Reads each title's store once, migrated as LoadCharacterIntegrity does.
 class CharacterIntegrityReader {
 public:
     CharacterIntegrityReader(std::filesystem::path user_dir, std::span<const DiscoveredSave> saves)
         : user_dir_(std::move(user_dir)), saves_(saves), ids_(user_dir_, saves_) {}
     int Scope(const SaveKey& key, std::string_view scope, IntegrityUnknown* why = nullptr);
+    // By native id or the id of any copy.
     int Character(const SaveKey& reference, std::string_view id, IntegrityUnknown* why = nullptr);
+    // Every present character record of the save; the copies of one character repeat its id and integrity.
+    std::vector<CharacterState> CharactersOf(const DiscoveredSave& save);
     const character_sync::CharacterIds& Ids() const { return ids_; }
     // "<title>: <reason>" for each title whose integrity state could not be read.
     const std::vector<std::string>& StoreErrors() const { return errors_; }
 
 private:
-    // Another character of the save with the same game identity and marks: the two cannot be told apart.
-    bool TwinHasMarks(const DiscoveredSave& save, const CharacterView& character, std::string_view native);
-    bool SharesIdentity(const DiscoveredSave& save, const CharacterView& character, std::string_view native) const;
+    const CharacterIntegrityStore* Store(const std::string& title_id);
+    // The character's integrity in one container; nullopt when the container does not hold it.
+    std::optional<int> InSave(const DiscoveredSave& save, const std::string& id, IntegrityUnknown* why);
+    // A cheat recorded on every character sharing one game identity, all of them now known to be copies of this one.
+    bool OwnsAmbiguousCheat(const DiscoveredSave& save, const CharacterIntegrityStore& store, const std::string& id) const;
 
     std::filesystem::path user_dir_;
     std::span<const DiscoveredSave> saves_;
@@ -207,9 +233,19 @@ extern "C" int dcp_session_integrity_flags(const char* user_dir, const char* tit
 // Marks each scope (a 32 hex character id or "shared"). 1 when the bits are recorded.
 extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
                                               const char* const* scopes, int count, unsigned bits);
-// After the game wrote this container's save: narrows its awaiting unresolved cheat to the characters it holds. 1 when
-// nothing waits any more.
+// The campaign this process plays, as a token; 0 when none is known.
+extern "C" int dcp_live_campaign(char* generation, size_t size);
+// The same marks for what that campaign did: a character it has saved is marked at once, and anything no save holds yet
+// waits for the save that does, so a New Game never marks the character it replaces.
+extern "C" int dcp_character_integrity_mark_in(const char* user_dir, const char* title_id, const char* save_dir,
+                                               const char* generation, const char* const* scopes, int count, unsigned bits);
+// After the game wrote this container's save: gives its waiting cheats to the characters that changed since they were
+// used, or to all of them when the state before is not known; the cheats of a campaign go to what it just saved. 0 when
+// that failed.
 extern "C" int dcp_character_integrity_settle(const char* user_dir, const char* title_id, const char* save_dir);
+// Before the game starts: settles what the last session left waiting. A cheat no saved character received is dropped from
+// the characters and kept by the container. 0 when a container could not be settled.
+extern "C" int dcp_character_integrity_recover(const char* user_dir);
 // One character's integrity over all its copies (CharacterIntegrityReader::Character), by its native or published id: 0 to
 // 3, or -1 when unknown. title_id and save_dir name the mounted container, which must be readable.
 extern "C" int dcp_character_integrity(const char* user_dir, const char* title_id, const char* save_dir,

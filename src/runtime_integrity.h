@@ -13,9 +13,15 @@ extern "C" {
  * campaign save was mounted. runtime_integrity_cheat_used is the party form. */
 void runtime_integrity_cheat_benefit(int benefit, uint64_t unit_or_owner);
 void runtime_integrity_cheat_used(void);
-/* runtime_savedata_set_campaign_written: the game wrote that campaign save, so an unattributed cheat in it can only have
- * reached the characters it holds. */
+/* runtime_savedata_set_campaign_written: the game wrote that campaign save, so its waiting cheats go to the characters that
+ * changed, and the ones that could not be recorded are tried again. */
 void runtime_integrity_campaign_written(const char *title, const char *dir);
+/* Before the game runs: settles what the last session left waiting. */
+void runtime_integrity_recover(void);
+/* Another campaign began: what the one before it did not save is settled without it. */
+void runtime_integrity_campaign_changed(void);
+/* Called around a written campaign save: `before` its cheats are settled, and after. */
+void runtime_integrity_set_save_observers(void (*before)(void), void (*after)(void));
 
 /* integrity_flags for the lobby hello: the mounted campaign save's, or every save of the title before one is mounted;
  * -1 when unknown. */
@@ -29,6 +35,8 @@ void runtime_integrity_set_roster(RuntimeIntegrityRoster roster);
  * unit (an AI ally, an enemy), -1 when that cannot be told. */
 typedef int (*RuntimeIntegrityUnitCharacter)(uint64_t unit_or_owner, char id[RUNTIME_INTEGRITY_ID]);
 void runtime_integrity_set_unit_character(RuntimeIntegrityUnitCharacter character);
+/* The same for a character's record in the game's memory. */
+void runtime_integrity_set_record_character(RuntimeIntegrityUnitCharacter character);
 /* One character of the mounted campaign save: 0 clean, its cheat and Editor bits, or -1 when unknown. */
 int runtime_integrity_character_flags(const char *character);
 

@@ -139,25 +139,19 @@ const CharacterView* EditorPage::PersistedCharacter() const {
 }
 
 void EditorPage::ReloadIntegrity() {
-    integrity_store_.reset();
+    integrity_.clear();
     identities_.reset();
     const DiscoveredSave* save = SelectedSave();
     if (!save) return;
-    identities_.emplace(user_dir_, saves_);
-    integrity_key_ = SaveKey{save->title_id, save->dir_name};
-    integrity_store_ = LoadCharacterIntegrity(user_dir_, saves_, save->title_id);
+    CharacterIntegrityReader reader(user_dir_, saves_);
+    identities_ = reader.Ids();
+    integrity_ = reader.CharactersOf(*save);
 }
 
 std::optional<int> EditorPage::CharacterIntegrityOf(const CharacterView& persisted) const {
-    const auto* save = SelectedSave();
-    if (!integrity_store_ || !edit_ || !save || !identities_) return std::nullopt;
-    const auto id = identities_->Published(*save, persisted);
-    if (id.empty()) return std::nullopt;
-    const int flags = integrity_store_->ScopeIntegrity(integrity_key_, id);
-    const auto native = CharacterScope(edit_->persisted(), persisted);
-    if (native && identities_->PermitsLegacy(*save, persisted))
-        return MergeCharacterIntegrity(flags, integrity_store_->ScopeIntegrity(integrity_key_, *native));
-    return flags;
+    const auto state = std::ranges::find(integrity_, persisted.record_offset, &CharacterState::record_offset);
+    if (state == integrity_.end() || state->id.empty()) return std::nullopt;
+    return state->integrity;
 }
 
 std::optional<int> EditorPage::SelectedIntegrity() const {

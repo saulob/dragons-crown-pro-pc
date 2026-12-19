@@ -112,9 +112,11 @@
   Builds and runs only the Character Integrity tests (dcp-character-integrity-tests: online_integrity.dat, bits, save keys,
   Editor Apply classification, the Appearance Editor never marking, character_overrides.dat backfill, hello field), the stat
   override tests (an override belongs to its character's identity), the save-data tests (the campaign save a cheat
-  marks, Boss Battle isolation), the cheat tests (cheat use signal, Online Play lock), the Inventory Editor tests and the Worker
-  tests (integrity_flags, clean_online_required, dashboard), and reports their result alone. No game, no window.
-  The normal run includes all of them.
+  marks, Boss Battle isolation), the cheat tests (cheat use signal, Online Play lock), the Inventory Editor tests, the
+  Leaderboards and Boss Battle telemetry tests (character snapshot, DATA slot copies, stage eligibility), the Boss Battle
+  tests (the campaign in memory), the Worker tests (integrity_flags, clean_online_required, dashboard), the production
+  sources compiled without a warning, and the same suites on Linux (WSL), and reports their result alone. No game, no
+  window. -SkipLinux leaves the Linux part out. The normal run includes the suites.
 .PARAMETER InventoryEditor
   Builds and runs only the Inventory Editor tests (dcp-inventory-editor-tests: item records, catalog, edits and their safety
   checks, Apply / Discard, navigation, page structure and Portuguese text, on synthetic saves and read-only copies of local
@@ -448,14 +450,14 @@ function Show-EditorValidation($Windows, $Linux, [string]$LinuxReason, [bool]$Wi
 }
 
 # Loopback only: the repository's development lobby, in memory, on a free port. Ready means its HTTP health answer came back.
-function Start-DevLobby {
+function Start-DevLobby([string]$Name = 'lobby') {
     $node = Get-Node
     if (-not $node) { return [pscustomobject]@{ Url = ''; Process = $null; Skip = 'Node.js 22.13 or later was not found'; Error = ''; Files = @() } }
     $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $probe.Start()
     $port = $probe.LocalEndpoint.Port
     $probe.Stop()
-    $stem = Join-Path ([IO.Path]::GetTempPath()) "dcp-test-lobby-$PID"
+    $stem = Join-Path ([IO.Path]::GetTempPath()) "dcp-test-$Name-$PID"
     $files = @("$stem.out", "$stem.err")
     $server = Join-Path $script:RepoRoot 'server\lobby\local\server.js'
     $process = Start-Process -FilePath $node -WindowStyle Hidden -PassThru -RedirectStandardOutput $files[0] -RedirectStandardError $files[1] `
@@ -480,6 +482,41 @@ function Start-DevLobby {
     return $lobby
 }
 
+# Lets the Linux tests in WSL reach a loopback lobby on Windows: Node carries the connections of a relay that wsl.exe runs, so
+# no Windows port is opened and nothing is installed in the distribution. Ready means the relay reported its Linux port.
+function Start-LinuxLobbyBridge($Lobby) {
+    $bridge = [pscustomobject]@{ Url = ''; Process = $null; Skip = ''; Error = ''; Files = @() }
+    $target = Get-LinuxTarget
+    if ($target.Skip) { $bridge.Skip = $target.Skip; return $bridge }
+    $node = Get-Node
+    if (-not $node) { $bridge.Skip = 'Node.js 22.13 or later was not found'; return $bridge }
+    $lobbyPort = ([Uri]$Lobby.Url).Port
+    $stem = Join-Path ([IO.Path]::GetTempPath()) "dcp-test-lobby-bridge-$PID"
+    $bridge.Files = @("$stem.out", "$stem.err")
+    $script = Join-Path $script:RepoRoot 'tools\lobby_wsl_bridge.js'
+    $bridge.Process = Start-Process -FilePath $node -WindowStyle Hidden -PassThru -RedirectStandardOutput $bridge.Files[0] -RedirectStandardError $bridge.Files[1] `
+        -ArgumentList @('--no-warnings', "`"$script`"", '--lobby-port', $lobbyPort, '--distro', $target.Distro, '--relay', "$($target.Root)/tools/lobby_wsl_relay.py")
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $ready = @(Get-Content -LiteralPath $bridge.Files[0] -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^READY port=(\d+)$' } | Select-Object -First 1
+        if ($ready -match '^READY port=(\d+)$') {
+            $bridge.Url = "ws://127.0.0.1:$($Matches[1])/"
+            return $bridge
+        }
+        if ($bridge.Process.HasExited) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $bridge.Error = "the lobby bridge to $($target.Distro) did not become ready: $((Get-Content -LiteralPath $bridge.Files[1] -ErrorAction SilentlyContinue) -join ' ')"
+    return $bridge
+}
+
+function Stop-LobbyProcess($Started) {
+    if (-not $Started -or -not $Started.Process) { return }
+    if (-not $Started.Process.HasExited) { & taskkill.exe /PID $Started.Process.Id /T /F 2>&1 | Out-Null }
+    $Started.Process.WaitForExit(5000) | Out-Null
+    Remove-Item -LiteralPath $Started.Files -Force -ErrorAction SilentlyContinue
+}
+
 function Invoke-WorkerTests([string[]]$Suites = @('*')) {
     $node = Get-Node
     if (-not $node) { return Skipped 'Node.js 22.13 or later was not found' }
@@ -489,6 +526,7 @@ function Invoke-WorkerTests([string[]]$Suites = @('*')) {
 
 # The distribution and the repository's path in it, looked up once per run.
 $script:LinuxTarget = $null
+$script:LinuxLobbyUrl = ''
 function Get-LinuxTarget {
     if ($script:LinuxTarget) { return $script:LinuxTarget }
     $target = [pscustomobject]@{ Distro = ''; Root = ''; Skip = '' }
@@ -512,7 +550,8 @@ function Get-LinuxScriptCommand([string]$Script, [string[]]$Options = @()) {
 function Get-LinuxBuildCommand([string]$Option) {
     $target = Get-LinuxTarget
     if ($target.Skip) { return Skipped $target.Skip }
-    $jobs = $(if ($FullSequential) { 'DCP_TEST_JOBS=1 ' } else { '' }) + $(if ($StrictRegional) { 'DCP_STRICT_REGIONAL=1 ' } else { '' })
+    $jobs = $(if ($FullSequential) { 'DCP_TEST_JOBS=1 ' } else { '' }) + $(if ($StrictRegional) { 'DCP_STRICT_REGIONAL=1 ' } else { '' }) +
+        $(if ($Option -eq '--character-integrity' -and $script:LinuxLobbyUrl) { "DCP_TEST_LOBBY=$($script:LinuxLobbyUrl) " } else { '' })
     [pscustomobject]@{ Skip = ''; File = 'wsl.exe'
                        Arguments = @('-d', $target.Distro, '--exec', 'bash', '-c', "cd '$($target.Root)' && ${jobs}DCP_VALIDATION_CHILD=1 DCP_TEST_PROGRESS=1 bash tools/build.sh $Option 2>&1") }
 }
@@ -1016,7 +1055,22 @@ $appearancePosesGroups = [ordered]@{
     'Linux appearance poses tests (WSL)' = @('GROUP|editor-identity|PASS', 'GROUP|editor-looks|PASS', 'GROUP|editor-real-hooks|PASS', 'GROUP|editor-real-poses|PASS')
 }
 $inventoryEditorSuites = @('dcp-inventory-editor-tests', 'dcp-save-editor-tests')
-$characterIntegritySuites = @('dcp-character-integrity-tests', 'dcp-character-override-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests')
+$characterIntegritySuites = @('dcp-character-integrity-tests', 'dcp-character-override-tests', 'dcp-savedata-tests', 'dcp-cheats-tests', 'dcp-inventory-editor-tests',
+                               'dcp-leaderboard-tests', 'dcp-boss-battle-telemetry-tests', 'dcp-boss-battle-tests', 'dcp-cooking-timer-tests', 'dcp-ai-cooking-tests',
+                               'dcp-save-editor-tests')
+# Suites the selector runs with its own arguments, so that their groups are captured and required.
+$characterIntegrityOwnSuites = @('dcp-character-integrity-tests', 'dcp-cooking-timer-tests', 'dcp-ai-cooking-tests', 'dcp-save-editor-tests')
+# Every regression group must report its own result.
+$characterIntegrityGroups = @('dcp-65hd6c', 'dcp-n22gtm', 'dcp-5c97ny', 'slot-divergence-c8e4b2', 'final-fix-d9a7e3', 'last-gaps-b4f8c2', 'coverage-e7b4d9', 'rename-f3a8c7', 'tower-model')
+# The groups the other suites of the selector must print, on Windows and on Linux: a group that is missing fails the run.
+$characterIntegritySuiteGroups = [ordered]@{
+    'dcp-cheats-tests' = @('GROUP|online-integrity-cheat-use|PASS', 'GROUP|online-integrity-cheat-benefits|PASS')
+    'dcp-savedata-tests' = @('GROUP|runtime-integrity-benefits|PASS')
+    'dcp-cooking-timer-tests' = @('GROUP|cooking-timer-integrity|PASS', 'GROUP|cooking-timer|PASS')
+    'dcp-save-editor-tests crc' = @('GROUP|editor-save-crc|PASS')
+}
+# Needs the development lobby: without Node the group prints SKIP and the run reports it as skipped.
+$characterIntegrityLobbyGroups = @('tower-worker')
 $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
 $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-options-menu-tests',
                                  'dcp-launcher-tests', 'dcp-build-parity-tests')
@@ -1179,8 +1233,20 @@ if ($VoiceLanguage) {
     $requiredSuites = $appearancePosesSuites
 } elseif ($CharacterIntegrity) {
     $tests = @(
-        ($tests | Where-Object { $characterIntegritySuites -contains $_.Exe })
+        (Test-Step 'Character Integrity tests (marks, DATA slot copies, New Game before its first save, waiting cheats and totals, older saves, Tower of Mirages end to end)' `
+            'dcp-character-integrity-tests' -Capture -Lobby)
+        ($tests | Where-Object { $characterIntegrityOwnSuites -notcontains $_.Exe -and $characterIntegritySuites -contains $_.Exe } | ForEach-Object { $_.Capture = $true; $_ })
+        (Test-Step 'Stop Cooking Timer (held decrement, camp observer, integrity of every benefit, every research image required)' 'dcp-cooking-timer-tests' -Capture `
+            -Key 'dcp-cooking-timer-tests' -Arguments @('--require-images'))
+        (Test-Step 'AI Companion Cooking (simulated camps, native hooks, every research image required, eight-build matrix)' 'dcp-ai-cooking-tests' -Capture `
+            -Key 'dcp-ai-cooking-tests' -Arguments @('--require-images'))
+        (Test-Step 'Save checksum (standard vector, block boundaries, misaligned buffers, whole saves of every build, single-byte changes, files)' 'dcp-save-editor-tests' -Capture `
+            -Key 'dcp-save-editor-tests crc' -Arguments @('crc'))
         ($tests | Where-Object { $_.Key -eq 'Worker tests (node --test)' })
+        (Test-Step 'character integrity production sources compile without a warning' -Script 'tests\touchscreen_compile_tests.ps1' -Capture `
+            -Key 'character integrity production compile' -Arguments @('-BuildDir', $buildDir, '-Group', 'character-integrity') -Nominal 60)
+        (Test-Step 'Linux character integrity tests (WSL: tools/build.sh --character-integrity; skipped with -SkipLinux or without WSL)' `
+            -Command { Get-LinuxBuildCommand '--character-integrity' } -Key 'Linux character integrity tests (WSL)' -Lane 'linux' -Nominal 300)
     )
     $requiredSuites = $characterIntegritySuites
 } elseif ($InventoryEditor) {
@@ -1317,7 +1383,10 @@ if ($AiCooking) {
 if ($Cooking) {
     foreach ($suite in $cookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+if ($CharacterIntegrity) {
+    foreach ($suite in $characterIntegritySuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
+}
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir -j 4 @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
 & ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
@@ -1347,8 +1416,11 @@ if ($buildFailed) {
     Write-Marker "@@dcp-extra|windows|failed|0|test build||ninja did not build every test target"
 }
 $lobby = $null
+$linuxLobby = $null
+$linuxBridge = $null
 $lobbyProblem = ''
 $lobbySkip = ''
+$linuxLobbySkip = ''
 $finishedRun = $false
 $mode = if ($FullSequential) { 'full-sequential' } elseif ($Full) { 'full' } elseif ($useDefaultFocus) { 'default' } else { @($PSBoundParameters.Keys | Where-Object { $_ -notin 'SkipLinux', 'Verbose' -and $PSBoundParameters[$_] })[0] }
 $parallel = $Full -and -not $FullSequential
@@ -1386,6 +1458,22 @@ try {
             $lobbySkip = $lobby.Skip
             Write-Host "SKIPPED: the lobby-backed tests need a development lobby ($lobbySkip)." -ForegroundColor Yellow
         }
+        if ($CharacterIntegrity -and $lobby.Url) {
+            $linuxLobby = Start-DevLobby 'lobby-linux'
+            if ($linuxLobby.Url) { $linuxBridge = Start-LinuxLobbyBridge $linuxLobby }
+            else { $linuxBridge = [pscustomobject]@{ Url = ''; Process = $null; Files = @(); Skip = $linuxLobby.Skip; Error = $linuxLobby.Error } }
+            if ($linuxBridge.Url) {
+                $script:LinuxLobbyUrl = $linuxBridge.Url
+                Write-Host "Linux tests reach their own development lobby through the WSL bridge at $($linuxBridge.Url) (pid $($linuxBridge.Process.Id))."
+            } elseif ($linuxBridge.Error) {
+                $lobbyProblem = $linuxBridge.Error
+                Write-Host "FAILED: $lobbyProblem" -ForegroundColor Red
+                $failed.Add('Linux development lobby bridge')
+            } else {
+                $linuxLobbySkip = $linuxBridge.Skip
+                Write-Host "Linux Worker validation unavailable: $linuxLobbySkip." -ForegroundColor Yellow
+            }
+        }
     }
     Invoke-TestList $tests $parallel
     $finishedRun = $true
@@ -1396,6 +1484,8 @@ try {
     Clear-ProgressLine $script:Progress
     Write-Host ''
     Write-RunReport $finishedRun
+    Stop-LobbyProcess $linuxBridge
+    Stop-LobbyProcess $linuxLobby
     if ($lobby -and $lobby.Process) {
         Stop-Process -Id $lobby.Process.Id -Force -ErrorAction SilentlyContinue
         $lobby.Process.WaitForExit(5000) | Out-Null
@@ -1591,12 +1681,42 @@ if ($AppearancePoses) {
     exit 0
 }
 if ($CharacterIntegrity) {
+    $integrityGroups = @($characterIntegrityGroups | ForEach-Object { "GROUP|integrity-$_|PASS" })
+    $required = [ordered]@{
+        'dcp-character-integrity-tests' = $integrityGroups
+        'character integrity production compile' = @('GROUP|character-integrity-compile|PASS')
+    }
+    $incomplete = New-Object System.Collections.Generic.List[string]
+    $lobbyGroups = @($characterIntegrityLobbyGroups | ForEach-Object { "GROUP|integrity-$_|PASS" })
+    if ($lobbySkip) { $incomplete.Add("Tower of Mirages against the Worker on Windows did not run ($lobbySkip)") }
+    else { $required['dcp-character-integrity-tests'] += $lobbyGroups }
+    foreach ($key in $characterIntegritySuiteGroups.Keys) { $required[$key] = $characterIntegritySuiteGroups[$key] }
+    $linuxKey = 'Linux character integrity tests (WSL)'
+    $required[$linuxKey] = $integrityGroups + @($characterIntegritySuiteGroups.Values | ForEach-Object { $_ })
+    if ($linuxLobbySkip) { $incomplete.Add("Tower of Mirages against the Worker on Linux did not run ($linuxLobbySkip)") }
+    else { $required[$linuxKey] += $lobbyGroups }
+    foreach ($key in $skipped.Keys) { if (-not (Test-Blocked $key)) { $incomplete.Add("${key} did not run ($($skipped[$key]))") } }
+    foreach ($key in $required.Keys) {
+        foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped)) {
+            Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
+            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+        }
+    }
+    $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
+    if ($blockedNames.Count -and -not $failed.Contains('test build')) { $failed.Add('test build'); $exitCodes['test build'] = 1 }
     Write-Host ''
+    Write-Host "Character Integrity: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)$(if ($failed.Contains('test build')) { ' (the test build is one of the failures)' })" -ForegroundColor Cyan
+    if ($blockedNames.Count) { Write-Host ('BLOCKED by the test build: ' + ($blockedNames -join ', ')) -ForegroundColor Yellow }
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
     }
-    Write-Host 'Character Integrity tests passed.' -ForegroundColor Green
+    if ($incomplete.Count -gt 0) {
+        Write-Host 'INCOMPLETE: required groups did not run, so the Character Integrity result is not complete:' -ForegroundColor Yellow
+        foreach ($reason in $incomplete) { Write-Host "  - $reason" -ForegroundColor Yellow }
+        exit 3
+    }
+    Write-Host 'Character Integrity tests passed on Windows and Linux; every required group ran, the Tower of Mirages against the Worker included.' -ForegroundColor Green
     exit 0
 }
 if ($InventoryEditor) {

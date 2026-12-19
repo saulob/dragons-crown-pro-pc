@@ -188,6 +188,21 @@ void TestCrc32() {
     }();
     CHECK(stored == SaveCrc32(save));
     CHECK(SaveCrc32(save) != SaveCrc32(std::vector<uint8_t>(save.begin() + 4, save.end())));
+
+    const std::string check = std::string(4, '\0') + "123456789";
+    CHECK(SaveCrc32(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(check.data()), check.size())) == 0xCBF43926u);
+    const auto bitwise = [](std::span<const uint8_t> bytes) {
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 4; i < bytes.size(); ++i) {
+            crc ^= bytes[i];
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+        return crc ^ 0xFFFFFFFFu;
+    };
+    std::vector<uint8_t> pattern(4099);
+    for (size_t i = 0; i < pattern.size(); ++i) pattern[i] = static_cast<uint8_t>(i * 131 + (i >> 5));
+    for (size_t size = 0; size <= 40; ++size) CHECK(SaveCrc32(std::span<const uint8_t>(pattern.data(), size)) == bitwise({pattern.data(), size}));
+    CHECK(SaveCrc32(pattern) == bitwise(pattern) && SaveCrc32(save) == bitwise(save));
 }
 
 void TestParseValid() {
@@ -9168,6 +9183,113 @@ void TestCompositionRules(const fs::path& base, const fs::path& source_dir) {
 }
 
 // One row per supported build: the Editor finds, parses and attributes a save under the build's title id.
+// The save checksum is the standard CRC-32 of everything after the first four bytes, whatever the implementation: bit by bit
+// is the definition every result is compared with.
+uint32_t ReferenceSaveCrc32(std::span<const uint8_t> bytes) {
+    if (bytes.size() <= 4) return 0;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 4; i < bytes.size(); ++i) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+std::vector<uint8_t> PseudoRandomBytes(size_t size, uint32_t seed) {
+    std::vector<uint8_t> out(size);
+    uint32_t state = seed ? seed : 1;
+    for (uint8_t& byte : out) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        byte = uint8_t(state >> 11);
+    }
+    return out;
+}
+
+void TestSaveCrcEquivalence(const fs::path& base, const fs::path& source) {
+    const std::vector<uint8_t> noise = PseudoRandomBytes(kSaveFileSize + 64, 0x9E3779B9u);
+    const std::string check = std::string(4, '\0') + "123456789";
+    const std::span<const uint8_t> vector(reinterpret_cast<const uint8_t*>(check.data()), check.size());
+    CHECK(SaveCrc32(vector) == 0xCBF43926u && ReferenceSaveCrc32(vector) == 0xCBF43926u);
+
+    CHECK(SaveCrc32({}) == 0);
+    for (size_t size = 0; size <= 4; ++size) CHECK(SaveCrc32(std::span<const uint8_t>(noise.data(), size)) == 0);
+    CHECK(SaveCrc32(std::span<const uint8_t>(noise.data(), 5)) == ReferenceSaveCrc32(std::span<const uint8_t>(noise.data(), 5)));
+
+    // Every size around the optimized implementation's block boundaries (8, 16, 64 bytes after the skipped four) and the
+    // page-sized ones.
+    for (size_t size = 0; size <= 300; ++size)
+        CHECK(SaveCrc32(std::span<const uint8_t>(noise.data(), size)) == ReferenceSaveCrc32(std::span<const uint8_t>(noise.data(), size)));
+    for (const size_t block : {size_t(512), size_t(4096), size_t(65536)})
+        for (const size_t delta : {size_t(0), size_t(1), size_t(2), size_t(3), size_t(7), size_t(8), size_t(9)}) {
+            for (const size_t size : {4 + block - delta, 4 + block, 4 + block + delta}) {
+                const std::span<const uint8_t> part(noise.data(), size);
+                CHECK(SaveCrc32(part) == ReferenceSaveCrc32(part));
+            }
+        }
+
+    // Buffers that do not start on an aligned address.
+    for (size_t offset = 0; offset < 16; ++offset)
+        for (const size_t size : {size_t(5), size_t(12), size_t(13), size_t(100), size_t(4099), size_t(70001)}) {
+            const std::span<const uint8_t> part(noise.data() + offset, size);
+            CHECK(SaveCrc32(part) == ReferenceSaveCrc32(part));
+        }
+
+    // A whole save of pseudo-random bytes, then each kind of single change.
+    const std::vector<uint8_t> full(noise.begin(), noise.begin() + std::ptrdiff_t(kSaveFileSize));
+    const uint32_t full_crc = ReferenceSaveCrc32(full);
+    CHECK(SaveCrc32(full) == full_crc);
+    for (const size_t at : {size_t(0), size_t(3)}) {
+        std::vector<uint8_t> changed = full;
+        changed[at] ^= 0xFF;
+        CHECK(SaveCrc32(changed) == full_crc);
+    }
+    for (const size_t at : {size_t(4), size_t(5), size_t(11), size_t(12), size_t(1000003), kSaveFileSize / 2, kSaveFileSize - 9, kSaveFileSize - 1}) {
+        std::vector<uint8_t> changed = full;
+        changed[at] ^= 0x01;
+        const uint32_t crc = SaveCrc32(changed);
+        CHECK(crc != full_crc && crc == ReferenceSaveCrc32(changed));
+    }
+
+    // A save written and read back through the files the launcher uses.
+    const fs::path folder = base / "save_crc";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    std::vector<uint8_t> file = PseudoRandomBytes(kSaveFileSize, 0xC0FFEEu);
+    PutU32(file, 0, 0);
+    PutU32(file, 0, SaveCrc32(file));
+    CHECK(ReadU32At(file, 0) == ReferenceSaveCrc32(file));
+    WriteBytes(folder / "SAVEDATA00.bin", file);
+    std::vector<uint8_t> read;
+    CHECK(ReadBytes(folder / "SAVEDATA00.bin", read) && read == file);
+    CHECK(SaveCrc32(read) == ReadU32At(read, 0));
+    read[kSaveFileSize / 3] ^= 0x10;
+    CHECK(SaveCrc32(read) != ReadU32At(read, 0) && SaveCrc32(read) == ReferenceSaveCrc32(read));
+
+    // The save of every supported build, synthetic and, when present, the player's own.
+    for (const GameBuild& build : SupportedBuilds()) {
+        const fs::path user = folder / build.folder;
+        WriteSaveFor(user, build.title_id, "SAVEDATA00", SaveWithCharacters({{1, 3}, {0, 2}}));
+        const std::vector<DiscoveredSave> saves = DiscoverSaves(user, build.title_id);
+        CHECK(saves.size() == 1);
+        for (const DiscoveredSave& save : saves) {
+            CHECK(save.model.crc_valid() && SaveCrc32(save.model.bytes()) == ReferenceSaveCrc32(save.model.bytes()));
+            CHECK(SaveCrc32(save.model.bytes()) == ReadU32At(std::vector<uint8_t>(save.model.bytes().begin(), save.model.bytes().begin() + 4), 0));
+        }
+        std::vector<fs::path> candidates;
+        if (!source.empty()) {
+            candidates.push_back(source / "user");
+            for (const auto& entry : fs::directory_iterator(source / "user", ec))
+                if (entry.is_directory(ec)) candidates.push_back(entry.path());
+        }
+        for (const fs::path& candidate : candidates)
+            for (const DiscoveredSave& found : DiscoverSaves(candidate, build.title_id))
+                CHECK(SaveCrc32(found.model.bytes()) == ReferenceSaveCrc32(found.model.bytes()));
+    }
+    fs::remove_all(folder, ec);
+}
+
 void TestSaveProfiles(const fs::path& base, const fs::path& source) {
     for (const GameBuild& build : SupportedBuilds()) {
         const int before = g_failures;
@@ -9783,6 +9905,7 @@ void TestWizardHoodArt(const fs::path& source) {
 
 std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& source) {
     return {
+        SingleUnit("editor-save-crc", 2, [=] { TestSaveCrcEquivalence(base, source); }),
         SingleUnit("editor-save-parse", 6, [=] { TestCrc32(); TestParseValid(); TestInvalidCrc(); TestTruncated(); TestSlots(); TestCharacters(); TestSaveProfiles(base, source); }),
         SingleUnit("editor-save-write", 3,
          [=] {
@@ -10157,6 +10280,8 @@ int main(int argc, char** argv) {
     std::set<std::string> selected;
     if (mode == "appearance-translation") {
         selected = {"appearance-translation"};
+    } else if (mode == "crc") {
+        selected = {"editor-save-crc"};
     } else if (mode == "localization") {
         selected = {"editor-localization"};
     } else if (mode == "appearance-store") {
@@ -10179,7 +10304,7 @@ int main(int argc, char** argv) {
         fs::remove_all(base);
         return 0;
     } else if (mode != "all") {
-        std::printf("usage: dcp-save-editor-tests [all | release | quick | localization | appearance-store | wizard-hood | appearance-poses | appearance-translation [synthetic] | units]\n"
+        std::printf("usage: dcp-save-editor-tests [all | release | quick | crc | localization | appearance-store | wizard-hood | appearance-poses | appearance-translation [synthetic] | units]\n"
                     "DCP_TEST_JOBS=N runs the release units in N processes at a time.\n");
         return 2;
     }

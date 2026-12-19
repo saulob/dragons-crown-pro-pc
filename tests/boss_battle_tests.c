@@ -2882,6 +2882,29 @@ static void test_campaign_restore(void) {
     boss_battle_campaign_reset();
 }
 
+/* Whose stats and cheats are being played: the game's own play data and DATA slot, and nothing at the title. */
+static void test_campaign_shown(void) {
+    fake_campaign();
+    int slot = 5;
+    CHECK(!boss_battle_campaign_live(&slot) && slot == -1);
+    boss_battle_campaign_show((uint64_t)(uintptr_t)fake_game_context);
+    CHECK(!boss_battle_campaign_live(&slot) && slot == -1); /* no save root there */
+    memcpy(fake_save + 4, "DCSD", 4);
+    fake_save[0x20eb14] = 2;
+    CHECK(boss_battle_campaign_live(&slot) == (uint64_t)(uintptr_t)fake_play_data && slot == 2);
+    fake_save[0x20eb14] = 0xff;
+    CHECK(boss_battle_campaign_live(&slot) == (uint64_t)(uintptr_t)fake_play_data && slot == -1);
+    CHECK(boss_battle_campaign_live(NULL) == (uint64_t)(uintptr_t)fake_play_data);
+    put_pointer(fake_game_context + 0xe8, NULL);
+    CHECK(!boss_battle_campaign_live(&slot));
+    put_pointer(fake_game_context + 0xe8, fake_save);
+    boss_battle_campaign_show(0);
+    CHECK(!boss_battle_campaign_live(&slot) && slot == -1);
+    boss_battle_campaign_show((uint64_t)(uintptr_t)fake_game_context);
+    boss_battle_campaign_reset();
+    CHECK(!boss_battle_campaign_live(&slot));
+}
+
 /* With the real guard: the Inn reached after the fight puts the campaign back before the list reopens; a restore that
  * cannot find the kept objects keeps every save on the kept campaign and never reopens the list. */
 static void test_campaign_session(void) {
@@ -7771,6 +7794,7 @@ int main(void) {
     test_inn_row_calls();
     test_outcome_hooks();
     test_campaign_restore();
+    test_campaign_shown();
     test_campaign_session();
     test_character_progression();
     test_pause_menu();

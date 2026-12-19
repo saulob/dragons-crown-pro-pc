@@ -1,8 +1,8 @@
-# Compiles the production sources of Touchscreen Mode (or of the launcher language, build parity or AI Cooking, -Group) into throwaway
+# Compiles the production sources of Touchscreen Mode (or of another -Group) into throwaway
 # objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. Prints
 # GROUP|<group>-compile|PASS or FAIL.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking')][string]$Group = 'touchscreen')
+param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity')][string]$Group = 'touchscreen')
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tools\_common.ps1')
@@ -32,6 +32,22 @@ $cookingUnits = @(
     @{ Source = 'src/cooking_timer.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
 )
+$integrityUnits = @(
+    @{ Source = 'src/boss_battle_telemetry_service.cpp'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/boss_battle_telemetry.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/boss_battle_campaign.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/boss_battle_hook.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/runtime_integrity.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/runtime_cheats.cpp'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/cheat_hooks.cpp'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/cooking_timer.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/combat_hooks.cpp'; Target = 'dragons_crown_pro' }
+    @{ Source = 'launcher/character_sync.cpp'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/character_integrity.cpp'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/combat_records.cpp'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/launcher.cpp'; Target = 'dcp_launcher' }
+)
 $units = @(
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/runtime_pad.c'; Target = 'dragons_crown_pro' }
@@ -43,6 +59,7 @@ $units = @(
 if ($Group -eq 'launcher-language') { $units = $languageUnits }
 if ($Group -eq 'build-parity') { $units = $parityUnits }
 if ($Group -eq 'ai-cooking') { $units = $cookingUnits }
+if ($Group -eq 'character-integrity') { $units = $integrityUnits }
 
 $failures = 0
 $json = (& ninja -C $BuildDir -t compdb 2>$null | Out-String)

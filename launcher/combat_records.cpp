@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <sstream>
 
+#include "character_integrity.h"
 #include "character_sync.h"
+#include "save_discovery.h"
 
 namespace dcp::combat {
 
@@ -233,6 +237,17 @@ std::vector<Record> ReadLocalRecords(const std::filesystem::path& user_dir) {
     return parsed ? std::move(parsed->records) : std::vector<Record>{};
 }
 
+std::vector<Record> MergeCopies(std::vector<Record> records, const std::map<std::string, std::string, std::less<>>& copies) {
+    std::vector<Record> merged;
+    for (Record& record : records) {
+        if (const auto copy = copies.find(record.id); copy != copies.end()) record.id = copy->second;
+        const auto known = std::ranges::find(merged, record.id, &Record::id);
+        if (known == merged.end() || known->klass != record.klass || !Merge(known->totals, record.totals))
+            merged.push_back(std::move(record));
+    }
+    return merged;
+}
+
 Saved AddLocalRecords(const std::filesystem::path& user_dir, std::span<const Record> results, const std::string& adventure) {
     if (!IsId(adventure) || !ValidResults(results)) return Saved::kFailed;
     Parsed parsed = ReadFile(user_dir / kFile, {kHeader, kFirstHeader}).value_or(Parsed{});
@@ -306,6 +321,117 @@ Saved RecoverOpenAdventure(const std::filesystem::path& user_dir, Recovered* rec
         }
     }
     return saved;
+}
+
+namespace {
+
+constexpr char kWaitingFile[] = "combat_statistics_waiting.json";
+constexpr size_t kMaxWaiting = 64;
+
+bool WriteWaitingTotals(const std::filesystem::path& user_dir, std::span<const WaitingTotals> waiting) {
+    const auto file = user_dir / kWaitingFile;
+    std::error_code error;
+    if (waiting.empty()) return std::filesystem::remove(file, error) || !error;
+    auto list = net::Json::Array();
+    for (const WaitingTotals& entry : waiting) {
+        auto totals = net::Json::Array();
+        for (const auto& value : entry.totals) totals.push(value ? net::Json(*value) : net::Json());
+        auto stored = net::Json::Object();
+        stored.set("adventure", entry.adventure);
+        stored.set("title", entry.title_id);
+        stored.set("save", entry.save_dir);
+        stored.set("identity", entry.native);
+        stored.set("class", entry.klass);
+        stored.set("totals", std::move(totals));
+        stored.set("eligible", entry.eligible);
+        stored.set("campaign", character_sync::StoreCampaign(entry.campaign));
+        list.push(std::move(stored));
+    }
+    auto data = net::Json::Object();
+    data.set("version", 1);
+    data.set("waiting", std::move(list));
+    return Replace(file, [&](std::ostream& out) { out << data.dump(); });
+}
+
+} // namespace
+
+std::vector<WaitingTotals> ReadWaitingTotals(const std::filesystem::path& user_dir) {
+    std::vector<WaitingTotals> waiting;
+    std::ifstream in(user_dir / kWaitingFile, std::ios::binary);
+    if (!in) return waiting;
+    const auto data = net::Json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    if (!data || (*data)["version"].as_int() != 1) return waiting;
+    for (const net::Json& stored : (*data)["waiting"].items()) {
+        WaitingTotals entry;
+        entry.adventure = stored["adventure"].as_string();
+        entry.title_id = stored["title"].as_string();
+        entry.save_dir = stored["save"].as_string();
+        entry.native = stored["identity"].as_string();
+        entry.klass = int(stored["class"].as_int(-1));
+        const auto& totals = stored["totals"].items();
+        for (size_t i = 0; i < kMetricCount && i < totals.size(); ++i)
+            if (!totals[i].is_null()) entry.totals[i] = totals[i].as_int();
+        entry.eligible = stored["eligible"].as_bool();
+        entry.campaign = character_sync::ReadCampaign(stored["campaign"]);
+        const Record record{entry.native, entry.klass, entry.totals};
+        if (IsId(entry.adventure) && IsId(entry.native) && ValidResults(std::span(&record, 1))) waiting.push_back(std::move(entry));
+    }
+    return waiting;
+}
+
+bool KeepWaitingTotals(const std::filesystem::path& user_dir, WaitingTotals totals) {
+    const Record record{totals.native, totals.klass, totals.totals};
+    if (!IsId(totals.adventure) || !IsId(totals.native) || !ValidResults(std::span(&record, 1))) return false;
+    const auto saves = DiscoverSaves(user_dir, "");
+    character_sync::CharacterIds(user_dir, saves).NoteSaved(totals.title_id, totals.save_dir, totals.campaign);
+    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir);
+    if (waiting.size() >= kMaxWaiting) return false;
+    waiting.push_back(std::move(totals));
+    return WriteWaitingTotals(user_dir, waiting);
+}
+
+std::vector<ResolvedTotals> ResolveWaitingTotals(const std::filesystem::path& user_dir, bool ended) {
+    std::vector<ResolvedTotals> resolved;
+    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir), kept;
+    if (waiting.empty()) return resolved;
+    const auto saves = DiscoverSaves(user_dir, "");
+    CharacterIntegrityReader reader(user_dir, saves);
+    if (!reader.Ids().ready()) return resolved;
+    const auto live = character_sync::LiveCampaign();
+    for (WaitingTotals& entry : waiting) {
+        const bool playing = live && live->generation == entry.campaign.generation;
+        if (playing) entry.campaign.data_slot = live->data_slot;
+        const auto at = reader.Ids().Locate(entry.title_id, entry.save_dir, entry.campaign, entry.native, true);
+        if (!at.certain()) {
+            if (playing || (!ended && !live)) {
+                kept.push_back(std::move(entry));
+                continue;
+            }
+            std::printf("Combat Statistics: the totals of adventure %.8s were dropped: %s\n", entry.adventure.c_str(),
+                        at.characters.empty() ? "their character was never saved" : "their character cannot be told from others");
+            continue;
+        }
+        const Record record{at.characters.front(), entry.klass, entry.totals};
+        if (AddLocalRecords(user_dir, std::span(&record, 1), entry.adventure) == Saved::kFailed) {
+            kept.push_back(std::move(entry));
+            continue;
+        }
+        const int integrity = reader.Character({entry.title_id, entry.save_dir}, record.id);
+        resolved.push_back({entry.adventure, record, entry.eligible && !CharacterIneligibleReason(integrity)});
+        kept.push_back(std::move(entry));
+    }
+    if (kept.size() != waiting.size() && !WriteWaitingTotals(user_dir, kept))
+        std::puts("Combat Statistics: combat_statistics_waiting.json could not be written");
+    return resolved;
+}
+
+bool ForgetWaitingTotals(const std::filesystem::path& user_dir, std::span<const ResolvedTotals> resolved) {
+    if (resolved.empty()) return true;
+    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir);
+    std::erase_if(waiting, [&](const WaitingTotals& entry) {
+        return std::ranges::find(resolved, entry.adventure, &ResolvedTotals::adventure) != resolved.end();
+    });
+    return WriteWaitingTotals(user_dir, waiting);
 }
 
 net::Json BatchOf(std::span<const Record> records, const std::string& id) {

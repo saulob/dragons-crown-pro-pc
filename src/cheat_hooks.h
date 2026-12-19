@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -58,8 +59,21 @@ struct GuestFunctions {
                                       int32_t arg1) = nullptr;
     int64_t (*now_ms)() = nullptr;
     uint64_t(GUEST_HOOK_ABI* game_context)(uint64_t unit) = nullptr;
+    // Offset of the signed 16-bit current MP the refill raises; 0 when the build's fill function was not verified.
+    uint32_t mana_offset = 0;
 };
 void SetGuestFunctions(const GuestFunctions& functions);
+
+// How many diagnostics the unverified mana layout produced since the functions were set: at most one.
+uint32_t ManaLayoutNotices();
+
+// The current-MP and maximum-MP offsets the fill function's own mana half encodes: a bounded read of the function's
+// first bytes that must hold the game's mana sequence exactly once, with the current MP read and written at one offset.
+struct FillManaLayout {
+    uint32_t current = 0;
+    uint32_t maximum = 0;
+};
+std::optional<FillManaLayout> ReadFillManaLayout(const uint8_t* function, size_t available);
 
 // The Chimera fight trace: the image the class names lie in and where its lines go. Setting it clears the trace.
 void ConfigureBossTrace(uint64_t image_begin, uint64_t image_end, bosstrace::ChimeraTrace::Sink sink);

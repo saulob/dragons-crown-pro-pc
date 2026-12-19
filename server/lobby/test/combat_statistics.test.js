@@ -95,6 +95,39 @@ test('combat batches wait for character sync and count once across periods, reco
   assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM lb_combat WHERE period = ?', periodOf('week', env.clock.now).key).n, 0);
 });
 
+test('copies joined under one id leave one active character, and another character\'s cheat blocks nobody', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  const id = (n) => `l${hex(n)}`;
+  const known = (n, name, integrity) => ({ id: id(n), name, class: 'wizard', level: 10, ...(integrity === undefined ? {} : { integrity }) });
+  const snapshot = (...characters) => assert.equal(a.call('leaderboards.characters', { format: 2, characters }).code, 'ok');
+  const of = (n) => ({ id: id(n), class: 'wizard', damage_taken: '9' });
+  snapshot(known(1, 'Cheater', 1), known(2, 'Clean'), known(3, 'Cheater'), known(4, 'Clean'));
+  assert.deepEqual(report(a, combat(300, [of(2)]))[0], { id: hex(300), status: 'rejected', reason: 'integrity' });
+
+  snapshot(known(1, 'Cheater', 1), known(2, 'Clean', 0));
+  assert.equal(env.host.sql.get('SELECT COUNT(*) AS n FROM lb_characters WHERE account = ? AND active = 1', a.account).n, 2);
+  assert.equal(report(a, combat(301, [of(2)]))[0].status, 'accepted');
+  assert.equal(report(a, combat(302, [of(4)]))[0].status, 'retry');
+  assert.equal(report(a, combat(303, [of(1)]))[0].reason, 'integrity');
+  assert.deepEqual(board(a).rows.map((r) => [r.character, r.damage_taken]), [['Clean', '9']]);
+});
+
+test('each Tower of Mirages floor counts once when its batch is sent again after a failed character sync', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice');
+  const hero = { id: `l${hex(1)}`, name: 'Climber', class: 'fighter', level: 99, difficulty: 'ultimate', integrity: 0 };
+  const of = (damage) => ({ id: hero.id, class: 'fighter', damage_taken: damage });
+  const floors = [combat(400, [of('40')]), combat(401, [of('2')])];
+  assert.deepEqual(report(a, ...floors).map((r) => r.status), ['retry', 'retry']);
+  assert.equal(a.call('leaderboards.characters', { format: 2, characters: [{ ...hero, level: 0 }] }).code, 'bad_request');
+  assert.deepEqual(report(a, ...floors).map((r) => r.status), ['retry', 'retry']);
+  assert.equal(a.call('leaderboards.characters', { format: 2, characters: [hero] }).code, 'ok');
+  assert.deepEqual(report(a, ...floors).map((r) => r.status), ['accepted', 'accepted']);
+  assert.deepEqual(report(a, ...floors).map((r) => r.status), ['duplicate', 'duplicate']);
+  assert.deepEqual(board(a).rows.map((r) => [r.character, r.damage_taken]), [['Climber', '42']]);
+});
+
 test('participation hides combat records and remains off after reconnect', () => {
   const env = makeLobby();
   const a = player(env);

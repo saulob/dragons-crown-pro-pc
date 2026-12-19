@@ -1,6 +1,7 @@
 #include "character_integrity.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -11,6 +12,8 @@
 #include <set>
 
 #include "character_sync.h"
+#include "net/crypto.h"
+#include "net/json.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -201,9 +204,20 @@ std::filesystem::path CharacterIntegrityStorePath(const std::filesystem::path& u
     return user_dir / "online_integrity.dat";
 }
 
+std::filesystem::path PendingIntegrityPath(const std::filesystem::path& user_dir) {
+    return user_dir / "online_integrity_pending.json";
+}
+
+namespace {
+
+bool NativeScope(std::string_view scope) {
+    return scope.size() == kScopeChars && scope.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+} // namespace
+
 bool ValidScope(std::string_view scope) {
-    return scope == kSharedScope || character_sync::PublishedId(scope) ||
-           (scope.size() == kScopeChars && scope.find_first_not_of("0123456789abcdef") == std::string_view::npos);
+    return scope == kSharedScope || character_sync::PublishedId(scope) || NativeScope(scope);
 }
 
 uint32_t CharacterIntegrityStore::SaveWideFlags(const SaveKey& key) const {
@@ -259,12 +273,18 @@ void CharacterIntegrityStore::UnmarkScope(const SaveKey& key, std::string_view s
 }
 
 int CharacterIntegrityStore::ScopeIntegrity(const SaveKey& key, std::string_view scope, IntegrityUnknown* why) const {
+    const std::array scopes{std::string(scope)};
+    return ScopesIntegrity(key, scopes, why);
+}
+
+int CharacterIntegrityStore::ScopesIntegrity(const SaveKey& key, std::span<const std::string> scopes, IntegrityUnknown* why) const {
     const auto unknown = [&](IntegrityUnknown reason) {
         if (why) *why = reason;
         return -1;
     };
     if (why) *why = IntegrityUnknown::kNone;
-    const uint32_t own = ScopeFlags(key, scope);
+    uint32_t own = 0;
+    for (const std::string& scope : scopes) own |= ScopeFlags(key, scope);
     if (own & kIntegrityKnownBits) return int(own & kIntegrityKnownBits);
     if (own & kIntegrityUnresolved)
         return unknown(own & kIntegrityUnattributed ? IntegrityUnknown::kUnresolvedHistory : IntegrityUnknown::kAmbiguousCheat);
@@ -499,6 +519,25 @@ bool UnmarkIntegrityScopes(const std::filesystem::path& user_dir, const SaveKey&
     return store.Save();
 }
 
+bool KeepMarksOfLostLineage(const std::filesystem::path& user_dir) {
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    const auto orphaned = [&] {
+        std::vector<SaveKey> keys;
+        for (const ScopedMark& mark : store.scoped())
+            if (character_sync::PublishedId(mark.scope) && (mark.flags & (kIntegrityKnownBits | kIntegrityUnresolved)))
+                keys.push_back(mark.save);
+        return keys;
+    };
+    bool readable = true;
+    const std::optional<std::vector<uint8_t>> bytes = ReadAll(store.path(), readable);
+    if (!readable) return false;
+    if (!bytes || !store.Parse(*bytes) || orphaned().empty()) return true;
+    const WriteLock lock(store.path());
+    if (!lock.held() || !store.Load()) return false;
+    for (const SaveKey& key : orphaned()) store.MarkScope(key, kSharedScope, kIntegrityUnresolved);
+    return store.Save();
+}
+
 std::optional<std::string> CharacterScope(const SaveModel& model, const CharacterView& character) {
     if (!character.present || character.record_offset + kCharIdentity + kCharIdentityBytes > model.bytes().size()) {
         return std::nullopt;
@@ -617,7 +656,7 @@ std::optional<std::vector<std::string>> UnresolvedCandidates(std::span<const Dis
         for (const DataSlotView& slot : save.model.slots()) {
             for (const CharacterView& character : slot.characters) {
                 if (!character.present || !CharacterScope(save.model, character)) continue;
-                std::string id = ids.Published(save, character);
+                std::string id = ids.Canonical(save, character);
                 if (id.empty()) return std::nullopt;
                 if (std::ranges::find(candidates, id) == candidates.end()) candidates.push_back(std::move(id));
             }
@@ -640,9 +679,359 @@ std::vector<SaveKey> NarrowableUnresolved(const CharacterIntegrityStore& store, 
     return keys;
 }
 
-void LogNarrowed(const SaveKey& key, size_t candidates) {
-    std::printf("Character integrity: the unattributed cheat in %s/%s now covers only the %zu character(s) it held; "
-                "characters created later are not affected\n", key.title_id.c_str(), key.save_dir.c_str(), candidates);
+void LogNarrowed(const SaveKey& key, size_t candidates, bool changed = false) {
+    std::printf("Character integrity: the unattributed cheat in %s/%s now covers only the %zu character(s) %s; "
+                "characters created later are not affected\n", key.title_id.c_str(), key.save_dir.c_str(), candidates,
+                changed ? "played since" : "it held");
+}
+
+// Marks earlier builds left under a game identity, which a later character can repeat.
+std::vector<ScopedMark> LooseIdentityMarks(const CharacterIntegrityStore& store, std::string_view title_id) {
+    std::vector<ScopedMark> marks;
+    for (const ScopedMark& mark : store.scoped()) {
+        if (mark.save.title_id == title_id && NativeScope(mark.scope) && (mark.flags & kIntegrityKnownBits) &&
+            !(mark.flags & (kIntegrityUnattributed | kIntegrityAwaitingSave))) marks.push_back(mark);
+    }
+    return marks;
+}
+
+using net::Json;
+
+template <typename Values>
+bool Contains(const Values& values, std::string_view value) {
+    return std::ranges::find(values, value) != std::ranges::end(values);
+}
+
+struct SavedCharacter {
+    std::string id, digest;
+    size_t slot = 0;
+};
+struct SavedState {
+    std::vector<SavedCharacter> characters;
+    std::array<uint32_t, kDataSlotCount> time{};
+};
+
+// A cheat the game gave to the character with this identity, and what was marked for it.
+struct NamedCheat {
+    std::string native;
+    std::vector<AddedMark> marks;
+};
+// A cheat of a campaign that no save held yet. `scope` is a game identity, the shared scope, or empty when the character
+// could not be told.
+struct WaitingCheat {
+    character_sync::Campaign campaign;
+    std::string scope;
+    uint32_t bits = 0;
+};
+struct PendingCheats {
+    SavedState before;
+    bool shared = false;
+    std::vector<NamedCheat> named;
+    std::vector<WaitingCheat> waiting;
+    bool compares() const { return shared || !named.empty(); }
+};
+using PendingMap = std::map<std::string, PendingCheats>;
+
+std::string PendingName(const SaveKey& key) { return key.title_id + '/' + key.save_dir; }
+
+PendingMap ReadPending(const std::filesystem::path& user_dir) {
+    PendingMap pending;
+    bool readable = true;
+    const auto bytes = ReadAll(PendingIntegrityPath(user_dir), readable);
+    const auto data = bytes && readable ? Json::parse(std::string(bytes->begin(), bytes->end())) : std::nullopt;
+    if (!data || (*data)["version"].as_int() != 1) return pending;
+    for (const auto& [name, stored] : (*data)["saves"].members()) {
+        PendingCheats cheats;
+        for (const Json& c : stored["characters"].items())
+            cheats.before.characters.push_back({c["id"].as_string(), c["digest"].as_string(), size_t(c["slot"].as_int())});
+        const auto& time = stored["time"].items();
+        for (size_t i = 0; i < time.size() && i < kDataSlotCount; ++i) cheats.before.time[i] = uint32_t(time[i].as_int());
+        cheats.shared = stored["shared"].as_bool();
+        for (const Json& n : stored["named"].items()) {
+            NamedCheat cheat{n["identity"].as_string(), {}};
+            for (const auto& [id, bits] : n["marks"].members()) cheat.marks.emplace_back(id, uint32_t(bits.as_int()));
+            cheats.named.push_back(std::move(cheat));
+        }
+        for (const Json& w : stored["waiting"].items())
+            cheats.waiting.push_back({character_sync::ReadCampaign(w["campaign"]), w["scope"].as_string(),
+                                      uint32_t(w["bits"].as_int()) & kIntegrityScopedBits});
+        pending.emplace(name, std::move(cheats));
+    }
+    return pending;
+}
+
+bool WritePending(const std::filesystem::path& user_dir, const PendingMap& pending) {
+    const auto path = PendingIntegrityPath(user_dir);
+    std::error_code ec;
+    if (pending.empty()) return std::filesystem::remove(path, ec) || !ec;
+    Json saves = Json::Object();
+    for (const auto& [name, cheats] : pending) {
+        Json characters = Json::Array(), time = Json::Array(), named = Json::Array();
+        for (const SavedCharacter& c : cheats.before.characters) {
+            Json character = Json::Object();
+            character.set("id", c.id);
+            character.set("digest", c.digest);
+            character.set("slot", int64_t(c.slot));
+            characters.push(std::move(character));
+        }
+        for (const uint32_t seconds : cheats.before.time) time.push(seconds);
+        for (const NamedCheat& cheat : cheats.named) {
+            Json marks = Json::Object();
+            for (const auto& [id, bits] : cheat.marks) marks.set(id, bits);
+            Json stored = Json::Object();
+            stored.set("identity", cheat.native);
+            stored.set("marks", std::move(marks));
+            named.push(std::move(stored));
+        }
+        Json stored = Json::Object();
+        stored.set("characters", std::move(characters));
+        stored.set("time", std::move(time));
+        stored.set("shared", cheats.shared);
+        stored.set("named", std::move(named));
+        if (!cheats.waiting.empty()) {
+            Json waiting = Json::Array();
+            for (const WaitingCheat& cheat : cheats.waiting) {
+                Json entry = Json::Object();
+                entry.set("campaign", character_sync::StoreCampaign(cheat.campaign));
+                entry.set("scope", cheat.scope);
+                entry.set("bits", cheat.bits);
+                waiting.push(std::move(entry));
+            }
+            stored.set("waiting", std::move(waiting));
+        }
+        saves.set(name, std::move(stored));
+    }
+    Json data = Json::Object();
+    data.set("version", 1);
+    data.set("saves", std::move(saves));
+    const std::string text = data.dump();
+    std::string why;
+    if (WriteAtomic(path, std::vector<uint8_t>(text.begin(), text.end()), why)) return true;
+    std::printf("Character integrity: online_integrity_pending.json: %s\n", why.c_str());
+    return false;
+}
+
+// nullopt when the container cannot be read, or when several local users have one of the same name.
+std::optional<SavedState> StateOf(std::span<const DiscoveredSave> saves, const character_sync::CharacterIds& ids, const SaveKey& key) {
+    constexpr size_t kGameRecordStart = 0xD0;
+    if (!UnresolvedCandidates(saves, ids, key)) return std::nullopt;
+    const auto holds = [&](const DiscoveredSave& save) { return save.title_id == key.title_id && save.dir_name == key.save_dir; };
+    if (std::ranges::count_if(saves, holds) != 1) return std::nullopt;
+    const DiscoveredSave& save = *std::ranges::find_if(saves, holds);
+    const SaveModel& model = save.model;
+    SavedState state;
+    for (size_t slot = 0; slot < model.slots().size(); ++slot) {
+        const DataSlotView& view = model.slots()[slot];
+        const auto seconds = model.bytes().subspan(view.base_offset + kDataSlotPlayTimeOffset, 4);
+        for (size_t i = 0; i < 4; ++i) state.time[slot] |= uint32_t(seconds[i]) << (8 * i);
+        for (const CharacterView& character : view.characters) {
+            if (!character.present || !CharacterScope(model, character)) continue;
+            const auto record = model.bytes().subspan(character.record_offset + kGameRecordStart, kCharacterStride);
+            const net::Digest digest = net::sha256(record.data(), record.size());
+            state.characters.push_back({ids.Canonical(save, character), net::hex_encode(digest.data(), digest.size()), slot});
+        }
+    }
+    return state;
+}
+
+// The characters of `now` whose record is new or was played since `before`. The game rewrites a byte of DATA slots nobody
+// played, so a record only counts when its slot's play time moved too.
+std::vector<std::string> ChangedSince(const SavedState& before, const SavedState& now, const character_sync::CharacterIds& ids) {
+    std::vector<std::string> changed;
+    for (const SavedCharacter& c : now.characters) {
+        const uint32_t time = now.time[c.slot];
+        const bool idle = time != 0 && time < kMaxPlayTime && time == before.time[c.slot];
+        const bool untouched = std::ranges::any_of(before.characters, [&](const SavedCharacter& old) {
+            return ids.CanonicalOf(old.id) == c.id && (old.digest == c.digest || (idle && old.slot == c.slot));
+        });
+        if (!untouched && !Contains(changed, c.id)) changed.push_back(c.id);
+    }
+    return changed;
+}
+
+// Keeps the state from before the first waiting cheat, so later ones are compared with it too.
+void KeepPending(const std::filesystem::path& user_dir, const SaveKey& key, const SavedState& before, bool shared,
+                 std::vector<NamedCheat> named) {
+    const bool kept = WithCharacterFileLock(CharacterIntegrityStorePath(user_dir), [&] {
+        PendingMap pending = ReadPending(user_dir);
+        PendingCheats& cheats = pending[PendingName(key)];
+        if (!cheats.compares()) cheats.before = before;
+        cheats.shared |= shared;
+        for (NamedCheat& cheat : named) {
+            if (std::ranges::find(cheats.named, cheat.native, &NamedCheat::native) == cheats.named.end())
+                cheats.named.push_back(std::move(cheat));
+        }
+        return WritePending(user_dir, pending);
+    });
+    if (!kept) std::puts("Character integrity: the state before a cheat could not be kept; the next save settles it without that");
+}
+
+constexpr uint32_t kOneOfThese = kIntegrityUnresolved | kIntegrityUnattributed;
+
+enum class Placed { kNowhere, kUncertain, kMarked };
+
+// Gives a waiting cheat to what its campaign has saved since. `found` receives the characters it may have reached.
+Placed PlaceWaiting(CharacterIntegrityStore& store, const SaveKey& key, const WaitingCheat& cheat,
+                    const character_sync::CharacterIds& ids, std::vector<std::string>* found = nullptr) {
+    const std::string_view native = NativeScope(cheat.scope) ? std::string_view(cheat.scope) : std::string_view();
+    const character_sync::Located at = ids.Locate(key.title_id, key.save_dir, cheat.campaign, native, true);
+    if (found) *found = at.characters;
+    const bool saved = at.campaign == character_sync::Continuity::kSame && at.own;
+    if (saved && cheat.scope == kSharedScope) {
+        store.MarkScope(key, kSharedScope, cheat.bits & kIntegrityKnownBits);
+        return Placed::kMarked;
+    }
+    if (!native.empty() && at.certain()) {
+        store.MarkScope(key, at.characters.front(), cheat.bits);
+        if (cheat.bits & kIntegrityUnresolved) store.MarkScope(key, kSharedScope, kIntegrityCheatUsed | kIntegrityUnattributed);
+        return Placed::kMarked;
+    }
+    if (saved && cheat.scope.empty()) {
+        for (const std::string& id : at.characters) store.MarkScope(key, id, kOneOfThese);
+        store.MarkScope(key, kSharedScope, kIntegrityCheatUsed | kIntegrityUnattributed);
+        return Placed::kMarked;
+    }
+    return at.characters.empty() ? Placed::kNowhere : Placed::kUncertain;
+}
+
+// `ended`: no game is playing the campaign any more, so what it did not save is gone.
+void SettleWaiting(CharacterIntegrityStore& store, const SaveKey& key, std::vector<WaitingCheat>& waiting,
+                   const character_sync::CharacterIds& ids, bool ended) {
+    const std::optional<character_sync::Campaign> live = character_sync::LiveCampaign();
+    std::erase_if(waiting, [&](WaitingCheat& cheat) {
+        const bool playing = live && live->generation == cheat.campaign.generation;
+        if (playing) cheat.campaign.data_slot = live->data_slot;
+        std::vector<std::string> found;
+        const Placed placed = PlaceWaiting(store, key, cheat, ids, &found);
+        if (placed == Placed::kMarked) {
+            std::printf("Character integrity: a cheat used before its character was saved is now recorded in %s/%s\n",
+                        key.title_id.c_str(), key.save_dir.c_str());
+            return true;
+        }
+        if (playing || (!ended && !live)) return false;
+        if (placed == Placed::kUncertain && cheat.scope != kSharedScope) {
+            for (const std::string& id : found) store.MarkScope(key, id, kOneOfThese);
+            store.MarkScope(key, kSharedScope, kIntegrityCheatUsed | kIntegrityUnattributed);
+            std::printf("Character integrity: a cheat may have reached %zu character(s) of %s/%s; they read as unknown\n",
+                        found.size(), key.title_id.c_str(), key.save_dir.c_str());
+        } else {
+            std::printf("Character integrity: a cheat of a campaign %s/%s never saved was dropped; no saved character is affected\n",
+                        key.title_id.c_str(), key.save_dir.c_str());
+        }
+        return true;
+    });
+}
+
+// Nothing a New Game did can be told by a later read of the file alone, so the proof is kept before the cheat is reported
+// as recorded.
+bool KeepWaiting(const std::filesystem::path& user_dir, const SaveKey& key, std::vector<WaitingCheat> cheats) {
+    return WithCharacterFileLock(CharacterIntegrityStorePath(user_dir), [&] {
+        PendingMap pending = ReadPending(user_dir);
+        std::vector<WaitingCheat>& waiting = pending[PendingName(key)].waiting;
+        for (WaitingCheat& cheat : cheats) {
+            const auto known = std::ranges::find_if(waiting, [&](const WaitingCheat& other) {
+                return other.scope == cheat.scope && other.campaign.generation == cheat.campaign.generation;
+            });
+            if (known == waiting.end()) {
+                waiting.push_back(std::move(cheat));
+                continue;
+            }
+            known->bits |= cheat.bits;
+            known->campaign.data_slot = cheat.campaign.data_slot;
+            known->campaign.playthrough = std::move(cheat.campaign.playthrough);
+        }
+        return WritePending(user_dir, pending);
+    });
+}
+
+// True when the cheat is settled.
+bool SettleNamed(CharacterIntegrityStore& store, const SaveKey& key, const NamedCheat& cheat, const std::vector<std::string>& changed,
+                 const character_sync::CharacterIds& ids, bool ended) {
+    const auto unmark = [&](const std::vector<std::string>& except) {
+        for (const auto& [id, bits] : cheat.marks)
+            if (!Contains(except, ids.CanonicalOf(id))) store.UnmarkScope(key, id, bits);
+    };
+    const bool certain = cheat.marks.size() == 1;
+    if (certain && Contains(changed, ids.CanonicalOf(cheat.marks.front().first))) return true;
+    std::vector<std::string> owners = ids.Candidates(key.title_id, key.save_dir, cheat.native);
+    std::erase_if(owners, [&](const std::string& id) { return !Contains(changed, id); });
+    if (owners.empty()) {
+        if (ended && !certain) unmark({});
+        return ended;
+    }
+    unmark(owners.size() == 1 ? std::vector<std::string>{} : owners);
+    for (const std::string& id : owners) store.MarkScope(key, id, owners.size() == 1 ? kIntegrityCheatUsed : kIntegrityUnresolved);
+    return true;
+}
+
+void SettleUnplaced(CharacterIntegrityStore& store, const SaveKey& key, const std::vector<std::string>& changed,
+                    const character_sync::CharacterIds& ids, bool ended) {
+    std::vector<std::string> waiting;
+    for (const ScopedMark& mark : store.scoped())
+        if (mark.save == key && NativeScope(mark.scope) && (mark.flags & kIntegrityAwaitingSave)) waiting.push_back(mark.scope);
+    for (const std::string& native : waiting) {
+        std::vector<std::string> owners = ids.Candidates(key.title_id, key.save_dir, native);
+        if (std::ranges::any_of(owners, [&](const std::string& id) { return Contains(changed, id); }))
+            std::erase_if(owners, [&](const std::string& id) { return !Contains(changed, id); });
+        if (owners.empty() && !ended) continue;
+        for (const std::string& id : owners) store.MarkScope(key, id, owners.size() == 1 ? kIntegrityCheatUsed : kIntegrityUnresolved);
+        store.UnmarkScope(key, native, kIntegrityAwaitingSave);
+        store.MarkScope(key, native, kIntegrityUnattributed);
+    }
+}
+
+// `ended`: the game that used the cheats is gone, so what no saved character received was never saved.
+bool SettlePending(const std::filesystem::path& user_dir, const SaveKey& key, bool ended) {
+    if (!ValidSaveKey(key)) return false;
+    CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
+    if (!store.Load()) return false;
+    const bool waits = std::ranges::any_of(store.scoped(), [&](const ScopedMark& mark) {
+        return mark.save == key && (mark.flags & kIntegrityAwaitingSave);
+    });
+    // The lineage is read after every save: a New Game is recognised while it is young.
+    const auto saves = DiscoverSaves(user_dir, "");
+    const character_sync::CharacterIds ids(user_dir, saves);
+    if (!waits && !ReadPending(user_dir).contains(PendingName(key))) return true;
+    const std::optional<std::vector<std::string>> candidates = UnresolvedCandidates(saves, ids, key);
+    if (!candidates) {
+        std::printf("Character integrity: the unattributed cheat in %s/%s waits: the save or its character ids cannot be read\n",
+                    key.title_id.c_str(), key.save_dir.c_str());
+        return false;
+    }
+    const std::optional<SavedState> now = StateOf(saves, ids, key);
+    std::optional<size_t> narrowed;
+    bool compared = false;
+    const bool settled = WithCharacterFileLock(store.path(), [&] {
+        if (!store.Load()) return false;
+        PendingMap pending = ReadPending(user_dir);
+        const auto it = pending.find(PendingName(key));
+        PendingCheats* kept = it == pending.end() ? nullptr : &it->second;
+        PendingCheats* cheats = kept && kept->compares() ? kept : nullptr;
+        const std::vector<std::string> changed = cheats && now ? ChangedSince(cheats->before, *now, ids) : *candidates;
+        const std::vector<uint8_t> stored = store.Serialize();
+        compared = cheats && cheats->shared;
+        if (store.ScopeFlags(key, kSharedScope) & kIntegrityAwaitingSave) {
+            if (compared && changed.empty()) {
+                if (ended) {
+                    store.UnmarkScope(key, kSharedScope, kIntegrityUnresolved | kIntegrityAwaitingSave);
+                    store.MarkScope(key, kSharedScope, kIntegrityUnattributed);
+                }
+            } else if (compared || !ended) {
+                const auto& reached = compared ? changed : *candidates;
+                if (store.NarrowUnresolved(key, reached, true)) narrowed = reached.size();
+            }
+        }
+        SettleUnplaced(store, key, changed, ids, ended);
+        if (cheats) std::erase_if(cheats->named, [&](const NamedCheat& cheat) { return SettleNamed(store, key, cheat, changed, ids, ended); });
+        if (kept) SettleWaiting(store, key, kept->waiting, ids, ended);
+        if (store.Serialize() != stored && !store.Save()) return false;
+        if (!kept) return true;
+        kept->shared = kept->shared && (store.ScopeFlags(key, kSharedScope) & kIntegrityAwaitingSave);
+        if (!kept->compares() && kept->waiting.empty()) pending.erase(it);
+        return WritePending(user_dir, pending);
+    });
+    if (settled && narrowed) LogNarrowed(key, *narrowed, compared);
+    return settled;
 }
 
 } // namespace
@@ -658,7 +1047,18 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
     if (!overrides.Load()) return fail("character_overrides.dat: " + overrides.error());
     CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
     // The lineage file has its own lock, taken before this one as every other caller does.
-    const bool narrowable = store.Load() && !NarrowableUnresolved(store, title_id).empty();
+    const auto waiting_cheats = [&] {
+        std::vector<std::pair<SaveKey, WaitingCheat>> cheats;
+        for (const auto& [name, pending] : ReadPending(user_dir)) {
+            const size_t slash = name.find('/');
+            if (slash == std::string::npos || name.substr(0, slash) != title_id) continue;
+            for (const WaitingCheat& cheat : pending.waiting)
+                cheats.emplace_back(SaveKey{name.substr(0, slash), name.substr(slash + 1)}, cheat);
+        }
+        return cheats;
+    };
+    const bool narrowable = store.Load() && (!NarrowableUnresolved(store, title_id).empty() ||
+                                             !LooseIdentityMarks(store, title_id).empty() || !waiting_cheats().empty());
     const std::optional<character_sync::CharacterIds> ids = overrides.entries().empty() && !narrowable ? std::nullopt
         : std::optional<character_sync::CharacterIds>(std::in_place, user_dir, saves);
     const WriteLock lock(store.path());
@@ -683,8 +1083,31 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
             if (attempt == 0) LogNarrowed(key, candidates->size());
             changed = true;
         }
+        for (const ScopedMark& mark : ids ? LooseIdentityMarks(store, title_id) : std::vector<ScopedMark>{}) {
+            if (!UnresolvedCandidates(saves, *ids, mark.save)) continue;
+            const auto owners = ids->Candidates(mark.save.title_id, mark.save.save_dir, mark.scope);
+            if (owners.size() > 1) continue;
+            for (const std::string& id : owners) store.MarkScope(mark.save, id, mark.flags & kIntegrityKnownBits);
+            store.MarkScope(mark.save, mark.scope, kIntegrityUnattributed);
+            changed = true;
+        }
+        // A save the game wrote but has not settled yet already shows its cheats.
+        if (ids && ids->ready()) {
+            const std::vector<uint8_t> stored = store.Serialize();
+            for (const auto& [key, cheat] : waiting_cheats()) PlaceWaiting(store, key, cheat, *ids);
+            changed |= store.Serialize() != stored;
+        }
         // Without the lock the recorded evidence is still read, and written by the next caller that gets it.
-        if (!changed || !lock.held() || store.Save()) return store;
+        if (changed && lock.held() && !store.Save()) continue;
+        // Only in this copy: where the cheat went is decided once its campaign is over.
+        if (ids && ids->ready()) {
+            for (const auto& [key, cheat] : waiting_cheats()) {
+                std::vector<std::string> possible;
+                if (PlaceWaiting(store, key, cheat, *ids, &possible) != Placed::kUncertain || cheat.scope == kSharedScope) continue;
+                for (const std::string& id : possible) store.MarkScope(key, id, kOneOfThese);
+            }
+        }
+        return store;
     }
     return fail("online_integrity.dat could not be written");
 }
@@ -714,82 +1137,135 @@ int MergeCharacterIntegrity(int a, int b) {
     return a < 0 || b < 0 ? -1 : 0;
 }
 
-int CharacterIntegrityReader::Scope(const SaveKey& key, std::string_view scope, IntegrityUnknown* why) {
-    auto it = std::ranges::find(stores_, key.title_id, &std::pair<std::string, std::optional<CharacterIntegrityStore>>::first);
+int ResultIntegrity(std::optional<int> character, int save) {
+    return character ? *character : save == 0 ? 0 : -1;
+}
+
+const CharacterIntegrityStore* CharacterIntegrityReader::Store(const std::string& title_id) {
+    auto it = std::ranges::find(stores_, title_id, &std::pair<std::string, std::optional<CharacterIntegrityStore>>::first);
     if (it == stores_.end()) {
         std::string error;
-        stores_.emplace_back(key.title_id, LoadCharacterIntegrity(user_dir_, saves_, key.title_id, &error));
+        stores_.emplace_back(title_id, LoadCharacterIntegrity(user_dir_, saves_, title_id, &error));
         it = stores_.end() - 1;
-        if (!it->second) errors_.push_back(key.title_id + ": " + error);
+        if (!it->second) errors_.push_back(title_id + ": " + error);
     }
-    if (it->second) return it->second->ScopeIntegrity(key, scope, why);
+    return it->second ? &*it->second : nullptr;
+}
+
+int CharacterIntegrityReader::Scope(const SaveKey& key, std::string_view scope, IntegrityUnknown* why) {
+    if (const CharacterIntegrityStore* store = Store(key.title_id)) return store->ScopeIntegrity(key, scope, why);
     if (why) *why = IntegrityUnknown::kStoreUnreadable;
     return -1;
 }
 
 int CharacterIntegrityReader::Character(const SaveKey& reference, std::string_view id, IntegrityUnknown* why) {
     if (why) *why = IntegrityUnknown::kNone;
-    const std::string published = ids_.Resolve(reference.title_id, reference.save_dir, id);
-    if (published.empty()) {
+    const std::string canonical = ids_.ResolveCanonical(reference.title_id, reference.save_dir, id);
+    if (canonical.empty()) {
         if (why) *why = IntegrityUnknown::kNoIdentity;
         return -1;
     }
     int merged = 0;
     IntegrityUnknown first_unknown = IntegrityUnknown::kNone;
     for (const DiscoveredSave& save : saves_) {
-        if (!save.model.valid()) continue;
-        const SaveKey key{save.title_id, save.dir_name};
-        for (const DataSlotView& slot : save.model.slots()) {
-            for (const CharacterView& character : slot.characters) {
-                if (!character.present || ids_.Published(save, character) != published) continue;
-                IntegrityUnknown reason = IntegrityUnknown::kNone;
-                int flags = Scope(key, published, &reason);
-                const auto native = CharacterScope(save.model, character);
-                if (native && ids_.PermitsLegacy(save, character)) {
-                    IntegrityUnknown legacy = IntegrityUnknown::kNone;
-                    flags = MergeCharacterIntegrity(flags, Scope(key, *native, &legacy));
-                    if (flags < 0 && reason == IntegrityUnknown::kNone) reason = legacy;
-                } else if (flags == 0 && native) {
-                    // A mark under the game identity names this character when no other one of the save shares it.
-                    const int by_identity = Scope(key, *native);
-                    if (by_identity > 0 && !SharesIdentity(save, character, *native)) {
-                        flags = by_identity;
-                    } else if (by_identity > 0 || TwinHasMarks(save, character, *native)) {
-                        flags = -1;
-                        reason = IntegrityUnknown::kSharedIdentity;
-                    }
-                }
-                if (flags < 0 && first_unknown == IntegrityUnknown::kNone) first_unknown = reason;
-                merged = MergeCharacterIntegrity(merged, flags);
-            }
-        }
+        IntegrityUnknown reason = IntegrityUnknown::kNone;
+        const std::optional<int> flags = InSave(save, canonical, &reason);
+        if (!flags) continue;
+        if (*flags < 0 && first_unknown == IntegrityUnknown::kNone) first_unknown = reason;
+        merged = MergeCharacterIntegrity(merged, *flags);
     }
     if (merged < 0 && why) *why = first_unknown;
-    return merged;
+    const std::string before = merged == 0 ? ids_.MayBe(canonical) : std::string();
+    if (before.empty()) return merged;
+    const std::vector<std::string> copies = ids_.Copies(before);
+    const bool marked = std::ranges::any_of(saves_, [&](const DiscoveredSave& save) {
+        const CharacterIntegrityStore* store = save.model.valid() ? Store(save.title_id) : nullptr;
+        return store && store->ScopesIntegrity({save.title_id, save.dir_name}, copies) != 0;
+    });
+    if (!marked) return merged;
+    if (why) *why = IntegrityUnknown::kOlderState;
+    return -1;
 }
 
-bool CharacterIntegrityReader::TwinHasMarks(const DiscoveredSave& save, const CharacterView& character, std::string_view native) {
+std::vector<CharacterState> CharacterIntegrityReader::CharactersOf(const DiscoveredSave& save) {
+    std::vector<CharacterState> states;
+    if (!save.model.valid()) return states;
+    for (const DataSlotView& slot : save.model.slots()) {
+        for (const CharacterView& character : slot.characters) {
+            if (!character.present) continue;
+            CharacterState state{character.record_offset, ids_.Canonical(save, character)};
+            if (state.id.empty()) state.why = IntegrityUnknown::kNoIdentity;
+            else state.integrity = Character({save.title_id, save.dir_name}, state.id, &state.why);
+            states.push_back(std::move(state));
+        }
+    }
+    return states;
+}
+
+std::optional<int> CharacterIntegrityReader::InSave(const DiscoveredSave& save, const std::string& id, IntegrityUnknown* why) {
+    if (!save.model.valid()) return std::nullopt;
+    std::optional<std::string> native;
+    bool held = false, legacy = false;
+    for (const DataSlotView& slot : save.model.slots()) {
+        for (const CharacterView& character : slot.characters) {
+            if (!character.present || ids_.Canonical(save, character) != id) continue;
+            held = true;
+            legacy |= ids_.PermitsLegacy(save, character);
+            if (!native) native = CharacterScope(save.model, character);
+        }
+    }
+    if (!held) return std::nullopt;
+    const CharacterIntegrityStore* store = Store(save.title_id);
+    if (!store) {
+        *why = IntegrityUnknown::kStoreUnreadable;
+        return -1;
+    }
     const SaveKey key{save.title_id, save.dir_name};
-    for (const DataSlotView& slot : save.model.slots()) {
-        for (const CharacterView& other : slot.characters) {
-            if (!other.present || other.record_offset == character.record_offset) continue;
-            if (CharacterScope(save.model, other) != native) continue;
-            const std::string twin = ids_.Published(save, other);
-            if (!twin.empty() && Scope(key, twin) != 0) return true;
-        }
+    int flags = store->ScopesIntegrity(key, ids_.Copies(id), why);
+    if (!native) return flags;
+    std::vector<std::string> twins = ids_.Candidates(save.title_id, save.dir_name, *native);
+    std::erase(twins, id);
+    if (*why == IntegrityUnknown::kAmbiguousCheat && twins.empty() && OwnsAmbiguousCheat(save, *store, id)) {
+        *why = IntegrityUnknown::kNone;
+        flags = int(kIntegrityCheatUsed);
     }
-    return false;
+    // A mark under the game identity names this character when no other one of the save shares it.
+    IntegrityUnknown identity_why = IntegrityUnknown::kNone;
+    int by_identity = store->ScopeIntegrity(key, *native, &identity_why);
+    const uint32_t identity_flags = store->ScopeFlags(key, *native);
+    if (!legacy && (identity_flags & kIntegrityUnattributed))
+        by_identity = identity_flags & kIntegrityAwaitingSave ? int(kIntegrityCheatUsed) : 0;
+    if (legacy) {
+        flags = MergeCharacterIntegrity(flags, by_identity);
+        if (flags < 0 && *why == IntegrityUnknown::kNone) *why = identity_why;
+        return flags;
+    }
+    if (flags != 0) return flags;
+    if (by_identity > 0 && twins.empty()) return by_identity;
+    const bool marked_twin = std::ranges::any_of(twins, [&](const std::string& twin) {
+        return !ids_.Independent(save, id, twin) && store->ScopesIntegrity(key, ids_.Copies(twin)) != 0;
+    });
+    if (by_identity <= 0 && !marked_twin) return flags;
+    *why = IntegrityUnknown::kSharedIdentity;
+    return -1;
 }
 
-bool CharacterIntegrityReader::SharesIdentity(const DiscoveredSave& save, const CharacterView& character,
-                                              std::string_view native) const {
-    for (const DataSlotView& slot : save.model.slots()) {
-        for (const CharacterView& other : slot.characters) {
-            if (other.present && other.record_offset != character.record_offset && CharacterScope(save.model, other) == native)
-                return true;
-        }
+bool CharacterIntegrityReader::OwnsAmbiguousCheat(const DiscoveredSave& save, const CharacterIntegrityStore& store,
+                                                  const std::string& id) const {
+    std::set<std::string> present;
+    for (const DataSlotView& slot : save.model.slots())
+        for (const CharacterView& character : slot.characters)
+            if (character.present) present.insert(ids_.Canonical(save, character));
+    int copies = 0;
+    for (const ScopedMark& mark : store.scoped()) {
+        const bool ambiguous = (mark.flags & kIntegrityUnresolved) && !(mark.flags & kIntegrityUnattributed);
+        if (!ambiguous || mark.scope == kSharedScope || mark.save != SaveKey{save.title_id, save.dir_name}) continue;
+        const std::string owner = ids_.CanonicalOf(mark.scope);
+        // A marked character that is gone may have been the one the cheat reached.
+        if (!present.contains(owner)) return false;
+        copies += owner == id;
     }
-    return false;
+    return copies > 1;
 }
 
 const char* IntegrityUnknownText(IntegrityUnknown why) {
@@ -802,6 +1278,7 @@ const char* IntegrityUnknownText(IntegrityUnknown why) {
     case IntegrityUnknown::kAwaitingSave: return "unattributed cheat in the save until the game saves";
     case IntegrityUnknown::kAmbiguousCheat: return "cheat on a character with the same game identity";
     case IntegrityUnknown::kSharedIdentity: return "marked character with the same game identity";
+    case IntegrityUnknown::kOlderState: return "possibly an earlier state of a marked character";
     case IntegrityUnknown::kNoIdentity: return "no character id";
     }
     return "unknown";
@@ -863,18 +1340,20 @@ extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* ti
         const auto saves = dcp::DiscoverSaves(user_dir, "");
         const dcp::character_sync::CharacterIds ids(user_dir, saves);
         if (!ids.ready()) return 0;
-        std::vector<std::string> scopes, twins, unplaced;
+        std::vector<std::string> scopes, unplaced;
+        std::vector<std::pair<std::string, std::vector<std::string>>> twins;
+        std::vector<std::string> owners; // the game identity of each of `scopes`
         bool shared_named = false;
         for (int i = 0; i < count; ++i) {
             if (!names[i] || !dcp::ValidScope(names[i])) return 0;
             bool ambiguous = false;
             if (names[i] == dcp::kSharedScope) {
                 shared_named = true;
-            } else if (auto id = ids.Resolve(title_id, save_dir, names[i], &ambiguous); !id.empty()) {
+            } else if (auto id = ids.ResolveCanonical(title_id, save_dir, names[i], &ambiguous); !id.empty()) {
                 scopes.push_back(std::move(id));
+                owners.emplace_back(names[i]);
             } else if (ambiguous) {
-                for (std::string& twin : ids.Candidates(title_id, save_dir, names[i]))
-                    if (std::ranges::find(twins, twin) == twins.end()) twins.push_back(std::move(twin));
+                twins.emplace_back(names[i], ids.Candidates(title_id, save_dir, names[i]));
             } else if (std::ranges::find(unplaced, names[i]) == unplaced.end()) {
                 unplaced.emplace_back(names[i]);
             }
@@ -882,54 +1361,127 @@ extern "C" int dcp_character_integrity_mark(const char* user_dir, const char* ti
         const dcp::SaveKey key{title_id, save_dir};
         const uint32_t known = bits & dcp::kIntegrityKnownBits;
         const std::array shared{std::string(dcp::kSharedScope)};
-        const auto mark = [&](std::span<const std::string> marked, uint32_t marked_bits) {
-            return marked.empty() || dcp::MarkIntegrityScopes(user_dir, key, marked, marked_bits) != dcp::MarkResult::kFailed;
+        const auto mark = [&](std::span<const std::string> marked, uint32_t marked_bits, std::vector<dcp::AddedMark>* added = nullptr) {
+            return marked.empty() ||
+                   dcp::MarkIntegrityScopes(user_dir, key, marked, marked_bits, nullptr, added) != dcp::MarkResult::kFailed;
         };
+        // A cheat recorded only now, after the game saved, has no state from before it.
+        const bool late = (bits & dcp::kIntegrityAwaitingSave) != 0;
+        const auto before = late || (known & dcp::kIntegrityInventoryEditorUsed) ? std::nullopt : dcp::StateOf(saves, ids, key);
+        std::vector<dcp::NamedCheat> named;
+        const auto bits_of = [](const std::vector<dcp::AddedMark>& added, const std::string& id) {
+            const auto it = std::ranges::find(added, id, &dcp::AddedMark::first);
+            return it == added.end() ? 0u : it->second;
+        };
+        std::vector<dcp::AddedMark> added;
         // The container keeps the cheat either way; only the characters it may have reached read as unknown.
-        if (!twins.empty()) {
+        for (const auto& [native, group] : twins) {
             std::printf("Character integrity: a cheat reached one of %zu characters with the same game identity in %s/%s; "
-                        "they read as unknown\n", twins.size(), title_id, save_dir);
-            if (!mark(twins, dcp::kIntegrityUnresolved) || !mark(shared, known)) return 0;
+                        "they read as unknown\n", group.size(), title_id, save_dir);
+            if (!mark(group, dcp::kIntegrityUnresolved, &added) || !mark(shared, known)) return 0;
+            dcp::NamedCheat cheat{native, {}};
+            for (const std::string& id : group) cheat.marks.emplace_back(id, bits_of(added, id));
+            named.push_back(std::move(cheat));
         }
         // Not in the saved file yet (a new character, or a save being written): its game identity names it once it is.
         if (!unplaced.empty()) {
             std::printf("Character integrity: %zu character(s) of a cheat are not in the saved %s/%s yet; the cheat is kept under "
                         "their game identity\n", unplaced.size(), title_id, save_dir);
-            if (!mark(unplaced, known)) return 0;
+            if (!mark(unplaced, known | dcp::kIntegrityAwaitingSave)) return 0;
         }
+        bool waits = false;
         if (shared_named) {
-            const uint32_t shared_bits = bits & dcp::kIntegrityUnresolved ? bits | dcp::kIntegrityAwaitingSave : bits;
-            if (!mark(shared, shared_bits)) return 0;
+            constexpr uint32_t waiting = dcp::kIntegrityUnresolved | dcp::kIntegrityAwaitingSave;
+            if (!mark(shared, bits & dcp::kIntegrityUnresolved ? known | waiting : known, &added)) return 0;
+            waits = (bits_of(added, shared[0]) & waiting) == waiting;
         }
-        return mark(scopes, known) ? 1 : 0;
+        if (!mark(scopes, known, &added)) return 0;
+        // A New Game not saved yet can have the identity of the saved character it replaces.
+        for (size_t i = 0; i < scopes.size(); ++i)
+            if (dcp::NativeScope(owners[i])) named.push_back({owners[i], std::vector<dcp::AddedMark>{{scopes[i], bits_of(added, scopes[i])}}});
+        if (before && (waits || !named.empty())) dcp::KeepPending(user_dir, key, *before, waits, std::move(named));
+        return 1;
+    });
+}
+
+extern "C" int dcp_live_campaign(char* generation, size_t size) {
+    if (!generation || !size) return 0;
+    generation[0] = 0;
+    return CBoundary(__func__, 0, [&] {
+        const std::string live = dcp::character_sync::LiveGeneration();
+        std::snprintf(generation, size, "%s", live.c_str());
+        return live.empty() ? 0 : 1;
+    });
+}
+
+extern "C" int dcp_character_integrity_mark_in(const char* user_dir, const char* title_id, const char* save_dir,
+                                               const char* generation, const char* const* names, int count, unsigned bits) {
+    if (!user_dir || !title_id || !save_dir || !generation || count <= 0 || !names) return 0;
+    return CBoundary(__func__, 0, [&] {
+        const dcp::SaveKey key{title_id, save_dir};
+        auto campaign = dcp::character_sync::KnownCampaign(generation);
+        if (!campaign || !dcp::ValidSaveKey(key)) return 0;
+        const auto saves = dcp::DiscoverSaves(user_dir, "");
+        const dcp::character_sync::CharacterIds ids(user_dir, saves);
+        if (!ids.ready()) return 0;
+        ids.NoteSaved(title_id, save_dir, *campaign);
+        const uint32_t known = bits & dcp::kIntegrityKnownBits;
+        const bool unresolved = (bits & dcp::kIntegrityUnresolved) != 0;
+        std::vector<std::string> cheated, possible;
+        std::vector<dcp::WaitingCheat> waiting;
+        bool shared = false;
+        for (int i = 0; i < count; ++i) {
+            if (!names[i] || !dcp::ValidScope(names[i])) return 0;
+            const std::string scope = unresolved && names[i] == dcp::kSharedScope ? std::string() : std::string(names[i]);
+            const dcp::character_sync::Located at =
+                ids.Locate(title_id, save_dir, *campaign, dcp::NativeScope(scope) ? scope : std::string());
+            const bool saved = at.campaign == dcp::character_sync::Continuity::kSame && at.own;
+            if (saved && scope == dcp::kSharedScope) {
+                shared = true;
+            } else if (saved) {
+                auto& marked = !unresolved && at.certain() && !scope.empty() ? cheated : possible;
+                marked.insert(marked.end(), at.characters.begin(), at.characters.end());
+            } else {
+                waiting.push_back({*campaign, scope, unresolved && !scope.empty() ? dcp::kOneOfThese : known});
+            }
+        }
+        const auto mark = [&](const std::vector<std::string>& scopes, uint32_t marked_bits) {
+            return scopes.empty() || dcp::MarkIntegrityScopes(user_dir, key, scopes, marked_bits) != dcp::MarkResult::kFailed;
+        };
+        const std::vector<std::string> container{std::string(dcp::kSharedScope)};
+        if (!mark(cheated, known) || !mark(possible, dcp::kOneOfThese)) return 0;
+        if (shared && !mark(container, known)) return 0;
+        if (!possible.empty() && !mark(container, known | dcp::kIntegrityUnattributed)) return 0;
+        if (waiting.empty()) return 1;
+        std::printf("Character integrity: a cheat of a campaign not saved yet waits for %s/%s to be saved\n", title_id, save_dir);
+        return dcp::KeepWaiting(user_dir, key, std::move(waiting)) ? 1 : 0;
     });
 }
 
 extern "C" int dcp_character_integrity_settle(const char* user_dir, const char* title_id, const char* save_dir) {
     if (!user_dir || !title_id || !save_dir) return 0;
+    return CBoundary(__func__, 0, [&] { return dcp::SettlePending(user_dir, dcp::SaveKey{title_id, save_dir}, false) ? 1 : 0; });
+}
+
+extern "C" int dcp_character_integrity_recover(const char* user_dir) {
+    if (!user_dir) return 0;
     return CBoundary(__func__, 0, [&] {
-        const dcp::SaveKey key{title_id, save_dir};
-        if (!dcp::ValidSaveKey(key)) return 0;
         dcp::CharacterIntegrityStore store(dcp::CharacterIntegrityStorePath(user_dir));
-        const auto awaiting = [&] { return (store.ScopeFlags(key, dcp::kSharedScope) & dcp::kIntegrityAwaitingSave) != 0; };
         if (!store.Load()) return 0;
-        if (!awaiting()) return 1;
-        const auto saves = dcp::DiscoverSaves(user_dir, "");
-        const dcp::character_sync::CharacterIds ids(user_dir, saves);
-        const std::optional<std::vector<std::string>> candidates = dcp::UnresolvedCandidates(saves, ids, key);
-        if (!candidates) {
-            std::printf("Character integrity: the unattributed cheat in %s/%s waits: the save or its character ids cannot be "
-                        "read\n", title_id, save_dir);
-            return 0;
+        std::set<dcp::SaveKey> waiting;
+        for (const dcp::ScopedMark& mark : store.scoped())
+            if (mark.flags & dcp::kIntegrityAwaitingSave) waiting.insert(mark.save);
+        for (const auto& [name, cheats] : dcp::ReadPending(user_dir)) {
+            const size_t slash = name.find('/');
+            if (slash != std::string::npos) waiting.insert({name.substr(0, slash), name.substr(slash + 1)});
         }
-        bool narrowed = false;
-        const bool settled = dcp::WithCharacterFileLock(store.path(), [&] {
-            if (!store.Load()) return false;
-            if (!awaiting()) return true;
-            narrowed = store.NarrowUnresolved(key, *candidates, true) && store.Save();
-            return narrowed;
-        });
-        if (narrowed) dcp::LogNarrowed(key, candidates->size());
+        if (waiting.empty()) {
+            const auto saves = dcp::DiscoverSaves(user_dir, "");
+            const dcp::character_sync::CharacterIds seen(user_dir, saves);
+            return 1;
+        }
+        bool settled = true;
+        for (const dcp::SaveKey& key : waiting) settled = dcp::SettlePending(user_dir, key, true) && settled;
         return settled ? 1 : 0;
     });
 }
@@ -940,6 +1492,17 @@ extern "C" int dcp_character_integrity(const char* user_dir, const char* title_i
     return CBoundary(__func__, -1, [&] {
         const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
         dcp::CharacterIntegrityReader reader(user_dir, saves);
-        return reader.Character(dcp::SaveKey{title_id, save_dir}, character);
+        const dcp::SaveKey key{title_id, save_dir};
+        const auto campaign = dcp::character_sync::LiveCampaign();
+        if (!campaign || !dcp::NativeScope(character)) return reader.Character(key, character);
+        const auto at = reader.Ids().Locate(title_id, save_dir, *campaign, character);
+        if (at.certain()) return reader.Character(key, at.characters.front());
+        const dcp::PendingMap pending = dcp::ReadPending(user_dir);
+        const auto held = pending.find(dcp::PendingName(key));
+        if (held == pending.end()) return -1;
+        for (const dcp::WaitingCheat& cheat : held->second.waiting)
+            if (cheat.scope == character && cheat.campaign.generation == campaign->generation && (cheat.bits & dcp::kIntegrityKnownBits))
+                return int(cheat.bits & dcp::kIntegrityKnownBits);
+        return -1;
     });
 }

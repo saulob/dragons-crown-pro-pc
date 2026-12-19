@@ -37,6 +37,8 @@
 #                              the recipe catalog check and the supported-build parity contract (no game build)
 #   tools/build.sh --cooking          rebuild and run only the cooking tests: Stop Cooking Timer, AI Companion Cooking,
 #                              the Options menu and the supported-build parity contract (no game build)
+#   tools/build.sh --character-integrity rebuild and run only the Character Integrity, save-data, cheat, editor identity,
+#                              Leaderboards and Boss Battle tests and compile the game side of them (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
 #   tools/build.sh --korean-localization build and run only the Korean Menu & Subtitles tests (no game build)
 #   tools/build.sh --manual-visual    build and run only the PT-BR manual visual tests (no game build)
@@ -50,7 +52,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/tools/_linux_build.sh"
 build_dir=$(linux_build_dir "$root")
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 cooking=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
 original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
@@ -74,13 +76,14 @@ while (($#)); do
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
         --cooking) cooking=1 ;;
+        --character-integrity) character_integrity=1 ;;
         --character-highlight) character_highlight=1 ;;
         --android-storage) android_storage=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -119,7 +122,7 @@ if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z
     else
         kind=build
         ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
-            vulkan_pipeline || native_frames || ai_cooking || cooking || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
+            vulkan_pipeline || native_frames || ai_cooking || cooking || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
         validation_start "Linux $kind" "$command" 1
         validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
     fi
@@ -640,6 +643,54 @@ if ((cooking)); then
         "$build_dir/bin/dcp-ai-cooking-tests" --require-images || failed=1
     run_test 'Options menu tests' "$build_dir/bin/dcp-options-menu-tests" || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
+fi
+if ((character_integrity)); then
+    failed=0
+    integrity_tests=(dcp-character-integrity-tests dcp-character-override-tests dcp-savedata-tests dcp-cheats-tests dcp-inventory-editor-tests
+                     dcp-leaderboard-tests dcp-boss-battle-telemetry-tests dcp-boss-battle-tests dcp-cooking-timer-tests dcp-ai-cooking-tests
+                     dcp-save-editor-tests)
+    run_test 'Linux build tree tests' bash "$root/tests/linux_build_tree_tests.sh" "$root" || failed=1
+    step 'Building the Character Integrity tests and the game side of them'
+    rm -f "${integrity_tests[@]/#/$build_dir/bin/}"
+    ninja -C "$build_dir" -j 4 "${integrity_tests[@]}" CMakeFiles/dragons_crown_pro.dir/src/boss_battle_telemetry_service.cpp.o \
+        CMakeFiles/dragons_crown_pro.dir/src/boss_battle_hook.c.o CMakeFiles/dragons_crown_pro.dir/src/cheat_hooks.cpp.o
+    lobby_url=${DCP_TEST_LOBBY:-}
+    lobby_pid=
+    if [[ -n $lobby_url ]]; then
+        echo "Development lobby: $lobby_url (started by tools/test.ps1 and reached through its bridge)"
+    elif command -v node >/dev/null && command -v curl >/dev/null &&
+       node -e 'process.exit(process.versions.node.split(".").map(Number).reduce((a, n, i) => a || (n - [22, 13, 0][i]), 0) >= 0 ? 0 : 1)'; then
+        # The development lobby in memory on a free loopback port; it never reaches the production service.
+        lobby_port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+        node --no-warnings "$root/server/lobby/local/server.js" --host 127.0.0.1 --port "$lobby_port" --db :memory: --test-observed-address \
+            >/dev/null 2>&1 &
+        lobby_pid=$!
+        for _ in $(seq 1 40); do
+            curl -fs --max-time 2 "http://127.0.0.1:$lobby_port/" >/dev/null 2>&1 && break
+            sleep 0.25
+        done
+        if curl -fs --max-time 2 "http://127.0.0.1:$lobby_port/" >/dev/null 2>&1; then
+            lobby_url="ws://127.0.0.1:$lobby_port/"
+        else
+            echo 'Development lobby: it did not answer its health check; the Tower of Mirages Worker group is skipped'
+        fi
+    else
+        echo 'Development lobby: none (no DCP_TEST_LOBBY and no Node.js 22.13 or later); the Tower of Mirages Worker group will not run'
+    fi
+    for name in "${integrity_tests[@]}"; do
+        arguments=()
+        case $name in
+            dcp-cooking-timer-tests|dcp-ai-cooking-tests) arguments=(--require-images) ;;
+            dcp-save-editor-tests) arguments=(crc) ;;
+        esac
+        if [[ $name == dcp-character-integrity-tests && -n $lobby_url ]]; then
+            DCP_TEST_LOBBY=$lobby_url run_test "$name" "$build_dir/bin/$name" || failed=1
+        else
+            run_test "$name" "$build_dir/bin/$name" "${arguments[@]}" || failed=1
+        fi
+    done
+    [[ -z $lobby_pid ]] || { kill "$lobby_pid" 2>/dev/null || true; wait "$lobby_pid" 2>/dev/null || true; }
     exit "$failed"
 fi
 if ((manual_visual)); then

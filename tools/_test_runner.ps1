@@ -277,6 +277,29 @@ function Get-RunCounts([string[]]$Names, $Failed, [hashtable]$Skipped) {
     return [pscustomobject]$counts
 }
 
+# Why required groups of one step did not report PASS. FAILED: the group ran and failed. NOT RUN: its step failed before it.
+# BLOCKED: its target, or the step's own build, did not compile. UNAVAILABLE: a dependency is missing. MISSING: the step
+# passed without it. `Fails` is false only when the result is already told elsewhere: by the build, or as a skip.
+function Get-GroupProblems([string]$Key, [string[]]$Groups, $Lines, $Failed, [hashtable]$Skipped) {
+    $problem = { param($State, $Text, $Fails) [pscustomobject]@{ State = $State; Text = "${State}: $Key $Text"; Fails = $Fails } }
+    if (Test-Blocked $Key) { return (& $problem 'BLOCKED' "did not build; $($Groups.Count) required group(s) not validated" $false) }
+    if ($Skipped.ContainsKey($Key)) { return (& $problem 'UNAVAILABLE' "did not run ($($Skipped[$Key])); $($Groups.Count) required group(s) not validated" $false) }
+    $text = @($Lines | ForEach-Object { "$_".Trim() })
+    $missing = @($Groups | Where-Object { $group = $_; -not @($text | Where-Object { $_.StartsWith($group) }).Count })
+    if (-not $missing.Count) { return }
+    $stopped = @($text | Where-Object { $_ -match '^ninja: build stopped' }).Count -gt 0
+    if ($stopped -and -not @($text | Where-Object { $_ -like 'GROUP|*' }).Count) {
+        $cause = @($text | Where-Object { $_ -match '\berror:' })[0]
+        return (& $problem 'BLOCKED' "stopped at a compile error; $($missing.Count) required group(s) not validated$(if ($cause) { ": $cause" })" $true)
+    }
+    foreach ($group in $missing) {
+        $name = $group -replace '\|PASS$', ''
+        if (@($text | Where-Object { $_.StartsWith("$name|FAIL") }).Count) { & $problem 'FAILED' "ran $name and it failed" $true }
+        elseif ($Failed -contains $Key) { & $problem 'NOT RUN' "failed without a result for $name" $true }
+        else { & $problem 'MISSING' "passed but did not print $group" $true }
+    }
+}
+
 function Get-NativeCommand($Test) {
     if ($Test.Exe -and $script:StaleExecutables -contains $Test.Exe) {
         return [pscustomobject]@{ Code = 0; Skip = "blocked: $($Test.Exe) did not build"; Lines = @(); Blocked = $true }

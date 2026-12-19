@@ -130,6 +130,11 @@ uint64_t boss_battle_campaign_save_source(uint64_t save);
 int boss_battle_campaign_held(void);
 /* The live play data the snapshot reads, for the log; 0 when there is none. */
 uint64_t boss_battle_campaign_play_data(void);
+/* The game context of the scene on screen; 0 at the title. */
+void boss_battle_campaign_show(uint64_t context);
+/* Its working play data (BOSS_BATTLE_PLAY_DATA_BYTES) and the DATA slot it is saved to (-1: none); 0 when no save is loaded.
+ * Only reads. */
+uint64_t boss_battle_campaign_live(int *data_slot);
 void boss_battle_campaign_reset(void);
 
 /* 1 from a successful begin until the campaign is put back: campaign saves and trophies are off limits. */

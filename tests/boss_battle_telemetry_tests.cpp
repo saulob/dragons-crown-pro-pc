@@ -243,6 +243,15 @@ void TestIntegrity() {
     boss_battle_telemetry_attempt_begin(&start);
     boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
     CHECK(captured.finished[1].ineligible == 0 && game.save == 0);
+
+    // The party was not seated yet when the session began.
+    Reset();
+    game.save = -1;
+    boss_battle_telemetry_session_begin();
+    game.save = 0;
+    boss_battle_telemetry_attempt_begin(&start);
+    boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
+    CHECK(captured.finished[0].save_integrity == 0 && captured.finished[0].ineligible == 0);
 }
 
 // The engine runs a fixed number of simulation ticks per second whatever it draws (Native 120 FPS repeats a tick's
@@ -617,6 +626,18 @@ void TestStages() {
     boss_battle_telemetry_scene(5, 12, 0);
     CHECK(stages.size() == 8 && stages[7].class_index == -1 && stages[7].level == 0);
 
+    // Player 1 not seated on the first frame: the integrity is read again at the end; marks seen at the start stay.
+    game.save = -1;
+    boss_battle_telemetry_scene(2, 13, 0);
+    game.save = 0;
+    boss_battle_telemetry_scene(5, 13, 0);
+    CHECK(stages.size() == 9 && stages[8].save_integrity == 0 && stages[8].ineligible == 0);
+    game.save = -1;
+    boss_battle_telemetry_scene(2, 14, 0);
+    boss_battle_telemetry_scene(5, 14, 0);
+    CHECK(stages.size() == 10 && stages[9].ineligible == BOSS_BATTLE_INELIGIBLE_INTEGRITY_UNKNOWN);
+    game.save = 0;
+
     const Json json = bt::StageJson(stages[0], "1.6.0");
     CHECK(json["kind"].as_string() == "stage" && json["outcome"].as_string() == "clear" && json["round"].as_int() == 3);
     CHECK(json["class"].as_string() == "elf" && json["level"].as_int() == 31 && json["eligible"].as_bool());
@@ -625,7 +646,7 @@ void TestStages() {
     boss_battle_telemetry_set_sink(nullptr);
     boss_battle_telemetry_scene(2, 3, 0);
     boss_battle_telemetry_scene(5, 3, 0);
-    CHECK(stages.size() == 8);
+    CHECK(stages.size() == 10);
 }
 
 void TestTrophyEvents() {

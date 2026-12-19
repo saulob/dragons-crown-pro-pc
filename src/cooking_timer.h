@@ -40,6 +40,9 @@ int cooking_timer_available(void);
 void cooking_timer_camp_frame(uint64_t timer, int frames_left, int cooking, int remote);
 /* Called once per camp, the first time the countdown was actually held. */
 void cooking_timer_set_assist_observer(void (*observer)(void));
+/* Connects the camp's two observers and the timer's views of the camp, for every platform's startup: `ai_assist` hears the
+ * first dish an AI companion serves in a camp, `timer_assist` the first held decrement. Either may be null. */
+void cooking_assist_wire(void (*ai_assist)(void), void (*timer_assist)(void));
 
 typedef struct {
     uint64_t timer;

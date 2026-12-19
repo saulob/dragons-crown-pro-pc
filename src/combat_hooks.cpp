@@ -190,11 +190,18 @@ Fighter RemoteSeatFighter(uint64_t seats, int slot) {
 }
 
 Fighter BeneficiaryFighter(uint64_t seats, uint64_t unit_or_owner) {
-    if (!seats || !unit_or_owner) return {Fighter::Status::kUnknown};
-    if (OwnedBy(unit_or_owner)) return LocalFighter(seats, unit_or_owner);
-    const auto unit = ReadGuest<uint64_t>(unit_or_owner + cheats::kOwnerUnitOffset);
-    if (unit && OwnedBy(unit) == unit_or_owner) return LocalFighter(seats, unit);
-    return {Fighter::Status::kUnknown};
+    if (!unit_or_owner) return {Fighter::Status::kUnknown};
+    uint64_t unit = unit_or_owner, owner = OwnedBy(unit);
+    if (!owner) {
+        unit = ReadGuest<uint64_t>(unit_or_owner + cheats::kOwnerUnitOffset);
+        owner = unit ? OwnedBy(unit) : 0;
+        if (owner != unit_or_owner) return {Fighter::Status::kUnknown};
+    }
+    if (seats) return LocalFighter(seats, unit);
+    // Before the party is known, an enemy or an object is still not a player's character.
+    return ReadGuest<uint32_t>(owner + cheats::kOwnerCategoryOffset) & cheats::kHumanPlayerCategory
+               ? Fighter{Fighter::Status::kUnknown}
+               : Fighter{};
 }
 
 bool IsEnemyUnit(uint64_t unit) {

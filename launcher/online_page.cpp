@@ -262,7 +262,8 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
         characters_pending_ = false;
         const bool final = message.code == "ok" || message.code == "bad_request" || message.code == "not_participating";
         if (message.code == "ok") {
-            character_sync::WriteSent(user_dir_, account, signature);
+            if (!character_sync::WriteSent(user_dir_, account, signature))
+                std::printf("Leaderboards: the lobby accepted the characters but this PC could not record it\n");
             std::printf("Leaderboards: characters synced, %lld character(s)%s\n", (long long)message.body["characters"].as_int(),
                         message.body["changed"].as_bool() ? "" : " (unchanged)");
         } else {

@@ -95,7 +95,7 @@ The launcher's **Leaderboards** page, right below Online, ranks players and indi
 - **Part of Online Play**: with Online Play on, **Leaderboard Participation** (On by default) and the notice confirmed once, your Online name, eligible results and trophy collection appear publicly. Participation Off removes you from every board on the server and keeps your records for when you turn it back on. Online Play Off just stops sending.
 - **Clean Play Only** for competitive boards: no gameplay cheats or Editor changes, a known character integrity. Cosmetic changes (the Appearance Editor included), graphics and 120 FPS never matter. Cheats stay yours to use outside competition. Integrity flags are a signal from official clients, not tamper-proof anti-cheat.
 - **Combat Statistics** ranks Total Damage, Highest Hit, Enemies Defeated, Critical Hits and Damage Taken. Gold earned over time, score, time played and Labyrinth floors remain outside the rankings.
-- Character integrity reads Clean Character (green), Editor Used, Cheats Used or Cheats & Editor Used (red), or Unknown Character Integrity (grey). Only a Clean Character ranks; any character can still play online where the online service allows it.
+- Character integrity reads Clean Character (green), Editor Used, Cheats Used or Cheats & Editor Used (red), or Unknown Character Integrity (grey). A character saved to another DATA slot is the same character and keeps its integrity; a New Game starts new characters that inherit none, and what they do before their first save waits for that save. Only a Clean Character ranks; any character can still play online where the online service allows it.
 
 See [docs/ONLINE.md](docs/ONLINE.md#leaderboards) and [docs/LAUNCHER.md](docs/LAUNCHER.md#leaderboards).
 
