@@ -1133,9 +1133,10 @@ Snapshot ReadSnapshot(const std::filesystem::path& user_dir) {
         return snapshot;
     }
     std::vector<IntegrityUnknown> reasons;
-    for (const Character& c : snapshot.characters) {
+    for (Character& c : snapshot.characters) {
         const auto it = unknown.find(c.id);
-        reasons.push_back(it == unknown.end() ? IntegrityUnknown::kNone : it->second);
+        c.unknown = it == unknown.end() ? IntegrityUnknown::kNone : it->second;
+        reasons.push_back(c.unknown);
     }
     // Logged when it changes: the periodic sync reads the saves again after every game save.
     static std::mutex logged_lock;

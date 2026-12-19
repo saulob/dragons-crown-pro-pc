@@ -353,26 +353,42 @@ void Sender::Publish(Json event) {
     Take(false, std::move(event));
 }
 
+void Sender::StageFinished(const BossBattleTelemetryStage& stage) {
+    if (!stage_hold_ || !stage_hold_(stage)) Publish(StageJson(stage, version_));
+}
+
+void Sender::PublishStage(BossBattleTelemetryStage stage) {
+    stage.ineligible = boss_battle_telemetry_ineligible(stage.save_integrity, stage.attempt_flags, 0, 1);
+    Publish(StageJson(stage, version_));
+}
+
 size_t Sender::pending() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return queue_.Pending();
 }
 
-void Sender::Step() {
+bool Sender::Store(uint64_t now) {
     std::vector<Inbox> taken;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         taken.swap(inbox_);
     }
-    const uint64_t now = now_ms_();
-    if (!taken.empty()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (Inbox& item : taken) {
-            if (item.open) queue_.Open(std::move(item.event), now);
-            else queue_.Finish(std::move(item.event), now);
-        }
-        if (!queue_.Save()) std::printf("Boss Battle Telemetry: the waiting results could not be saved\n");
+    if (taken.empty()) return true;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (Inbox& item : taken) {
+        if (item.open) queue_.Open(std::move(item.event), now);
+        else queue_.Finish(std::move(item.event), now);
     }
+    return queue_.Save();
+}
+
+bool Sender::Settle() {
+    return Store(now_ms_());
+}
+
+void Sender::Step() {
+    const uint64_t now = now_ms_();
+    if (!Store(now)) std::printf("Boss Battle Telemetry: the waiting results could not be saved\n");
     Deliver(now);
 }
 
@@ -467,7 +483,7 @@ void OnRunFinished(const BossBattleTelemetryRun* run) {
 }
 
 void OnStageFinished(const BossBattleTelemetryStage* stage) {
-    if (const auto& sender = Current()) sender->Publish(StageJson(*stage, sender->version()));
+    if (const auto& sender = Current()) sender->StageFinished(*stage);
 }
 
 } // namespace

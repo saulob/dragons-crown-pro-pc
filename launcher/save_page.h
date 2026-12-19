@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "character_integrity.h"
 #include "game_profile.h"
 #include "page_activation.h"
 #include "save_backup.h"
@@ -77,6 +78,7 @@ private:
     std::string installed_label_;
     std::vector<DiscoveredSave> saves_;
     std::vector<int> character_integrity_;
+    std::vector<IntegrityUnknown> character_unknown_;
     std::optional<int> shared_integrity_;
     std::vector<size_t> visible_;
     std::vector<BackupInfo> backups_;

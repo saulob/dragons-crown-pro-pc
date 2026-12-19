@@ -2985,7 +2985,8 @@ private:
                     snapshot.combat.push_back({record.id, known ? character->name : std::string{},
                                                character_sync::ClassWire(record.klass), record.totals,
                                                known && character->integrity >= 0 ? std::optional<int>(character->integrity)
-                                                                                  : std::nullopt});
+                                                                                  : std::nullopt,
+                                               known ? IntegrityUnknownHelp(character->unknown) : nullptr});
                 }
             }
             if (app0.empty()) return snapshot;

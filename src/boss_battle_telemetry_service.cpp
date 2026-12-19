@@ -307,10 +307,12 @@ character_sync::RuntimeIdentity ResolveCombatIdentity(const std::string& native)
     if (published.id.empty() && reported.insert(native).second)
         std::printf("Combat Statistics: character %.8s not identified (%s)\n", native.c_str(),
                     published.ambiguous ? "two characters of the save share its game identity" : "not in the saved file yet");
+    else if (!published.id.empty() && reported.erase(native))
+        std::printf("Combat Statistics: character %.8s identified as %.9s\n", native.c_str(), published.id.c_str());
     return published;
 }
 
-std::filesystem::path g_combat_dir;
+std::filesystem::path g_combat_dir, g_stage_dir;
 boss_telemetry::Sender* g_combat_sender = nullptr;
 bool g_online_combat = false;
 
@@ -466,11 +468,9 @@ std::vector<combat::Record> RecordsOf(Adventure& run) {
         const auto native = character_sync::IdentityOf(character.identity, character.klass);
         if (!native) continue;
         const auto identity = ResolveCombatIdentity(*native);
-        if (identity.ambiguous || (!identity.id.empty() && !character.published.empty() && character.published != identity.id)) {
-            character.conflicting_identity = true;
-            continue;
-        }
-        if (identity.id.empty()) continue;
+        const auto owner = combat::OwnerOfTotals(character.published, identity);
+        character.conflicting_identity = owner == combat::TotalsOwner::kConflicting;
+        if (owner != combat::TotalsOwner::kNamed) continue;
         character.published = identity.id;
         candidates.push_back({identity.id, character.klass, character.totals});
     }
@@ -570,8 +570,33 @@ void ResolveWaitingCombat(bool ended) {
         std::puts("Combat Statistics: the resolved totals could not be removed; they are checked again later and count once");
 }
 
-// The totals of characters the campaign has not saved yet; returns how many were kept.
-int KeepUnsavedTotals(const Adventure& run) {
+std::weak_ptr<boss_telemetry::Sender> g_stage_sender;
+std::string g_stage_account;
+
+void ResolveWaitingStages(bool ended) {
+    const std::shared_ptr<boss_telemetry::Sender> sender = g_stage_sender.lock();
+    if (!sender) return;
+    const combat::ResolvedStages resolved = combat::ResolveWaitingStages(g_stage_dir, g_stage_account, ended);
+    for (const BossBattleTelemetryStage& stage : resolved.named) {
+        std::printf("Boss Battle Telemetry: stage %.8s belongs to a saved character now (integrity %s)\n", stage.id,
+                    combat::IntegrityText(stage.save_integrity).c_str());
+        sender->PublishStage(stage);
+    }
+    for (const BossBattleTelemetryStage& stage : resolved.unnamed) {
+        std::printf("Boss Battle Telemetry: stage %.8s has no saved character; it is sent without one and does not rank\n", stage.id);
+        sender->PublishStage(stage);
+    }
+    if (resolved.empty()) return;
+    if (!sender->Settle()) {
+        std::puts("Boss Battle Telemetry: the resolved stage results could not be queued; they stay waiting");
+        return;
+    }
+    if (!combat::ForgetWaitingStages(g_stage_dir, resolved))
+        std::puts("Boss Battle Telemetry: the resolved stage results could not be removed; they are sent again later and count once");
+}
+
+// The totals of characters the campaign's save does not name yet; returns how many were kept.
+int KeepUnsavedTotals(const Adventure& run, const std::vector<combat::Record>& records) {
     auto campaign = character_sync::KnownCampaign(run.campaign);
     char title[16], dir[33];
     if (!campaign || run.incomplete || !runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir))) return 0;
@@ -579,13 +604,16 @@ int KeepUnsavedTotals(const Adventure& run) {
     const bool eligible = !combat::IneligibleReason(EligibilityOf(run));
     int kept = 0;
     for (const FighterRecord& character : run.characters) {
-        if (character.klass < 0 || character.conflicting_identity || !character.published.empty()) continue;
+        if (character.klass < 0 || character.conflicting_identity) continue;
+        if (!character.published.empty() && std::ranges::find(records, character.published, &combat::Record::id) != records.end()) continue;
         const auto native = character_sync::IdentityOf(character.identity, character.klass);
-        if (!native || std::ranges::none_of(character.totals, [](const auto& value) { return value.value_or(0) > 0; })) continue;
+        if (!native || combat::OwnerOfTotals(character.published, ResolveCombatIdentity(*native)) != combat::TotalsOwner::kWaiting) continue;
+        if (std::ranges::none_of(character.totals, [](const auto& value) { return value.value_or(0) > 0; })) continue;
         const bool written = combat::KeepWaitingTotals(g_combat_dir, {boss_telemetry::NewEventId(), title, dir, *native, character.klass,
                                                                      character.totals, eligible, *campaign});
-        std::printf("Combat Statistics: %s %.8s is not saved yet; its totals %s\n", character_sync::ClassWire(character.klass),
-                    native->c_str(), written ? "wait for its first save" : "could not be kept");
+        std::printf("Combat Statistics: %s %.8s is not named by the save yet; its totals %s\n",
+                    character_sync::ClassWire(character.klass), native->c_str(),
+                    written ? "wait for the game's next save" : "could not be kept");
         kept += written;
     }
     return kept;
@@ -597,8 +625,9 @@ void FinishCombat(Adventure& run, const char* how) {
         std::puts("Combat Statistics: remote results unavailable; the host did not send them");
     if (!run.recorded && !run.overflow) return;
     const std::vector<combat::Record> records = RecordsOf(run);
+    const int kept = KeepUnsavedTotals(run, records);
     const auto unresolved = std::ranges::count_if(run.characters, [](const FighterRecord& fighter) { return fighter.klass >= 0; })
-                            - std::ptrdiff_t(records.size()) - KeepUnsavedTotals(run);
+                            - std::ptrdiff_t(records.size()) - kept;
     if (unresolved) std::printf("Combat Statistics: %td character(s) without a unique identity; their totals were skipped\n", unresolved);
     std::vector<std::string> reasons;
     const std::vector<combat::Record> ranked = RankedOf(run, records, &reasons);
@@ -608,7 +637,8 @@ void FinishCombat(Adventure& run, const char* how) {
     LogTotals(run);
     if (run.incomplete || records.empty()) {
         ClearCheckpoint(run);
-        std::puts("Combat Statistics: incomplete adventure, kept out of the local and competitive records");
+        std::puts(kept ? "Combat Statistics: the adventure is recorded once the save names its characters"
+                       : "Combat Statistics: incomplete adventure, kept out of the local and competitive records");
         return;
     }
     const combat::Saved saved = combat::AddLocalRecords(g_combat_dir, records, run.id);
@@ -823,7 +853,10 @@ void FollowCampaign() {
         g_integrity_marks.fetch_add(1, std::memory_order_relaxed);
     }
     if (const uint32_t seconds = character_sync::LivePlayTime(); seconds) g_campaign_seconds.store(seconds, std::memory_order_relaxed);
-    if (g_campaign_saved.exchange(false) || began) ResolveWaitingCombat(false);
+    if (g_campaign_saved.exchange(false) || began) {
+        ResolveWaitingCombat(false);
+        ResolveWaitingStages(false);
+    }
 }
 
 static_assert(character_sync::kLivePlayDataSize == BOSS_BATTLE_PLAY_DATA_BYTES);
@@ -920,6 +953,23 @@ int LocalCharacterIntegrity() {
     const int slot = runtime_online_active() ? online::room_view().slot : 0;
     const auto id = seats && party::ValidSlot(slot) ? SeatCharacter(seats, slot) : std::nullopt;
     return id ? ResultIntegrity(Integrity(*id), -1) : ResultIntegrity(std::nullopt, Integrity(""));
+}
+
+// A stage ended by a character the save does not name yet waits for it. A cheat during the stage already decides it.
+bool HoldStage(const BossBattleTelemetryStage& stage) {
+    if (stage.save_integrity >= 0 || stage.attempt_flags) return false;
+    const uint64_t seats = g_party_seats.load(std::memory_order_relaxed);
+    const int slot = runtime_online_active() ? online::room_view().slot : 0;
+    const auto native = seats && party::ValidSlot(slot) ? SeatCharacter(seats, slot) : std::nullopt;
+    auto campaign = character_sync::LiveCampaign();
+    char title[16], dir[33];
+    if (!native || !campaign || !ResolveCombatIdentity(*native).id.empty() ||
+        !runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir)))
+        return false;
+    if (const uint32_t seconds = g_campaign_seconds.load(std::memory_order_relaxed)) campaign->play_time = seconds;
+    if (!combat::KeepWaitingStage(g_stage_dir, {g_stage_account, title, dir, *native, std::move(*campaign), stage, 0})) return false;
+    std::printf("Boss Battle Telemetry: stage %.8s waits for the save to name character %.8s\n", stage.id, native->c_str());
+    return true;
 }
 
 void RecoverInterruptedAdventure() {
@@ -1100,6 +1150,7 @@ extern "C" void boss_battle_telemetry_service_start(const char* settings_file, c
     if (!share && !publish) {
         if (std::filesystem::remove(file, error))
             std::printf("Boss Battle Telemetry: sharing is off; results waiting for delivery were discarded\n");
+        combat::DiscardWaitingStages(dir);
         boss_telemetry::Install(nullptr);
         return;
     }
@@ -1127,7 +1178,13 @@ extern "C" void boss_battle_telemetry_service_start(const char* settings_file, c
     std::printf("Boss Battle Telemetry: statistics %s, leaderboards %s, %zu result(s) waiting for delivery\n",
                 share ? "on" : "off", publish ? "on" : "off", sender->pending());
     sender->StartThread();
+    if (!publish) combat::DiscardWaitingStages(dir);
     if (publish) {
+        g_stage_dir = dir;
+        g_stage_account = std::to_string(identity.account);
+        g_stage_sender = sender;
+        sender->SetStageHold(HoldStage);
+        ResolveWaitingStages(true);
         char np[16];
         int32_t trophies = 0;
         if (trophy_runtime_set_info(np, sizeof(np), &trophies)) {

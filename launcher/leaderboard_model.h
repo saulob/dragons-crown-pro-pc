@@ -250,6 +250,7 @@ struct CombatCharacter {
     std::string name, klass;
     combat::Totals totals{}; // nullopt: no record of that metric, which is not 0
     std::optional<int> integrity; // this character's own (local records only); empty when unknown
+    const char* unknown = nullptr; // why it is unknown, drawn through Tr
 };
 struct MyRecords {
     std::string name;

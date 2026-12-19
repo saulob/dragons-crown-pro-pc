@@ -252,6 +252,31 @@ void TestIntegrity() {
     boss_battle_telemetry_attempt_begin(&start);
     boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
     CHECK(captured.finished[0].save_integrity == 0 && captured.finished[0].ineligible == 0);
+
+    // The character was not saved when the fight began and is when it ends: the result is read again at the end.
+    Reset();
+    game.save = -1;
+    boss_battle_telemetry_session_begin();
+    boss_battle_telemetry_attempt_begin(&start);
+    game.save = 0;
+    boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
+    CHECK(captured.finished[0].save_integrity == 0 && captured.finished[0].ineligible == 0);
+
+    // Nobody can be told at the end, or a cheat changed a value during the fight: the result stays unranked.
+    Reset();
+    game.save = -1;
+    boss_battle_telemetry_session_begin();
+    boss_battle_telemetry_attempt_begin(&start);
+    boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
+    CHECK(captured.finished[0].ineligible == BOSS_BATTLE_INELIGIBLE_INTEGRITY_UNKNOWN);
+    Reset();
+    game.save = -1;
+    boss_battle_telemetry_session_begin();
+    boss_battle_telemetry_attempt_begin(&start);
+    boss_battle_telemetry_cheat_used();
+    game.save = 0;
+    boss_battle_telemetry_attempt_end(BOSS_BATTLE_TELEMETRY_WIN, 60, 1000, 2000);
+    CHECK(captured.finished[0].ineligible == BOSS_BATTLE_INELIGIBLE_CHEAT_USED);
 }
 
 // The engine runs a fixed number of simulation ticks per second whatever it draws (Native 120 FPS repeats a tick's

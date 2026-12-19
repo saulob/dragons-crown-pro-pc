@@ -113,6 +113,7 @@ private:
     std::optional<net::Json> characters_body_;
     // Each synced character's own integrity, read with the characters.
     std::vector<int> character_integrity_;
+    std::vector<IntegrityUnknown> character_unknown_;
     bool character_integrity_read_ = false;
     int updated_minutes_ = -1;
     std::string updated_text_;

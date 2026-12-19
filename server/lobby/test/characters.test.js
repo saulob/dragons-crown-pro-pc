@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Leaderboards, LEADERBOARDS_FORMAT } from '../src/leaderboards.js';
+import { Leaderboards, LEADERBOARDS_FORMAT, RANKING_FRESH_MS } from '../src/leaderboards.js';
 import { makeLobby } from './harness.js';
 
 const GAME = { version: '1.6.0', platform: 'Windows', online_protocol: 1, integrity_flags: 0 };
@@ -113,6 +113,103 @@ test('DCP-65HD6C: a later snapshot never takes back a character\'s reported chea
   sync(a, [character(1, { name: 'Clean', level: 31, integrity: null }), character(2, { name: 'Cheat', level: 51, integrity: 0 }),
     character(3, { name: 'Edited', level: 41, integrity: 0 }), character(4, { name: 'Unknown', level: 21 })]);
   assert.deepEqual(env.host.sql.all('SELECT id, synced FROM lb_characters ORDER BY id'), rows);
+});
+
+test('LEGACY-INTEGRITY-RECOVERY-E8C4F7: a recovered character ranks from then on; earlier results and proven marks stay as they were', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice', { version: '2.1.0' });
+  const me = () => a.call('leaderboards.me');
+  const combat = (n, id = hex32()) => {
+    const entry = { id: charId(n), class: 'amazon', total_damage: '3700683', highest_hit: '11235', enemies_defeated: '68',
+      critical_hits: '140', damage_taken: '1555' };
+    const reply = a.call('leaderboards.combat', { events: [{ id, kind: 'combat', format: 2, integrity: 0, attempt_flags: 0, publish: true,
+      characters: [entry] }] });
+    assert.equal(reply.code, 'ok', JSON.stringify(reply));
+    const { status, reason } = reply.results[0];
+    return reason ? `${status}/${reason}` : status;
+  };
+  const amazon = (n, integrity) => character(n, { class: 'amazon', integrity });
+  const unknown = stage({ round: 17, class: 'amazon', integrity: null, eligible: false, ineligible: ['integrity_unknown'] });
+  sync(a, [amazon(1, 1), amazon(2, null)]);
+  assert.deepEqual([combat(1), combat(2)], ['rejected/integrity', 'rejected/integrity']);
+  assert.equal(report(a, [unknown])[0].status, 'accepted');
+  assert.deepEqual([me().players.stages_cleared, me().notes.integrity_unknown], [0, 1]);
+
+  sync(a, [amazon(1, 0), amazon(2, 0)]);
+  assert.deepEqual(me().characters.map((c) => [c.name, c.integrity]), [['Hero1', 1], ['Hero2', 0]]);
+  assert.equal(report(a, [{ ...unknown, integrity: 0, eligible: true, ineligible: [] }])[0].status, 'duplicate');
+  assert.equal(me().players.stages_cleared, 0);
+  const clear = stage({ round: 17, class: 'amazon' });
+  assert.deepEqual([report(a, [clear])[0].status, report(a, [clear])[0].status], ['accepted', 'duplicate']);
+  assert.equal(me().players.stages_cleared, 1);
+  const batch = hex32();
+  assert.deepEqual([combat(2, batch), combat(2, batch), combat(1)], ['accepted', 'duplicate', 'rejected/integrity']);
+  const ranked = () => board(a, { board: 'total_damage' }).rows.map((r) => [r.character, r.total_damage]);
+  assert.deepEqual(ranked(), [['Hero2', '3700683']]);
+
+  // An older build on the same account still tells the lobby the character is unknown: nothing is lost or added.
+  sync(a, [amazon(1, null), amazon(2, null)]);
+  assert.deepEqual([combat(1), combat(2)], ['rejected/integrity', 'rejected/integrity']);
+  assert.deepEqual(ranked(), [['Hero2', '3700683']]);
+});
+
+test('LEGACY-INTEGRITY-MIGRATION-SAFETY-C9F3A7: a restored old file cannot lower a proven mark; a stage sent late or twice counts once', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice', { version: '2.1.0' });
+  const me = () => a.call('leaderboards.me');
+  const amazon = (n, integrity) => character(n, { class: 'amazon', integrity });
+  const marks = () => me().characters.map((c) => [c.name, c.integrity]);
+  sync(a, [amazon(1, 1), amazon(2, 0)]);
+  // An old file put back after the cheat, then a build without any history: clean, then unknown.
+  sync(a, [amazon(1, 0), amazon(2, 0)]);
+  sync(a, [amazon(1, null), amazon(2, 0)]);
+  assert.deepEqual(marks(), [['Hero1', 1], ['Hero2', 0]]);
+
+  // A stage kept for hours, sent again after a lost answer, and one older than the lobby keeps.
+  const clear = stage({ round: 17, class: 'amazon', age_ms: 6 * 3600 * 1000 });
+  assert.deepEqual([report(a, [clear])[0].status, report(a, [clear])[0].status], ['accepted', 'duplicate']);
+  assert.equal(me().players.stages_cleared, 1);
+  const stale = report(a, [stage({ round: 17, class: 'amazon', age_ms: 15 * 24 * 3600 * 1000 })])[0];
+  assert.deepEqual([stale.status, stale.reason], ['rejected', 'expired']);
+  assert.equal(me().players.stages_cleared, 1);
+
+  // Held results resolved as unknown or as a character with a cheat do not rank, whatever the stage's own marks said.
+  const marked = stage({ round: 18, class: 'amazon', integrity: 1, eligible: false, ineligible: ['save_cheats'] });
+  const unnamed = stage({ round: 19, class: 'amazon', integrity: null, eligible: false, ineligible: ['integrity_unknown'] });
+  assert.deepEqual(report(a, [marked, unnamed]).map((r) => r.status), ['accepted', 'accepted']);
+  assert.equal(me().players.stages_cleared, 1);
+});
+
+test('LEGACY-INTEGRITY-VALIDATION-FIX-F9C4B7: an accepted result is counted at once and reaches a board read just before it once, after its cache', () => {
+  const env = makeLobby();
+  const a = player(env, 'Alice', { version: '2.1.0' });
+  const me = () => a.call('leaderboards.me');
+  const time = () => env.connect('198.51.100.250').hello({ ...GAME, name: 'Clock' }).time;
+  sync(a, [character(1, { class: 'amazon' })]);
+  const read = () => ({ damage: board(a, { board: 'total_damage' }), cleared: board(a, { board: 'stages_cleared' }) });
+  const rows = ({ damage, cleared }) => [damage.rows.map((r) => [r.character, r.total_damage]), cleared.rows.map((r) => r.count)];
+  assert.equal(me().players.stages_cleared, 0);
+  const before = read();
+  assert.deepEqual(rows(before), [[], []]);
+
+  env.advance(1000);
+  const clear = stage({ round: 17, class: 'amazon' });
+  const batch = { id: hex32(), kind: 'combat', format: 2, integrity: 0, attempt_flags: 0, publish: true, characters: [{ id: charId(1),
+    class: 'amazon', total_damage: '3700683', highest_hit: '1', enemies_defeated: '1', critical_hits: '1', damage_taken: '1' }] };
+  for (const status of ['accepted', 'duplicate']) {
+    assert.equal(report(a, [clear])[0].status, status);
+    assert.equal(a.call('leaderboards.combat', { events: [batch] }).results[0].status, status);
+  }
+  const counted = time();
+  assert.deepEqual([me().players.stages_cleared, me().combat.map((r) => r.total_damage)], [1, ['3700683']]);
+  const cached = read();
+  assert.deepEqual(rows(cached), [[], []]);
+  assert.ok(cached.damage.updated < counted && cached.cleared.updated < counted);
+
+  env.advance(RANKING_FRESH_MS);
+  const after = read();
+  assert.ok(after.damage.updated >= counted && after.cleared.updated >= counted);
+  assert.deepEqual(rows(after), [[['Hero1', '3700683']], [1]]);
 });
 
 test('RELEASE200-C8F491: Gold Held keeps reported cheat and Editor flags; unknown never clears them, and only gold is held back', () => {

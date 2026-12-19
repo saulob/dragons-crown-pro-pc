@@ -102,6 +102,13 @@ public:
     void RunFinished(const BossBattleTelemetryRun& run);
     // Leaderboards-only events (a stage end, a trophy, the trophy set): queued only with `publish`.
     void Publish(Json event);
+    // A stage end the hold keeps is not queued: its keeper hands it to PublishStage once its character is known.
+    using StageHold = std::function<bool(const BossBattleTelemetryStage&)>;
+    void SetStageHold(StageHold hold) { stage_hold_ = std::move(hold); }
+    void StageFinished(const BossBattleTelemetryStage& stage);
+    void PublishStage(BossBattleTelemetryStage stage);
+    // Moves what was published into the queue file; false when the file could not be written.
+    bool Settle();
     void Step();
     void StartThread();
     uint64_t next_try_ms() const { return next_try_ms_; }
@@ -114,6 +121,7 @@ private:
         bool open;
         Json event;
     };
+    bool Store(uint64_t now);
     void Deliver(uint64_t now);
     void Run();
     void Take(bool open, Json event);
@@ -122,6 +130,7 @@ private:
     Transport transport_;
     std::string version_;
     std::function<uint64_t()> now_ms_;
+    StageHold stage_hold_; // game thread only
     Consent consent_;
     mutable std::mutex mutex_;
     std::condition_variable wake_;

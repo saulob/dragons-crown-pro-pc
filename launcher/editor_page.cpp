@@ -154,6 +154,12 @@ std::optional<int> EditorPage::CharacterIntegrityOf(const CharacterView& persist
     return state->integrity;
 }
 
+const char* EditorPage::UnknownHelpOf(const CharacterView* persisted) const {
+    if (!persisted) return nullptr;
+    const auto state = std::ranges::find(integrity_, persisted->record_offset, &CharacterState::record_offset);
+    return state == integrity_.end() ? nullptr : IntegrityUnknownHelp(state->why);
+}
+
 std::optional<int> EditorPage::SelectedIntegrity() const {
     const CharacterView* persisted = PersistedCharacter();
     return persisted ? CharacterIntegrityOf(*persisted) : std::nullopt;
@@ -757,7 +763,7 @@ void EditorPage::DrawCharacterList(trg::Ui& ui) {
         const CharacterView* persisted =
             edit_ ? edit_->persisted().Character(selected_slot_, character.slot) : nullptr;
         const std::optional<int> integrity = persisted ? CharacterIntegrityOf(*persisted) : std::nullopt;
-        DrawIntegrityInline(ui, ImVec2(text_x, origin.y + pad + 42.0f * scale), integrity, true);
+        DrawIntegrityInline(ui, ImVec2(text_x, origin.y + pad + 42.0f * scale), integrity, true, UnknownHelpOf(persisted));
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
@@ -1373,7 +1379,8 @@ void EditorPage::DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& i
     }
     const auto status = leaderboards::DescribeIntegrity(integrity);
     DrawIntegrityInline(ui, ImVec2(at.x, at.y + line.height + 2.0f * ui.scale()), integrity, true,
-                        status.tone == leaderboards::IntegrityTone::kIneligible ? kEditedCharacterPlayHelp : nullptr);
+                        status.tone == leaderboards::IntegrityTone::kIneligible ? kEditedCharacterPlayHelp
+                                                                                : UnknownHelpOf(PersistedCharacter()));
 }
 
 void EditorPage::DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look) {

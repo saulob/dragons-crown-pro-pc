@@ -47,6 +47,13 @@ $integrityUnits = @(
     @{ Source = 'launcher/character_integrity.cpp'; Target = 'dcp_launcher_core' }
     @{ Source = 'launcher/combat_records.cpp'; Target = 'dcp_launcher_core' }
     @{ Source = 'launcher/launcher.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'src/boss_battle_telemetry_sender.cpp'; Target = 'dragons_crown_pro' }
+    @{ Source = 'launcher/incident_report.cpp'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/integrity_badge.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'launcher/save_page.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'launcher/editor_page.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'launcher/online_page.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'launcher/leaderboard_page.cpp'; Target = 'dcp_launcher' }
 )
 $units = @(
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
@@ -67,6 +74,7 @@ $entries = if ($LASTEXITCODE -eq 0 -and $json) { @($json | ConvertFrom-Json) } e
 $work = Join-Path ([IO.Path]::GetTempPath()) "dcp-touchscreen-compile-$PID"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
+    $running = New-Object System.Collections.Generic.List[object]
     $jobs = @(for ($i = 0; $i -lt $units.Count; $i++) {
             $unit = $units[$i]
             $entry = $entries | Where-Object { ($_.file -replace '\\', '/').EndsWith("/$($unit.Source)") -and
@@ -80,8 +88,10 @@ try {
             $line = $entry.command -replace ' -MD ', ' ' -replace ' -MT \S+', ' ' -replace ' -MF \S+', ' ' -replace ' -o \S+', " -o `"$object`""
             $script = Join-Path $work "unit$i.cmd"
             [IO.File]::WriteAllText($script, "@echo off`r`ncd /d `"$($entry.directory)`"`r`n$line`r`n")
+            while (@($running | Where-Object { -not $_.HasExited }).Count -ge 4) { Start-Sleep -Milliseconds 50 }
             $process = Start-Process -FilePath cmd.exe -ArgumentList @('/d', '/c', "`"$script`"") -WindowStyle Hidden -PassThru `
                 -RedirectStandardOutput (Join-Path $work "unit$i.out") -RedirectStandardError (Join-Path $work "unit$i.err")
+            $running.Add($process)
             $null = $process.Handle # without it ExitCode reads null once the process is gone
             [pscustomobject]@{ Unit = $unit; Process = $process; Object = $object; Index = $i; Command = $line }
         })

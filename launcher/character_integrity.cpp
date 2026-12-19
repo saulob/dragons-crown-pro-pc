@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <set>
 
 #include "character_sync.h"
@@ -36,13 +37,15 @@ namespace {
 constexpr uint32_t kMagic = 0x49504344; // "DCPI"
 constexpr uint32_t kVersion = 1;
 constexpr uint32_t kScopedVersion = 2;
-constexpr uint32_t kCharacterUnresolvedVersion = 3;
-constexpr uint32_t kAwaitingSaveVersion = 4;
+// Versions 3 and 4 (unresolved marks on characters, awaiting marks) are only read.
+constexpr uint32_t kCurrentVersion = 5;
+constexpr uint32_t kOneOfThese = kIntegrityUnresolved | kIntegrityUnattributed;
 constexpr size_t kScopeChars = 32;
 constexpr size_t kTitleChars = 15;
 constexpr size_t kDirChars = 31;
 constexpr int kMarkAttempts = 3;
 constexpr auto kLockWait = std::chrono::milliseconds(1500);
+constexpr int kBackupNames = 8;
 
 void Put32(std::vector<uint8_t>& out, uint32_t value) {
     for (int i = 0; i < 4; ++i) out.push_back(uint8_t(value >> (8 * i)));
@@ -306,11 +309,9 @@ bool CharacterIntegrityStore::NarrowUnresolved(const SaveKey& key, std::span<con
 
 bool CharacterIntegrityStore::MigrateSaveWide(const SaveKey& key, std::span<const std::string> edited) {
     const uint32_t save_wide = SaveWideFlags(key);
-    // No character is proven: the save-wide mark stays, so every character of the container reads unknown rather than
-    // clean.
-    if (!save_wide || edited.empty()) return false;
+    if (!save_wide) return false;
     for (const std::string& id : edited) MarkScope(key, id, kIntegrityInventoryEditorUsed);
-    MarkScope(key, kSharedScope, save_wide | kIntegrityUnattributed);
+    MarkScope(key, kSharedScope, save_wide | kIntegrityUnattributed | (edited.empty() ? kIntegrityRecovered : 0));
     std::erase_if(entries_, [&](const auto& entry) { return entry.first == key; });
     return true;
 }
@@ -326,17 +327,21 @@ void CharacterIntegrityStore::Mark(const SaveKey& key, uint32_t bits) {
     }
 }
 
+uint32_t CharacterIntegrityStore::SerializedVersion() const {
+    const bool current = std::ranges::any_of(scoped_, [](const ScopedMark& mark) {
+        return mark.flags & (kIntegrityUnresolved | kIntegrityAwaitingSave | kIntegrityRecovered);
+    });
+    return current ? kCurrentVersion : scoped_.empty() ? kVersion : kScopedVersion;
+}
+
+std::filesystem::path CharacterIntegrityStore::WitnessPath() const {
+    return path_.string() + ".last";
+}
+
 std::vector<uint8_t> CharacterIntegrityStore::Serialize() const {
     std::vector<uint8_t> out;
     Put32(out, kMagic);
-    const bool character_unresolved = std::ranges::any_of(scoped_, [](const ScopedMark& mark) {
-        return mark.scope != kSharedScope && (mark.flags & kIntegrityUnresolved);
-    });
-    const bool awaiting = std::ranges::any_of(scoped_, [](const ScopedMark& mark) { return mark.flags & kIntegrityAwaitingSave; });
-    Put32(out, scoped_.empty() ? kVersion
-               : awaiting      ? kAwaitingSaveVersion
-               : character_unresolved ? kCharacterUnresolvedVersion
-                                      : kScopedVersion);
+    Put32(out, SerializedVersion());
     Put32(out, uint32_t(entries_.size()));
     for (const auto& [key, flags] : entries_) {
         PutText(out, key.title_id);
@@ -354,15 +359,53 @@ std::vector<uint8_t> CharacterIntegrityStore::Serialize() const {
     return out;
 }
 
+// Up to version 4 an unattributed cheat was kept on every character its container held. The file version, not the bits,
+// tells those from the ambiguous cheats this build records. Every cheat those builds left unattributed also marked the
+// shared scope; unresolved marks without it come from a lost lineage ledger and stay.
+CharacterIntegrityStore::Migration CharacterIntegrityStore::RecoverHistory(uint32_t version, std::vector<ScopedMark>& marks) {
+    Migration done;
+    if (version >= kCurrentVersion) return done;
+    std::set<SaveKey> collective;
+    for (const ScopedMark& mark : marks)
+        if (mark.scope == kSharedScope && (mark.flags & kIntegrityCheatUsed)) collective.insert(mark.save);
+    std::set<SaveKey> recovered;
+    for (ScopedMark& mark : marks) {
+        const bool shared = mark.scope == kSharedScope;
+        if (!shared && (mark.flags & kIntegrityKnownBits)) {
+            ++done.proven;
+            continue;
+        }
+        if (!collective.contains(mark.save) || !(mark.flags & kIntegrityUnresolved) || (mark.flags & kIntegrityAwaitingSave)) continue;
+        if (shared) {
+            mark.flags = (mark.flags & ~kIntegrityUnresolved) | kIntegrityUnattributed;
+            recovered.insert(mark.save);
+        } else if (mark.flags & kIntegrityUnattributed) {
+            mark.flags = (mark.flags & ~kOneOfThese) | kIntegrityRecovered;
+            ++done.recovered;
+            recovered.insert(mark.save);
+        }
+    }
+    for (ScopedMark& mark : marks)
+        if (mark.scope == kSharedScope && recovered.contains(mark.save)) mark.flags |= kIntegrityRecovered;
+    done.containers = int(recovered.size());
+    if (done.containers) done.from = version;
+    return done;
+}
+
 bool CharacterIntegrityStore::Parse(std::span<const uint8_t> bytes) {
+    return Read(bytes, true);
+}
+
+bool CharacterIntegrityStore::Read(std::span<const uint8_t> bytes, bool recover) {
+    problem_ = IntegrityUnknown::kStoreUnreadable;
     Cursor in(bytes);
     uint32_t magic = 0, version = 0, count = 0;
     if (!in.U32(magic) || magic != kMagic || !in.U32(version)) {
         error_ = "unrecognized online integrity data";
         return false;
     }
-    if (version != kVersion && version != kScopedVersion && version != kCharacterUnresolvedVersion &&
-        version != kAwaitingSaveVersion) {
+    if (version < kVersion || version > kCurrentVersion) {
+        if (version > kCurrentVersion) problem_ = IntegrityUnknown::kNewerVersion;
         error_ = "online integrity file version " + std::to_string(version) + " is not supported";
         return false;
     }
@@ -386,6 +429,7 @@ bool CharacterIntegrityStore::Parse(std::span<const uint8_t> bytes) {
         entries.emplace_back(std::move(key), flags);
     }
     std::vector<ScopedMark> scoped;
+    const uint32_t valid_bits = version < kCurrentVersion ? kIntegrityScopedBits & ~kIntegrityRecovered : kIntegrityScopedBits;
     if (version != kVersion) {
         if (!in.U32(count)) {
             error_ = "online integrity file is truncated";
@@ -400,7 +444,7 @@ bool CharacterIntegrityStore::Parse(std::span<const uint8_t> bytes) {
             const bool ordered =
                 scoped.empty() || std::tie(scoped.back().save, scoped.back().scope) < std::tie(mark.save, mark.scope);
             if (!ValidSaveKey(mark.save) || !ValidScope(mark.scope) || mark.flags == 0 ||
-                (mark.flags & ~kIntegrityScopedBits) != 0 || !ordered) {
+                (mark.flags & ~valid_bits) != 0 || !ordered) {
                 error_ = "online integrity file has a malformed entry";
                 return false;
             }
@@ -415,8 +459,11 @@ bool CharacterIntegrityStore::Parse(std::span<const uint8_t> bytes) {
         error_ = "online integrity file has trailing data";
         return false;
     }
+    migration_ = recover ? RecoverHistory(version, scoped) : Migration{};
+    version_ = version;
     entries_ = std::move(entries);
     scoped_ = std::move(scoped);
+    problem_ = IntegrityUnknown::kNone;
     error_.clear();
     return true;
 }
@@ -425,21 +472,97 @@ bool CharacterIntegrityStore::Load() {
     entries_.clear();
     scoped_.clear();
     error_.clear();
+    version_ = 0;
+    problem_ = IntegrityUnknown::kNone;
+    migration_ = {};
     bool readable = true;
     const std::optional<std::vector<uint8_t>> bytes = ReadAll(path_, readable);
     if (!readable) {
+        problem_ = IntegrityUnknown::kReadFailure;
         error_ = "the online integrity file cannot be read";
         return false;
     }
-    return !bytes || Parse(*bytes);
+    return !bytes || (Parse(*bytes) && MergeWitness());
+}
+
+// Marks only grow: whatever the last write held and this file lacks is added back, so an older file put back after a
+// character got a proven mark cannot recover that character again.
+bool CharacterIntegrityStore::MergeWitness() {
+    if (version_ >= kCurrentVersion) return true;
+    bool readable = true;
+    const std::optional<std::vector<uint8_t>> bytes = ReadAll(WitnessPath(), readable);
+    if (!readable) {
+        problem_ = IntegrityUnknown::kReadFailure;
+        error_ = "the last written online integrity marks cannot be read";
+        return false;
+    }
+    if (!bytes) return true;
+    CharacterIntegrityStore witness(WitnessPath());
+    if (!witness.Read(*bytes, false)) {
+        std::printf("Character integrity: the last written marks are ignored: %s\n", witness.error().c_str());
+        return true;
+    }
+    int added = 0;
+    for (const auto& [key, flags] : witness.entries_) {
+        if (flags & ~SaveWideFlags(key)) {
+            Mark(key, flags);
+            ++added;
+        }
+    }
+    for (const ScopedMark& mark : witness.scoped_) {
+        if (mark.flags & ~ScopeFlags(mark.save, mark.scope)) {
+            MarkScope(mark.save, mark.scope, mark.flags);
+            ++added;
+        }
+    }
+    if (added == 0) return true;
+    if (migration_.from == 0) migration_.from = version_;
+    migration_.restored += added;
+    return true;
+}
+
+bool CharacterIntegrityStore::KeepOriginal() const {
+    bool readable = true;
+    const std::optional<std::vector<uint8_t>> original = ReadAll(path_, readable);
+    if (!readable) {
+        error_ = "the online integrity file cannot be read to keep a copy of it";
+        return false;
+    }
+    if (!original) return true;
+    for (int n = 0; n < kBackupNames; ++n) {
+        std::filesystem::path backup = path_;
+        backup += ".v" + std::to_string(version_) + (n ? "." + std::to_string(n) : std::string()) + ".bak";
+        const std::optional<std::vector<uint8_t>> kept = ReadAll(backup, readable);
+        if (kept && *kept == *original) return true;
+        if (kept || !readable) continue;
+        std::string why;
+        if (WriteAtomic(backup, *original, why)) return true;
+        error_ = "the copy of the online integrity file could not be kept: " + why;
+        return false;
+    }
+    error_ = "the copy of the online integrity file could not be kept: every backup name is taken";
+    return false;
 }
 
 bool CharacterIntegrityStore::Save() const {
     if (!error_.empty()) return false;
+    const std::vector<uint8_t> bytes = Serialize();
+    const uint32_t written = SerializedVersion();
+    const bool upgrade = version_ != 0 && (migrated() || written > version_);
+    if (upgrade && !KeepOriginal()) return false;
     std::string why;
-    if (WriteAtomic(path_, Serialize(), why)) return true;
-    error_ = std::move(why);
-    return false;
+    if (!WriteAtomic(WitnessPath(), bytes, why) || !WriteAtomic(path_, bytes, why)) {
+        error_ = std::move(why);
+        return false;
+    }
+    if (migrated()) {
+        std::printf("Character integrity: store migrated from version %u to %u: %d character(s) and %d save(s) with only an old "
+                    "unattributed cheat are eligible again, %d proven mark(s) kept, %d mark(s) restored from the last write\n",
+                    migration_.from, written, migration_.recovered, migration_.containers, migration_.proven, migration_.restored);
+        migration_ = {};
+    }
+    version_ = written;
+    return true;
 }
 
 MarkResult MarkSaveIntegrity(const std::filesystem::path& user_dir, const SaveKey& key, uint32_t bits, std::string* error) {
@@ -535,7 +658,9 @@ bool KeepMarksOfLostLineage(const std::filesystem::path& user_dir) {
     const WriteLock lock(store.path());
     if (!lock.held() || !store.Load()) return false;
     for (const SaveKey& key : orphaned()) store.MarkScope(key, kSharedScope, kIntegrityUnresolved);
-    return store.Save();
+    if (!store.Save()) return false;
+    std::puts("Character integrity: store marks name nobody without their character ledger; the characters of their saves read as unknown");
+    return true;
 }
 
 std::optional<std::string> CharacterScope(const SaveModel& model, const CharacterView& character) {
@@ -866,8 +991,6 @@ void KeepPending(const std::filesystem::path& user_dir, const SaveKey& key, cons
     if (!kept) std::puts("Character integrity: the state before a cheat could not be kept; the next save settles it without that");
 }
 
-constexpr uint32_t kOneOfThese = kIntegrityUnresolved | kIntegrityUnattributed;
-
 enum class Placed { kNowhere, kUncertain, kMarked };
 
 // Gives a waiting cheat to what its campaign has saved since. `found` receives the characters it may have reached.
@@ -1037,9 +1160,10 @@ bool SettlePending(const std::filesystem::path& user_dir, const SaveKey& key, bo
 } // namespace
 
 std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
-                                                std::string_view title_id, std::string* error) {
-    const auto fail = [&](std::string why) -> std::optional<CharacterIntegrityStore> {
-        if (error) *error = std::move(why);
+                                                std::string_view title_id, std::string* error, IntegrityUnknown* why) {
+    const auto fail = [&](std::string text, IntegrityUnknown reason = IntegrityUnknown::kStoreUnreadable) -> std::optional<CharacterIntegrityStore> {
+        if (error) *error = std::move(text);
+        if (why) *why = reason;
         return std::nullopt;
     };
     if (title_id.empty()) return fail("no title");
@@ -1063,8 +1187,8 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
         : std::optional<character_sync::CharacterIds>(std::in_place, user_dir, saves);
     const WriteLock lock(store.path());
     for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
-        if (!store.Load()) return fail("online_integrity.dat: " + store.error());
-        bool changed = false;
+        if (!store.Load()) return fail("online_integrity.dat: " + store.error(), store.problem());
+        bool changed = store.migrated();
         for (const DiscoveredSave& save : saves) {
             if (save.title_id != title_id || !save.model.valid()) continue;
             const SaveKey key{save.title_id, save.dir_name};
@@ -1075,7 +1199,12 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
                 store.MarkScope(key, scope, kIntegrityInventoryEditorUsed);
                 changed = true;
             }
-            changed |= store.MigrateSaveWide(key, edited);
+            if (edited.empty() && ids && !ids->ready()) continue;
+            if (!store.MigrateSaveWide(key, edited)) continue;
+            changed = true;
+            if (attempt == 0 && edited.empty())
+                std::printf("Character integrity: store mark of the whole save %s/%s names no character; its characters are eligible again\n",
+                            key.title_id.c_str(), key.save_dir.c_str());
         }
         for (const SaveKey& key : ids ? NarrowableUnresolved(store, title_id) : std::vector<SaveKey>{}) {
             const std::optional<std::vector<std::string>> candidates = UnresolvedCandidates(saves, *ids, key);
@@ -1109,7 +1238,7 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
         }
         return store;
     }
-    return fail("online_integrity.dat could not be written");
+    return fail("online_integrity.dat could not be written: " + store.error(), IntegrityUnknown::kWriteFailure);
 }
 
 std::optional<uint32_t> SaveIntegrityFlags(const std::filesystem::path& user_dir, std::span<const DiscoveredSave> saves,
@@ -1141,20 +1270,26 @@ int ResultIntegrity(std::optional<int> character, int save) {
     return character ? *character : save == 0 ? 0 : -1;
 }
 
+const CharacterIntegrityReader::TitleStore& CharacterIntegrityReader::Title(const std::string& title_id) {
+    const auto known = std::ranges::find(stores_, title_id, &TitleStore::title_id);
+    if (known != stores_.end()) return *known;
+    std::string error;
+    TitleStore title{title_id, std::nullopt, IntegrityUnknown::kNone};
+    title.store = LoadCharacterIntegrity(user_dir_, saves_, title_id, &error, &title.why);
+    if (!title.store) errors_.push_back(title_id + ": " + error);
+    stores_.push_back(std::move(title));
+    return stores_.back();
+}
+
 const CharacterIntegrityStore* CharacterIntegrityReader::Store(const std::string& title_id) {
-    auto it = std::ranges::find(stores_, title_id, &std::pair<std::string, std::optional<CharacterIntegrityStore>>::first);
-    if (it == stores_.end()) {
-        std::string error;
-        stores_.emplace_back(title_id, LoadCharacterIntegrity(user_dir_, saves_, title_id, &error));
-        it = stores_.end() - 1;
-        if (!it->second) errors_.push_back(title_id + ": " + error);
-    }
-    return it->second ? &*it->second : nullptr;
+    const TitleStore& title = Title(title_id);
+    return title.store ? &*title.store : nullptr;
 }
 
 int CharacterIntegrityReader::Scope(const SaveKey& key, std::string_view scope, IntegrityUnknown* why) {
-    if (const CharacterIntegrityStore* store = Store(key.title_id)) return store->ScopeIntegrity(key, scope, why);
-    if (why) *why = IntegrityUnknown::kStoreUnreadable;
+    const TitleStore& title = Title(key.title_id);
+    if (title.store) return title.store->ScopeIntegrity(key, scope, why);
+    if (why) *why = title.why;
     return -1;
 }
 
@@ -1217,7 +1352,7 @@ std::optional<int> CharacterIntegrityReader::InSave(const DiscoveredSave& save, 
     if (!held) return std::nullopt;
     const CharacterIntegrityStore* store = Store(save.title_id);
     if (!store) {
-        *why = IntegrityUnknown::kStoreUnreadable;
+        *why = Title(save.title_id).why;
         return -1;
     }
     const SaveKey key{save.title_id, save.dir_name};
@@ -1272,6 +1407,9 @@ const char* IntegrityUnknownText(IntegrityUnknown why) {
     switch (why) {
     case IntegrityUnknown::kNone: return "not unknown";
     case IntegrityUnknown::kStoreUnreadable: return "integrity state unreadable";
+    case IntegrityUnknown::kReadFailure: return "integrity state could not be read now";
+    case IntegrityUnknown::kWriteFailure: return "integrity state could not be written now";
+    case IntegrityUnknown::kNewerVersion: return "integrity state of a newer version";
     case IntegrityUnknown::kSaveWideMark: return "save-wide mark";
     case IntegrityUnknown::kUnresolvedCheat: return "unattributed cheat in the save";
     case IntegrityUnknown::kUnresolvedHistory: return "unattributed cheat in the save, kept for the characters it may have reached";
@@ -1282,6 +1420,34 @@ const char* IntegrityUnknownText(IntegrityUnknown why) {
     case IntegrityUnknown::kNoIdentity: return "no character id";
     }
     return "unknown";
+}
+
+const char* IntegrityUnknownHelp(IntegrityUnknown why) {
+    switch (why) {
+    case IntegrityUnknown::kNone: return nullptr;
+    case IntegrityUnknown::kStoreUnreadable:
+    case IntegrityUnknown::kWriteFailure: return "Integrity file unavailable: the integrity data is damaged or could not be written.";
+    case IntegrityUnknown::kReadFailure: return "Read failure: the integrity data could not be read. Try again.";
+    case IntegrityUnknown::kNewerVersion: return "Incompatible version: the integrity data was written by a newer version of the launcher.";
+    case IntegrityUnknown::kAwaitingSave:
+    case IntegrityUnknown::kNoIdentity: return "Identity awaiting resolution: it is settled the next time the game saves.";
+    case IntegrityUnknown::kSaveWideMark:
+    case IntegrityUnknown::kUnresolvedCheat:
+    case IntegrityUnknown::kUnresolvedHistory:
+    case IntegrityUnknown::kAmbiguousCheat:
+    case IntegrityUnknown::kSharedIdentity:
+    case IntegrityUnknown::kOlderState: break;
+    }
+    return "Undetermined history: a cheat was recorded and this character may be the one that used it.";
+}
+
+std::vector<const char*> IntegrityUnknownHelps(std::span<const IntegrityUnknown> reasons) {
+    std::vector<const char*> helps;
+    for (const IntegrityUnknown why : reasons) {
+        const char* help = IntegrityUnknownHelp(why);
+        if (help && std::ranges::none_of(helps, [&](const char* known) { return std::string_view(known) == help; })) helps.push_back(help);
+    }
+    return helps;
 }
 
 std::string DescribeCharacterIntegrity(std::span<const character_sync::Character> characters,
@@ -1324,6 +1490,58 @@ int CBoundary(const char* function, int failed, Body&& body) {
         std::printf("Character integrity: %s failed: %s\n", function, error.what());
         return failed;
     }
+}
+
+// Marks of the whole save, from version 1, name no character: the saves they belong to are read to migrate them.
+bool MigrateSaveWideMarks(const char* user_dir, const dcp::CharacterIntegrityStore& store) {
+    std::set<std::string> titles;
+    for (const auto& [key, flags] : store.entries()) titles.insert(key.title_id);
+    if (titles.empty()) return true;
+    const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
+    bool migrated = true;
+    for (const std::string& title : titles) {
+        std::string error;
+        if (dcp::LoadCharacterIntegrity(user_dir, saves, title, &error)) continue;
+        std::printf("Character integrity: the save-wide marks of %s stay as they are: %s\n", title.c_str(), error.c_str());
+        migrated = false;
+    }
+    return migrated;
+}
+
+// Every session logs what its store holds, so a bug report cut to its end still has it (incident_report.cpp).
+void LogStore(const dcp::CharacterIntegrityStore& store) {
+    std::string line;
+    if (!store.error().empty()) {
+        line = "Character integrity: store unavailable: " + store.error();
+    } else {
+        int proven = 0, recovered = 0, undetermined = 0, waiting = 0;
+        for (const dcp::ScopedMark& mark : store.scoped()) {
+            waiting += (mark.flags & dcp::kIntegrityAwaitingSave) != 0;
+            if (mark.scope == dcp::kSharedScope) continue;
+            if (mark.flags & dcp::kIntegrityKnownBits) ++proven;
+            else if (mark.flags & dcp::kIntegrityUnresolved) ++undetermined;
+            else if (mark.flags & dcp::kIntegrityRecovered) ++recovered;
+        }
+        line = "Character integrity: store version " + std::to_string(store.version()) + ": " + std::to_string(proven) + " proven, " +
+               std::to_string(recovered) + " recovered, " + std::to_string(undetermined) + " undetermined, " +
+               std::to_string(waiting) + " waiting";
+    }
+    static std::mutex lock;
+    static std::string logged;
+    const std::lock_guard guard(lock);
+    if (line == logged) return;
+    std::printf("%s\n", line.c_str());
+    logged = line;
+}
+
+void LogUnknown(std::string_view character, dcp::IntegrityUnknown why) {
+    static std::mutex lock;
+    static std::map<std::string, dcp::IntegrityUnknown, std::less<>> logged;
+    const std::lock_guard guard(lock);
+    const auto [it, added] = logged.try_emplace(std::string(character), why);
+    if (!added && it->second == why) return;
+    it->second = why;
+    std::printf("Character integrity: character %.9s reads as unknown: %s\n", it->first.c_str(), dcp::IntegrityUnknownText(why));
 }
 
 } // namespace
@@ -1467,7 +1685,15 @@ extern "C" int dcp_character_integrity_recover(const char* user_dir) {
     if (!user_dir) return 0;
     return CBoundary(__func__, 0, [&] {
         dcp::CharacterIntegrityStore store(dcp::CharacterIntegrityStorePath(user_dir));
-        if (!store.Load()) return 0;
+        if (store.Load() && store.migrated())
+            dcp::WithCharacterFileLock(store.path(), [&] { return store.Load() && (!store.migrated() || store.Save()) && store.Load(); });
+        bool settled = true;
+        if (store.error().empty() && !store.entries().empty()) {
+            settled = MigrateSaveWideMarks(user_dir, store);
+            store.Load();
+        }
+        LogStore(store);
+        if (!store.error().empty()) return 0;
         std::set<dcp::SaveKey> waiting;
         for (const dcp::ScopedMark& mark : store.scoped())
             if (mark.flags & dcp::kIntegrityAwaitingSave) waiting.insert(mark.save);
@@ -1478,9 +1704,8 @@ extern "C" int dcp_character_integrity_recover(const char* user_dir) {
         if (waiting.empty()) {
             const auto saves = dcp::DiscoverSaves(user_dir, "");
             const dcp::character_sync::CharacterIds seen(user_dir, saves);
-            return 1;
+            return settled ? 1 : 0;
         }
-        bool settled = true;
         for (const dcp::SaveKey& key : waiting) settled = dcp::SettlePending(user_dir, key, true) && settled;
         return settled ? 1 : 0;
     });
@@ -1493,10 +1718,16 @@ extern "C" int dcp_character_integrity(const char* user_dir, const char* title_i
         const std::vector<dcp::DiscoveredSave> saves = dcp::DiscoverSaves(user_dir, "");
         dcp::CharacterIntegrityReader reader(user_dir, saves);
         const dcp::SaveKey key{title_id, save_dir};
+        const auto read = [&](std::string_view id) {
+            dcp::IntegrityUnknown why = dcp::IntegrityUnknown::kNone;
+            const int integrity = reader.Character(key, id, &why);
+            if (integrity < 0) LogUnknown(id, why);
+            return integrity;
+        };
         const auto campaign = dcp::character_sync::LiveCampaign();
-        if (!campaign || !dcp::NativeScope(character)) return reader.Character(key, character);
+        if (!campaign || !dcp::NativeScope(character)) return read(character);
         const auto at = reader.Ids().Locate(title_id, save_dir, *campaign, character);
-        if (at.certain()) return reader.Character(key, at.characters.front());
+        if (at.certain()) return read(at.characters.front());
         const dcp::PendingMap pending = dcp::ReadPending(user_dir);
         const auto held = pending.find(dcp::PendingName(key));
         if (held == pending.end()) return -1;

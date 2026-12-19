@@ -111,6 +111,7 @@ private:
     void DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, std::optional<int> integrity);
     void ReloadIntegrity();
     std::optional<int> CharacterIntegrityOf(const CharacterView& persisted) const;
+    const char* UnknownHelpOf(const CharacterView* persisted) const;
     std::optional<int> SelectedIntegrity() const;
     std::optional<PixelBox> PreviewCrop(CharacterClass klass, int color);
     void DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look);

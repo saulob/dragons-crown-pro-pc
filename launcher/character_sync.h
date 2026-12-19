@@ -21,6 +21,7 @@ namespace dcp {
 
 struct DiscoveredSave;
 struct CharacterView;
+enum class IntegrityUnknown; // character_integrity.h
 
 namespace character_sync {
 
@@ -149,6 +150,7 @@ struct Character {
     int level = 0;      // as displayed
     int difficulty = 0; // as stored
     int integrity = -1; // over every copy of the character (MergeCharacterIntegrity); -1 unknown
+    IntegrityUnknown unknown{}; // why it is -1; filled by ReadSnapshot
 };
 struct Snapshot {
     std::vector<Character> characters;

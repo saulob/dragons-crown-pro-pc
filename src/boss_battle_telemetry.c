@@ -202,6 +202,7 @@ static void close_attempt(BossBattleTelemetryOutcome outcome, uint32_t ticks, ui
     a->wall_ms = wall_ms;
     a->timing_known = timing_known;
     if (atomic_load(&cheat_used)) a->attempt_flags |= BOSS_BATTLE_ATTEMPT_CHEAT_USED;
+    if (a->save_integrity < 0) a->save_integrity = integrity_now();
     a->ineligible = boss_battle_telemetry_ineligible(a->save_integrity, a->attempt_flags, outcome == BOSS_BATTLE_TELEMETRY_WIN,
                                                      timing_known);
     if (a->run[0]) {

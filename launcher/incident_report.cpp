@@ -40,13 +40,14 @@ constexpr std::string_view kOutcomeResult = " [outcome] result: ";
 constexpr std::string_view kSessionFactMarks[] = {
     "[session] ", "[device] ", "] native library: ", "] guest CPU backend", "] Vulkan driver: ", "] build ", "GPU: ",
     "Swapchain: ", "VideoOut", "game boot memory", "BufferCache: ", "patches", "Renderer: ", "audio: ", "Audio: ",
-    "game surface",
+    "game surface", "Character integrity: store ", "Leaderboards: character integrity: ", "Combat Statistics: character ",
 };
 // Desktop logs: whole-line prefixes (src/loader.c, dcp_build_id, vk_instance.cpp, the presenter), so that the GPU's own
 // messages never match. The extension list is left out: it is long and names no hardware.
 constexpr std::string_view kDesktopFactPrefixes[] = {
     "Build: version=", "Build: git_commit=", "CPU: ", "Host: ", "DCP: game build ", "Renderer: ", "Display: ",
     "GPU: selected ", "GPU: Vulkan device ", "GPU: Vulkan compatibility: profile=", "Swapchain: images requested ",
+    "Character integrity: store ", "Leaderboards: character integrity: ", "Combat Statistics: character ",
 };
 constexpr std::string_view kDesktopFactExclusion = "GPU: Vulkan device extensions: ";
 constexpr size_t kSessionEndBytes = 16 * 1024;

@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <sstream>
 
 #include "character_integrity.h"
@@ -24,6 +26,11 @@ std::vector<Record> DistinctResolvedRecords(std::span<const Record> candidates) 
     }
     return records;
 }
+
+TotalsOwner OwnerOfTotals(const std::string& published, const character_sync::RuntimeIdentity& identity) {
+    if (identity.id.empty()) return TotalsOwner::kWaiting;
+    return published.empty() || published == identity.id ? TotalsOwner::kNamed : TotalsOwner::kConflicting;
+}
 namespace {
 
 constexpr char kFile[] = "combat_statistics.txt";
@@ -33,6 +40,11 @@ constexpr char kUnavailable[] = "-";
 
 bool IsId(std::string_view id) {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+template <size_t N>
+std::string_view IdOf(const char (&id)[N]) {
+    return {id, size_t(std::find(id, id + N, '\0') - id)};
 }
 
 bool Combine(std::optional<int64_t>& into, const std::optional<int64_t>& add, Metric metric) {
@@ -353,6 +365,23 @@ bool WriteWaitingTotals(const std::filesystem::path& user_dir, std::span<const W
     return Replace(file, [&](std::ostream& out) { out << data.dump(); });
 }
 
+struct Owner {
+    enum { kNamed, kWaiting, kNobody } state = kNobody;
+    std::string id;
+    bool ambiguous = false;
+};
+
+Owner OwnerOf(const CharacterIntegrityReader& reader, const std::string& title_id, const std::string& save_dir,
+              const std::string& native, character_sync::Campaign& campaign, bool ended) {
+    const auto live = character_sync::LiveCampaign();
+    const bool playing = live && live->generation == campaign.generation;
+    if (playing) campaign.data_slot = live->data_slot;
+    const auto at = reader.Ids().Locate(title_id, save_dir, campaign, native, true);
+    if (at.certain()) return {Owner::kNamed, at.characters.front(), false};
+    if (playing || (!ended && !live)) return {Owner::kWaiting, {}, false};
+    return {Owner::kNobody, {}, !at.characters.empty()};
+}
+
 } // namespace
 
 std::vector<WaitingTotals> ReadWaitingTotals(const std::filesystem::path& user_dir) {
@@ -397,26 +426,21 @@ std::vector<ResolvedTotals> ResolveWaitingTotals(const std::filesystem::path& us
     const auto saves = DiscoverSaves(user_dir, "");
     CharacterIntegrityReader reader(user_dir, saves);
     if (!reader.Ids().ready()) return resolved;
-    const auto live = character_sync::LiveCampaign();
     for (WaitingTotals& entry : waiting) {
-        const bool playing = live && live->generation == entry.campaign.generation;
-        if (playing) entry.campaign.data_slot = live->data_slot;
-        const auto at = reader.Ids().Locate(entry.title_id, entry.save_dir, entry.campaign, entry.native, true);
-        if (!at.certain()) {
-            if (playing || (!ended && !live)) {
-                kept.push_back(std::move(entry));
-                continue;
-            }
+        const Owner owner = OwnerOf(reader, entry.title_id, entry.save_dir, entry.native, entry.campaign, ended);
+        if (owner.state == Owner::kNobody) {
             std::printf("Combat Statistics: the totals of adventure %.8s were dropped: %s\n", entry.adventure.c_str(),
-                        at.characters.empty() ? "their character was never saved" : "their character cannot be told from others");
+                        owner.ambiguous ? "their character cannot be told from others" : "their character was never saved");
             continue;
         }
-        const Record record{at.characters.front(), entry.klass, entry.totals};
-        if (AddLocalRecords(user_dir, std::span(&record, 1), entry.adventure) == Saved::kFailed) {
+        const Record record{owner.id, entry.klass, entry.totals};
+        IntegrityUnknown why = IntegrityUnknown::kNone;
+        const int integrity = owner.state == Owner::kNamed ? reader.Character({entry.title_id, entry.save_dir}, owner.id, &why) : -1;
+        if (owner.state == Owner::kWaiting || IsTemporary(why) ||
+            AddLocalRecords(user_dir, std::span(&record, 1), entry.adventure) == Saved::kFailed) {
             kept.push_back(std::move(entry));
             continue;
         }
-        const int integrity = reader.Character({entry.title_id, entry.save_dir}, record.id);
         resolved.push_back({entry.adventure, record, entry.eligible && !CharacterIneligibleReason(integrity)});
         kept.push_back(std::move(entry));
     }
@@ -432,6 +456,211 @@ bool ForgetWaitingTotals(const std::filesystem::path& user_dir, std::span<const 
         return std::ranges::find(resolved, entry.adventure, &ResolvedTotals::adventure) != resolved.end();
     });
     return WriteWaitingTotals(user_dir, waiting);
+}
+
+namespace {
+
+constexpr char kWaitingStagesFile[] = "stage_results_waiting.json";
+constexpr uint64_t kWaitingStageMaxAgeMs = 13ull * 24 * 60 * 60 * 1000;
+constexpr int kBadNames = 8;
+
+uint64_t WallClockMs() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+std::filesystem::path WaitingStagesPath(const std::filesystem::path& user_dir) {
+    return user_dir / kWaitingStagesFile;
+}
+
+bool Expired(const WaitingStage& entry, uint64_t now_ms) {
+    return entry.held_ms != 0 && now_ms > entry.held_ms && now_ms - entry.held_ms > kWaitingStageMaxAgeMs;
+}
+
+bool WriteWaitingStages(const std::filesystem::path& user_dir, std::span<const WaitingStage> waiting) {
+    const auto file = user_dir / kWaitingStagesFile;
+    std::error_code error;
+    if (waiting.empty()) return std::filesystem::remove(file, error) || !error;
+    auto list = net::Json::Array();
+    for (const WaitingStage& entry : waiting) {
+        auto stored = net::Json::Object();
+        stored.set("id", entry.result.id);
+        stored.set("account", entry.account);
+        stored.set("title", entry.title_id);
+        stored.set("save", entry.save_dir);
+        stored.set("identity", entry.native);
+        stored.set("round", entry.result.round);
+        stored.set("outcome", int(entry.result.outcome));
+        stored.set("class", entry.result.class_index);
+        stored.set("level", entry.result.level);
+        stored.set("mode", int(entry.result.mode));
+        stored.set("flags", int(entry.result.attempt_flags));
+        stored.set("held", int64_t(entry.held_ms));
+        stored.set("campaign", character_sync::StoreCampaign(entry.campaign));
+        list.push(std::move(stored));
+    }
+    auto data = net::Json::Object();
+    data.set("version", 1);
+    data.set("waiting", std::move(list));
+    return Replace(file, [&](std::ostream& out) { out << data.dump(); });
+}
+
+struct StageFile {
+    std::vector<WaitingStage> waiting;
+    int invalid = 0;
+    bool corrupt = false, newer = false;
+};
+
+StageFile LoadStages(const std::filesystem::path& user_dir) {
+    StageFile file;
+    std::vector<WaitingStage>& waiting = file.waiting;
+    std::ifstream in(WaitingStagesPath(user_dir), std::ios::binary);
+    if (!in) return file;
+    const auto data = net::Json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    if (!data || !data->is_object() || !(*data)["waiting"].is_array()) {
+        file.corrupt = true;
+        return file;
+    }
+    const int64_t version = (*data)["version"].as_int();
+    if (version != 1) {
+        (version > 1 ? file.newer : file.corrupt) = true;
+        return file;
+    }
+    for (const net::Json& stored : (*data)["waiting"].items()) {
+        WaitingStage entry;
+        entry.account = stored["account"].as_string();
+        entry.title_id = stored["title"].as_string();
+        entry.save_dir = stored["save"].as_string();
+        entry.native = stored["identity"].as_string();
+        entry.campaign = character_sync::ReadCampaign(stored["campaign"]);
+        const std::string& id = stored["id"].as_string();
+        const int64_t outcome = stored["outcome"].as_int(-1), klass = stored["class"].as_int(-1), mode = stored["mode"].as_int(-1);
+        const int64_t round = stored["round"].as_int(-1), level = stored["level"].as_int();
+        if (!IsId(id) || !IsId(entry.native) || outcome < 0 || outcome > BOSS_BATTLE_STAGE_LEFT || klass < -1 || klass > 5 ||
+            mode < 0 || mode > BOSS_BATTLE_TELEMETRY_MODE_ONLINE_COOP || round < 0 || round > 255 || level < 0 || level > 255 ||
+            std::ranges::any_of(waiting, [&](const WaitingStage& kept) { return IdOf(kept.result.id) == id; })) {
+            ++file.invalid;
+            continue;
+        }
+        entry.held_ms = uint64_t(std::max<int64_t>(stored["held"].as_int(), 0));
+        std::snprintf(entry.result.id, sizeof(entry.result.id), "%s", id.c_str());
+        entry.result.round = int(round);
+        entry.result.outcome = BossBattleStageOutcome(outcome);
+        entry.result.class_index = int(klass);
+        entry.result.level = int(level);
+        entry.result.mode = BossBattleTelemetryMode(mode);
+        entry.result.save_integrity = -1;
+        entry.result.attempt_flags = unsigned(stored["flags"].as_int());
+        waiting.push_back(std::move(entry));
+    }
+    return file;
+}
+
+// A file that cannot be parsed is kept aside, never overwritten.
+bool SetAsideStages(const std::filesystem::path& user_dir) {
+    for (int n = 0; n < kBadNames; ++n) {
+        std::filesystem::path bad = WaitingStagesPath(user_dir);
+        bad += n ? ".bad" + std::to_string(n) : std::string(".bad");
+        std::error_code error;
+        if (std::filesystem::exists(bad, error) || error) continue;
+        std::filesystem::rename(WaitingStagesPath(user_dir), bad, error);
+        if (error) return false;
+        std::printf("Boss Battle Telemetry: stage_results_waiting.json was unreadable and was moved to %s\n",
+                    bad.filename().string().c_str());
+        return true;
+    }
+    return false;
+}
+
+// The entries of a file this process may rewrite: nullopt when it is of a newer version or cannot be set aside.
+std::optional<StageFile> UsableStages(const std::filesystem::path& user_dir, uint64_t now_ms) {
+    StageFile file = LoadStages(user_dir);
+    if (file.newer || (file.corrupt && !SetAsideStages(user_dir))) return std::nullopt;
+    if (file.corrupt) return StageFile{};
+    const size_t before = file.waiting.size();
+    std::erase_if(file.waiting, [&](const WaitingStage& entry) { return Expired(entry, now_ms); });
+    if (const size_t dropped = before - file.waiting.size())
+        std::printf("Boss Battle Telemetry: %zu waiting stage result(s) were dropped: older than 13 days\n", dropped);
+    for (WaitingStage& entry : file.waiting)
+        if (entry.held_ms == 0) entry.held_ms = now_ms;
+    return file;
+}
+
+} // namespace
+
+std::vector<WaitingStage> ReadWaitingStages(const std::filesystem::path& user_dir) {
+    return LoadStages(user_dir).waiting;
+}
+
+bool KeepWaitingStage(const std::filesystem::path& user_dir, WaitingStage stage, uint64_t now_ms) {
+    if (!IsId(IdOf(stage.result.id)) || !IsId(stage.native)) return false;
+    if (!now_ms) now_ms = WallClockMs();
+    if (!stage.held_ms) stage.held_ms = now_ms;
+    return WithCharacterFileLock(WaitingStagesPath(user_dir), [&] {
+        std::optional<StageFile> file = UsableStages(user_dir, now_ms);
+        if (!file) return false;
+        std::vector<WaitingStage>& waiting = file->waiting;
+        if (std::ranges::any_of(waiting, [&](const WaitingStage& kept) { return IdOf(kept.result.id) == IdOf(stage.result.id); })) return true;
+        if (waiting.size() >= kMaxWaiting) return false;
+        const auto saves = DiscoverSaves(user_dir, "");
+        character_sync::CharacterIds(user_dir, saves).NoteSaved(stage.title_id, stage.save_dir, stage.campaign);
+        waiting.push_back(std::move(stage));
+        return WriteWaitingStages(user_dir, waiting);
+    });
+}
+
+ResolvedStages ResolveWaitingStages(const std::filesystem::path& user_dir, const std::string& account, bool ended,
+                                    uint64_t now_ms) {
+    ResolvedStages resolved;
+    if (!now_ms) now_ms = WallClockMs();
+    std::vector<WaitingStage> waiting;
+    const bool read = WithCharacterFileLock(WaitingStagesPath(user_dir), [&] {
+        const StageFile stored = LoadStages(user_dir);
+        std::optional<StageFile> file = UsableStages(user_dir, now_ms);
+        if (!file) return false;
+        const bool changed = file->waiting.size() != stored.waiting.size() || stored.invalid || stored.corrupt ||
+                             std::ranges::any_of(stored.waiting, [](const WaitingStage& entry) { return entry.held_ms == 0; });
+        if (changed && !WriteWaitingStages(user_dir, file->waiting))
+            std::puts("Boss Battle Telemetry: stage_results_waiting.json could not be written");
+        waiting = std::move(file->waiting);
+        return true;
+    });
+    if (!read) return resolved;
+    std::erase_if(waiting, [&](const WaitingStage& entry) { return entry.account != account; });
+    if (waiting.empty()) return resolved;
+    const auto saves = DiscoverSaves(user_dir, "");
+    CharacterIntegrityReader reader(user_dir, saves);
+    if (!reader.Ids().ready()) return resolved;
+    for (WaitingStage& entry : waiting) {
+        const Owner owner = OwnerOf(reader, entry.title_id, entry.save_dir, entry.native, entry.campaign, ended);
+        if (owner.state == Owner::kWaiting) continue;
+        if (owner.state == Owner::kNobody) {
+            resolved.unnamed.push_back(entry.result);
+            continue;
+        }
+        IntegrityUnknown why = IntegrityUnknown::kNone;
+        entry.result.save_integrity = reader.Character({entry.title_id, entry.save_dir}, owner.id, &why);
+        if (!IsTemporary(why)) resolved.named.push_back(entry.result);
+    }
+    return resolved;
+}
+
+bool ForgetWaitingStages(const std::filesystem::path& user_dir, const ResolvedStages& resolved) {
+    if (resolved.empty()) return true;
+    return WithCharacterFileLock(WaitingStagesPath(user_dir), [&] {
+        const StageFile file = LoadStages(user_dir);
+        if (file.corrupt || file.newer) return false;
+        std::vector<WaitingStage> waiting = file.waiting;
+        std::erase_if(waiting, [&](const WaitingStage& entry) {
+            const auto same = [&](const BossBattleTelemetryStage& stage) { return IdOf(stage.id) == IdOf(entry.result.id); };
+            return std::ranges::any_of(resolved.named, same) || std::ranges::any_of(resolved.unnamed, same);
+        });
+        return WriteWaitingStages(user_dir, waiting);
+    });
+}
+
+void DiscardWaitingStages(const std::filesystem::path& user_dir) {
+    std::error_code error;
+    std::filesystem::remove(user_dir / kWaitingStagesFile, error);
 }
 
 net::Json BatchOf(std::span<const Record> records, const std::string& id) {

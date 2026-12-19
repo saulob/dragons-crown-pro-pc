@@ -8,6 +8,7 @@
 
 #include <imgui.h>
 
+#include "character_integrity.h"
 #include "leaderboard_model.h"
 #include "page_icons.h"
 
@@ -54,7 +55,8 @@ void DrawIntegrityRow(trg::Ui& ui, const char* label, const char* help, std::opt
                       leaderboards::IntegrityScope scope = leaderboards::IntegrityScope::kCharacter);
 // "10 Clean · 1 Editor Used" on the current line, each count in its tone's colour; "--" without characters.
 void DrawCharacterCounts(trg::Ui& ui, std::span<const int> integrities);
-// A settings row with DrawCharacterCounts on the right.
-void DrawCharacterIntegrityRow(trg::Ui& ui, const char* label, const char* help, std::span<const int> integrities);
+// A settings row with DrawCharacterCounts on the right, and under it why characters read as unknown.
+void DrawCharacterIntegrityRow(trg::Ui& ui, const char* label, const char* help, std::span<const int> integrities,
+                               std::span<const IntegrityUnknown> unknown = {});
 
 } // namespace dcp

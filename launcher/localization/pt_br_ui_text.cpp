@@ -1778,6 +1778,11 @@ Gameplay edits and cheats affect future results for that character. Multiplayer 
 Eligible for competitive leaderboards	Elegível para os rankings competitivos
 Not eligible for new competitive Leaderboard results.	Não elegível para novos resultados nos Rankings competitivos.
 Character integrity could not be verified	Não foi possível verificar a integridade do personagem
+Undetermined history: a cheat was recorded and this character may be the one that used it.	Histórico indeterminado: uma trapaça foi registrada e este personagem pode ser o que a usou.
+Identity awaiting resolution: it is settled the next time the game saves.	Identidade aguardando resolução: ela é definida na próxima vez que o jogo salvar.
+Integrity file unavailable: the integrity data is damaged or could not be written.	Arquivo de integridade indisponível: os dados de integridade estão danificados ou não puderam ser gravados.
+Read failure: the integrity data could not be read. Try again.	Falha de leitura: não foi possível ler os dados de integridade. Tente novamente.
+Incompatible version: the integrity data was written by a newer version of the launcher.	Versão incompatível: os dados de integridade foram gravados por uma versão mais nova do launcher.
 Shared resource integrity could not be verified	Não foi possível verificar a integridade dos recursos compartilhados
 Clean Resources	Recursos Limpos
 Gold Held is eligible	O Ouro Acumulado é elegível

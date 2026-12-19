@@ -1643,6 +1643,7 @@ void LeaderboardPage::DrawMyCombat(trg::Ui& ui, const MyRecords* mine) {
         ImGui::PopFont();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::floor((ImGui::GetFrameHeight() - badge_line) * 0.5f));
         DrawIntegrityBadge(ui, local->integrity, false);
+        if (local->unknown && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tr(local->unknown));
     }
     const CombatCharacter* ranked = competitive ? find(mine->combat) : nullptr;
     const auto& theme = ui.theme();

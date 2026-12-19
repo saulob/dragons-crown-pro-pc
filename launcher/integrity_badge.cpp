@@ -247,11 +247,17 @@ void DrawCharacterCounts(trg::Ui& ui, std::span<const int> integrities) {
     ImGui::PopFont();
 }
 
-void DrawCharacterIntegrityRow(trg::Ui& ui, const char* label, const char* help, std::span<const int> integrities) {
+void DrawCharacterIntegrityRow(trg::Ui& ui, const char* label, const char* help, std::span<const int> integrities,
+                               std::span<const IntegrityUnknown> unknown) {
     ui.RowLeft(label, help);
     ui.RowControl();
     ImGui::PushFont(ui.fonts().semibold, 0.0f);
     DrawCharacterCounts(ui, integrities);
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, trg::layout::kTextHelp);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
+    for (const char* reason : IntegrityUnknownHelps(unknown)) ImGui::TextWrapped("%s", Tr(reason));
+    ImGui::PopStyleColor();
     ImGui::PopFont();
 }
 

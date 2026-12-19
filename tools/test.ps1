@@ -1061,7 +1061,7 @@ $characterIntegritySuites = @('dcp-character-integrity-tests', 'dcp-character-ov
 # Suites the selector runs with its own arguments, so that their groups are captured and required.
 $characterIntegrityOwnSuites = @('dcp-character-integrity-tests', 'dcp-cooking-timer-tests', 'dcp-ai-cooking-tests', 'dcp-save-editor-tests')
 # Every regression group must report its own result.
-$characterIntegrityGroups = @('dcp-65hd6c', 'dcp-n22gtm', 'dcp-5c97ny', 'slot-divergence-c8e4b2', 'final-fix-d9a7e3', 'last-gaps-b4f8c2', 'coverage-e7b4d9', 'rename-f3a8c7', 'tower-model')
+$characterIntegrityGroups = @('dcp-65hd6c', 'dcp-n22gtm', 'dcp-5c97ny', 'slot-divergence-c8e4b2', 'final-fix-d9a7e3', 'last-gaps-b4f8c2', 'coverage-e7b4d9', 'rename-f3a8c7', 'tower-model', 'legacy-recovery-e8c4f7', 'migration-safety-c9f3a7')
 # The groups the other suites of the selector must print, on Windows and on Linux: a group that is missing fails the run.
 $characterIntegritySuiteGroups = [ordered]@{
     'dcp-cheats-tests' = @('GROUP|online-integrity-cheat-use|PASS', 'GROUP|online-integrity-cheat-benefits|PASS')
@@ -1070,7 +1070,7 @@ $characterIntegritySuiteGroups = [ordered]@{
     'dcp-save-editor-tests crc' = @('GROUP|editor-save-crc|PASS')
 }
 # Needs the development lobby: without Node the group prints SKIP and the run reports it as skipped.
-$characterIntegrityLobbyGroups = @('tower-worker')
+$characterIntegrityLobbyGroups = @('tower-worker', 'legacy-recovery-worker', 'migration-safety-worker')
 $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
 $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-options-menu-tests',
                                  'dcp-launcher-tests', 'dcp-build-parity-tests')
