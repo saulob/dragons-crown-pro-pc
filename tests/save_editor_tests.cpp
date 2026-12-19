@@ -2757,12 +2757,37 @@ void PutRel(uint8_t* image, size_t at, size_t target) {
     std::memcpy(image + at + 1, &rel, 4);
 }
 
+std::vector<std::string> g_hook_notes;
+void CaptureHookNote(const char* text) { g_hook_notes.emplace_back(text); }
+
+constexpr const char* kCloneNote = "effect look clone sites unavailable; the Elf's arrows and phials stay native";
+constexpr const char* kDoubleNote = "double sites unavailable; Teleport stays native";
+constexpr const char* kThrownNote = "thrown weapon sites unavailable; weapons out of the hands stay native";
+constexpr const char* kHeldNote = "held item preload site unavailable; its texture is loaded when thrown";
+
+bool NotesAre(std::vector<std::string> expected) {
+    std::sort(expected.begin(), expected.end());
+    std::vector<std::string> got = g_hook_notes;
+    std::sort(got.begin(), got.end());
+    const bool same = got == expected;
+    if (!same) {
+        for (const std::string& note : got) std::printf("  hook note received: %s\n", note.c_str());
+        for (const std::string& note : expected) std::printf("  hook note expected: %s\n", note.c_str());
+    }
+    g_hook_notes.clear();
+    return same;
+}
+
 void TestAppearanceStubs() {
     enum : size_t { kAtlas = 0x100, kUnitOf = 0x180, kItemOf = 0x1c0, kGetterA = 0x200, kGetterB = 0x280, kSelect = 0x300,
                     kCopy = 0x400, kSet = 0x500, kName = 0x580, kWeaponName = 0x600, kShieldName = 0x640,
                     kWeaponGetters = 0x680, kNative = 0x800, kArmsDefault = 0x840, kArmsOther = 0x880, kShieldDefault = 0x8c0,
                     kShieldOther = 0x900, kWeaponPreview = 0x940, kShieldPreview = 0x9a0, kKindOneSet = 0xa00, kClone = 0xa40,
-                    kCloneStride = 0x80, kCloneCall = 52, kImage = 0x1000 };
+                    kCloneStride = 0x80, kCloneCall = 52, kDouble = 0xc40, kEquipmentCopy = 0xc90, kUnitInit = 0xca0,
+                    kRecordOf = 0xcc0, kLostShot = 0xce0, kShotOwner = 0xd00, kActorOf = 0xd28, kDropRecord = 0xd30,
+                    kUnitList = 0xd38, kLostDrop = 0xd40, kEntryOf = 0xd68, kDropLink = 0xd70, kPreload = 0xd90, kRecords = 0xe00,
+                    kLostArms = 0xe40, kLostShield = 0xe70, kLostOther = 0xea0, kActorLoad = 0xed0, kActorRelease = 0xf10, kHeld = 0xf40,
+                    kHeldShape = kHeld + 22, kGuard = 0xf90, kImage = 0x1000 };
     uint8_t* image = ExecutableMemory(0x4000);
     if (!image) {
         std::printf("no executable memory: appearance stub execution skipped\n");
@@ -2838,7 +2863,7 @@ void TestAppearanceStubs() {
                          0xff, 0xff, 0x01, 0x23, 0x70, 0x40, 0x0f, 0xbe, 0x79, 0x27, 0xe8, 0, 0, 0, 0, 0x41, 0x5e, 0xc3});
         PutRel(image, at + 27, function);
     }
-    // clone(actor, effect, class, preset): the Teleport afterimage path, its explicit set call byte for byte the game's.
+    // clone(actor, effect, class, preset): an arrow's or phial's path, its explicit set call byte for byte the game's.
     Put(image + kKindOneSet, {0xc3});
     for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
         const size_t at = kClone + c * kCloneStride;
@@ -2849,8 +2874,71 @@ void TestAppearanceStubs() {
         PutRel(image, at + 38, kKindOneSet);
         PutRel(image, at + kCloneCall, kSet);
     }
+    // double(caster, second actor): rax = the caster's unit, then the game's equipment copy between the two units
+    Put(image + kDouble, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x49, 0x89, 0xf6, 0x48, 0x8b, 0x87, 0xb8, 0x09, 0x00, 0x00,
+                          0x4c, 0x89, 0xf7, 0x48, 0x8d, 0x98, 0xe8, 0x01, 0x00, 0x00, 0xe8, 0, 0, 0, 0,
+                          0x48, 0x8d, 0xb8, 0xe8, 0x01, 0x00, 0x00, 0x48, 0x89, 0xde, 0xe8, 0, 0, 0, 0,
+                          0x5b, 0x41, 0x5e, 0x5d, 0xc3});
+    PutRel(image, kDouble + 27, kUnitOf);
+    PutRel(image, kDouble + 42, kEquipmentCopy);
+    Put(image + kEquipmentCopy, {0x8b, 0x46, 0x40, 0x89, 0x47, 0x40, 0xc3});
+    Put(image + kUnitInit, {0x53, 0x48, 0x89, 0xfb, 0xc7, 0x83, 0x70, 0x0a, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+                            0xc7, 0x83, 0x80, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5b, 0xc3});
+    // Lost weapons: record(index) gives {model, texture}, 0 below zero; a shot's actor by its id among the unit's.
+    Put(image + kRecordOf, {0x85, 0xff, 0x78, 0x12, 0x48, 0x63, 0xc7, 0x48, 0xc1, 0xe0, 0x04, 0x48, 0x8d, 0x0d, 0, 0, 0, 0,
+                            0x48, 0x01, 0xc8, 0xc3, 0x31, 0xc0, 0xc3});
+    const int32_t records_rel = int32_t(kRecords) - int32_t(kRecordOf + 18);
+    std::memcpy(image + kRecordOf + 14, &records_rel, 4);
+    Put(image + kLostShot, {0x55, 0x48, 0x89, 0xe5, 0x8b, 0xbf, 0x84, 0x3c, 0x00, 0x00, 0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc1, 0x31,
+                            0xc0, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x8b, 0x41, 0x08, 0x5d, 0xc3});
+    PutRel(image, kLostShot + 10, kRecordOf);
+    Put(image + kShotOwner, {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0xe8, 0, 0, 0, 0, 0x0f, 0xbf, 0xb3, 0x2c, 0x39,
+                             0x00, 0x00, 0x48, 0x89, 0xc7, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x5d, 0xe9, 0, 0, 0, 0});
+    PutRel(image, kShotOwner + 9, kUnitOf);
+    PutRel(image, kShotOwner + 30, kActorOf);
+    Put(image + kActorOf, {0x48, 0x8b, 0x44, 0xf7, 0x40, 0xc3});
+    Put(image + kDropRecord, {0x8b, 0x3f, 0xe9, 0, 0, 0, 0});
+    PutRel(image, kDropRecord + 2, kRecordOf);
+    Put(image + kUnitList, {0x48, 0x8b, 0x47, 0x08, 0xc3});
+    Put(image + kLostDrop, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xc7, 0x84, 0x29, 0x00, 0x00, 0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc1,
+                            0x31, 0xc0, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x8b, 0x41, 0x08, 0x5d, 0xc3});
+    PutRel(image, kLostDrop + 11, kDropRecord);
+    Put(image + kEntryOf, {0x48, 0x8b, 0x04, 0xf7, 0xc3});
+    Put(image + kDropLink, {0x48, 0x8b, 0x08, 0x48, 0x89, 0xc7, 0xff, 0x91, 0x70, 0x01, 0x00, 0x00, 0x8b, 0xb3, 0xd8, 0x29, 0x00,
+                            0x00, 0x48, 0x89, 0xc7, 0xe8, 0, 0, 0, 0, 0x48, 0x85, 0xc0, 0xc3});
+    PutRel(image, kDropLink + 21, kEntryOf);
+    // preload(actor, names): the game's copy of the three names, then the stored texture name
+    Put(image + kPreload, {0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x89, 0xfb, 0x48, 0x89, 0xf0,
+                           0x48, 0x8b, 0x30, 0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x48, 0x10, 0x48, 0x89, 0x75, 0xd0, 0x48, 0x89, 0x55,
+                           0xc8, 0x48, 0x89, 0x4d, 0xc0, 0x48, 0x89, 0xdf, 0x48, 0x8b, 0x03, 0xff, 0x90, 0xb8, 0x0a, 0x00, 0x00,
+                           0x48, 0x8b, 0x45, 0xc8, 0x48, 0x83, 0xc4, 0x48, 0x5b, 0x5d, 0xc3});
+    std::memset(image + kRecords, 0, 0x40);
+    for (const auto& [index, at, text] : {std::tuple{0, size_t(kLostArms), "player/fighter00_arms01_lost.ftx"},
+                                          std::tuple{1, size_t(kLostShield), "player/fighter00_shield01_lost.ftx"},
+                                          std::tuple{2, size_t(kLostOther), "player/fighter00_arms03_lost.ftx"}}) {
+        std::memcpy(image + at, text, std::strlen(text) + 1);
+        const uint64_t texture = uint64_t(uintptr_t(image + at));
+        std::memcpy(image + kRecords + size_t(index) * 16 + 8, &texture, 8);
+    }
+    // load(actor): the game's prologue and first virtual call; release(actor); held(holder, names): the stored texture name
+    Put(image + kActorLoad, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec,
+                             0x28, 0x4c, 0x8b, 0x25, 0, 0, 0, 0, 0x49, 0x89, 0xfe, 0x49, 0x8b, 0x04, 0x24, 0x48,
+                             0x89, 0x45, 0xd0, 0x49, 0x8b, 0x06, 0xff, 0x90, 0x78, 0x0a, 0x00, 0x00,
+                             0x48, 0x83, 0xc4, 0x28, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3});
+    const int32_t guard_rel = int32_t(kGuard) - int32_t(kActorLoad + 24);
+    std::memcpy(image + kActorLoad + 20, &guard_rel, 4);
+    const uint64_t guard[2] = {uint64_t(uintptr_t(image + kGuard + 8)), 0x5ac0ffee};
+    std::memcpy(image + kGuard, guard, sizeof(guard));
+    Put(image + kActorRelease, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x49, 0x89, 0xfe, 0x49, 0x83, 0xbe, 0xd0,
+                                0x0a, 0x00, 0x00, 0x00, 0x74, 0x00, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3});
+    Put(image + kHeld, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x50,
+                        0x49, 0x89, 0xfd, 0x48, 0x89, 0xf0, 0x4c, 0x8b, 0x38, 0x4c, 0x8b, 0x70, 0x08, 0x48, 0x8b, 0x48, 0x10,
+                        0x48, 0x89, 0x4d, 0xc0, 0x31, 0xc0, 0x4d, 0x8b, 0x65, 0x20, 0x48, 0x89, 0x45, 0xc8, 0x4d, 0x85, 0xe4,
+                        0x4c, 0x89, 0xf0, 0x48, 0x83, 0xc4, 0x50, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0xc3});
 
     AppearanceSites sites{};
+    g_hook_notes.clear();
+    appearance_hooks_set_notes(CaptureHookNote);
     CHECK(appearance_hooks_locate(image, kImage, &sites) == 1);
     CHECK(sites.unit_atlas[0] == kGetterA + 45 && sites.unit_atlas[1] == kGetterB + 45 && sites.select_atlas == kSelect + 23);
     CHECK(sites.effect_copy == kCopy && sites.effect_set == kSet && sites.effect_atlas == kName);
@@ -2859,8 +2947,13 @@ void TestAppearanceStubs() {
     CHECK(sites.select_weapon[0] == kWeaponPreview + 27 && sites.select_weapon[1] == kShieldPreview + 27);
     CHECK(sites.weapon_name[0] == kWeaponName && sites.weapon_name[1] == kShieldName);
     for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) CHECK(sites.effect_clone[c] == kClone + c * kCloneStride + kCloneCall);
+    CHECK(sites.double_equipment == kDouble + 42 && sites.unit_slot_init == kUnitInit + 4);
+    CHECK(sites.lost_shot == kLostShot && sites.lost_drop == kLostDrop && sites.lost_preload == kPreload + 26);
+    CHECK(sites.lost_shot_record == kRecordOf && sites.lost_shot_owner == kShotOwner && sites.lost_drop_record == kDropRecord &&
+          sites.lost_drop_unit == kEntryOf);
+    CHECK(sites.actor_load == kActorLoad && sites.actor_release == kActorRelease && sites.held_preload == kHeldShape + 11);
 
-    // An executable whose Teleport sites are not exactly the three known ones keeps every one of them native, while the
+    // An executable whose arrow and phial sites are not exactly the three known ones keeps every one of them native, while the
     // rest of the Character Editor still installs: one site calling elsewhere, a fourth matching site, or no stub room
     // left for them (never some of the three).
     for (int variant = 0; variant < 3; ++variant) {
@@ -2881,9 +2974,80 @@ void TestAppearanceStubs() {
         CHECK(appearance_hooks_locate(refused.data(), kImage, &partial) == 1);
         for (const uint64_t site : partial.effect_clone) CHECK(variant == 2 ? site != 0 : site == 0);
         CHECK(appearance_hooks_install(refused.data(), kImage, 0, &partial, refused.data() + 0x2000, room) == 1);
+        CHECK(NotesAre(variant == 2 ? std::vector<std::string>{kCloneNote, kDoubleNote, kThrownNote, kHeldNote} : std::vector<std::string>{kCloneNote}));
         for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) CHECK(refused[kClone + c * kCloneStride + kCloneCall] == 0xe8);
         CHECK(refused[kSet] == 0xe9 && refused[kCopy] == 0xe9);
         appearance_hooks_set_weapon_names(nullptr, nullptr);
+    }
+    // The Teleport double and the lost weapons are found and installed whole or not at all, each without the other.
+    for (const size_t broken : {size_t(kDouble + 20), size_t(kUnitInit + 4), size_t(kLostShot + 4), size_t(kShotOwner + 14),
+                                size_t(kLostDrop + 4), size_t(kDropLink + 6), size_t(kPreload + 15), size_t(kActorLoad + 24),
+                                size_t(kActorRelease + 10)}) {
+        const bool twin = broken < kRecordOf;
+        std::vector<uint8_t> refused(image, image + 0x4000);
+        refused[broken] = 0x90;
+        AppearanceSites partial{};
+        CHECK(appearance_hooks_locate(refused.data(), kImage, &partial) == 1);
+        CHECK((partial.double_equipment != 0) == !twin && (partial.unit_slot_init != 0) == !twin);
+        CHECK((partial.lost_shot != 0) == twin && (partial.lost_drop != 0) == twin && (partial.lost_preload != 0) == twin);
+        CHECK((partial.actor_load != 0) == twin && (partial.actor_release != 0) == twin && partial.held_preload != 0);
+        CHECK(appearance_hooks_install(refused.data(), kImage, 0, &partial, refused.data() + 0x2000, appearance_hooks_stub_bytes()) == 1);
+        CHECK(NotesAre({twin ? kDoubleNote : kThrownNote}));
+        CHECK((refused[kDouble + 42] == 0xe8 && refused[kUnitInit + 4] != 0xe9) == twin);
+        CHECK((refused[kLostShot] != 0xe9 && refused[kLostDrop] != 0xe9 && refused[kPreload + 26] != 0xe9) == !twin);
+        CHECK((refused[kActorLoad] == 0x55 && refused[kActorRelease] == 0x55) == !twin && refused[kHeldShape + 11] == 0xe9);
+        CHECK(refused[kClone + kCloneCall] == 0xe9 && refused[kSet] == 0xe9);
+        appearance_hooks_set_weapon_names(nullptr, nullptr);
+        appearance_hooks_set_lost_calls(nullptr);
+    }
+    // A signature found twice is ambiguous, one cut by the end of the image is incomplete: neither is guessed.
+    const struct {
+        size_t shape, site, length;
+        uint64_t AppearanceSites::* found;
+    } signatures[] = {
+        {kDouble + 17, kDouble + 42, 30, &AppearanceSites::double_equipment}, {kUnitInit + 4, kUnitInit + 4, 20, &AppearanceSites::unit_slot_init},
+        {kLostShot, kLostShot, 31, &AppearanceSites::lost_shot},              {kShotOwner, kLostShot, 35, &AppearanceSites::lost_shot},
+        {kLostDrop, kLostDrop, 32, &AppearanceSites::lost_drop},              {kDropLink, kLostDrop, 29, &AppearanceSites::lost_drop},
+        {kPreload + 15, kPreload + 26, 35, &AppearanceSites::lost_preload},   {kActorLoad, kActorLoad, 44, &AppearanceSites::actor_load},
+        {kActorRelease, kActorRelease, 22, &AppearanceSites::actor_release},  {kHeldShape, kHeldShape + 11, 28, &AppearanceSites::held_preload},
+    };
+    for (const auto& signature : signatures) {
+        for (const bool twice : {true, false}) {
+            std::vector<uint8_t> refused(image, image + 0x4000);
+            const size_t size = twice ? size_t(kImage) + 0x80 : signature.shape + signature.length - 1;
+            if (twice) std::memcpy(refused.data() + kImage, refused.data() + signature.shape, signature.length);
+            AppearanceSites partial{};
+            CHECK(appearance_hooks_locate(refused.data(), size, &partial) == 1);
+            CHECK(sites.*signature.found == signature.site && partial.*signature.found == 0);
+            CHECK(appearance_hooks_install(refused.data(), size, 0, &partial, refused.data() + 0x2000, appearance_hooks_stub_bytes()) == 1);
+            const char* group = signature.found == &AppearanceSites::held_preload ? kHeldNote
+                                : signature.found == &AppearanceSites::double_equipment || signature.found == &AppearanceSites::unit_slot_init ? kDoubleNote
+                                                                                                                                              : kThrownNote;
+            if (twice) {
+                CHECK(NotesAre({group}));
+            } else { // the image ends inside the signature: the sites behind it are missing too, so only the group itself is asked for
+                CHECK(std::find(g_hook_notes.begin(), g_hook_notes.end(), group) != g_hook_notes.end());
+                g_hook_notes.clear();
+            }
+            CHECK(refused[signature.site] == image[signature.site] && refused[kSet] == 0xe9 && refused[kGetterA + 45] == 0xe9);
+            appearance_hooks_set_weapon_names(nullptr, nullptr);
+            appearance_hooks_set_lost_calls(nullptr);
+        }
+    }
+    // Another executable, or one of the known ones with a main site changed: no site is given and nothing is written.
+    for (const size_t broken : {size_t(0), size_t(kGetterA + 4), size_t(kSelect + 7), size_t(kCopy + 13), size_t(kSet + 7), size_t(kName + 6),
+                                size_t(kWeaponPreview + 14), size_t(kArmsDefault + 7)}) {
+        std::vector<uint8_t> foreign(image, image + 0x4000);
+        if (broken) foreign[broken] ^= 0x5a;
+        else std::fill(foreign.begin(), foreign.begin() + kImage, uint8_t(0x90));
+        const std::vector<uint8_t> before = foreign;
+        AppearanceSites none;
+        std::memset(&none, 0xff, sizeof(none));
+        CHECK(appearance_hooks_locate(foreign.data(), kImage, &none) == 0);
+        const AppearanceSites zero{};
+        CHECK(std::memcmp(&none, &zero, sizeof(none)) == 0);
+        CHECK(appearance_hooks_install(foreign.data(), kImage, 0, &none, foreign.data() + 0x2000, appearance_hooks_stub_bytes()) == 0);
+        CHECK(foreign == before && NotesAre({}));
     }
 
     using Getter = const char*(GUEST_HOOK_ABI*)(uint64_t owner);
@@ -2923,6 +3087,7 @@ void TestAppearanceStubs() {
     appearance_hooks_set_record_of_unit(FakeRecordOfUnit);
     appearance_hooks_set_instances(served, 2);
     CHECK(appearance_hooks_install(image, kImage, 0, &sites, image + 0x2000, appearance_hooks_stub_bytes()) == 1);
+    CHECK(NotesAre({}));
 
     // Weapons: the character's own default texture only; another item, another character or no custom weapon stay native.
     CHECK(weapon(weapon_getters[0], owner(vivian)) == served[0].weapons[0].entry);
@@ -2969,7 +3134,7 @@ void TestAppearanceStubs() {
     copy(effect_address, owner(zora));
     CHECK(std::string(name(effect_address)) == "NATIVE");
 
-    // Issue #107: an effect given its actor's own class and preset (Teleport) wears that character's look; the same
+    // Issue #107: an effect given its actor's own class and preset (an Elf's arrow) wears that character's look; the same
     // explicit set from any other caller, another character or another class stays native.
     using Clone = void(GUEST_HOOK_ABI*)(uint64_t actor, uint64_t effect, int klass, int color);
     for (size_t c = 0; c < APPEARANCE_CLONE_HOOK_COUNT; ++c) {
@@ -2991,7 +3156,7 @@ void TestAppearanceStubs() {
         CHECK(std::string(name(effect_address)) == "NATIVE");
     }
 
-    // The Teleport casters themselves: two Wizards of one preset with different looks, a Sorceress, a plain Wizard.
+    // Two Wizards of one preset with different looks, a Sorceress, a plain Wizard.
     const FakeCharacter merlin(5, 2, IdentityFor(2, 0x21)), gandalf(5, 2, IdentityFor(2, 0x22)), circe(4, 0, IdentityFor(2, 0x23));
     const FakeCharacter plain_wizard(5, 2, IdentityFor(2, 0x24));
     g_fake_party = {&vivian, &nicky, &zora, &merlin, &gandalf, &circe, &plain_wizard};
@@ -3014,6 +3179,153 @@ void TestAppearanceStubs() {
         clone(owner(vivian), effect_address, 1, 3); // vivian's look is no longer served
         CHECK(std::string(name(effect_address)) == "NATIVE");
     }
+
+    // Issue #107: the second actor Teleport draws has no seat and wears its caster's look until its unit is made again.
+    using Double = void(GUEST_HOOK_ABI*)(uint64_t caster, uint64_t actor);
+    using UnitInit = void(GUEST_HOOK_ABI*)(uint64_t unit);
+    const Double teleport = reinterpret_cast<Double>(image + kDouble);
+    const UnitInit unit_init = reinterpret_cast<UnitInit>(image + kUnitInit);
+    FakeCharacter twin(5, 2, {}), other_twin(5, 2, {}), circe_twin(4, 0, {});
+    CHECK(std::string(getter_a(owner(twin))) == "NATIVE");
+    teleport(owner(merlin), owner(twin));
+    teleport(owner(gandalf), owner(other_twin));
+    teleport(owner(circe), owner(circe_twin));
+    CHECK(std::string(getter_a(owner(twin))) == casters[0].entry && std::string(getter_b(owner(twin))) == casters[0].entry);
+    CHECK(std::string(getter_a(owner(other_twin))) == casters[1].entry);
+    CHECK(std::string(getter_a(owner(circe_twin))) == casters[2].entry);
+    copy(effect_address, owner(twin)); // what the double leaves behind wears the caster's look too
+    CHECK(std::string(name(effect_address)) == casters[0].entry);
+    twin.unit[0xcc] = 1;
+    CHECK(std::string(getter_a(owner(twin))) == "NATIVE"); // another preset than the caster's
+    twin.unit[0xcc] = 2;
+    unit_init(FakeCharacter::Address(twin.unit));
+    int32_t slot = 0;
+    std::memcpy(&slot, twin.unit.data() + 0xa70, 4);
+    CHECK(slot == -1); // the game's own creation still runs
+    CHECK(std::string(getter_a(owner(twin))) == "NATIVE" && std::string(getter_a(owner(other_twin))) == casters[1].entry);
+    teleport(owner(plain_wizard), owner(other_twin));
+    CHECK(std::string(getter_a(owner(other_twin))) == "NATIVE");
+    for (FakeCharacter* made : {&twin, &other_twin, &circe_twin}) unit_init(FakeCharacter::Address(made->unit));
+
+    // Issue #107: a weapon out of its owner's hands (thrown, on the ground, loaded ahead) keeps that owner's look; two
+    // Fighters of one preset keep their own, and a plain one, an enemy and another item stay native.
+    const FakeCharacter arthur(0, 2, IdentityFor(2, 0x31)), bors(0, 2, IdentityFor(2, 0x32)), plain_fighter(0, 2, IdentityFor(2, 0x33));
+    const FakeCharacter enemy(0, 2, {}); // in no seat
+    g_fake_party = {&arthur, &bors, &plain_fighter};
+    AppearanceInstance throwers[] = {
+        InstanceFor(IdentityFor(2, 0x31), 0, 2, "PLAYER/FIGHTER02_D3C01_AAAAAAAA.FTX", "DATA 3 slot 1 Fighter colour 2"),
+        InstanceFor(IdentityFor(2, 0x32), 0, 2, "PLAYER/FIGHTER02_D3C02_BBBBBBBB.FTX", "DATA 3 slot 2 Fighter colour 2"),
+    };
+    const auto lose = [](AppearanceInstance& instance, int w, const char* native, const char* entry) {
+        std::snprintf(instance.lost[w].native, sizeof(instance.lost[w].native), "%s", native);
+        std::snprintf(instance.lost[w].entry, sizeof(instance.lost[w].entry), "%s", entry);
+    };
+    lose(throwers[0], 0, "PLAYER/FIGHTER00_ARMS01_LOST.FTX", "PLAYER/FIGHTER00_ARMS01_LOST_D3C01_AAAAAAAA.FTX");
+    lose(throwers[0], 1, "PLAYER/FIGHTER00_SHIELD01_LOST.FTX", "PLAYER/FIGHTER00_SHIELD01_LOST_D3C01_AAAAAAAA.FTX");
+    lose(throwers[1], 0, "PLAYER/FIGHTER00_ARMS01_LOST.FTX", "PLAYER/FIGHTER00_ARMS01_LOST_D3C02_BBBBBBBB.FTX");
+    appearance_hooks_set_instances(throwers, 2);
+
+    const FakeCharacter* const actors[] = {&arthur, &bors, &plain_fighter, &enemy};
+    const auto put64 = [](std::vector<uint8_t>& block, size_t at, uint64_t value) { std::memcpy(block.data() + at, &value, 8); };
+    const uint64_t code = uint64_t(uintptr_t(image));
+    std::vector<uint8_t> unit_table(0x178, 0), units(0x60, 0), shot(0x3c90, 0), drop(0x2a00, 0), list(0x20, 0);
+    std::vector<std::vector<uint8_t>> entries(4, std::vector<uint8_t>(0x1e8, 0)), links(4, std::vector<uint8_t>(0x98, 0));
+    put64(unit_table, 0x170, code + kUnitList);
+    put64(units, 0, FakeCharacter::Address(unit_table));
+    put64(units, 8, FakeCharacter::Address(list));
+    put64(shot, 0x9b8, FakeCharacter::Address(units));
+    put64(drop, 0x9b8, FakeCharacter::Address(units));
+    for (size_t a = 0; a < 4; ++a) {
+        put64(units, 0x40 + a * 8, owner(*actors[a]));
+        put64(entries[a], 0x1e0, owner(*actors[a]));
+        put64(links[a], 0x90, FakeCharacter::Address(entries[a]));
+        put64(list, a * 8, FakeCharacter::Address(links[a]));
+    }
+    // Every shot and dropped weapon is loaded anew; `thrown_name` and `dropped_name` ask the same object again.
+    using Resources = void(GUEST_HOOK_ABI*)(uint64_t actor);
+    const Resources load = reinterpret_cast<Resources>(image + kActorLoad), release = reinterpret_cast<Resources>(image + kActorRelease);
+    std::vector<uint8_t> actor_table(0xac0, 0), names(0x18, 0);
+    put64(actor_table, 0xab8, code + kKindOneSet);
+    put64(actor_table, 0xa78, code + kKindOneSet);
+    put64(shot, 0, FakeCharacter::Address(actor_table));
+    put64(drop, 0, FakeCharacter::Address(actor_table));
+    const auto asked = [&](size_t function, const std::vector<uint8_t>& object) -> std::string {
+        const char* texture = reinterpret_cast<Getter>(image + function)(FakeCharacter::Address(object));
+        return texture ? texture : "none";
+    };
+    const auto thrown = [&](int actor, int32_t index) -> std::string {
+        const int16_t id = int16_t(actor);
+        std::memcpy(shot.data() + 0x392c, &id, 2);
+        std::memcpy(shot.data() + 0x3c84, &index, 4);
+        load(FakeCharacter::Address(shot));
+        const std::string texture = asked(kLostShot, shot);
+        CHECK(asked(kLostShot, shot) == texture);
+        return texture;
+    };
+    const auto dropped = [&](int32_t actor, int32_t index) -> std::string {
+        std::memcpy(drop.data() + 0x29d8, &actor, 4);
+        std::memcpy(drop.data() + 0x2984, &index, 4);
+        load(FakeCharacter::Address(drop));
+        const std::string texture = asked(kLostDrop, drop);
+        CHECK(asked(kLostDrop, drop) == texture);
+        return texture;
+    };
+    // The second item in the hand, through its holder.
+    const auto held = [&](const FakeCharacter& character, size_t texture) {
+        std::vector<uint8_t> holder(0x40, 0);
+        put64(holder, 0x20, owner(character) + 0xa8);
+        put64(names, 8, code + texture);
+        using Held = const char*(GUEST_HOOK_ABI*)(uint64_t holder, uint64_t names);
+        return std::string(reinterpret_cast<Held>(image + kHeld)(FakeCharacter::Address(holder), FakeCharacter::Address(names)));
+    };
+    const auto preloaded = [&](const FakeCharacter& character, size_t texture) {
+        FakeCharacter loading = character;
+        put64(loading.owner, 0, FakeCharacter::Address(actor_table));
+        put64(names, 8, code + texture);
+        using Preload = const char*(GUEST_HOOK_ABI*)(uint64_t actor, uint64_t names);
+        return std::string(reinterpret_cast<Preload>(image + kPreload)(FakeCharacter::Address(loading.owner), FakeCharacter::Address(names)));
+    };
+    const std::string arms = "player/fighter00_arms01_lost.ftx", shield = "player/fighter00_shield01_lost.ftx";
+    for (int round = 0; round < 2; ++round) { // thrown, recovered and thrown again
+        CHECK(preloaded(arthur, kLostArms) == throwers[0].lost[0].entry && preloaded(bors, kLostArms) == throwers[1].lost[0].entry);
+        CHECK(thrown(0, 0) == throwers[0].lost[0].entry && thrown(1, 0) == throwers[1].lost[0].entry);
+        CHECK(dropped(0, 0) == throwers[0].lost[0].entry && dropped(1, 0) == throwers[1].lost[0].entry);
+        // Equipped behind the other one and swapped in: loaded under the name it is thrown with.
+        CHECK(held(arthur, kLostArms) == throwers[0].lost[0].entry && held(bors, kLostArms) == throwers[1].lost[0].entry);
+        CHECK(held(arthur, kLostShield) == throwers[0].lost[1].entry && held(bors, kLostShield) == shield);
+    }
+    CHECK(held(plain_fighter, kLostArms) == arms && held(enemy, kLostArms) == arms);
+    CHECK(held(arthur, kLostOther) == "player/fighter00_arms03_lost.ftx");
+    CHECK(thrown(0, 1) == throwers[0].lost[1].entry && dropped(0, 1) == throwers[0].lost[1].entry);
+    CHECK(thrown(1, 1) == shield && dropped(1, 1) == shield); // only the sword is custom
+    CHECK(thrown(2, 0) == arms && dropped(2, 0) == arms && preloaded(plain_fighter, kLostArms) == arms);
+    CHECK(thrown(3, 0) == arms && dropped(3, 0) == arms && preloaded(enemy, kLostArms) == arms);
+    CHECK(thrown(0, 2) == "player/fighter00_arms03_lost.ftx" && dropped(0, 2) == "player/fighter00_arms03_lost.ftx");
+    CHECK(preloaded(arthur, kLostOther) == "player/fighter00_arms03_lost.ftx");
+    CHECK(thrown(0, -1) == "none" && dropped(0, -1) == "none");
+    CHECK(dropped(-1, 0) == arms); // nobody's
+    put64(list, 0, 0);
+    CHECK(dropped(0, 0) == arms); // its owner left before it was made
+    put64(list, 0, FakeCharacter::Address(links[0]));
+    // A weapon on the ground keeps the name it was loaded with for as long as it exists, its owner gone or replaced by
+    // another player; the next object at its address starts over.
+    CHECK(dropped(0, 0) == throwers[0].lost[0].entry);
+    put64(list, 0, 0);
+    CHECK(asked(kLostDrop, drop) == throwers[0].lost[0].entry);
+    put64(list, 0, FakeCharacter::Address(links[1]));
+    CHECK(asked(kLostDrop, drop) == throwers[0].lost[0].entry);
+    release(FakeCharacter::Address(drop));
+    CHECK(asked(kLostDrop, drop) == throwers[1].lost[0].entry);
+    put64(list, 0, FakeCharacter::Address(links[2]));
+    CHECK(dropped(0, 0) == arms);
+    put64(list, 0, FakeCharacter::Address(links[0]));
+    lose(throwers[0], 0, "PLAYER/FIGHTER00_ARMS01_LOST.FTX", ""); // back to the native colours
+    CHECK(thrown(0, 0) == arms && dropped(0, 0) == arms && preloaded(arthur, kLostArms) == arms &&
+          held(arthur, kLostArms) == arms);
+    CHECK(thrown(1, 0) == throwers[1].lost[0].entry);
+    appearance_hooks_set_instances(nullptr, 0);
+    CHECK(thrown(1, 0) == arms && dropped(1, 0) == arms && preloaded(bors, kLostArms) == arms);
+
     appearance_hooks_set_instances(served, 2);
     g_fake_party = {&vivian, &nicky, &zora};
 
@@ -3022,9 +3334,11 @@ void TestAppearanceStubs() {
     CHECK(weapon(weapon_getters[0], owner(vivian)) == "PLAYER/FIGHTER00_ARMS01.FTX");
     appearance_hooks_set_record_of_unit(nullptr);
     appearance_hooks_set_weapon_names(nullptr, nullptr);
+    appearance_hooks_set_lost_calls(nullptr);
     g_fake_party.clear();
     // A second install over the hooked sites finds no original bytes: nothing is written.
     CHECK(appearance_hooks_locate(image, kImage, &sites) == 0);
+    appearance_hooks_set_notes(nullptr);
 }
 
 // ---- the local boot images: the six sites found once, on the atlas function, and installable ----
@@ -3071,27 +3385,34 @@ void TestAppearanceSites(const fs::path& source_dir) {
         const char* eboot_sha256;
         uint64_t unit[2], select, copy, set, name;
         uint64_t weapon_unit[2][2], weapon_select[2], weapon_name[2];
-        uint64_t clone[APPEARANCE_CLONE_HOOK_COUNT]; // the Teleport sites, read from each executable's real image
+        uint64_t clone[APPEARANCE_CLONE_HOOK_COUNT]; // these and the next, read from each executable's real image
+        uint64_t double_equipment, unit_slot_init, lost_shot, lost_owner, lost_drop, lost_link, lost_preload, actor_load, actor_release, held_preload;
     };
     static const Expected kBuilds[] = {
         {"CUSA10454 1.00 USA", "f9bff150c4c28507096e7e143a07492063ed89bf05ac6cb995a55a0946e3508a",
          {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
-         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
+         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969},
+         0x3445f6, 0x2e9529, 0x31dd40, 0x30ed80, 0x1844b0, 0x184327, 0x2a0151, 0x285dc0, 0x2863b0, 0x14d605},
         {"CUSA10454 1.01 USA", "434b3bb43f407990f7b861ed57b8007ba459d63af25b1511ce7489be94c908c0",
          {0x10899d, 0x2dfc8d}, 0x39f511, 0x30e0b0, 0x30e150, 0x30de3e,
-         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969}},
+         {{0x1088f8, 0x2dfbe8}, {0x108958, 0x2dfc48}}, {0x39f49d, 0x39f4f2}, {0x251f0, 0x25330}, {0x1ae71b, 0x1ae7d9, 0x1ae969},
+         0x3445f6, 0x2e9529, 0x31dd40, 0x30ed80, 0x1844b0, 0x184327, 0x2a0151, 0x285dc0, 0x2863b0, 0x14d605},
         {"CUSA07001 1.00 Japan", "e838e5c551f4ea2d13a13246dcd5474a888c56aa8abf5110f1219c0ceb0ae05f",
          {0x107f8d, 0x2df19d}, 0x39e991, 0x30d5c0, 0x30d660, 0x30d34e,
-         {{0x107ee8, 0x2df0f8}, {0x107f48, 0x2df158}}, {0x39e91d, 0x39e972}, {0x24f30, 0x25070}, {0x1adcab, 0x1add69, 0x1adef9}},
+         {{0x107ee8, 0x2df0f8}, {0x107f48, 0x2df158}}, {0x39e91d, 0x39e972}, {0x24f30, 0x25070}, {0x1adcab, 0x1add69, 0x1adef9},
+         0x343ae6, 0x2e8a39, 0x31d230, 0x30e270, 0x183a90, 0x183907, 0x29f681, 0x285330, 0x285920, 0x14cbe5},
         {"CUSA07001 1.02 Japan", "e512685aef4fa1e50eafec8c9699b611992356cbae84e9b0147febceb49843fe",
          {0x10826d, 0x2df56d}, 0x39edd1, 0x30d990, 0x30da30, 0x30d71e,
-         {{0x1081c8, 0x2df4c8}, {0x108228, 0x2df528}}, {0x39ed5d, 0x39edb2}, {0x24f50, 0x25090}, {0x1adfeb, 0x1ae0a9, 0x1ae239}},
+         {{0x1081c8, 0x2df4c8}, {0x108228, 0x2df528}}, {0x39ed5d, 0x39edb2}, {0x24f50, 0x25090}, {0x1adfeb, 0x1ae0a9, 0x1ae239},
+         0x343ed6, 0x2e8e09, 0x31d620, 0x30e660, 0x183d80, 0x183bf7, 0x29fa21, 0x285690, 0x285c80, 0x14ced5},
         {"CUSA07001 1.03 Japan", "dccfd331b02d462f6586330664b230a887928ed1b3909f8625b49623630d1a64",
          {0x1082bd, 0x2df5bd}, 0x39ee21, 0x30d9e0, 0x30da80, 0x30d76e,
-         {{0x108218, 0x2df518}, {0x108278, 0x2df578}}, {0x39edad, 0x39ee02}, {0x24f50, 0x25090}, {0x1ae03b, 0x1ae0f9, 0x1ae289}},
+         {{0x108218, 0x2df518}, {0x108278, 0x2df578}}, {0x39edad, 0x39ee02}, {0x24f50, 0x25090}, {0x1ae03b, 0x1ae0f9, 0x1ae289},
+         0x343f26, 0x2e8e59, 0x31d670, 0x30e6b0, 0x183dd0, 0x183c47, 0x29fa71, 0x2856e0, 0x285cd0, 0x14cf25},
         {"CUSA10209 1.00 Asia/Hong Kong", "d37cbc39d84524dd38b818a18bba26ec556bb13e075c493fc927163fec8d039b",
          {0x10811d, 0x2df32d}, 0x39eb01, 0x30d750, 0x30d7f0, 0x30d4de,
-         {{0x108078, 0x2df288}, {0x1080d8, 0x2df2e8}}, {0x39ea8d, 0x39eae2}, {0x24e10, 0x24f50}, {0x1ade3b, 0x1adef9, 0x1ae089}},
+         {{0x108078, 0x2df288}, {0x1080d8, 0x2df2e8}}, {0x39ea8d, 0x39eae2}, {0x24e10, 0x24f50}, {0x1ade3b, 0x1adef9, 0x1ae089},
+         0x343c76, 0x2e8bc9, 0x31d3c0, 0x30e400, 0x183c20, 0x183a97, 0x29f811, 0x2854c0, 0x285ab0, 0x14cd75},
     };
     std::vector<fs::path> folders;
     for (const fs::path& root : {source_dir / "build" / "image", source_dir / "build" / "research" / "image"}) {
@@ -3137,21 +3458,41 @@ void TestAppearanceSites(const fs::path& source_dir) {
             std::memcpy(&rel, image.data() + build.clone[c] + 1, sizeof(rel));
             CHECK(image[build.clone[c]] == 0xe8 && int64_t(build.clone[c] + 5) + rel == int64_t(build.set));
         }
+        CHECK(sites.double_equipment == build.double_equipment && sites.unit_slot_init == build.unit_slot_init);
+        CHECK(sites.lost_shot == build.lost_shot && sites.lost_shot_owner == build.lost_owner && sites.lost_drop == build.lost_drop &&
+              sites.lost_preload == build.lost_preload);
+        CHECK(sites.actor_load == build.actor_load && sites.actor_release == build.actor_release && sites.held_preload == build.held_preload);
+        for (const auto& [call, function] : {std::pair{build.lost_shot + 10, sites.lost_shot_record},
+                                             std::pair{build.lost_drop + 11, sites.lost_drop_record},
+                                             std::pair{build.lost_link + 21, sites.lost_drop_unit}}) {
+            CHECK(call + 5 <= image.size());
+            if (call + 5 > image.size()) continue;
+            int32_t rel = 0;
+            std::memcpy(&rel, image.data() + call + 1, sizeof(rel));
+            CHECK(image[call] == 0xe8 && int64_t(call + 5) + rel == int64_t(function));
+        }
         const size_t size = image.size(), room = appearance_hooks_stub_bytes();
         image.resize(size + 0x1000 + room);
         auto wizard = InstanceFor(IdentityFor(0, 3), 5, 0, "UP", "");
         wizard.wizard_menu_portrait = 1;
         appearance_hooks_set_instances(&wizard, 1);
+        g_hook_notes.clear();
+        appearance_hooks_set_notes(CaptureHookNote);
         CHECK(appearance_hooks_install(image.data(), size, entry, &sites, image.data() + size + 0x1000, room) == 1);
+        appearance_hooks_set_notes(nullptr);
+        CHECK(NotesAre({}));
         appearance_hooks_set_instances(nullptr, 0);
         for (const uint64_t site : sites.menu_portrait) CHECK(site > 0 && site < size && image[site] == 0xe9);
         for (const uint64_t site : {sites.unit_atlas[0], sites.unit_atlas[1], sites.select_atlas, sites.effect_copy,
                                     sites.effect_set, sites.effect_atlas, sites.unit_weapon[0][0], sites.unit_weapon[0][1],
                                     sites.unit_weapon[1][0], sites.unit_weapon[1][1], sites.select_weapon[0], sites.select_weapon[1],
-                                    sites.effect_clone[0], sites.effect_clone[1], sites.effect_clone[2]}) {
+                                    sites.effect_clone[0], sites.effect_clone[1], sites.effect_clone[2],
+                                    sites.double_equipment, sites.unit_slot_init, sites.lost_shot, sites.lost_drop, sites.lost_preload,
+                                    sites.actor_load, sites.actor_release, sites.held_preload}) {
             CHECK(image[site] == 0xe9);
         }
         appearance_hooks_set_weapon_names(nullptr, nullptr);
+        appearance_hooks_set_lost_calls(nullptr);
     }
     std::printf("appearance sites checked on %d local boot images\n", checked);
 }
@@ -3389,8 +3730,9 @@ void TestCustomBaseInvariant(const fs::path& base, const fs::path& source_dir, C
                             inside += native[3] > 0;
                             inside_changed += native[3] > 0 && after != native;
                             alpha_changed += after[3] != native[3];
-                            // Hidden: its own texels cleared, nothing filled in; a part over a head shows the bare head.
-                            if (!helmet_sprite) hidden_alpha_wrong += part.bare_underlay.empty() ? gone[3] != 0 : gone[3] != native[3];
+                            // Hidden: its own texels cleared, nothing filled in; a part over a head or painted on the body shows it.
+                            const bool underlaid = !part.bare_underlay.empty() || (!part.baked_underlay.empty() && (owned & kBakedPiece));
+                            if (!helmet_sprite) hidden_alpha_wrong += underlaid ? gone[3] != native[3] : gone[3] != 0;
                         }
                     }
                 }
@@ -4815,9 +5157,9 @@ void TestPartMappingTables() {
 }
 
 void TestPartCacheVersion(const fs::path& base, const fs::path& source_dir) {
-    CHECK(kPieceCacheVersion == "pieces-23" && kRegionCacheVersion == "regions-2");
+    CHECK(kPieceCacheVersion == "pieces-25" && kRegionCacheVersion == "regions-2");
     const std::string part_source = ReadSource("launcher/appearance_custom.cpp") + ReadSource("launcher/appearance_custom.h");
-    for (const char* old : {"pieces-3", "pieces-4", "pieces-5", "pieces-6", "pieces-7", "pieces-8", "pieces-9\"", "pieces-10", "pieces-11", "pieces-12", "pieces-13", "pieces-14", "pieces-15", "pieces-16", "pieces-17", "pieces-18", "pieces-19", "pieces-20", "pieces-21", "pieces-22", "regions-1"}) {
+    for (const char* old : {"pieces-3", "pieces-4", "pieces-5", "pieces-6", "pieces-7", "pieces-8", "pieces-9\"", "pieces-10", "pieces-11", "pieces-12", "pieces-13", "pieces-14", "pieces-15", "pieces-16", "pieces-17", "pieces-18", "pieces-19", "pieces-20", "pieces-21", "pieces-22", "pieces-23", "pieces-24", "regions-1"}) {
         CHECK(part_source.find(old) == std::string::npos);
     }
     // A 16-bit plane round-trips, and a plane of another key or size is refused.
@@ -4855,14 +5197,14 @@ void TestPartCacheVersion(const fs::path& base, const fs::path& source_dir) {
     };
     const fs::path pieces_file = sources.cache_dir / "pieces_Amazon_0.bin";
     const fs::path regions_file = sources.cache_dir / "regions_Amazon_0.bin";
-    age(pieces_file, "|Amazon|pieces-23", "|Amazon|pieces-22");
+    age(pieces_file, "|Amazon|pieces-25", "|Amazon|pieces-24");
     age(regions_file, "|Amazon|regions-2", "|Amazon|regions-1");
     {
         CharacterArt rebuilt(sources);
         const std::vector<RegionMap>* maps = rebuilt.Regions(CharacterClass::kAmazon);
         CHECK(maps != nullptr && maps->front().pieces == fresh && maps->front().region == fresh_regions);
     }
-    for (const auto& [file, key] : {std::pair{pieces_file, std::string("|Amazon|pieces-23")}, std::pair{regions_file, std::string("|Amazon|regions-2")}}) {
+    for (const auto& [file, key] : {std::pair{pieces_file, std::string("|Amazon|pieces-25")}, std::pair{regions_file, std::string("|Amazon|regions-2")}}) {
         std::vector<uint8_t> renewed;
         CHECK(ReadBytes(file, renewed));
         CHECK(std::search(renewed.begin(), renewed.end(), key.begin(), key.end()) != renewed.end());
@@ -5504,6 +5846,7 @@ const CustomPart* OwnerOfTexel(CharacterClass klass, const RegionMap& map, int x
         for (const CustomPart& part : CustomPartsOf(klass)) {
             if (const uint16_t bit = PieceBitOf(klass, part); bit && (owned & bit)) return &part;
         }
+        return nullptr;
     }
     return PartOfRegion(klass, map.At(x, y));
 }
@@ -5518,9 +5861,42 @@ BodyAtlas ReadBodyAtlas(CpkArchive& cpk, CharacterClass klass, int color) {
     return atlas;
 }
 
+// What the pose checks read again and again: a class's game model and its palette-0 atlas, whose BC7 blocks decode once
+// per surface. One other palette is kept; the reference to it lasts until a different palette is asked for.
+struct PoseSources {
+    std::optional<Mbs> game;
+    BodyAtlas atlas;
+    int other_color = -1;
+    BodyAtlas other;
+};
+std::map<std::pair<const CpkArchive*, CharacterClass>, PoseSources>& PoseSourceCache() {
+    static std::map<std::pair<const CpkArchive*, CharacterClass>, PoseSources> cache;
+    return cache;
+}
+struct PoseSourceScope {
+    ~PoseSourceScope() { PoseSourceCache().clear(); }
+};
+PoseSources& PoseSourcesOf(CpkArchive& cpk, CharacterClass klass) {
+    auto& cache = PoseSourceCache();
+    const auto key = std::make_pair(static_cast<const CpkArchive*>(&cpk), klass);
+    if (const auto found = cache.find(key); found != cache.end()) return found->second;
+    PoseSources sources{ParseMbs(cpk.Read(*cpk.Find(GameModelName(klass)))), ReadBodyAtlas(cpk, klass, 0), -1, {}};
+    return cache.emplace(key, std::move(sources)).first->second;
+}
+const BodyAtlas& PoseAtlas(CpkArchive& cpk, CharacterClass klass, int color) {
+    PoseSources& sources = PoseSourcesOf(cpk, klass);
+    if (color == 0) return sources.atlas;
+    if (sources.other_color != color) {
+        sources.other = ReadBodyAtlas(cpk, klass, color);
+        sources.other_color = color;
+    }
+    return sources.other;
+}
+
 // Texels of every body surface (a sample of them) that a look changes, split by whether their owner is one of `parts`.
 struct AtlasChange {
     size_t inside = 0, inside_changed = 0, outside_changed = 0, inside_cleared = 0;
+    size_t inside_baked = 0; // painted over the body: hidden, they show their underlay
 };
 AtlasChange ChangeOnAtlas(CharacterClass klass, const std::vector<RegionMap>& maps, const BodyAtlas& atlas, const CustomLook& look,
                           std::initializer_list<const CustomPart*> parts) {
@@ -5540,6 +5916,7 @@ AtlasChange ChangeOnAtlas(CharacterClass klass, const std::vector<RegionMap>& ma
                 change.inside += mine;
                 change.inside_changed += mine && after != before;
                 change.inside_cleared += mine && after[3] == 0;
+                change.inside_baked += mine && !owner->baked_underlay.empty() && (map.Pieces(x, y) & kBakedPiece);
                 change.outside_changed += !mine && after != before;
             }
         }
@@ -5686,11 +6063,11 @@ PoseTexels LookInPoses(CharacterArt& art, CpkArchive& cpk, CharacterClass klass,
                        const std::function<bool(uint32_t)>& excluded, const CustomLook& look) {
     PoseTexels result;
     const std::vector<RegionMap>* maps = art.Regions(klass);
-    const std::optional<Mbs> game = ParseMbs(cpk.Read(*cpk.Find(GameModelName(klass))));
+    const std::optional<Mbs>& game = PoseSourcesOf(cpk, klass).game;
     CHECK(maps != nullptr && game.has_value());
     if (!maps || !game) return result;
     const std::span<const BodySurface> bodies = BodySurfacesOf(klass);
-    const BodyAtlas atlas = ReadBodyAtlas(cpk, klass, 0);
+    const BodyAtlas& atlas = PoseAtlas(cpk, klass, 0);
     for (size_t b = 0; b < bodies.size() && b < maps->size() && b < atlas.surfaces.size(); ++b) {
         const RegionMap& map = (*maps)[b];
         std::vector<uint8_t> mask(size_t(map.width) * size_t(map.height), 0); // 1 selected, 2 excluded
@@ -5738,6 +6115,297 @@ PoseTexels LookInPoses(CharacterArt& art, CpkArchive& cpk, CharacterClass klass,
     return result;
 }
 
+// A texel deep inside one part of a piece, read from the atlases by hand: the part that has to own it.
+struct PoseAnchor {
+    uint8_t surface;
+    uint32_t piece;
+    int x, y;
+    const char* part;
+};
+
+// Whether a texel is a colour lightened or darkened alike in every channel, as Recolor shades it.
+bool ShadeOf(const std::array<uint8_t, 4>& texel, Rgb color) {
+    for (int shift = -255; shift <= 255; ++shift) {
+        if (std::clamp(color.r + shift, 0, 255) == texel[0] && std::clamp(color.g + shift, 0, 255) == texel[1] &&
+            std::clamp(color.b + shift, 0, 255) == texel[2]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Every anchor is its part's and follows only that part: in the looks given, and as each part alone is painted.
+void CheckPoseAnchors(CharacterArt& art, CpkArchive& cpk, CharacterClass klass, std::span<const PoseAnchor> anchors,
+                      const std::vector<CustomLook>& looks) {
+    const std::vector<RegionMap>* maps = art.Regions(klass);
+    const std::optional<Mbs>& game = PoseSourcesOf(cpk, klass).game;
+    CHECK(maps != nullptr && game.has_value());
+    if (!maps || !game) return;
+    const std::span<const BodySurface> bodies = BodySurfacesOf(klass);
+    const auto drawn = [&](const PoseAnchor& a) {
+        const float u = (float(a.x) + 0.5f) / float((*maps)[a.surface].width), v = (float(a.y) + 0.5f) / float((*maps)[a.surface].height);
+        return std::any_of(game->layers.begin(), game->layers.end(), [&](const MbsLayer& layer) {
+            if (layer.id != a.piece || layer.texture != bodies[a.surface].texture) return false;
+            const auto& c = game->sources[layer.source].corners;
+            const auto [x0, x1] = std::minmax({c[0].x, c[1].x, c[2].x, c[3].x});
+            const auto [y0, y1] = std::minmax({c[0].y, c[1].y, c[2].y, c[3].y});
+            return u >= x0 && u <= x1 && v >= y0 && v <= y1;
+        });
+    };
+    std::vector<const PoseAnchor*> owned;
+    for (const PoseAnchor& a : anchors) {
+        const CustomPart* owner = OwnerOfTexel(klass, (*maps)[a.surface], a.x, a.y);
+        const bool right = drawn(a) && owner == FindCustomPart(klass, a.part);
+        if (!right)
+            std::printf("%s piece %u at %d,%d: %s expected, %s found\n", std::string(ClassName(klass)).c_str(), unsigned(a.piece), a.x, a.y, a.part,
+                        owner ? std::string(owner->key).c_str() : "no part");
+        CHECK(right);
+        if (right) owned.push_back(&a);
+    }
+    const auto check = [&](const BodyAtlas& atlas, const CustomLook& look) {
+        for (size_t b = 0; b < maps->size() && b < atlas.surfaces.size(); ++b) {
+            const RegionMap& map = (*maps)[b];
+            const FtxSurface& surface = atlas.surfaces[b];
+            const LookShader shader(klass, look, map, [&](int x, int y) { return surface.Texel(x, y); });
+            size_t wrong = 0;
+            for (const PoseAnchor* a : owned) {
+                if (a->surface != b) continue;
+                const std::array<uint8_t, 4> native = surface.Texel(a->x, a->y);
+                std::array<uint8_t, 4> after = native;
+                shader.ApplyAt(a->x, a->y, after);
+                const CustomPart* part = FindCustomPart(klass, a->part);
+                const PartLook* chosen = look.Find(a->part);
+                bool right = after == native;
+                if (chosen && chosen->hidden) {
+                    const bool baked = !part->baked_underlay.empty() && (map.Pieces(a->x, a->y) & kBakedPiece);
+                    const PartLook* under = baked ? look.Find(part->baked_underlay) : nullptr;
+                    right = baked ? after[3] == native[3] && after != native : after[3] == 0;
+                    if (under && under->color) right = right && ShadeOf(after, *under->color);
+                } else if (chosen && chosen->color) {
+                    right = after[3] == native[3] && ShadeOf(after, *chosen->color);
+                }
+                if (!right) std::printf("%s piece %u at %d,%d: the %s is wrong\n", std::string(ClassName(klass)).c_str(), unsigned(a->piece), a->x, a->y, a->part);
+                wrong += !right;
+            }
+            CHECK(wrong == 0);
+        }
+    };
+    for (const CustomLook& look : looks) check(PoseAtlas(cpk, klass, look.base), look);
+    for (const CustomPart& part : CustomPartsOf(klass)) {
+        if (part.weapon < 0) check(PoseAtlas(cpk, klass, 0), Painted(0, {std::string(part.key).c_str()}, {255, 0, 128}));
+    }
+    // In every native palette, each part in a colour of its own.
+    static constexpr Rgb kHues[] = {{200, 40, 40}, {40, 160, 60}, {50, 80, 210}, {210, 180, 40}, {160, 50, 190}, {40, 180, 190}, {220, 120, 40},
+                                    {120, 90, 60}, {230, 110, 170}, {100, 110, 130}, {150, 200, 80}, {90, 40, 110}, {30, 110, 110}, {190, 150, 120}};
+    for (int color = 0; color < kNativeColorCount; ++color) {
+        CustomLook dressed{true, uint8_t(color), {}};
+        size_t hue = 0;
+        for (const CustomPart& part : CustomPartsOf(klass)) {
+            if (part.weapon < 0) dressed.SetPartColor(part.key, kHues[hue++ % std::size(kHues)]);
+        }
+        check(PoseAtlas(cpk, klass, color), dressed);
+    }
+}
+
+// The texels only effect pieces draw are the same whatever every part wears.
+void CheckEffectPieces(CharacterArt& art, CpkArchive& cpk, CharacterClass klass, const std::function<bool(uint32_t)>& effect, size_t least) {
+    CustomLook painted{true, 0, {}}, hidden{true, 0, {}};
+    for (const CustomPart& part : CustomPartsOf(klass)) {
+        if (part.weapon >= 0) continue;
+        painted.SetPartColor(part.key, {255, 0, 128});
+        hidden.SetPartHidden(part.key, true);
+    }
+    for (const CustomLook& look : {painted, hidden}) {
+        const PoseTexels texels = LookInPoses(art, cpk, klass, effect, [&](uint32_t id) { return !effect(id); }, look);
+        CHECK(texels.texels > least && texels.changed == 0);
+    }
+}
+
+// Issue #107, without game files: pieces that paint several parts side by side, all clustered into one colour region as
+// the real atlases are, are told apart by material; hidden, a part painted over the body shows it.
+struct PaintedAtlas {
+    static constexpr int kSide = 256;
+    using Tones = std::array<Rgb, kNativeColorCount>;
+    std::vector<Tones> tones{Tones{}};
+    std::vector<uint8_t> tone = std::vector<uint8_t>(size_t(kSide) * kSide, 0); // 0: transparent
+    RegionMap map{kSide, kSide, std::vector<uint8_t>(size_t(kSide) * kSide, 0), {}};
+    Mbs model;
+    void Piece(uint32_t id, int x0, int y0, int x1, int y1, uint8_t texture) {
+        const auto at = [](int x, int y) { return MbsPoint{float(x) / kSide, float(y) / kSide}; };
+        MbsQuad quad;
+        quad.center = {float(x0 + x1) / 2 / kSide, float(y0 + y1) / 2 / kSide};
+        quad.corners = {at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)};
+        MbsLayer layer;
+        layer.id = id;
+        layer.texture = texture;
+        layer.source = uint16_t(model.sources.size());
+        model.sources.push_back(quad);
+        model.layers.push_back(layer);
+    }
+    void Paint(int x0, int y0, int x1, int y1, uint8_t region, const Tones& colors) {
+        tones.push_back(colors);
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                tone[size_t(y) * kSide + size_t(x)] = uint8_t(tones.size() - 1);
+                map.region[size_t(y) * kSide + size_t(x)] = region;
+            }
+        }
+    }
+    std::array<uint8_t, 4> Texel(int preset, int x, int y) const {
+        const uint8_t index = tone[size_t(y) * kSide + size_t(x)];
+        const Rgb color = tones[index][size_t(preset)];
+        return {color.r, color.g, color.b, uint8_t(index ? 255 : 0)};
+    }
+    void Build(CharacterClass klass) {
+        SurfaceTexels texels{{}, kSide, kSide, BodySurfacesOf(klass).front().texture};
+        for (int p = 0; p < kNativeColorCount; ++p) texels.presets.push_back([this, p](int x, int y) { return Texel(p, x, y); });
+        std::vector<RegionMap> maps{map};
+        BuildPiecePlanes(klass, model, maps, std::span<const SurfaceTexels>(&texels, 1));
+        map = maps.front();
+    }
+    std::array<uint8_t, 4> Seen(CharacterClass klass, const CustomLook& look, int x, int y) const {
+        std::array<uint8_t, 4> texel = Texel(look.base, x, y);
+        LookShader(klass, look, map, [this, &look](int tx, int ty) { return Texel(look.base, tx, ty); }).ApplyAt(x, y, texel);
+        return texel;
+    }
+};
+
+void TestSharedPieces() {
+    using enum CharacterClass;
+    const auto bit = [](CharacterClass klass, const char* key) { return PieceBitOf(klass, *FindCustomPart(klass, key)); };
+    const Rgb purple{0x96, 0x06, 0xB0}, blue{0x20, 0x60, 0xD0};
+    {
+        // The Dwarf rolled up (260), a cuffed arm (405) and a flash (276), all in the skin's region.
+        PaintedAtlas a;
+        const uint8_t body = BodySurfacesOf(kDwarf).front().texture;
+        a.Piece(260, 16, 16, 112, 112, body);
+        a.Paint(40, 16, 72, 40, 5, {{{177, 184, 170}, {130, 114, 82}, {198, 150, 79}, {146, 139, 167}, {121, 152, 159}}}); // feather
+        a.Paint(16, 40, 64, 112, 5, {{{150, 106, 48}, {138, 74, 24}, {42, 27, 12}, {175, 136, 80}, {179, 131, 74}}});      // skin
+        a.Paint(64, 40, 112, 112, 5, {{{53, 48, 42}, {86, 25, 19}, {53, 48, 42}, {34, 30, 26}, {66, 75, 41}}});            // cape
+        a.Piece(405, 128, 16, 176, 64, body);
+        a.Paint(128, 16, 152, 64, 5, {{{150, 106, 48}, {138, 74, 24}, {42, 27, 12}, {175, 136, 80}, {179, 131, 74}}});
+        a.Paint(152, 16, 176, 64, 5, {{{149, 135, 119}, {40, 33, 27}, {127, 101, 1}, {54, 60, 48}, {147, 130, 2}}});
+        a.Piece(276, 128, 128, 144, 144, body);
+        a.Paint(128, 128, 144, 144, 5, {{{250, 250, 250}, {250, 250, 250}, {250, 250, 250}, {250, 250, 250}, {250, 250, 250}}});
+        a.Build(kDwarf);
+        CHECK(a.map.Pieces(56, 28) == bit(kDwarf, "feather")); // past the body's outline
+        CHECK(a.map.Pieces(40, 80) == 0 && OwnerOfTexel(kDwarf, a.map, 40, 80) == FindCustomPart(kDwarf, "skin"));
+        CHECK(a.map.Pieces(88, 80) == (bit(kDwarf, "cape") | kBakedPiece));
+        CHECK(OwnerOfTexel(kDwarf, a.map, 140, 40) == FindCustomPart(kDwarf, "skin") && a.map.Pieces(164, 40) == bit(kDwarf, "wrist_guards"));
+        CHECK(a.map.Pieces(136, 136) == kEffectPiece && OwnerOfTexel(kDwarf, a.map, 136, 136) == nullptr);
+
+        // Worn and taken off in turn on one map, as the Editor and the game do: each look starts from the native colours.
+        CustomLook look = Hidden(1, {"cape", "feather"});
+        look.SetPartColor("skin", purple);
+        for (int round = 0; round < 2; ++round) {
+            const std::array<uint8_t, 4> under = a.Seen(kDwarf, look, 88, 80);
+            CHECK(under[3] == 255 && ShadeOf(under, purple) && a.Seen(kDwarf, look, 56, 28)[3] == 0);
+            CHECK(ShadeOf(a.Seen(kDwarf, look, 40, 80), purple) && ShadeOf(a.Seen(kDwarf, look, 140, 40), purple));
+            CHECK(a.Seen(kDwarf, look, 164, 40) == a.Texel(1, 164, 40) && a.Seen(kDwarf, look, 136, 136) == a.Texel(1, 136, 136));
+            look.SetPartHidden("cape", false);
+            look.SetPartColor("cape", blue);
+            CHECK(ShadeOf(a.Seen(kDwarf, look, 88, 80), blue) && ShadeOf(a.Seen(kDwarf, look, 40, 80), purple));
+            look.ResetPart("cape");
+            CHECK(a.Seen(kDwarf, look, 88, 80) == a.Texel(1, 88, 80));
+            look.SetPartHidden("cape", true);
+        }
+        look.ResetOverrides();
+        for (const auto& [x, y] : std::vector<std::pair<int, int>>{{56, 28}, {40, 80}, {88, 80}, {164, 40}, {136, 136}}) CHECK(a.Seen(kDwarf, look, x, y) == a.Texel(1, x, y));
+        for (const CustomPart& part : CustomPartsOf(kDwarf)) CHECK(a.Seen(kDwarf, Hidden(0, {std::string(part.key).c_str()}), 136, 136) == a.Texel(0, 136, 136));
+        // The marks outlive the cache; a part alone never carries an effect's.
+        const std::vector<uint8_t> stored = SerializePiecePlane(a.map.width, a.map.height, a.map.pieces, "id");
+        CHECK(ParsePiecePlane(stored, "id", a.map.width, a.map.height) == a.map.pieces);
+    }
+    for (const CharacterClass klass : kCharacterClasses) {
+        for (const CustomPart& part : CustomPartsOf(klass)) CHECK((PieceBitOf(klass, part) & (kEffectPiece | kBakedPiece)) == 0);
+    }
+    {
+        // The Amazon's hips (541), a tattooed thigh (2733), a fringe (2770) and a gauntlet (503), all in the armor's region.
+        PaintedAtlas a;
+        const uint8_t body = BodySurfacesOf(kAmazon).front().texture;
+        const PaintedAtlas::Tones skin{{{170, 88, 46}, {140, 58, 25}, {177, 109, 69}, {188, 87, 62}, {156, 69, 32}}};
+        a.Piece(541, 16, 16, 80, 80, body);
+        a.Paint(16, 16, 48, 80, 4, skin);
+        a.Paint(48, 16, 80, 80, 4, {{{142, 36, 35}, {63, 49, 55}, {144, 80, 64}, {137, 66, 106}, {59, 70, 40}}});
+        a.Piece(2733, 96, 16, 160, 80, body);
+        a.Paint(96, 16, 160, 80, 4, skin);
+        a.Paint(112, 32, 136, 64, 4, {{{160, 90, 50}, {120, 50, 90}, {160, 90, 50}, {160, 90, 50}, {160, 90, 50}}});
+        a.Piece(2770, 16, 96, 80, 160, body);
+        a.Paint(16, 96, 80, 160, 4, {{{163, 134, 102}, {121, 116, 129}, {149, 69, 71}, {161, 106, 134}, {69, 44, 36}}});
+        a.Piece(503, 96, 96, 160, 160, body);
+        a.Paint(96, 96, 160, 160, 4, {{{87, 82, 79}, {70, 77, 79}, {113, 79, 61}, {100, 74, 73}, {99, 77, 64}}});
+        a.Build(kAmazon);
+        const std::vector<std::tuple<int, int, const char*>> places{
+            {32, 48, "skin"}, {64, 48, "bikini"}, {104, 24, "skin"}, {124, 48, "tattoo"}, {48, 128, "hair"}, {128, 128, "armor"}};
+        for (const auto& [x, y, key] : places) {
+            CHECK(OwnerOfTexel(kAmazon, a.map, x, y) == FindCustomPart(kAmazon, key));
+            for (const CustomPart& part : CustomPartsOf(kAmazon)) {
+                const std::string painted(part.key);
+                const std::array<uint8_t, 4> seen = a.Seen(kAmazon, Painted(0, {painted.c_str()}, blue), x, y);
+                const std::array<uint8_t, 4> gone = a.Seen(kAmazon, Hidden(0, {painted.c_str()}), x, y);
+                CHECK(painted == key ? ShadeOf(seen, blue) && gone[3] == 0 : seen == a.Texel(0, x, y) && gone == seen);
+            }
+        }
+    }
+    {
+        // The Sorceress vanishing (79): hat, skirt and boots, each as black as the others, in the hat's region.
+        PaintedAtlas a;
+        a.Piece(79, 0, 0, 256, 256, BodySurfacesOf(kSorceress).front().texture);
+        a.Paint(16, 16, 120, 88, 1, {{{124, 57, 39}, {124, 93, 87}, {113, 60, 77}, {143, 86, 45}, {122, 94, 100}}}); // hair
+        a.Paint(136, 16, 250, 88, 1, {{{68, 59, 59}, {52, 39, 47}, {45, 44, 49}, {46, 44, 60}, {69, 28, 30}}});      // hat
+        a.Paint(16, 170, 160, 250, 1, {{{71, 37, 63}, {46, 34, 42}, {51, 63, 60}, {43, 56, 77}, {108, 35, 47}}});    // skirt
+        a.Paint(184, 170, 250, 250, 1, {{{68, 57, 55}, {51, 37, 44}, {44, 41, 47}, {46, 42, 58}, {67, 27, 28}}});    // boots
+        a.Build(kSorceress);
+        const CustomLook hatless = Hidden(0, {"hat", "hat_band"});
+        for (const auto& [x, y, key] : {std::tuple{64, 48, "hair"}, std::tuple{80, 210, "dress"}, std::tuple{220, 210, "boots"}}) {
+            CHECK(OwnerOfTexel(kSorceress, a.map, x, y) == FindCustomPart(kSorceress, key));
+            CHECK(a.Seen(kSorceress, hatless, x, y) == a.Texel(0, x, y) && a.Seen(kSorceress, Hidden(0, {key}), x, y)[3] == 0);
+        }
+        CHECK(a.map.Pieces(152, 38) == (bit(kSorceress, "hat") | kBakedPiece) && a.map.Pieces(230, 70) == bit(kSorceress, "hat"));
+        const std::array<uint8_t, 4> crown = a.Seen(kSorceress, hatless, 152, 38);
+        CHECK(crown[3] == 255 && crown != a.Texel(0, 152, 38) && a.Seen(kSorceress, hatless, 230, 70)[3] == 0);
+    }
+    {
+        // The Fighter dashing (1330), an arm (1301) and a ring (1360), smeared by speed, all in one of the armor's regions.
+        PaintedAtlas a;
+        const uint8_t body = BodySurfacesOf(kFighter).front().texture;
+        const PaintedAtlas::Tones plate{{{120, 115, 109}, {58, 54, 44}, {91, 83, 24}, {59, 38, 44}, {103, 98, 92}}};
+        const PaintedAtlas::Tones strap{{{118, 82, 58}, {57, 36, 33}, {67, 49, 18}, {56, 27, 31}, {81, 66, 52}}};
+        a.Piece(1330, 16, 16, 176, 176, body);
+        a.Paint(16, 16, 176, 176, 4, plate);
+        a.Paint(24, 110, 64, 150, 4, {{{194, 190, 174}, {137, 72, 32}, {217, 171, 49}, {90, 86, 75}, {134, 135, 135}}});
+        a.Paint(120, 110, 160, 150, 4, strap);
+        a.Paint(88, 66, 98, 74, 4, {{{81, 104, 155}, {84, 72, 60}, {66, 99, 26}, {30, 59, 70}, {59, 60, 62}}});
+        a.Piece(1301, 184, 16, 248, 80, body);
+        a.Paint(184, 16, 216, 80, 4, plate);
+        a.Paint(216, 16, 248, 80, 4, strap);
+        a.Piece(1360, 184, 96, 248, 160, body);
+        a.Paint(184, 96, 248, 160, 4, {{{250, 250, 250}, {250, 250, 250}, {250, 250, 250}, {250, 250, 250}, {250, 250, 250}}});
+        a.Build(kFighter);
+        const std::vector<std::tuple<int, int, const char*>> places{{40, 40, "armor"}, {44, 130, "trim"}, {140, 130, "leather"}, {93, 80, "crest"},
+                                                                    {93, 70, "crest_accent"}, {200, 48, "armor"}, {232, 48, "leather"}};
+        for (int preset = 0; preset < kNativeColorCount; ++preset) {
+            for (const auto& [x, y, key] : places) {
+                CHECK(OwnerOfTexel(kFighter, a.map, x, y) == FindCustomPart(kFighter, key));
+                for (const CustomPart& part : CustomPartsOf(kFighter)) {
+                    const std::string painted(part.key);
+                    const std::array<uint8_t, 4> seen = a.Seen(kFighter, Painted(preset, {painted.c_str()}, blue), x, y);
+                    CHECK(painted == key ? ShadeOf(seen, blue) : seen == a.Texel(preset, x, y));
+                }
+            }
+            CustomLook plain = Hidden(preset, {"trim", "crest", "crest_accent"}); // what they are painted on is all there is under them
+            plain.SetPartColor("armor", purple);
+            plain.SetPartColor("shield", blue);
+            for (const auto& [x, y] : {std::pair{44, 130}, std::pair{93, 80}, std::pair{93, 70}, std::pair{40, 40}}) {
+                const std::array<uint8_t, 4> seen = a.Seen(kFighter, plain, x, y);
+                CHECK(seen[3] == 255 && ShadeOf(seen, purple));
+            }
+            CHECK(a.Seen(kFighter, plain, 140, 130) == a.Texel(preset, 140, 130) && a.Seen(kFighter, plain, 216, 128) == a.Texel(preset, 216, 128));
+        }
+        CHECK(a.map.Pieces(216, 128) == kEffectPiece && a.Seen(kFighter, Hidden(0, {"leather"}), 232, 48)[3] == 0);
+    }
+}
+
 // Issue #107, Sorceress: every pose's bodice, skirt and boots are their own parts, so hiding or painting the Hat, Hat
 // Band, Bodice or Boots touches no other part's texel.
 void TestSorceressPoses(CharacterArt& art, CpkArchive& cpk) {
@@ -5751,6 +6419,7 @@ void TestSorceressPoses(CharacterArt& art, CpkArchive& cpk) {
     const auto is_hat = [&](uint32_t id) { return std::find(hat->pieces.begin(), hat->pieces.end(), id) != hat->pieces.end(); };
     const auto clothes = [&](uint32_t id) { return bodice->OwnsPiece(id) || dress->OwnsPiece(id) || boots->OwnsPiece(id); };
     const auto not_clothes = [&](uint32_t id) { return !clothes(id); };
+    const auto whole_body = [](uint32_t id) { return id == 78 || id == 79; }; // Teleport Evasion, checked by its anchors
     const PoseTexels hatless = LookInPoses(art, cpk, klass, clothes, not_clothes, Hidden(0, {"hat"}));
     CHECK(hatless.texels > 200000 && hatless.changed == 0);
     const PoseTexels bandless = LookInPoses(art, cpk, klass, clothes, not_clothes, Hidden(0, {"hat_band"}));
@@ -5761,19 +6430,22 @@ void TestSorceressPoses(CharacterArt& art, CpkArchive& cpk) {
     // The Bodice is the cloth of its pieces, all of it, and at most the ring of texels its filtered edge samples.
     const auto torso = [&](uint32_t id) { return bodice->OwnsPiece(id); };
     const auto not_torso = [&](uint32_t id) { return !bodice->OwnsPiece(id); };
+    const auto elsewhere = [&](uint32_t id) { return !bodice->OwnsPiece(id) && !whole_body(id); };
+    const auto torso_or_whole = [&](uint32_t id) { return !elsewhere(id); };
     const PoseTexels bare = LookInPoses(art, cpk, klass, torso, not_torso, Hidden(0, {"bodice"}));
     CHECK(bare.region1 > 100000 && bare.region1_cleared == bare.region1 && bare.cleared_apart == 0);
     // Any other piece, the sash, bust and hand pieces outlined in the Bodice's region included, never follows it.
     for (const CustomLook& look : {Hidden(0, {"bodice"}), Painted(0, {"bodice"})}) {
-        const PoseTexels others = LookInPoses(art, cpk, klass, not_torso, torso, look);
+        const PoseTexels others = LookInPoses(art, cpk, klass, elsewhere, torso_or_whole, look);
         CHECK(others.texels > 500000 && others.changed == 0);
     }
 
     // Boots hidden or painted: the legs, arms and faces keep every texel; every boot texel goes.
     const auto not_boots = [&](uint32_t id) { return !boots->OwnsPiece(id); };
+    const auto barefoot = [&](uint32_t id) { return !boots->OwnsPiece(id) && !whole_body(id); };
     const auto booted = [&](uint32_t id) { return boots->OwnsPiece(id); };
     for (const CustomLook& look : {Hidden(0, {"boots"}), Painted(0, {"boots"})}) {
-        const PoseTexels skin = LookInPoses(art, cpk, klass, not_boots, booted, look);
+        const PoseTexels skin = LookInPoses(art, cpk, klass, barefoot, [&](uint32_t id) { return !barefoot(id); }, look);
         CHECK(skin.texels > 500000 && skin.changed == 0);
     }
     const PoseTexels unbooted = LookInPoses(art, cpk, klass, booted, not_boots, Hidden(0, {"boots"}));
@@ -5781,6 +6453,26 @@ void TestSorceressPoses(CharacterArt& art, CpkArchive& cpk) {
     const PoseTexels skirts = LookInPoses(art, cpk, klass, [&](uint32_t id) { return dress->OwnsPiece(id); },
                                           [&](uint32_t id) { return !dress->OwnsPiece(id); }, Hidden(0, {"dress"}));
     CHECK(skirts.texels > 100000 && skirts.cleared == skirts.texels);
+
+    // The Hat's black outlines bodies, hands and sashes too: hidden or painted, it leaves every one of them.
+    const auto hatless_piece = [&](uint32_t id) { return !is_hat(id) && !whole_body(id); };
+    for (const CustomLook& look : {Hidden(0, {"hat"}), Painted(0, {"hat"})}) {
+        const PoseTexels others = LookInPoses(art, cpk, klass, hatless_piece, [&](uint32_t id) { return !hatless_piece(id); }, look);
+        CHECK(others.texels > 500000 && others.changed <= 50);
+    }
+
+    static const PoseAnchor kAnchors[] = {
+        {0, 78, 1928, 92, "hair"}, {0, 78, 1938, 220, "skin"}, {0, 78, 1891, 185, "dress"}, {0, 78, 1934, 160, "bodice"},
+        {0, 78, 1944, 146, "lace"}, {0, 78, 1951, 56, "hat"}, {0, 78, 1981, 79, "hat_band"}, {0, 78, 1999, 348, "boots"},
+        {0, 78, 1916, 124, "accessories"}, {0, 79, 705, 887, "hair"}, {0, 79, 718, 989, "skin"}, {0, 79, 721, 1079, "dress"},
+        {0, 79, 713, 946, "bodice"}, {0, 79, 729, 955, "lace"}, {0, 79, 767, 917, "hat"}, {0, 79, 796, 1069, "boots"},
+    };
+    CustomLook caster = Hidden(0, {"hat", "hat_band"}); // logs 079 and 085
+    caster.SetPartColor("bodice", {0x06, 0x1D, 0x51});
+    caster.SetPartColor("dress", {0x08, 0x23, 0x12});
+    caster.SetPartColor("hair", {0x1B, 0x1B, 0x19});
+    caster.SetPartColor("skin", {0x5F, 0x34, 0x17});
+    CheckPoseAnchors(art, cpk, klass, kAnchors, {caster, Hidden(0, {"hat"}), Hidden(3, {"dress"})});
 }
 
 // Issue #107, Amazon: every feather pose (guard and block too) and the ponytail segments are whole pieces of their part,
@@ -5802,21 +6494,336 @@ void TestAmazonPoses(CharacterArt& art, CpkArchive& cpk) {
         const PoseTexels gone = LookInPoses(art, cpk, klass, pieces, others, Hidden(0, {owner}));
         CHECK(gone.texels > 2000 && gone.cleared == gone.texels);
     }
+
+    // Standing, walking, running, guarding, jumping, hurt and dying: bikini, gauntlets, tattoo, skin and hair of every pose.
+    static const PoseAnchor kAnchors[] = {
+        {0, 527, 678, 438, "skin"}, {0, 527, 714, 500, "tattoo"}, {0, 565, 1071, 671, "skin"}, {0, 565, 1092, 551, "tattoo"},
+        {0, 583, 410, 959, "skin"}, {0, 583, 455, 1019, "tattoo"}, {0, 674, 3969, 1402, "skin"},
+        {0, 674, 3959, 1452, "tattoo"}, {0, 1080, 1656, 682, "skin"}, {0, 1080, 1619, 580, "tattoo"},
+        {0, 1144, 1248, 1050, "skin"}, {0, 1144, 1300, 1099, "tattoo"}, {0, 1517, 1904, 520, "skin"},
+        {0, 1517, 1904, 618, "tattoo"}, {0, 1592, 566, 2303, "skin"}, {0, 1592, 610, 2331, "tattoo"},
+        {0, 2023, 3455, 342, "skin"}, {0, 2023, 3446, 271, "tattoo"}, {0, 2146, 2028, 257, "skin"},
+        {0, 2146, 2080, 298, "tattoo"}, {0, 2540, 3928, 1928, "skin"}, {0, 2540, 3992, 1931, "tattoo"},
+        {0, 2603, 3002, 1103, "skin"}, {0, 2603, 2985, 1000, "tattoo"}, {0, 2733, 2846, 921, "skin"},
+        {0, 2733, 2837, 817, "tattoo"}, {0, 510, 3409, 2149, "skin"}, {0, 510, 3390, 2191, "bikini"},
+        {0, 541, 1372, 2790, "skin"}, {0, 541, 1437, 2755, "bikini"}, {0, 584, 2219, 2835, "skin"},
+        {0, 584, 2230, 2791, "bikini"}, {0, 665, 541, 3781, "skin"}, {0, 665, 569, 3800, "bikini"},
+        {0, 1043, 3420, 2601, "skin"}, {0, 1043, 3442, 2553, "bikini"}, {0, 1092, 1616, 2171, "skin"},
+        {0, 1092, 1628, 2201, "bikini"}, {0, 1135, 3528, 3686, "skin"}, {0, 1135, 3517, 3661, "bikini"},
+        {0, 1504, 647, 1549, "skin"}, {0, 1504, 661, 1493, "bikini"}, {0, 1546, 1467, 3456, "skin"},
+        {0, 1546, 1500, 3452, "bikini"}, {0, 1603, 3864, 69, "skin"}, {0, 1603, 3834, 109, "bikini"},
+        {0, 2013, 3804, 870, "skin"}, {0, 2013, 3767, 813, "bikini"}, {0, 2101, 1750, 2215, "skin"},
+        {0, 2101, 1710, 2243, "bikini"}, {0, 2176, 3670, 1636, "skin"}, {0, 2176, 3677, 1594, "bikini"},
+        {0, 2560, 2375, 1951, "skin"}, {0, 2560, 2446, 1957, "bikini"}, {0, 2616, 1247, 3542, "skin"},
+        {0, 2616, 1215, 3537, "bikini"}, {0, 2668, 953, 3447, "skin"}, {0, 2668, 1002, 3455, "bikini"},
+        {0, 501, 1478, 3193, "skin"}, {0, 501, 1470, 3229, "armor"}, {0, 633, 1488, 2647, "skin"},
+        {0, 633, 1486, 2689, "armor"}, {0, 695, 1507, 1461, "skin"}, {0, 695, 1529, 1498, "armor"},
+        {0, 1051, 3085, 3035, "skin"}, {0, 1051, 3088, 3088, "armor"}, {0, 1119, 961, 2488, "skin"},
+        {0, 1119, 950, 2538, "armor"}, {0, 1172, 2575, 3090, "skin"}, {0, 1172, 2592, 3136, "armor"},
+        {0, 1543, 2862, 2868, "skin"}, {0, 1543, 2848, 2919, "armor"}, {0, 1591, 3534, 2530, "skin"},
+        {0, 1591, 3570, 2578, "armor"}, {0, 2004, 3286, 2818, "skin"}, {0, 2004, 3281, 2856, "armor"},
+        {0, 2092, 1509, 2264, "skin"}, {0, 2092, 1516, 2308, "armor"}, {0, 2175, 3115, 518, "skin"},
+        {0, 2175, 3051, 547, "armor"}, {0, 2554, 1167, 1766, "skin"}, {0, 2554, 1151, 1798, "armor"},
+        {0, 2644, 2570, 2919, "skin"}, {0, 2644, 2579, 2956, "armor"}, {0, 2689, 370, 3529, "skin"},
+        {0, 2689, 385, 3564, "armor"}, {0, 2726, 1362, 3331, "skin"}, {0, 2726, 1365, 3363, "armor"},
+        {0, 503, 500, 918, "armor"}, {0, 676, 3177, 447, "armor"}, {0, 1081, 3114, 2798, "armor"},
+        {0, 1186, 681, 2780, "armor"}, {0, 1602, 874, 3031, "armor"}, {0, 2085, 3089, 3270, "armor"},
+        {0, 2555, 980, 1265, "armor"}, {0, 2695, 1157, 3556, "armor"}, {0, 3011, 546, 3872, "armor"},
+        {0, 2770, 2843, 2525, "hair"}, {0, 2773, 3715, 2554, "hair"}, {0, 2776, 446, 2712, "hair"}, {0, 669, 914, 490, "hair"},
+        {0, 669, 853, 477, "skin"}, {0, 669, 852, 485, "armor"}, {0, 1098, 912, 269, "hair"}, {0, 1098, 927, 331, "skin"},
+        {0, 1098, 974, 398, "armor"},
+    };
+    CustomLook log_085 = Hidden(1, {"feather"});
+    log_085.SetPartColor("armor", {0x19, 0x19, 0xA4});
+    log_085.SetPartColor("bikini", {0xAD, 0x27, 0x8B});
+    log_085.SetPartColor("eye", {0x25, 0xAE, 0x10});
+    log_085.SetPartColor("hair", {0xA3, 0x43, 0x1D});
+    log_085.SetPartColor("skin", {0x8D, 0x4A, 0x1E});
+    log_085.SetPartColor("tattoo", {0x25, 0x45, 0x0D});
+    CustomLook log_079 = Hidden(1, {"feather"});
+    log_079.SetPartColor("eye", {0x33, 0x50, 0xC4});
+    log_079.SetPartColor("hair", {0x38, 0x1C, 0x11});
+    log_079.SetPartColor("skin", {0x6D, 0x40, 0x22});
+    log_079.SetPartColor("tattoo", {0x4C, 0x17, 0x0A});
+    CheckPoseAnchors(art, cpk, klass, kAnchors, {log_085, log_079, Hidden(0, {"armor"}), Hidden(2, {"bikini", "hair"})});
+    CheckEffectPieces(art, cpk, klass, [](uint32_t id) { return id == 656 || id == 2143; }, 5000);
 }
 
-// Issue #107, Dwarf: the somersault poses (260-265) bake cape, helmet, feathers and body into one piece with nothing
-// painted under the cape, so the Cape's look leaves them as drawn; its own pieces go whole.
+// Issue #107, Dwarf: the somersault (260-265) is one drawing of the whole body. Its cape, beard, helmet, feathers and gear
+// are told apart, and hidden they show the skin, for nothing is painted under them; the cape's own pieces go whole.
 void TestDwarfPoses(CharacterArt& art, CpkArchive& cpk) {
     const CharacterClass klass = CharacterClass::kDwarf;
     const auto curled = [](uint32_t id) { return id >= 260 && id <= 265; };
     const auto not_curled = [](uint32_t id) { return id < 260 || id > 265; };
-    for (const CustomLook& look : {Hidden(0, {"cape"}), Painted(0, {"cape"})}) {
+    for (const CustomLook& look : {Hidden(0, {"cape"}), Painted(0, {"cape"}), Painted(0, {"skin"}, {0x96, 0x06, 0xB0})}) {
         const PoseTexels balls = LookInPoses(art, cpk, klass, curled, not_curled, look);
-        CHECK(balls.texels > 50000 && balls.changed == 0);
+        CHECK(balls.texels > 500000 && balls.cleared == 0 && balls.changed > 50000 && balls.changed * 2 < balls.texels);
     }
+    const PoseTexels plucked = LookInPoses(art, cpk, klass, curled, not_curled, Hidden(0, {"feather"}));
+    CHECK(plucked.cleared > 10000 && plucked.changed > plucked.cleared); // the feathers past the body are cut out
     const auto cape = [](uint32_t id) { return id >= 800 && id <= 899; };
     const PoseTexels capes = LookInPoses(art, cpk, klass, cape, [&](uint32_t id) { return !cape(id); }, Hidden(0, {"cape"}));
     CHECK(capes.texels > 10000 && capes.cleared == capes.texels);
+
+    static const PoseAnchor kAnchors[] = {
+        {0, 260, 2598, 150, "beard"}, {0, 260, 2494, 77, "cape"}, {0, 260, 2489, 148, "skin"}, {0, 260, 2678, 138, "helmet"},
+        {0, 260, 2600, 49, "feather"}, {0, 260, 2610, 312, "wrist_guards"}, {0, 260, 2431, 273, "belt"},
+        {0, 261, 888, 1590, "beard"}, {0, 261, 851, 1385, "cape"}, {0, 261, 778, 1478, "skin"}, {0, 261, 991, 1576, "helmet"},
+        {0, 261, 955, 1569, "feather"}, {0, 261, 839, 1662, "wrist_guards"}, {0, 261, 685, 1508, "belt"},
+        {0, 262, 2255, 1297, "beard"}, {0, 262, 2298, 1091, "cape"}, {0, 262, 2102, 1150, "skin"},
+        {0, 262, 2233, 1334, "feather"}, {0, 262, 2158, 1016, "belt"}, {0, 263, 1171, 1560, "beard"},
+        {0, 263, 1316, 1570, "cape"}, {0, 263, 1195, 1406, "skin"}, {0, 263, 1199, 1610, "feather"},
+        {0, 263, 1365, 1358, "belt"}, {0, 263, 1258, 1303, "boots"}, {0, 264, 1149, 1804, "beard"},
+        {0, 264, 1259, 1983, "cape"}, {0, 264, 1237, 1762, "skin"}, {0, 264, 1282, 1689, "wrist_guards"},
+        {0, 264, 1390, 1938, "belt"}, {0, 264, 1403, 1810, "boots"}, {0, 265, 2132, 54, "beard"}, {0, 265, 2076, 81, "cape"},
+        {0, 265, 2149, 117, "skin"}, {0, 265, 2187, 24, "helmet"}, {0, 265, 2107, 22, "feather"},
+        {0, 265, 2262, 131, "wrist_guards"}, {0, 265, 2287, 356, "belt"}, {0, 265, 2269, 265, "boots"},
+        {0, 405, 1888, 3995, "skin"}, {0, 405, 1963, 3997, "wrist_guards"}, {0, 410, 2511, 2861, "skin"},
+        {0, 410, 2603, 2883, "wrist_guards"}, {0, 411, 3139, 3011, "skin"}, {0, 411, 3231, 3043, "wrist_guards"},
+        {0, 514, 2595, 2671, "skin"}, {0, 514, 2507, 2641, "wrist_guards"}, {0, 519, 450, 2555, "skin"},
+        {0, 519, 363, 2539, "wrist_guards"}, {0, 544, 3511, 870, "skin"}, {0, 544, 3413, 895, "wrist_guards"},
+        {0, 548, 1757, 2947, "skin"}, {0, 548, 1647, 2993, "wrist_guards"}, {0, 243, 3113, 4049, "belt"},
+        {0, 305, 3602, 3520, "belt"}, {0, 542, 3251, 1246, "belt"}, {0, 201, 1543, 2766, "skin"}, {0, 201, 1572, 2830, "belt"},
+        {0, 503, 131, 3145, "skin"}, {0, 503, 33, 3044, "belt"}, {0, 230, 1937, 3666, "skin"}, {0, 230, 1920, 3717, "boots"},
+        {0, 247, 4000, 2347, "skin"}, {0, 247, 4065, 2360, "boots"}, {1, 171, 280, 231, "skin"}, {1, 171, 263, 307, "boots"},
+        {1, 172, 946, 350, "skin"}, {1, 172, 919, 419, "boots"}, {1, 324, 951, 854, "skin"}, {1, 324, 939, 927, "boots"},
+        {1, 511, 1800, 1388, "skin"}, {1, 511, 1780, 1437, "boots"}, {1, 362, 57, 870, "skin"},
+        {1, 362, 63, 940, "wrist_guards"},
+    };
+    CustomLook jumper = Hidden(1, {"cape", "feather", "hammers"}); // logs 079 and 085
+    jumper.SetPartColor("beard", {0x8F, 0x8C, 0x85});
+    jumper.SetPartColor("skin", {0x96, 0x06, 0xB0});
+    CustomLook dressed = jumper;
+    dressed.SetPartHidden("cape", false);
+    dressed.SetPartColor("cape", {0x20, 0x60, 0xD0});
+    dressed.SetPartColor("helmet", {0xD0, 0xA0, 0x20});
+    dressed.SetPartHidden("beard", true);
+    CheckPoseAnchors(art, cpk, klass, kAnchors, {jumper, dressed, Hidden(0, {"boots", "belt", "wrist_guards"})});
+    const std::set<uint32_t> effects{4, 5, 6, 62, 63, 276, 311, 370, 702, 703, 706, 710, 711, 712, 713, 714, 720, 721, 722, 723, 724, 730, 732, 734};
+    CheckEffectPieces(art, cpk, klass, [&](uint32_t id) { return effects.contains(id); }, 100000);
+
+    // The barrels' and bombs' blasts the Dwarf strikes are drawn with his atlas, from effect pieces alone: the game gives
+    // them his native colours by itself, and no look has a part there.
+    const std::optional<Mbs> game = ParseMbs(cpk.Read(*cpk.Find(GameModelName(klass))));
+    CHECK(game && game->animations.size() > 619 && game->animations[619].name == "DWA_ATTACK_DUMMY");
+    if (!game || game->animations.size() <= 619) return;
+    size_t layers = 0;
+    for (const size_t index : {size_t(316), size_t(319), size_t(320), size_t(572), size_t(619)}) {
+        const MbsAnimation& animation = game->animations[index];
+        for (size_t t = 0; t < animation.track_count; ++t) {
+            const MbsTrack& track = game->tracks[animation.first_track + t];
+            for (size_t f = 0; f < track.frame_count; ++f) {
+                const MbsKey& key = game->keys[game->frames[track.first_frame + f].key];
+                for (size_t l = 0; l < key.layer_count; ++l, ++layers) CHECK(effects.contains(game->layers[key.first_layer + l].id));
+            }
+        }
+    }
+    CHECK(layers > 0);
+}
+
+// Issue #107, Fighter: in the limbs and bodies smeared by speed (1300-1374) the armor, its trim, the leather and the crest
+// each follow their own part; the rings, flashes and slashes keep their colours; the shield is a texture of its own.
+void TestFighterPoses(CharacterArt& art, CpkArchive& cpk) {
+    const auto effect = [](uint32_t id) {
+        return (id >= 1360 && id <= 1365) || (id >= 1410 && id <= 1417) || id == 1420 || id == 1422 || id == 1423 || id == 1430;
+    };
+    const CharacterClass klass = CharacterClass::kFighter;
+    CheckEffectPieces(art, cpk, klass, effect, 100000);
+
+    const std::set<uint32_t> bodies{1311, 1330, 1331, 1332, 1333, 1334, 1335, 1370, 1371, 1372, 1373, 1374};
+    const auto smear = [&](uint32_t id) { return id >= 1300 && id <= 1374 && !effect(id); };
+    const auto limb = [&](uint32_t id) { return smear(id) && !bodies.contains(id); };
+    const auto in = [&](const auto& pieces, const CustomLook& look) {
+        return LookInPoses(art, cpk, klass, pieces, [&](uint32_t id) { return !pieces(id); }, look);
+    };
+    const PoseTexels armor = in(smear, Hidden(0, {"armor"})), leather = in(smear, Hidden(0, {"leather"}));
+    const PoseTexels both = in(smear, Hidden(0, {"armor", "leather"}));
+    CHECK(armor.cleared > 100000 && leather.cleared > 10000 && both.cleared == armor.cleared + leather.cleared);
+    const PoseTexels bare = in(limb, Hidden(0, {"armor", "leather"}));
+    CHECK(bare.texels > 50000 && bare.cleared * 100 >= bare.texels * 99);
+    for (const char* part : {"trim", "crest", "crest_accent"}) {
+        const PoseTexels painted = in(smear, Painted(0, {part})), hidden = in(smear, Hidden(0, {part}));
+        CHECK(painted.changed > 1000 && painted.changed * 4 < painted.texels && hidden.cleared * 100 <= painted.changed);
+        CHECK(in(limb, Painted(0, {part})).changed == 0);
+    }
+    for (const char* part : {"shield", "shield_accent", "sword", "helmet", "horns", "eye", "face"}) CHECK(in(smear, Painted(0, {part})).changed == 0);
+
+    static const PoseAnchor kAnchors[] = {
+        {0, 1300, 3652, 2274, "armor"}, {0, 1301, 438, 3550, "armor"}, {0, 1301, 395, 3538, "leather"},
+        {0, 1302, 2629, 1365, "armor"}, {0, 1302, 2707, 1377, "leather"}, {0, 1304, 2183, 3207, "armor"},
+        {0, 1304, 2219, 3137, "leather"}, {0, 1305, 434, 3446, "armor"}, {0, 1305, 392, 3427, "leather"},
+        {0, 1313, 2821, 247, "armor"}, {0, 1314, 2533, 223, "armor"}, {0, 1314, 2656, 263, "leather"},
+        {0, 1315, 3664, 1098, "armor"}, {0, 1316, 2371, 1099, "armor"}, {0, 1317, 3680, 439, "armor"},
+        {0, 1317, 3732, 430, "leather"}, {0, 1318, 2996, 2995, "armor"}, {0, 1319, 3634, 194, "armor"},
+        {0, 1322, 3824, 1115, "armor"}, {0, 1323, 3527, 375, "armor"}, {0, 1323, 3508, 280, "leather"},
+        {0, 1336, 3742, 3355, "armor"}, {0, 1336, 3762, 3352, "leather"}, {0, 1340, 3648, 3387, "armor"},
+        {0, 1340, 3623, 3361, "leather"}, {0, 1342, 2201, 3313, "armor"}, {0, 1342, 2186, 3266, "leather"},
+        {0, 1343, 498, 3330, "armor"}, {0, 1344, 1365, 3520, "armor"}, {0, 1344, 1367, 3509, "leather"},
+        {0, 1345, 3752, 3478, "armor"}, {0, 1345, 3737, 3452, "leather"}, {0, 1346, 3563, 3477, "armor"},
+        {0, 1346, 3521, 3485, "leather"}, {0, 1347, 4058, 3066, "armor"}, {0, 1347, 4027, 3076, "leather"},
+        {0, 1348, 1479, 2764, "armor"}, {0, 1348, 1465, 2768, "leather"}, {0, 1349, 217, 2282, "armor"},
+        {0, 1349, 204, 2261, "leather"}, {0, 1351, 1749, 3475, "armor"}, {0, 1351, 1713, 3501, "leather"},
+        {0, 1355, 311, 3315, "armor"}, {0, 1355, 277, 3288, "leather"}, {0, 1356, 2970, 3403, "armor"},
+        {0, 1356, 3002, 3389, "leather"}, {0, 1311, 765, 106, "armor"}, {0, 1311, 603, 135, "trim"},
+        {0, 1311, 840, 107, "leather"}, {0, 1311, 633, 123, "crest"}, {0, 1311, 682, 120, "crest_accent"},
+        {0, 1330, 2890, 1194, "armor"}, {0, 1330, 2851, 1183, "trim"}, {0, 1330, 2913, 1221, "leather"},
+        {0, 1330, 2845, 1214, "crest"}, {0, 1330, 2834, 1210, "crest_accent"}, {0, 1331, 1521, 1865, "armor"},
+        {0, 1331, 1481, 1844, "trim"}, {0, 1331, 1545, 1893, "leather"}, {0, 1331, 1474, 1883, "crest"},
+        {0, 1331, 1458, 1883, "crest_accent"}, {0, 1332, 1463, 1629, "armor"}, {0, 1332, 1514, 1636, "trim"},
+        {0, 1332, 1580, 1685, "leather"}, {0, 1332, 1504, 1674, "crest"},
+        {0, 1332, 1487, 1675, "crest_accent"}, {0, 1333, 606, 313, "armor"}, {0, 1333, 556, 294, "trim"},
+        {0, 1333, 631, 343, "leather"}, {0, 1333, 543, 329, "crest"}, {0, 1333, 526, 328, "crest_accent"},
+        {0, 1334, 1548, 1457, "armor"}, {0, 1334, 1483, 1440, "trim"}, {0, 1334, 1576, 1503, "leather"},
+        {0, 1334, 1452, 1472, "crest"}, {0, 1334, 1435, 1471, "crest_accent"}, {0, 1335, 67, 2130, "armor"},
+        {0, 1335, 100, 2055, "trim"}, {0, 1335, 28, 2139, "leather"}, {0, 1335, 49, 2082, "crest"},
+        {0, 1335, 42, 2084, "crest_accent"}, {0, 1370, 2850, 1466, "armor"}, {0, 1370, 2811, 1455, "trim"},
+        {0, 1370, 2873, 1493, "leather"}, {0, 1370, 2805, 1486, "crest"},
+        {0, 1370, 2794, 1483, "crest_accent"}, {0, 1371, 2189, 538, "armor"}, {0, 1371, 2148, 517, "trim"},
+        {0, 1371, 2213, 565, "leather"}, {0, 1371, 2142, 554, "crest"}, {0, 1371, 2127, 554, "crest_accent"},
+        {0, 1372, 1922, 1718, "armor"}, {0, 1372, 1877, 1697, "trim"}, {0, 1372, 1944, 1745, "leather"},
+        {0, 1372, 1869, 1736, "crest"}, {0, 1372, 1855, 1733, "crest_accent"}, {0, 1373, 865, 852, "armor"},
+        {0, 1373, 816, 833, "trim"}, {0, 1373, 891, 883, "leather"}, {0, 1373, 803, 868, "crest"},
+        {0, 1373, 787, 875, "crest_accent"}, {0, 1374, 1911, 1518, "armor"}, {0, 1374, 1847, 1500, "trim"},
+        {0, 1374, 1940, 1563, "leather"}, {0, 1374, 1816, 1531, "crest"},
+    };
+    CustomLook knight = Painted(0, {"armor"}, {0x20, 0x60, 0xD0});
+    knight.SetPartColor("shield", {0xC0, 0x20, 0x20});
+    knight.SetPartColor("trim", {0xD0, 0xA0, 0x20});
+    knight.SetPartColor("leather", {0x30, 0x80, 0x30});
+    knight.SetPartColor("crest", {0x90, 0x30, 0xA0});
+    knight.SetPartColor("crest_accent", {0x20, 0xB0, 0xB0});
+    std::vector<CustomLook> looks{knight};
+    for (int color = 0; color < kNativeColorCount; ++color) {
+        CustomLook plain = Hidden(color, {"trim", "crest", "crest_accent"});
+        plain.SetPartColor("armor", {0x20, 0x60, 0xD0});
+        looks.push_back(plain);
+    }
+    looks.push_back(Hidden(0, {"armor"}));
+    looks.push_back(Hidden(1, {"leather"}));
+    CheckPoseAnchors(art, cpk, klass, kAnchors, looks);
+
+    // The shield wears its own colour, whatever the armor's.
+    const std::string shield = WeaponAtlasName(klass, WeaponTexturesOf(klass)[1]);
+    const std::vector<uint8_t> pack = cpk.Read(*cpk.Find(shield));
+    const std::optional<std::vector<uint8_t>> alone = CustomizeWeapon(pack, klass, 1, Painted(0, {"shield"}, {0xC0, 0x20, 0x20}));
+    CHECK(alone && *alone != pack && CustomizeWeapon(pack, klass, 1, knight) == alone);
+    CHECK(CustomizeWeapon(pack, klass, 1, Painted(0, {"armor", "trim", "leather", "crest"})) == pack);
+}
+
+// Issue #107, Elf and Wizard: parts over every kind of pose, and what the Wizard's magic draws from his atlas.
+void TestElfPoses(CharacterArt& art, CpkArchive& cpk) {
+    static const PoseAnchor kAnchors[] = {
+        {0, 1500, 2508, 2310, "hood"}, {0, 1553, 2212, 3050, "hood"}, {0, 1593, 1928, 722, "hood"},
+        {0, 1632, 163, 2969, "hood"}, {0, 1670, 3193, 1952, "hood"}, {0, 1710, 490, 2084, "hood"},
+        {0, 0, 1771, 3233, "hair"}, {0, 20, 2393, 3118, "hair"}, {0, 41, 528, 3811, "hair"},
+        {0, 56, 3977, 2028, "hair"}, {0, 75, 3083, 3752, "hair"}, {0, 95, 2984, 2363, "hair"},
+        {0, 0, 1805, 3237, "skin"}, {0, 84, 24, 3595, "skin"}, {0, 554, 2687, 1072, "skin"},
+        {0, 644, 2398, 308, "skin"}, {0, 734, 3882, 2892, "skin"}, {0, 796, 178, 2756, "skin"},
+        {0, 0, 1788, 3261, "eye"}, {0, 16, 3644, 3348, "eye"}, {0, 18, 2830, 3253, "eye"},
+        {0, 26, 1502, 3107, "eye"}, {0, 62, 1167, 3292, "eye"}, {0, 73, 2526, 3111, "eye"},
+        {0, 1000, 452, 3174, "tunic"}, {0, 1024, 2775, 3025, "tunic"}, {0, 1043, 77, 2467, "tunic"},
+        {0, 1061, 3817, 2668, "tunic"}, {0, 1077, 1707, 3086, "tunic"}, {0, 1093, 255, 2984, "tunic"},
+        {0, 1001, 3011, 3002, "belt"}, {0, 1015, 1652, 2823, "belt"}, {0, 1030, 3328, 3321, "belt"},
+        {0, 1052, 3362, 2143, "belt"}, {0, 1064, 2105, 3203, "belt"}, {0, 1080, 3579, 3733, "belt"},
+        {0, 500, 3106, 2495, "collar"}, {0, 572, 3399, 391, "collar"}, {0, 643, 448, 2385, "collar"},
+        {0, 679, 1667, 1001, "collar"}, {0, 732, 1366, 2722, "collar"}, {0, 785, 44, 2759, "collar"},
+        {0, 510, 2551, 2903, "shorts"}, {0, 565, 3480, 2495, "shorts"}, {0, 631, 2682, 515, "shorts"},
+        {0, 706, 648, 3026, "shorts"}, {0, 771, 3126, 274, "shorts"}, {0, 830, 3918, 390, "shorts"},
+        {0, 502, 1591, 3803, "gloves"}, {0, 574, 1277, 3884, "gloves"}, {0, 617, 3816, 3754, "gloves"},
+        {0, 694, 593, 3530, "gloves"}, {0, 778, 3250, 3221, "gloves"}, {0, 878, 1152, 3500, "gloves"},
+        {0, 513, 3949, 2506, "laces"}, {0, 555, 686, 1334, "laces"}, {0, 609, 1054, 2981, "laces"},
+        {0, 689, 2953, 1142, "laces"}, {0, 743, 2579, 1850, "laces"}, {0, 804, 2217, 2693, "laces"},
+        {0, 508, 1600, 3252, "boots"}, {0, 556, 771, 3764, "boots"}, {0, 628, 2665, 1636, "boots"},
+        {0, 700, 1454, 2322, "boots"}, {0, 759, 1971, 3447, "boots"}, {0, 828, 2296, 2461, "boots"},
+        {0, 3000, 3988, 1035, "quiver"}, {0, 3011, 4031, 1330, "quiver"}, {0, 3022, 2323, 2667, "quiver"},
+        {0, 3028, 1284, 1024, "quiver"}, {0, 3034, 3807, 3826, "quiver"}, {0, 3042, 1011, 3497, "quiver"},
+        {0, 4000, 1543, 2228, "arrows"}, {0, 4001, 343, 2096, "arrows"}, {0, 4100, 2653, 2389, "arrows"},
+        {0, 4101, 3659, 2304, "arrows"}, {0, 4200, 3044, 2313, "arrows"}, {0, 4201, 716, 2243, "arrows"},
+        {0, 876, 2964, 3544, "skin"},
+    };
+    CustomLook bare = Hidden(1, {"hood", "quiver", "arrows"});
+    bare.SetPartColor("skin", {0x96, 0x06, 0xB0});
+    CheckPoseAnchors(art, cpk, CharacterClass::kElf, kAnchors, {bare, Hidden(0, {"tunic", "gloves"}), Hidden(3, {"boots", "shorts"})});
+}
+
+void TestWizardPoses(CharacterArt& art, CpkArchive& cpk) {
+    static const PoseAnchor kAnchors[] = {
+        {0, 503, 400, 2603, "robe"}, {0, 552, 3833, 1077, "robe"}, {0, 1501, 3807, 2542, "robe"},
+        {0, 1577, 1380, 3183, "robe"}, {0, 2557, 3342, 531, "robe"}, {0, 2607, 1747, 1713, "robe"},
+        {0, 500, 85, 2781, "hood"}, {0, 501, 526, 2309, "hood"}, {0, 502, 2576, 2699, "hood"},
+        {0, 506, 3401, 3028, "hood"}, {0, 511, 353, 2493, "hood"}, {0, 573, 1412, 3334, "hood"},
+        {0, 1503, 3549, 1014, "pendant"}, {0, 0, 3948, 3778, "hair"}, {0, 207, 1465, 1492, "hair"},
+        {0, 226, 1106, 1913, "hair"}, {0, 241, 1985, 3010, "hair"}, {0, 260, 3233, 2241, "hair"},
+        {0, 284, 266, 3645, "hair"}, {0, 0, 3968, 3814, "skin"}, {0, 5, 1088, 1276, "skin"},
+        {0, 9, 2524, 4027, "skin"}, {0, 16, 3215, 3109, "skin"}, {0, 20, 1476, 2620, "skin"},
+        {0, 24, 3007, 3974, "skin"}, {0, 1504, 800, 1206, "gloves"}, {0, 1528, 845, 4060, "gloves"},
+        {0, 1555, 2906, 3905, "gloves"}, {0, 1568, 4048, 3803, "gloves"}, {0, 1585, 856, 3236, "gloves"},
+        {0, 1803, 1770, 4001, "gloves"}, {0, 1001, 2964, 2461, "belt"}, {0, 1005, 1758, 1345, "belt"},
+        {0, 1009, 1206, 4059, "belt"}, {0, 1013, 207, 2699, "belt"}, {0, 1018, 3248, 3231, "belt"},
+        {0, 1023, 986, 2917, "belt"}, {0, 2000, 3780, 3559, "trousers"}, {0, 2017, 3160, 3233, "trousers"},
+        {0, 2031, 2235, 2892, "trousers"}, {0, 2046, 3212, 2743, "trousers"},
+        {0, 2061, 2243, 3281, "trousers"}, {0, 2074, 94, 2367, "trousers"}, {0, 2001, 3518, 2602, "boots"},
+        {0, 2011, 955, 2795, "boots"}, {0, 2029, 630, 2430, "boots"}, {0, 2039, 171, 3310, "boots"},
+        {0, 2053, 1479, 3830, "boots"}, {0, 2066, 85, 2985, "boots"},
+    };
+    CustomLook medivh{true, 1, {}}; // logs 079 and 085
+    medivh.SetPartColor("belt", {0x2A, 0x2A, 0x2A});
+    medivh.SetPartColor("boots", {0x19, 0x19, 0x19});
+    medivh.SetPartColor("gloves", {0x4E, 0x49, 0x46});
+    medivh.SetPartColor("hair", {0x1E, 0x14, 0x0A});
+    medivh.SetPartColor("hood", {0x06, 0x30, 0x23});
+    medivh.SetPartColor("pendant", {0x66, 0x0C, 0x0C});
+    medivh.SetPartColor("robe", {0x06, 0x31, 0x1F});
+    medivh.SetPartColor("skin", {0x80, 0x59, 0x2A});
+    medivh.SetPartColor("trousers", {0x72, 0x2F, 0x0D});
+    CustomLook hoodless = medivh;
+    hoodless.SetPartHidden("hood", true);
+    hoodless.SetPartHidden("pendant", true);
+    CheckPoseAnchors(art, cpk, CharacterClass::kWizard, kAnchors, {medivh, hoodless, Hidden(0, {"robe"})});
+    CheckEffectPieces(art, cpk, CharacterClass::kWizard, [](uint32_t id) { return id >= 1200 && id <= 1232; }, 100000);
+}
+
+// Issue #107: a thrown weapon is a texture of its own, customized as the one in the hands is.
+void TestLostWeapons(CharacterArt& art, CpkArchive& cpk) {
+    using enum CharacterClass;
+    const EntryReader read = [&](const std::string& entry) {
+        const CpkEntry* found = cpk.Find(entry);
+        return found ? cpk.Read(*found) : std::vector<uint8_t>{};
+    };
+    for (const auto& [klass, key, lost] : {std::tuple{kFighter, "sword", 2}, std::tuple{kFighter, "shield", 3}, std::tuple{kAmazon, "axe", 1},
+                                           std::tuple{kDwarf, "hammers", 1}}) {
+        const std::vector<RegionMap>* maps = art.Regions(klass);
+        CHECK(maps != nullptr);
+        if (!maps) continue;
+        const WeaponPack& pack = WeaponPacksOf(klass)[size_t(lost)];
+        CHECK(pack.lost && WeaponPackName(klass, pack).ends_with("_LOST.FTX"));
+        const std::vector<uint8_t> native = read(WeaponPackName(klass, pack));
+        const std::optional<FtxSurface> before = ReadFtxSurface(native, 0);
+        CHECK(before.has_value());
+        if (!before) continue;
+        for (const CustomLook& look : {Painted(1, {key}, {0x20, 0x60, 0xD0}), Hidden(1, {key})}) {
+            std::vector<std::string> notes;
+            std::string why;
+            const std::optional<LookTextures> built = BuildLookTextures(read(NativeColorAtlas(klass, 1)), read, *maps, klass, look, false, notes, &why);
+            CHECK(built && notes.empty() && built->weapons.size() == 2 && built->weapons[1].first == size_t(lost));
+            if (!built || built->weapons.size() != 2) continue;
+            const std::optional<FtxSurface> after = ReadFtxSurface(built->weapons[1].second, 0);
+            CHECK(after && after->width() == before->width() && after->height() == before->height());
+            if (!after) continue;
+            const bool hidden = look.Find(key)->hidden;
+            size_t own = 0, right = 0;
+            for (int y = 0; y < before->height(); y += 3) {
+                for (int x = 0; x < before->width(); x += 3) {
+                    const std::array<uint8_t, 4> was = before->Texel(x, y), is = after->Texel(x, y);
+                    if (was[3] < 200 || (WeaponAccentOf(klass, pack.weapon) && AccentWeight(was) > 0.0f)) continue;
+                    ++own;
+                    right += hidden ? is[3] == 0 : std::abs(int(is[3]) - int(was[3])) <= 8 && is != was;
+                }
+            }
+            CHECK(own > 1000 && right * 100 >= own * 97);
+        }
+        CHECK(CustomizeWeapon(native, klass, pack.weapon, CustomLook{true, 1, {}}) == native);
+    }
 }
 
 // For one class, every Selected Part and every base colour: Hidden clears the part's own texels on the atlas the game
@@ -5877,9 +6884,10 @@ void TestEveryPartHides(CharacterArt& art, CpkArchive& cpk, CharacterClass klass
                     CHECK(tinted * 10 >= mine * 9 && others_tinted == 0);
                     CHECK(ChangeOnAtlas(klass, *maps, atlas, strong, {}).outside_changed == 0);
                 } else {
-                    // A part with a head under it is painted as that bare head instead; every other part goes transparent.
+                    // A part with a head under it is painted as that bare head instead, one painted over the body as that body; every
+                    // other texel goes transparent.
                     const AtlasChange change = ChangeOnAtlas(klass, *maps, atlas, hidden, {&part});
-                    const size_t expected_cleared = part.bare_underlay.empty() ? change.inside : 0;
+                    const size_t expected_cleared = part.bare_underlay.empty() ? change.inside - change.inside_baked : 0;
                     const bool repainted = klass == CharacterClass::kFighter && part.key == "helmet"; // TestFighterBareHead
                     CHECK(change.inside > 0 && (repainted || (change.inside_cleared == expected_cleared && change.outside_changed == 0)));
                     const AtlasChange tint = ChangeOnAtlas(klass, *maps, atlas, Painted(color, {key.c_str()}, {255, 0, 128}), {&part});
@@ -7010,7 +8018,8 @@ void TestRemoteLookParity(const fs::path& base, const fs::path& source_dir) {
     for (const RemoteTextureSet& set : *plan) {
         const CpkEntry* atlas = original.Find(NativeColorAtlas(set.klass, set.base));
         CHECK(atlas && std::max(atlas->size, atlas->extract_size) == set.atlas.size);
-        CHECK(set.weapons.size() == WeaponTexturesOf(set.klass).size());
+        CHECK(set.weapons.size() == WeaponPacksOf(set.klass).size());
+        for (const RemoteEntry& weapon : set.weapons) CHECK(weapon.size > 0);
         total += set.atlas.size;
         for (const RemoteEntry& weapon : set.weapons) total += weapon.size;
         if (set.index == 0)
@@ -7068,7 +8077,8 @@ void TestRemoteLookParity(const fs::path& base, const fs::path& source_dir) {
         }
     }
     CHECK(built->overlay.reserved.size() == reserved);
-    CHECK(served.entries().size() == original.entries().size() + 3 + 3 + reserved); // three atlases, the shield, the bow, the sword
+    // Three atlases, the bow, and the shield and the sword both held and thrown.
+    CHECK(served.entries().size() == original.entries().size() + 3 + 5 + reserved);
     const auto read_served = [&](const std::string& path) {
         const CpkEntry* entry = served.Find(path);
         return entry ? ReadOverlaid(archive_path, built->overlay, entry->offset, entry->size) : std::vector<uint8_t>{};
@@ -7125,6 +8135,11 @@ void TestRemoteLookParity(const fs::path& base, const fs::path& source_dir) {
     CHECK(remote_bytes[a->weapons[1].entry] == read_served(built->runtime[0].weapons[1].entry));
     CHECK(std::string(r->weapons[0].entry) == "PLAYER/FIGHTER00_ARMS01_NET2.FTX" && r->weapons[1].entry[0] == 0);
     CHECK(remote_bytes[r->weapons[0].entry] == read_served(built->runtime[2].weapons[0].entry));
+    CHECK(std::string(a->lost[1].entry) == "PLAYER/FIGHTER00_SHIELD01_LOST_NET1.FTX" && a->lost[0].entry[0] == 0);
+    CHECK(std::string(a->lost[1].native) == "PLAYER/FIGHTER00_SHIELD01_LOST.FTX" && e->lost[0].entry[0] == 0);
+    CHECK(!remote_bytes[a->lost[1].entry].empty() && remote_bytes[a->lost[1].entry] == read_served(built->runtime[0].lost[1].entry));
+    CHECK(std::string(r->lost[0].entry) == "PLAYER/FIGHTER00_ARMS01_LOST_NET2.FTX" && r->lost[1].entry[0] == 0);
+    CHECK(!remote_bytes[r->lost[0].entry].empty() && remote_bytes[r->lost[0].entry] == read_served(built->runtime[2].lost[0].entry));
     CHECK(std::string(e->weapons[0].entry) == "PLAYER/ELF01_ARMS01_NET1.FTX");
     CHECK(remote_bytes[e->weapons[0].entry] == read_served(built->runtime[1].weapons[0].entry));
     // The hidden helmet's atlas leaves the copies empty; the other Fighter's atlas has them, as served natives do.
@@ -7614,11 +8629,11 @@ void TestDwarfParts(CharacterArt& art, CpkArchive& cpk) {
         SetHeadgear(klass, bald, true);
         const AtlasChange head = ChangeOnAtlas(klass, maps, atlas, bald, {part("helmet"), part("feather")});
         CHECK(head.inside > 0 && head.outside_changed == 0);
-        // Wrist guards, belt and boots hidden are cleared texel for texel, never painted as skin; the skin on the same
-        // pieces stays. The helmet hidden keeps every texel, painted as the bare head.
+        // Wrist guards, belt and boots hidden are cleared texel for texel, painted as skin only on the rolled-up body; the
+        // skin on the same pieces stays. The helmet hidden keeps every texel, painted as the bare head.
         for (const char* key : {"wrist_guards", "belt", "boots"}) {
             const AtlasChange gear = ChangeOnAtlas(klass, maps, atlas, Hidden(color, {key}), {part(key)});
-            CHECK(gear.inside > 0 && gear.inside_cleared == gear.inside && gear.outside_changed == 0);
+            CHECK(gear.inside > gear.inside_baked && gear.inside_cleared == gear.inside - gear.inside_baked && gear.outside_changed == 0);
         }
         const AtlasChange helmet = ChangeOnAtlas(klass, maps, atlas, Hidden(color, {"helmet"}), {part("helmet")});
         CHECK(helmet.inside > 0 && helmet.inside_cleared == 0 && helmet.inside_changed * 10 >= helmet.inside * 9 &&
@@ -8632,12 +9647,54 @@ void TestIdentityHeaderLayout() {
 void TestWeaponEntries() {
     const CustomInstanceKey fighter{0, 1, CharacterClass::kFighter, 2, 0x1122334455667788ull};
     CHECK(CustomInstanceEntry(fighter) == "PLAYER/FIGHTER02_D1C02_444444CC.FTX");
-    CHECK(CustomWeaponEntry(fighter, 0) == "PLAYER/FIGHTER00_ARMS01_D1C02_444444CC.FTX");
-    CHECK(CustomWeaponEntry(fighter, 1) == "PLAYER/FIGHTER00_SHIELD01_D1C02_444444CC.FTX" && CustomWeaponEntry(fighter, 2).empty());
+    const auto same = [](const std::string& received, const std::string& expected, int line) {
+        Check(received == expected, "weapon entry", line);
+        if (received != expected) std::printf("  line %d: expected \"%s\", received \"%s\"\n", line, expected.c_str(), received.c_str());
+    };
+    // The packs of a class, in order: held, then thrown and on the ground (Fighter: sword, shield, sword, shield).
+    same(CustomWeaponEntry(fighter, 0), "PLAYER/FIGHTER00_ARMS01_D1C02_444444CC.FTX", __LINE__);
+    same(CustomWeaponEntry(fighter, 1), "PLAYER/FIGHTER00_SHIELD01_D1C02_444444CC.FTX", __LINE__);
+    same(CustomWeaponEntry(fighter, 2), "PLAYER/FIGHTER00_ARMS01_LOST_D1C02_444444CC.FTX", __LINE__);
+    same(CustomWeaponEntry(fighter, 3), "PLAYER/FIGHTER00_SHIELD01_LOST_D1C02_444444CC.FTX", __LINE__);
+    same(CustomWeaponEntry(fighter, 4), "", __LINE__);
+    same(CustomWeaponEntry(fighter, size_t(-1)), "", __LINE__);
     const CustomInstanceKey sorceress{3, 15, CharacterClass::kSorceress, 4, ~0ull};
-    const std::string longest = CustomWeaponEntry(sorceress, 0);
-    CHECK(longest == "PLAYER/SORCERESS00_ARMS01_D4C16_00000000.FTX" && longest.size() < APPEARANCE_ENTRY_BYTES);
-    CHECK(CustomWeaponEntry(sorceress, 1).empty());
+    same(CustomWeaponEntry(sorceress, 0), "PLAYER/SORCERESS00_ARMS01_D4C16_00000000.FTX", __LINE__);
+    same(CustomWeaponEntry(sorceress, 1), "", __LINE__);
+    struct Packs {
+        CharacterClass klass;
+        const char* name;
+        std::vector<std::pair<const char*, bool>> expected; // weapon texture, thrown
+    };
+    const Packs classes[] = {
+        {CharacterClass::kFighter, "FIGHTER", {{"ARMS01", false}, {"SHIELD01", false}, {"ARMS01", true}, {"SHIELD01", true}}},
+        {CharacterClass::kAmazon, "AMAZON", {{"ARMS01", false}, {"ARMS01", true}}},
+        {CharacterClass::kDwarf, "DWARF", {{"ARMS01", false}, {"ARMS01", true}}},
+        {CharacterClass::kElf, "ELF", {{"ARMS01", false}}},
+        {CharacterClass::kSorceress, "SORCERESS", {{"ARMS01", false}}},
+        {CharacterClass::kWizard, "WIZARD", {{"ARMS01", false}}},
+    };
+    for (const Packs& entry : classes) {
+        const std::span<const WeaponPack> packs = WeaponPacksOf(entry.klass);
+        CHECK(packs.size() == entry.expected.size());
+        const CustomInstanceKey key{3, 15, entry.klass, 4, ~0ull};
+        for (size_t p = 0; p < entry.expected.size() && p < packs.size(); ++p) {
+            const std::string texture = std::string("PLAYER/") + entry.name + "00_" + entry.expected[p].first;
+            const std::string lost = entry.expected[p].second ? "_LOST" : "";
+            same(WeaponPackName(entry.klass, packs[p]), texture + lost + ".FTX", __LINE__);
+            same(CustomWeaponEntry(key, p), texture + lost + "_D4C16_00000000.FTX", __LINE__);
+            CHECK(CustomWeaponEntry(key, p).size() < APPEARANCE_ENTRY_BYTES);
+            CHECK(WeaponPackName(entry.klass, packs[p]).size() < APPEARANCE_WEAPON_NAME_BYTES);
+            CHECK(packs[p].weapon < WeaponTexturesOf(entry.klass).size() && packs[p].weapon < APPEARANCE_WEAPON_COUNT);
+            CHECK(RemoteWeaponEntry(entry.klass, 0, p, 2) == texture + lost + "_NET3.FTX");
+            CHECK(RemoteWeaponEntry(entry.klass, 0, p, 2).size() < APPEARANCE_ENTRY_BYTES);
+        }
+        same(CustomWeaponEntry(key, entry.expected.size()), "", __LINE__);
+        CHECK(RemoteWeaponEntry(entry.klass, 0, entry.expected.size(), 0).empty());
+        for (size_t p = 0; p < packs.size(); ++p) {
+            for (size_t q = p + 1; q < packs.size(); ++q) CHECK(CustomWeaponEntry(key, p) != CustomWeaponEntry(key, q));
+        }
+    }
     CHECK(std::string("PLAYER/SORCERESS00_ARMS01.FTX").size() < APPEARANCE_WEAPON_NAME_BYTES);
     CustomLook look{true, 0, {}};
     CHECK(!WeaponChanged(CharacterClass::kFighter, 0, look) && !WeaponChanged(CharacterClass::kFighter, 1, look));
@@ -8668,6 +9725,7 @@ void WithPartArt(const fs::path& base, const fs::path& source_dir, std::initiali
     CharacterArt art(sources);
     CpkArchive cpk;
     CHECK(cpk.Open(app0 / "DRACRO.CPK"));
+    const PoseSourceScope sources_scope;
     test(art, cpk);
 }
 
@@ -9521,7 +10579,6 @@ std::vector<EditorUnit> RealPartsUnits(const fs::path& base, const fs::path& sou
         units.push_back({name, builds[i].Present() ? 25 : 1, {}, [=] { TestFighterHornBuild(base, source, i); }});
     }
     units.push_back({"preparation", 15, {}, [=] { TestAppearancePrepare(base, source); }});
-    units.push_back({"cache-version", 25, {}, [=] { TestPartCacheVersion(base, source); }});
     const auto add = [&](const char* name, int weight, CharacterClass klass, void (*test)(CharacterArt&, CpkArchive&)) {
         units.push_back({name, weight, {LearnUnit(klass)}, [=] { WithPartArt(base, source, {klass}, test); }});
     };
@@ -9534,9 +10591,7 @@ std::vector<EditorUnit> RealPartsUnits(const fs::path& base, const fs::path& sou
     add("fighter-contexts", 63, kFighter, TestFighterHelmetContexts);
     add("dwarf", 80, kDwarf, TestDwarfParts);
     add("dwarf-head", 16, kDwarf, TestDwarfHeadAndGear);
-    add("wizard", 40, kWizard, TestWizardParts);
     add("elf", 40, kElf, TestElfParts);
-    add("elf-materials", 30, kElf, TestElfMaterials);
     for (const CharacterClass klass : kCharacterClasses) {
         units.push_back({"hides-" + std::string(ClassName(klass)), 40, {LearnUnit(klass)},
                          [=] { WithPartArt(base, source, {klass}, [=](CharacterArt& art, CpkArchive& cpk) { TestEveryPartHides(art, cpk, klass); }); }});
@@ -9557,6 +10612,14 @@ std::vector<EditorUnit> RealPoseUnits(const fs::path& base, const fs::path& sour
     add("sorceress", 12, kSorceress, TestSorceressPoses);
     add("amazon", 8, kAmazon, TestAmazonPoses);
     add("dwarf", 12, kDwarf, TestDwarfPoses);
+    add("fighter", 25, kFighter, TestFighterPoses);
+    add("elf", 8, kElf, TestElfPoses);
+    add("elf-materials", 30, kElf, TestElfMaterials);
+    add("wizard", 10, kWizard, TestWizardPoses);
+    add("wizard-parts", 40, kWizard, TestWizardParts);
+    units.push_back({"cache-version", 25, {}, [=] { TestPartCacheVersion(base, source); }});
+    units.push_back({"lost-weapons", 10, LearnUnits({kFighter, kAmazon, kDwarf}),
+                     [=] { WithPartArt(base, source, {kFighter, kAmazon, kDwarf}, TestLostWeapons); }});
     return units;
 }
 
@@ -9958,6 +11021,7 @@ std::vector<EditorGroup> EditorGroups(const fs::path& base, const fs::path& sour
              TestAppearanceLoader();
              TestPartMappingTables();
              TestPartCapabilities();
+             TestSharedPieces();
              TestRandomColors();
              TestCustomParts();
              TestRecolor();

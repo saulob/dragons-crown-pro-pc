@@ -121,6 +121,7 @@ int dcp_remote_appearance_start(DcpOverlayReplace replace);
 /* For the appearance hooks and the online session (appearance_hooks.h, appearance_session.h). */
 const AppearanceInstance *dcp_remote_appearance_of(int slot, int klass, int color);
 const AppearanceInstance *dcp_remote_appearance_serial(uint16_t serial);
+const AppearanceRemoteHolds *dcp_remote_appearance_holds(void);
 void dcp_remote_appearance_set(int slot, const uint8_t *recipe, size_t size);
 void dcp_remote_appearance_clear(int slot);
 

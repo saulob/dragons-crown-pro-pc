@@ -761,6 +761,7 @@ static void install_custom_appearance(const char *image_dir, const char *app0, c
     }
     if (online && dcp_remote_appearance_start(runtime_file_overlay_replace)) {
         appearance_hooks_set_online(dcp_remote_appearance_of,dcp_remote_appearance_serial,appearance_local_seen);
+        appearance_hooks_set_remote_holds(dcp_remote_appearance_holds());
         appearance_session_enable(dcp_remote_appearance_set,dcp_remote_appearance_clear);
         printf("Appearance runtime: other players' looks enabled for Online Play\n");
     }

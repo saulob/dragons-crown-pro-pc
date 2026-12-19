@@ -45,11 +45,11 @@ struct RemoteTextureSet {
     int base = 0;
     int index = 0;
     RemoteEntry atlas;
-    std::vector<RemoteEntry> weapons; // WeaponTexturesOf(klass) order
+    std::vector<RemoteEntry> weapons; // WeaponPacksOf(klass) order; size 0: not in the archive, drawn native
 };
 
 std::string RemoteAtlasEntry(CharacterClass klass, int base, int index);                // PLAYER/FIGHTER02_NET1.FTX
-std::string RemoteWeaponEntry(CharacterClass klass, int base, size_t weapon, int index); // PLAYER/FIGHTER02_SHIELD01_NET1.FTX
+std::string RemoteWeaponEntry(CharacterClass klass, int base, size_t pack, int index); // PLAYER/FIGHTER02_SHIELD01_NET1.FTX
 // Sized as each preset's native textures; nothing when the archive lacks one of them.
 std::optional<std::vector<RemoteTextureSet>> PlanRemoteTextures(const CpkArchive& archive, std::string* error = nullptr);
 
@@ -92,6 +92,11 @@ public:
     const AppearanceInstance* Of(int slot, int klass, int color) const;
     const AppearanceInstance* BySerial(uint16_t serial) const;
 
+    // Weapons on the ground outlive their player: while one holds a look, its texture is neither rewritten nor given back.
+    bool Hold(uint16_t serial);
+    const AppearanceInstance* Held(uint16_t serial) const;
+    void Release(uint16_t serial);
+
     // Until no build is queued or running; without a worker, runs them here.
     void Drain();
     int TextureOf(int slot) const;
@@ -101,7 +106,7 @@ private:
     struct Texture {
         RemoteTextureSet set;
         uint64_t hash = 0;
-        int users = 0;
+        int users = 0, holds = 0;
         bool used = false, building = false, ready = false;
         uint64_t released_ms = 0;
     };
@@ -116,6 +121,10 @@ private:
         appearance_net::Recipe recipe;
         uint64_t hash = 0;
     };
+    struct Source { // what a snapshot was published from
+        int texture = -1;
+        uint64_t hash = 0;
+    };
     struct Served {
         std::string entry;
         std::unique_ptr<std::vector<uint8_t>> data;
@@ -125,6 +134,7 @@ private:
 
     void Log(const std::string& line) const;
     void ReleaseLocked(int slot);
+    int TextureOfSerialLocked(uint16_t serial) const;
     void AssignLocked(int slot);
     void PublishLocked(int slot);
     void RetryWaitingLocked();
@@ -141,7 +151,8 @@ private:
     std::vector<Texture> textures_;
     std::array<Seat, kRemoteSeats> seats_{};
     std::array<std::atomic<const AppearanceInstance*>, kRemoteSeats> published_{};
-    std::deque<std::unique_ptr<AppearanceInstance>> snapshots_; // never freed: a hook may still hold one
+    std::deque<std::unique_ptr<AppearanceInstance>> snapshots_; // by serial, from 1; never freed: a hook may still hold one
+    std::deque<Source> snapshot_sources_;
     std::vector<Served> served_;
     std::deque<Job> jobs_;
     bool running_ = false, stopping_ = false;

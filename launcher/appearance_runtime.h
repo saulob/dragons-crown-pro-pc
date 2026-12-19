@@ -36,8 +36,8 @@ struct CustomInstanceKey {
 uint64_t CustomLookHash(const CustomLook& look);
 // The archive entry of an instance: PLAYER/AMAZON00_D1C02_1A2B3C4D.FTX.
 std::string CustomInstanceEntry(const CustomInstanceKey& key);
-// The same for its default weapon texture: PLAYER/FIGHTER00_SHIELD01_D1C02_1A2B3C4D.FTX.
-std::string CustomWeaponEntry(const CustomInstanceKey& key, size_t weapon);
+// The same for a default weapon's texture pack: PLAYER/FIGHTER00_SHIELD01_D1C02_1A2B3C4D.FTX.
+std::string CustomWeaponEntry(const CustomInstanceKey& key, size_t pack);
 
 struct CustomInstance {
     CustomKey key;
@@ -46,7 +46,7 @@ struct CustomInstance {
     std::array<uint8_t, kCharIdentityBytes> identity{};
     CustomLook look;
     std::string entry;
-    std::vector<std::pair<size_t, std::string>> weapon_entries; // weapon index, entry; only for weapons the look changes
+    std::vector<std::pair<size_t, std::string>> weapon_entries; // WeaponPacksOf index, entry; only for weapons the look changes
 };
 
 // The identity block of a saved character, the one looks and stat overrides belong to.

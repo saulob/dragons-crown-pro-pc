@@ -186,10 +186,10 @@ std::string CustomInstanceEntry(const CustomInstanceKey& key) {
     return InstanceName(NativeColorAtlas(key.klass, key.base), key);
 }
 
-std::string CustomWeaponEntry(const CustomInstanceKey& key, size_t weapon) {
-    const std::span<const WeaponTexture> weapons = WeaponTexturesOf(key.klass);
-    if (weapon >= weapons.size()) return {};
-    return InstanceName(WeaponAtlasName(key.klass, weapons[weapon]), key);
+std::string CustomWeaponEntry(const CustomInstanceKey& key, size_t pack) {
+    const std::span<const WeaponPack> packs = WeaponPacksOf(key.klass);
+    if (pack >= packs.size()) return {};
+    return InstanceName(WeaponPackName(key.klass, packs[pack]), key);
 }
 
 std::array<uint8_t, kCharIdentityBytes> IdentityOf(const SaveModel& model, const CharacterView& character) {
@@ -243,9 +243,10 @@ std::vector<CustomInstance> PlanCustomInstances(const CustomStore& store, const 
                 instance.identity = identity;
                 instance.look = *look;
                 instance.entry = CustomInstanceEntry(instance.instance);
-                for (size_t w = 0; w < WeaponTexturesOf(key.klass).size(); ++w) {
-                    if (WeaponChanged(key.klass, w, *look))
-                        instance.weapon_entries.emplace_back(w, CustomWeaponEntry(instance.instance, w));
+                const std::span<const WeaponPack> packs = WeaponPacksOf(key.klass);
+                for (size_t p = 0; p < packs.size(); ++p) {
+                    if (WeaponChanged(key.klass, packs[p].weapon, *look))
+                        instance.weapon_entries.emplace_back(p, CustomWeaponEntry(instance.instance, p));
                 }
                 planned.push_back(std::move(instance));
             }
@@ -352,10 +353,11 @@ std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_at
         if (wizard_hoods && !WizardHoodAtlas(*atlas, *wizard_hoods, style, true, error)) return std::nullopt;
     }
     LookTextures textures{std::move(*atlas), {}};
-    const std::span<const WeaponTexture> weapons = WeaponTexturesOf(klass);
-    for (size_t w = 0; w < weapons.size() && w < APPEARANCE_WEAPON_COUNT; ++w) {
+    const std::span<const WeaponPack> packs = WeaponPacksOf(klass);
+    for (size_t p = 0; p < packs.size(); ++p) {
+        const size_t w = packs[p].weapon;
         if (!WeaponChanged(klass, w, look)) continue;
-        const std::string native = WeaponAtlasName(klass, weapons[w]);
+        const std::string native = WeaponPackName(klass, packs[p]);
         const std::vector<uint8_t> pack = read(native);
         why.clear();
         std::optional<std::vector<uint8_t>> weapon = pack.empty() ? std::nullopt : CustomizeWeapon(pack, klass, w, look, &why);
@@ -363,7 +365,7 @@ std::optional<LookTextures> BuildLookTextures(std::span<const uint8_t> native_at
             notes.push_back(native + " could not be customized" + (why.empty() ? "" : ": " + why));
             continue;
         }
-        textures.weapons.emplace_back(w, std::move(*weapon));
+        textures.weapons.emplace_back(p, std::move(*weapon));
     }
     return textures;
 }
@@ -455,14 +457,16 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
             std::memcpy(served.recipe, recipe.data(), recipe.size());
             served.recipe_size = uint8_t(recipe.size());
         }
-        for (auto& [weapon, data] : textures->weapons) {
+        for (auto& [index, data] : textures->weapons) {
             const auto planned = std::find_if(instance.weapon_entries.begin(), instance.weapon_entries.end(),
-                                              [&](const auto& entry) { return entry.first == weapon; });
-            if (planned == instance.weapon_entries.end()) continue;
-            const std::string native = WeaponAtlasName(klass, WeaponTexturesOf(klass)[weapon]);
+                                              [&](const auto& entry) { return entry.first == index; });
+            if (planned == instance.weapon_entries.end() || index >= WeaponPacksOf(klass).size()) continue;
+            const WeaponPack& pack = WeaponPacksOf(klass)[index];
+            const std::string native = WeaponPackName(klass, pack);
             added.emplace_back(planned->second, std::move(data));
-            CopyText(served.weapons[weapon].native, sizeof(served.weapons[weapon].native), native);
-            CopyText(served.weapons[weapon].entry, sizeof(served.weapons[weapon].entry), planned->second);
+            AppearanceWeapon& weapon = (pack.lost ? served.lost : served.weapons)[pack.weapon];
+            CopyText(weapon.native, sizeof(weapon.native), native);
+            CopyText(weapon.entry, sizeof(weapon.entry), planned->second);
             notes.push_back("custom weapon texture " + planned->second + " replaces " + native + " while it is the one drawn");
         }
         runtime.push_back(served);
@@ -482,7 +486,9 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
     if (remote) {
         for (const RemoteTextureSet& set : *remote) {
             reserved.emplace_back(set.atlas.name, set.atlas.size);
-            for (const RemoteEntry& weapon : set.weapons) reserved.emplace_back(weapon.name, weapon.size);
+            for (const RemoteEntry& weapon : set.weapons) {
+                if (weapon.size) reserved.emplace_back(weapon.name, weapon.size);
+            }
         }
     }
     if (added.empty() && reserved.empty()) return std::nullopt;
@@ -542,7 +548,7 @@ std::optional<CustomOverlay> BuildCustomOverlay(const std::filesystem::path& arc
         };
         for (RemoteTextureSet& set : placed) {
             bool ok = place(set.atlas);
-            for (RemoteEntry& weapon : set.weapons) ok = ok && place(weapon);
+            for (RemoteEntry& weapon : set.weapons) ok = ok && (!weapon.size || place(weapon));
             if (!ok) {
                 notes.push_back("the overlaid archive does not list " + set.atlas.name);
                 return std::nullopt;
@@ -743,6 +749,29 @@ extern "C" const AppearanceInstance* dcp_remote_appearance_of(int slot, int klas
 extern "C" const AppearanceInstance* dcp_remote_appearance_serial(uint16_t serial) {
     const dcp::RemoteLooks* looks = g_looks.load(std::memory_order_acquire);
     return looks ? looks->BySerial(serial) : nullptr;
+}
+
+namespace {
+
+int HoldRemoteLook(uint16_t serial) {
+    dcp::RemoteLooks* looks = g_looks.load(std::memory_order_acquire);
+    return looks && looks->Hold(serial);
+}
+
+const AppearanceInstance* HeldRemoteLook(uint16_t serial) {
+    const dcp::RemoteLooks* looks = g_looks.load(std::memory_order_acquire);
+    return looks ? looks->Held(serial) : nullptr;
+}
+
+void ReleaseRemoteLook(uint16_t serial) {
+    if (dcp::RemoteLooks* looks = g_looks.load(std::memory_order_acquire)) looks->Release(serial);
+}
+
+} // namespace
+
+extern "C" const AppearanceRemoteHolds* dcp_remote_appearance_holds(void) {
+    static const AppearanceRemoteHolds holds{HoldRemoteLook, HeldRemoteLook, ReleaseRemoteLook};
+    return &holds;
 }
 
 extern "C" void dcp_remote_appearance_set(int slot, const uint8_t* recipe, size_t size) {

@@ -21,9 +21,9 @@
 #                              copy kept before replacing, file state after a rollback, the Appearance Editor after every
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
 #                              and parity tests (no game build)
-#   tools/build.sh --appearance-poses build and run the issue #107 appearance regression (Teleport effect hooks, part
-#                              ownership in every pose of the Sorceress, Amazon and Dwarf) with the online appearance
-#                              tests and the supported-build parity tests (no game build)
+#   tools/build.sh --appearance-poses build and run the issue #107 appearance regression (effect, Teleport and
+#                              thrown weapon hooks, part ownership in every pose, thrown weapon textures) with the
+#                              online appearance tests and the supported-build parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
 #   tools/build.sh --android-storage build and run only the Android Game Storage tests: installation and storage, package
 #                              unpacking, launcher, Android Java parts and package validator (no game build)

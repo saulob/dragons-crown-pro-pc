@@ -91,9 +91,11 @@
   platforms. No game build, no window, no file chooser. The full run includes the same coverage.
 .PARAMETER AppearancePoses
   Builds and runs the issue #107 appearance regression on Windows and through WSL (tools/build.sh --appearance-poses): the
-  Teleport afterimage hooks on synthetic and local boot images, the part tables, part ownership in every pose of the real
-  Sorceress, Amazon and Dwarf atlases, the online appearance tests and the supported-build parity tests. -EditorRelease and
-  -Full include the same groups.
+  effect, Teleport and thrown weapon hooks on synthetic and local boot images (missing, repeated, cut and foreign
+  signatures too), the part tables, pieces shared by several parts (synthetic), part ownership in the poses of the real
+  atlases of the six classes, in every native palette and with the looks of the reports (the Fighter's motion blurs
+  included), the effects of every atlas, the cache renewal, the thrown weapon textures, weapons that outlive their player
+  online, the online appearance tests and the supported-build parity tests. -EditorRelease and -Full include the same groups.
 .PARAMETER AppearanceStore
   Builds and runs the appearance store regression (the editor-appearance-store group of dcp-save-editor-tests: a synthetic
   version 3 store in the Summer Collection launchers' layout (tests\appearance_store_fixture.h, encoded apart from the
@@ -338,6 +340,16 @@ function Get-Node {
 $requiredEditorGroups = 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-wizard-hood', 'editor-looks',
                         'editor-art', 'editor-localization', 'editor-ui-model', 'appearance-translation', 'editor-real-save', 'editor-real-art', 'editor-real-hooks',
                         'editor-real-overlay', 'editor-real-parts', 'editor-real-poses'
+
+# A required GROUP line against what a suite printed: passed, ran with another state, or never printed.
+function Test-RequiredGroup($Lines, [string]$Required) {
+    $prefix = (($Required -split '\|')[0..1]) -join '|'
+    $line = @($Lines) | Where-Object { "$_".Trim().StartsWith("$prefix|") } | Select-Object -First 1
+    if (-not $line) { return [pscustomobject]@{ Ok = $false; Message = "did not print $Required" } }
+    if ("$line".Trim().StartsWith($Required)) { return [pscustomobject]@{ Ok = $true; Message = '' } }
+    $state = ("$line".Trim() -split '\|')[2]
+    [pscustomobject]@{ Ok = $false; Message = "printed $prefix|$state (required $Required)" }
+}
 
 # One platform's Character Editor output: the GROUP lines of dcp-save-editor-tests, the APPEARANCE_TRANSLATION rows
 # (title|version|language|mode|evidence|result) and the check counts of the two suites that run beside it.
@@ -1223,9 +1235,9 @@ if ($VoiceLanguage) {
     $requiredSuites = $appearanceStoreSuites
 } elseif ($AppearancePoses) {
     $tests = @(
-        (Test-Step 'Appearance poses (dcp-save-editor-tests appearance-poses: Teleport effect hooks on synthetic and local boot images, part tables, part ownership in every pose of the real Sorceress, Amazon and Dwarf atlases)' 'dcp-save-editor-tests' -Capture `
+        (Test-Step 'Appearance poses (dcp-save-editor-tests appearance-poses: effect, Teleport and thrown weapon hooks on synthetic and local boot images, part tables, part ownership in every pose of the real atlases, thrown weapon textures)' 'dcp-save-editor-tests' -Capture `
             -Key 'dcp-save-editor-tests appearance-poses' -Arguments @('appearance-poses')),
-        (Test-Step 'online appearance tests (recipe, room session, remote textures, seat-aware hooks, remote Teleport effects)' 'dcp-appearance-online-tests'),
+        (Test-Step 'online appearance tests (recipe, room session, remote textures, seat-aware hooks, remote Teleport and thrown weapons)' 'dcp-appearance-online-tests'),
         (Test-Step 'Supported-build parity (patched ranges of every feature on the local boot images, synthetic contract)' 'dcp-build-parity-tests'),
         (Test-Step 'Linux appearance poses tests (WSL: tools/build.sh --appearance-poses)' -Command { Get-LinuxBuildCommand '--appearance-poses' } `
             -Key 'Linux appearance poses tests (WSL)' -Lane 'linux' -Nominal 240)
@@ -1629,8 +1641,9 @@ if ($SavePage) {
     foreach ($key in @('dcp-save-page-tests', 'Linux Save page tests (WSL)')) {
         if ($skipped.ContainsKey($key)) { continue }
         foreach ($group in $savePageGroups) {
-            if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($group) })) {
-                Write-Host "FAIL: $key did not print $group" -ForegroundColor Red
+            $verdict = Test-RequiredGroup $captured[$key] $group
+            if (-not $verdict.Ok) {
+                Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
                 if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
             }
         }
@@ -1647,8 +1660,9 @@ if ($SavePage) {
 if ($AppearanceStore) {
     foreach ($key in $appearanceStoreGroups.Keys) {
         if ($skipped.ContainsKey($key)) { continue }
-        if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($appearanceStoreGroups[$key]) })) {
-            Write-Host "FAIL: $key did not print $($appearanceStoreGroups[$key])" -ForegroundColor Red
+        $verdict = Test-RequiredGroup $captured[$key] $appearanceStoreGroups[$key]
+        if (-not $verdict.Ok) {
+            Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
             if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
         }
     }
@@ -1665,8 +1679,9 @@ if ($AppearancePoses) {
     foreach ($key in $appearancePosesGroups.Keys) {
         if ($skipped.ContainsKey($key)) { continue }
         foreach ($group in $appearancePosesGroups[$key]) {
-            if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($group) })) {
-                Write-Host "FAIL: $key did not print $group" -ForegroundColor Red
+            $verdict = Test-RequiredGroup $captured[$key] $group
+            if (-not $verdict.Ok) {
+                Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
                 if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
             }
         }
@@ -1971,8 +1986,9 @@ if ($AndroidTests) {
 if ($useDefaultFocus) {
     foreach ($key in $defaultFocusGroups.Keys) {
         foreach ($group in $defaultFocusGroups[$key]) {
-            if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($group) })) {
-                Write-Host "FAIL: $key did not print $group" -ForegroundColor Red
+            $verdict = Test-RequiredGroup $captured[$key] $group
+            if (-not $verdict.Ok) {
+                Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
                 if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
             }
         }

@@ -464,6 +464,7 @@ const CustomPart* CharacterArt::PartAt(CharacterClass klass, const SpriteImage& 
             for (const CustomPart& part : CustomPartsOf(klass)) {
                 if (const uint16_t bit = PieceBitOf(klass, part); bit && (pieces & bit)) return &part;
             }
+            return nullptr;
         }
         return PartOfRegion(klass, map.At(x, y));
     }

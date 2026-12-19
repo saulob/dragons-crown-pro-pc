@@ -18,7 +18,17 @@ enum {
     OWNER_UNIT = 0x9b8,
     OWNER_CLASS = 0x39e0,
     EFFECT_CLASS = 0x38e8,
-    EFFECT_COLOR = 0x38ea
+    EFFECT_COLOR = 0x38ea,
+    UNIT_EQUIPMENT = 0x1e8,
+    UNIT_LIST_VIRTUAL = 0x170,
+    LIST_ENTRY_ACTOR = 0x90,
+    ENTRY_ACTOR = 0x1e0,
+    SHOT_WEAPON_INDEX = 0x3c84,
+    DROP_ITEM = 0x2984,
+    DROP_OWNER_ID = 0x29d8,
+    RECORD_TEXTURE = 8,
+    HOLDER_ACTOR = 0x20,
+    ACTOR_BASE = 0xa8
 };
 
 /* The class and preset from the unit, then a tail jump to the atlas name function. */
@@ -51,13 +61,52 @@ static const short kEffectSet[] = {
 };
 enum { kEffectSetLength = 7 };
 
-/* An actor's effect (the Wizard's and Sorceress's Teleport afterimages) given the actor's own class and preset: the
+/* An actor's effect (the Elf's arrows and phials) given the actor's own class and preset: the
  * actor in r12, the class in esi, the preset in edx, then the explicit set call. */
 static const short kEffectClone[] = {
     0x41, 0x0f, 0xbf, 0x94, 0x24, 0xb8, 0x07, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xe8, ANY,  ANY,
     ANY,  ANY,  0x8b, 0x55, ANY,  0x4c, 0x89, 0xf7, 0x44, 0x89, 0xee, 0xe8, ANY,  ANY,  ANY,  ANY,
 };
 enum { kEffectCloneCall = 26 };
+
+/* The Wizard's and Sorceress's Teleport draws a second actor whose new unit gets only the caster's class, preset and
+ * equipment: the equipment copy, from the caster's unit (rsi) to the double's (rdi). */
+static const short kDoubleEquipment[] = {0x4c, 0x89, 0xf7, 0x48, 0x8d, 0x98, 0xe8, 0x01, 0x00, 0x00, 0xe8, ANY,  ANY,  ANY,  ANY,
+                                         0x48, 0x8d, 0xb8, 0xe8, 0x01, 0x00, 0x00, 0x48, 0x89, 0xde, 0xe8, ANY,  ANY,  ANY,  ANY};
+enum { kDoubleUnitCall = 10, kDoubleEquipmentCall = 25 };
+/* A unit's creation: no seat yet. */
+static const short kUnitSlotInit[] = {0xc7, 0x83, 0x70, 0x0a, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+                                      0xc7, 0x83, 0x80, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+enum { kUnitSlotInitLength = 10 };
+
+/* A thrown weapon's texture name, by its index; the actor that threw it. */
+static const short kLostShot[] = {0x55, 0x48, 0x89, 0xe5, 0x8b, 0xbf, 0x84, 0x3c, 0x00, 0x00, 0xe8, ANY,  ANY,  ANY,  ANY, 0x48,
+                                  0x89, 0xc1, 0x31, 0xc0, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x8b, 0x41, 0x08, 0x5d, 0xc3};
+static const short kShotOwner[] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0xe8, ANY,  ANY,  ANY,  ANY,  0x0f, 0xbf, 0xb3,
+                                   0x2c, 0x39, 0x00, 0x00, 0x48, 0x89, 0xc7, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0x5d, 0xe9, ANY,  ANY,  ANY,  ANY};
+enum { kLostShotCall = 10, kShotOwnerUnitCall = 9 };
+/* The same weapon on the ground: its item's texture name; the lookup of the unit that dropped it by the item's id. */
+static const short kLostDrop[] = {0x55, 0x48, 0x89, 0xe5, 0x48, 0x81, 0xc7, 0x84, 0x29, 0x00, 0x00, 0xe8, ANY,  ANY,  ANY,  ANY,
+                                  0x48, 0x89, 0xc1, 0x31, 0xc0, 0x48, 0x85, 0xc9, 0x74, 0x04, 0x48, 0x8b, 0x41, 0x08, 0x5d, 0xc3};
+static const short kDropOwner[] = {0x48, 0x8b, 0x08, 0x48, 0x89, 0xc7, 0xff, 0x91, 0x70, 0x01, 0x00, 0x00, 0x8b, 0xb3, 0xd8, 0x29,
+                                   0x00, 0x00, 0x48, 0x89, 0xc7, 0xe8, ANY,  ANY,  ANY,  ANY,  0x48, 0x85, 0xc0};
+enum { kLostDropCall = 11, kDropOwnerCall = 21 };
+/* A player actor loading the model, texture and motion names its weapon is thrown with; the texture in rdx. */
+static const short kLostPreload[] = {0x48, 0x8b, 0x30, 0x48, 0x8b, 0x50, 0x08, 0x48, 0x8b, 0x48, 0x10, 0x48, 0x89, 0x75, 0xd0, 0x48, 0x89, 0x55,
+                                     0xc8, 0x48, 0x89, 0x4d, 0xc0, 0x48, 0x89, 0xdf, 0x48, 0x8b, 0x03, 0xff, 0x90, 0xb8, 0x0a, 0x00, 0x00};
+enum { kLostPreloadStore = 11 };
+/* The holder that preloads another equipped item (r13, its actor's base at +0x20): the item's model, texture and motion
+ * names, the texture in r14. */
+static const short kHeldPreload[] = {0x4c, 0x8b, 0x38, 0x4c, 0x8b, 0x70, 0x08, 0x48, 0x8b, 0x48, 0x10, 0x48, 0x89, 0x4d, 0xc0,
+                                     0x31, 0xc0, 0x4d, 0x8b, 0x65, 0x20, 0x48, 0x89, 0x45, 0xc8, 0x4d, 0x85, 0xe4};
+enum { kHeldPreloadStore = 11, kHeldPreloadLength = 6 };
+/* Every actor (rdi) loading the resources its name functions give, and releasing them. */
+static const short kActorLoad[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec,
+                                   0x28, 0x4c, 0x8b, 0x25, ANY,  ANY,  ANY,  ANY,  0x49, 0x89, 0xfe, 0x49, 0x8b, 0x04, 0x24, 0x48,
+                                   0x89, 0x45, 0xd0, 0x49, 0x8b, 0x06, 0xff, 0x90, 0x78, 0x0a, 0x00, 0x00};
+static const short kActorRelease[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x49,
+                                      0x89, 0xfe, 0x49, 0x83, 0xbe, 0xd0, 0x0a, 0x00, 0x00, 0x00, 0x74};
+enum { kActorResourcesLength = 6 };
 
 /* The atlas descriptor's name: class and preset words, then a tail jump to the atlas name function. */
 static const short kEffectAtlas[] = {0x8b, 0xb7, 0xe8, 0x38, 0x00, 0x00, 0x0f, 0xbf, 0xfe, 0xc1, 0xfe, 0x10, 0xe9, ANY, ANY, ANY, ANY};
@@ -149,6 +198,64 @@ static void locate_effect_clones(const uint8_t *image, uint64_t size, Appearance
     if (count == COUNT(found)) memcpy(sites->effect_clone, found, sizeof(found));
 }
 
+/* The only place of a shape in the image, or 0. */
+static uint64_t only_shape(const uint8_t *image, uint64_t size, const short *shape, size_t count) {
+    uint64_t found = 0;
+    for (uint64_t at = 1; at + count <= size; ++at) {
+        if (image[at] != (uint8_t)shape[0] || !shape_at(image, size, at, shape, count)) continue;
+        if (found) return 0;
+        found = at;
+    }
+    return found;
+}
+
+static uint64_t function_of_call(const uint8_t *image, uint64_t size, uint64_t call) {
+    const int64_t target = branch_target(image, call);
+    return target > 0 && (uint64_t)target < size ? (uint64_t)target : 0;
+}
+
+/* Optional groups, each whole or absent: without them the Teleport double, or the thrown weapons, stay native. */
+static void locate_double(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
+    const uint64_t copy = only_shape(image, size, kDoubleEquipment, COUNT(kDoubleEquipment));
+    const uint64_t init = only_shape(image, size, kUnitSlotInit, COUNT(kUnitSlotInit));
+    int64_t target;
+    if (!copy || !init || !reaches(image, size, copy + kDoubleUnitCall, kUnitOf, COUNT(kUnitOf), &target)) return;
+    sites->double_equipment = copy + kDoubleEquipmentCall;
+    sites->unit_slot_init = init;
+}
+
+static void locate_lost_weapons(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
+    const uint64_t shot = only_shape(image, size, kLostShot, COUNT(kLostShot));
+    const uint64_t owner = only_shape(image, size, kShotOwner, COUNT(kShotOwner));
+    const uint64_t drop = only_shape(image, size, kLostDrop, COUNT(kLostDrop));
+    const uint64_t lookup = only_shape(image, size, kDropOwner, COUNT(kDropOwner));
+    const uint64_t preload = only_shape(image, size, kLostPreload, COUNT(kLostPreload));
+    const uint64_t load = only_shape(image, size, kActorLoad, COUNT(kActorLoad));
+    const uint64_t release = only_shape(image, size, kActorRelease, COUNT(kActorRelease));
+    int64_t target;
+    if (!shot || !owner || !drop || !lookup || !preload || !load || !release ||
+        !reaches(image, size, owner + kShotOwnerUnitCall, kUnitOf, COUNT(kUnitOf), &target))
+        return;
+    const uint64_t shot_record = function_of_call(image, size, shot + kLostShotCall);
+    const uint64_t drop_record = function_of_call(image, size, drop + kLostDropCall);
+    const uint64_t drop_unit = function_of_call(image, size, lookup + kDropOwnerCall);
+    if (!shot_record || !drop_record || !drop_unit) return;
+    sites->lost_shot = shot;
+    sites->lost_drop = drop;
+    sites->lost_preload = preload + kLostPreloadStore;
+    sites->actor_load = load;
+    sites->actor_release = release;
+    sites->lost_shot_record = shot_record;
+    sites->lost_shot_owner = owner;
+    sites->lost_drop_record = drop_record;
+    sites->lost_drop_unit = drop_unit;
+}
+
+static void locate_held_preload(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
+    const uint64_t names = only_shape(image, size, kHeldPreload, COUNT(kHeldPreload));
+    if (names) sites->held_preload = names + kHeldPreloadStore;
+}
+
 /* Which weapon name function starts at `function`: the one that loads that default texture name, or -1. */
 static int weapon_of_function(const uint8_t *image, uint64_t size, int64_t function) {
     if (function < 0 || (uint64_t)function + 0x140 > size) return -1;
@@ -175,8 +282,7 @@ static int weapon_site(const uint8_t *image, uint64_t size, uint64_t call, Appea
     return weapon;
 }
 
-int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
-    memset(sites, 0, sizeof(*sites));
+static int locate_main(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
     int units = 0, selects = 0, copies = 0, sets = 0, atlases = 0;
     int weapon_units[APPEARANCE_WEAPON_COUNT] = {0}, weapon_selects[APPEARANCE_WEAPON_COUNT] = {0};
     int64_t atlas = -1, target;
@@ -242,13 +348,21 @@ int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites
     int weapons_found = 1;
     for (int w = 0; w < APPEARANCE_WEAPON_COUNT; ++w)
         weapons_found &= weapon_units[w] == 2 && weapon_selects[w] == 1 && sites->weapon_name[w] != 0;
-    if (units == 2 && selects == 1 && copies == 1 && sets == 1 && atlases == 1 && weapons_found) {
-        locate_menu_portraits(image, size, sites);
-        locate_effect_clones(image, size, sites);
-        return 1;
-    }
+    return units == 2 && selects == 1 && copies == 1 && sets == 1 && atlases == 1 && weapons_found;
+}
+
+int appearance_hooks_locate(const uint8_t *image, uint64_t size, AppearanceSites *sites) {
     memset(sites, 0, sizeof(*sites));
-    return 0;
+    if (!locate_main(image, size, sites)) {
+        memset(sites, 0, sizeof(*sites));
+        return 0;
+    }
+    locate_menu_portraits(image, size, sites);
+    locate_effect_clones(image, size, sites);
+    locate_double(image, size, sites);
+    locate_lost_weapons(image, size, sites);
+    locate_held_preload(image, size, sites);
+    return 1;
 }
 
 static const AppearanceInstance *instances;
@@ -256,10 +370,13 @@ static size_t instance_count;
 static AppearanceRecordOfUnit record_of_unit;
 static AppearanceCampaign campaign;
 static AppearanceWeaponName weapon_names[APPEARANCE_WEAPON_COUNT];
+static AppearanceLostCalls lost_calls;
 static _Atomic uint64_t party;
 static AppearanceRemoteOf remote_of;
 static AppearanceRemoteSerial remote_serial;
 static AppearanceLocalSeen local_seen;
+static AppearanceRemoteHolds remote_holds;
+static AppearanceNote note_sink;
 enum { kRemoteNumber = 0x8000 };
 
 static uint64_t guest_u64(uint64_t address) {
@@ -334,11 +451,64 @@ static const AppearanceInstance *instance_of_number(uint64_t number) {
     return number >= 1 && number <= instance_count ? &instances[number - 1] : NULL;
 }
 
+/* Guest objects wearing a character's look, by address: each entry packs the object's address with the instance number
+ * above bit 48, so a remote look whose player changed or left is no longer found by its number. */
+enum { kBindingSlots = 256, kBindingProbes = 8 };
+typedef _Atomic uint64_t Bindings[kBindingSlots];
+static Bindings effect_bindings, unit_bindings, lost_bindings;
+static const uint64_t kAddressMask = (1ull << 48) - 1;
+
+static size_t binding_slot(uint64_t object, int probe) {
+    return (size_t)(((object >> 4) ^ (object >> 12)) + (uint64_t)probe) % kBindingSlots;
+}
+
+/* The number the object was bound to, or 0. */
+static uint64_t unbind(Bindings bindings, uint64_t object) {
+    uint64_t number = 0;
+    for (int p = 0; p < kBindingProbes; ++p) {
+        _Atomic uint64_t *slot = &bindings[binding_slot(object, p)];
+        uint64_t packed = atomic_load(slot);
+        if (packed && (packed & kAddressMask) == object && atomic_compare_exchange_strong(slot, &packed, 0)) number = packed >> 48;
+    }
+    return number;
+}
+
+/* The number of another object that had to make room, or 0. */
+static uint64_t bind_number(Bindings bindings, uint64_t object, uint64_t number) {
+    unbind(bindings, object);
+    if (!number) return 0;
+    const uint64_t packed = object | number << 48;
+    for (int p = 0; p < kBindingProbes; ++p) {
+        uint64_t expected = 0;
+        if (atomic_compare_exchange_strong(&bindings[binding_slot(object, p)], &expected, packed)) return 0;
+    }
+    return atomic_exchange(&bindings[binding_slot(object, 0)], packed) >> 48;
+}
+
+static uint64_t bound_number(Bindings bindings, uint64_t object) {
+    for (int p = 0; p < kBindingProbes; ++p) {
+        const uint64_t packed = atomic_load(&bindings[binding_slot(object, p)]);
+        if (packed && (packed & kAddressMask) == object) return packed >> 48;
+    }
+    return 0;
+}
+
+static const AppearanceInstance *bound_instance(Bindings bindings, uint64_t object) {
+    return instance_of_number(bound_number(bindings, object));
+}
+
+/* A unit of no seat: a player's double wears its player's look. */
+static const AppearanceInstance *instance_of_double(uint64_t unit, int klass, int color) {
+    const AppearanceInstance *instance = bound_instance(unit_bindings, unit);
+    return instance && instance->klass == klass && instance->color == color ? instance : NULL;
+}
+
 /* Online, another player's seat wears that player's look from the room, never one of ours (a copied save has our
  * identity); every other seat keeps the offline rule. */
 static const AppearanceInstance *instance_of_unit(uint64_t unit, int klass, int color) {
     const uint64_t record = record_of_unit ? record_of_unit(unit) : seat_record(unit);
-    if (!remote_of || !record) return appearance_instance_of_record(record, klass, color);
+    if (!record) return instance_of_double(unit, klass, color);
+    if (!remote_of) return appearance_instance_of_record(record, klass, color);
     const int32_t owner = guest_i32(record + APPEARANCE_SEAT_OWNER);
     const int32_t slot = guest_i32(unit + UNIT_PLAYER_SLOT);
     if (owner == APPEARANCE_SEAT_REMOTE) return remote_of(slot, klass, color);
@@ -452,53 +622,14 @@ void GUEST_HOOK_ABI appearance_select_shield(GuestRegs *regs) {
     select_weapon(regs, 1);
 }
 
-/* Effect objects live briefly and are reused: each look copy binds the object to its owner's instance, and an
- * explicit look unbinds it. Entries pack the object's address with the instance number above bit 48; a remote look
- * whose player changed or left is no longer found by its number. */
-enum { kEffectSlots = 256, kEffectProbes = 8 };
-static _Atomic uint64_t effect_bindings[kEffectSlots];
-static const uint64_t kAddressMask = (1ull << 48) - 1;
-
-static size_t effect_slot(uint64_t effect, int probe) {
-    return (size_t)(((effect >> 4) ^ (effect >> 12)) + (uint64_t)probe) % kEffectSlots;
-}
-
-static void unbind_effect(uint64_t effect) {
-    for (int p = 0; p < kEffectProbes; ++p) {
-        _Atomic uint64_t *slot = &effect_bindings[effect_slot(effect, p)];
-        if ((atomic_load(slot) & kAddressMask) == effect) atomic_store(slot, 0);
-    }
-}
-
-static void bind_effect_number(uint64_t effect, uint64_t number) {
-    unbind_effect(effect);
-    const uint64_t packed = effect | number << 48;
-    for (int p = 0; p < kEffectProbes; ++p) {
-        uint64_t expected = 0;
-        if (atomic_compare_exchange_strong(&effect_bindings[effect_slot(effect, p)], &expected, packed)) return;
-    }
-    atomic_store(&effect_bindings[effect_slot(effect, 0)], packed);
-}
-
-static void bind_effect(uint64_t effect, const AppearanceInstance *instance) {
-    bind_effect_number(effect, instance_number(instance));
-}
-
-static const AppearanceInstance *effect_instance(uint64_t effect) {
-    for (int p = 0; p < kEffectProbes; ++p) {
-        const uint64_t packed = atomic_load(&effect_bindings[effect_slot(effect, p)]);
-        if (packed && (packed & kAddressMask) == effect) return instance_of_number(packed >> 48);
-    }
-    return NULL;
-}
-
+/* Effect objects live briefly and are reused: each look copy binds the object to its owner's instance, and an explicit
+ * look unbinds it. */
 void GUEST_HOOK_ABI appearance_effect_copy(GuestRegs *regs) {
     const uint64_t effect = regs->rdi, owner = regs->rsi;
     if (!effect || effect > kAddressMask || !hooks_active()) return;
     const uint64_t unit = owner ? guest_u64(owner + OWNER_UNIT) : 0;
     const AppearanceInstance *instance = unit ? instance_of_unit(unit, guest_i16(owner + OWNER_CLASS), guest_u8(unit + UNIT_COLOR)) : NULL;
-    if (instance) bind_effect(effect, instance);
-    else unbind_effect(effect);
+    bind_number(effect_bindings, effect, instance_number(instance));
 }
 
 /* Set by a clone site just before its explicit set call on the same thread, consumed by that call: a number, not a
@@ -523,21 +654,163 @@ void GUEST_HOOK_ABI appearance_effect_set(GuestRegs *regs) {
     const uint64_t clone = pending_clone.effect == effect ? pending_clone.number : 0;
     pending_clone.effect = 0;
     if (!effect || effect > kAddressMask) return;
-    if (clone) bind_effect_number(effect, clone);
-    else unbind_effect(effect);
+    bind_number(effect_bindings, effect, clone);
 }
 
 void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs) {
     const uint64_t effect = regs->rdi;
     if (!effect || effect > kAddressMask || !hooks_active()) return;
-    const AppearanceInstance *instance = effect_instance(effect);
+    const AppearanceInstance *instance = bound_instance(effect_bindings, effect);
     if (!instance || instance->klass != guest_i16(effect + EFFECT_CLASS) || instance->color != guest_i16(effect + EFFECT_COLOR))
         return;
     answer(regs, instance);
 }
 
+void GUEST_HOOK_ABI appearance_double_equipment(GuestRegs *regs) {
+    const uint64_t unit = regs->rdi - UNIT_EQUIPMENT, owner = regs->rsi - UNIT_EQUIPMENT;
+    if (regs->rdi <= UNIT_EQUIPMENT || regs->rsi <= UNIT_EQUIPMENT || unit > kAddressMask) return;
+    const AppearanceInstance *instance =
+        hooks_active() ? instance_of_unit(owner, guest_u8(owner + UNIT_CLASS), guest_u8(owner + UNIT_COLOR)) : NULL;
+    bind_number(unit_bindings, unit, instance_number(instance));
+}
+
+/* Every unit starts here, so a new one at a double's address never inherits its look. */
+void GUEST_HOOK_ABI appearance_unit_slot_init(GuestRegs *regs) {
+    if (regs->rbx && regs->rbx <= kAddressMask) unbind(unit_bindings, regs->rbx);
+}
+
+void appearance_hooks_set_lost_calls(const AppearanceLostCalls *calls) {
+    lost_calls = calls ? *calls : (AppearanceLostCalls){0};
+}
+
+/* The game keeps these names in lower case, the archive in upper. */
+static int same_texture(const char *a, const char *b) {
+    for (; *a && *b; ++a, ++b) {
+        const char x = *a >= 'a' && *a <= 'z' ? (char)(*a - 32) : *a, y = *b >= 'a' && *b <= 'z' ? (char)(*b - 32) : *b;
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static const AppearanceInstance *instance_of_actor(uint64_t actor) {
+    const uint64_t unit = actor ? guest_u64(actor + OWNER_UNIT) : 0;
+    return unit ? instance_of_unit(unit, guest_u8(unit + UNIT_CLASS), guest_u8(unit + UNIT_COLOR)) : NULL;
+}
+
+/* A weapon away from its owner's hands: custom only for that player's own default weapon. */
+static const char *lost_entry(const AppearanceInstance *instance, const char *native) {
+    for (int w = 0; instance && native && w < APPEARANCE_WEAPON_COUNT; ++w)
+        if (instance->lost[w].entry[0] && same_texture(instance->lost[w].native, native)) return instance->lost[w].entry;
+    return NULL;
+}
+
+void appearance_hooks_set_remote_holds(const AppearanceRemoteHolds *holds) {
+    remote_holds = holds ? *holds : (AppearanceRemoteHolds){0};
+}
+
+static void let_go(uint64_t number) {
+    if ((number & kRemoteNumber) && remote_holds.release) remote_holds.release((uint16_t)(number & (kRemoteNumber - 1)));
+}
+
+static const char *record_texture(uint64_t record) {
+    return record ? (const char *)(uintptr_t)guest_u64(record + RECORD_TEXTURE) : NULL;
+}
+
+static int answer_name(GuestRegs *regs, const char *entry) {
+    if (!entry) return 0;
+    regs->rax = (uint64_t)(uintptr_t)entry;
+    regs->skip = 1;
+    return 1;
+}
+
+/* The game loads a weapon object's texture by name, then asks the name again until that one is loaded: the first answer
+ * stands for the object's life, whoever leaves meanwhile. */
+static int answer_bound_lost(GuestRegs *regs, uint64_t object, const char *native) {
+    const uint64_t number = bound_number(lost_bindings, object);
+    const AppearanceInstance *instance = !(number & kRemoteNumber) ? instance_of_number(number)
+                                         : remote_holds.held       ? remote_holds.held((uint16_t)(number & (kRemoteNumber - 1)))
+                                                                   : NULL;
+    return answer_name(regs, lost_entry(instance, native));
+}
+
+static void answer_lost(GuestRegs *regs, uint64_t object, uint64_t actor, const char *native) {
+    const AppearanceInstance *instance = instance_of_actor(actor);
+    if (!answer_name(regs, lost_entry(instance, native)) || object > kAddressMask) return;
+    if (instance->remote && !(remote_holds.hold && remote_holds.hold(instance->remote))) return;
+    let_go(unbind(lost_bindings, object));
+    let_go(bind_number(lost_bindings, object, instance_number(instance)));
+}
+
+void GUEST_HOOK_ABI appearance_actor_resources(GuestRegs *regs) {
+    if (regs->rdi && regs->rdi <= kAddressMask) let_go(unbind(lost_bindings, regs->rdi));
+}
+
+void GUEST_HOOK_ABI appearance_lost_shot(GuestRegs *regs) {
+    const uint64_t shot = regs->rdi;
+    if (!shot || !hooks_active() || !lost_calls.shot_record || !lost_calls.shot_owner) return;
+    const char *native = record_texture(GUEST_CALL(uint64_t, lost_calls.shot_record, guest_i32(shot + SHOT_WEAPON_INDEX)));
+    if (native && !answer_bound_lost(regs, shot, native))
+        answer_lost(regs, shot, GUEST_CALL(uint64_t, lost_calls.shot_owner, shot), native);
+}
+
+/* The owner is found as the game links a dropped weapon back to it. */
+static uint64_t drop_owner(uint64_t drop) {
+    typedef uint64_t(GUEST_HOOK_ABI *UnitList)(uint64_t unit);
+    const int32_t id = guest_i32(drop + DROP_OWNER_ID);
+    const uint64_t unit = guest_u64(drop + OWNER_UNIT);
+    if (id < 0 || !unit) return 0;
+    const UnitList list_of = (UnitList)(uintptr_t)guest_u64(guest_u64(unit) + UNIT_LIST_VIRTUAL);
+    const uint64_t units = list_of ? GUEST_CALL(uint64_t, list_of, unit) : 0;
+    const uint64_t owner = units ? GUEST_CALL(uint64_t, lost_calls.unit_of_id, units, id) : 0;
+    const uint64_t entry = owner ? guest_u64(owner + LIST_ENTRY_ACTOR) : 0;
+    return entry ? guest_u64(entry + ENTRY_ACTOR) : 0;
+}
+
+void GUEST_HOOK_ABI appearance_lost_drop(GuestRegs *regs) {
+    const uint64_t drop = regs->rdi;
+    if (!drop || !hooks_active() || !lost_calls.drop_record || !lost_calls.unit_of_id) return;
+    const char *native = record_texture(GUEST_CALL(uint64_t, lost_calls.drop_record, drop + DROP_ITEM));
+    if (native && !answer_bound_lost(regs, drop, native)) answer_lost(regs, drop, drop_owner(drop), native);
+}
+
+void GUEST_HOOK_ABI appearance_lost_preload(GuestRegs *regs) {
+    if (!hooks_active()) return;
+    const char *entry = lost_entry(instance_of_actor(regs->rbx), (const char *)(uintptr_t)regs->rdx);
+    if (entry) regs->rdx = (uint64_t)(uintptr_t)entry;
+}
+
+void GUEST_HOOK_ABI appearance_held_preload(GuestRegs *regs) {
+    const uint64_t base = regs->r13 && regs->r14 && hooks_active() ? guest_u64(regs->r13 + HOLDER_ACTOR) : 0;
+    const char *entry = base ? lost_entry(instance_of_actor(base - ACTOR_BASE), (const char *)(uintptr_t)regs->r14) : NULL;
+    if (entry) regs->r14 = (uint64_t)(uintptr_t)entry;
+}
+
+void appearance_hooks_set_notes(AppearanceNote sink) { note_sink = sink; }
+
+static void note(const char *text) {
+    if (note_sink) note_sink(text);
+    else printf("Appearance runtime: %s\n", text);
+}
+
+enum {
+    kHookTotal = APPEARANCE_HOOK_COUNT + APPEARANCE_CLONE_HOOK_COUNT + APPEARANCE_DOUBLE_HOOK_COUNT + APPEARANCE_LOST_HOOK_COUNT +
+                 APPEARANCE_HELD_HOOK_COUNT + APPEARANCE_MENU_HOOK_COUNT
+};
+
 size_t appearance_hooks_stub_bytes(void) {
-    return (APPEARANCE_HOOK_COUNT + APPEARANCE_CLONE_HOOK_COUNT + APPEARANCE_MENU_HOOK_COUNT) * guest_hook_stub_size();
+    return kHookTotal * guest_hook_stub_size();
+}
+
+/* A group the game still runs without: all its hooks or none. */
+static int install_group(uint8_t *image, uint64_t size, uint64_t entry, GuestHook *hooks, size_t count, uint8_t *stubs, size_t stubs_size,
+                         size_t used) {
+    size_t bad = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!hooks[i].offset || hooks[i].offset + (uint64_t)hooks[i].length > size) return 0;
+        memcpy(hooks[i].original, image + hooks[i].offset, hooks[i].length);
+    }
+    return stubs_size >= used &&
+           guest_hooks_install(image, size, entry, NULL, hooks, count, stubs + used, stubs_size - used, &bad) == GUEST_HOOK_OK;
 }
 
 int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const AppearanceSites *sites, uint8_t *stubs,
@@ -564,23 +837,49 @@ int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, cons
     const GuestHookStatus status =
         guest_hooks_install(image, size, entry, NULL, hooks, APPEARANCE_HOOK_COUNT, stubs, stubs_size, &bad);
     if (status != GUEST_HOOK_OK) {
-        printf("Appearance runtime: hook %s not installed: %s\n", hooks[bad].name, guest_hook_status_text(status));
+        char text[96];
+        snprintf(text, sizeof(text), "hook %s not installed: %s", hooks[bad].name, guest_hook_status_text(status));
+        note(text);
         return 0;
     }
     appearance_hooks_set_weapon_names((AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[0]),
                                       (AppearanceWeaponName)(uintptr_t)(image + sites->weapon_name[1]));
     size_t used = APPEARANCE_HOOK_COUNT * guest_hook_stub_size();
     GuestHook clones[APPEARANCE_CLONE_HOOK_COUNT];
-    int clones_found = 1;
-    for (size_t c = 0; c < COUNT(clones); ++c) {
+    for (size_t c = 0; c < COUNT(clones); ++c)
         clones[c] = (GuestHook){"effect look clone", (uint32_t)sites->effect_clone[c], 5, {0}, appearance_effect_clone};
-        clones_found &= clones[c].offset && clones[c].offset + UINT64_C(5) <= size;
-        if (clones_found) memcpy(clones[c].original, image + clones[c].offset, clones[c].length);
-    }
-    if (!clones_found || stubs_size < used ||
-        guest_hooks_install(image, size, entry, NULL, clones, COUNT(clones), stubs + used, stubs_size - used, &bad) != GUEST_HOOK_OK)
-        printf("Appearance runtime: effect look clone sites unavailable; Teleport afterimages stay native\n");
+    if (!install_group(image, size, entry, clones, COUNT(clones), stubs, stubs_size, used))
+        note("effect look clone sites unavailable; the Elf's arrows and phials stay native");
     used += APPEARANCE_CLONE_HOOK_COUNT * guest_hook_stub_size();
+    GuestHook doubles[APPEARANCE_DOUBLE_HOOK_COUNT] = {
+        {"double equipment", (uint32_t)sites->double_equipment, 5, {0}, appearance_double_equipment},
+        {"unit slot init", (uint32_t)sites->unit_slot_init, kUnitSlotInitLength, {0}, appearance_unit_slot_init},
+    };
+    if (!install_group(image, size, entry, doubles, COUNT(doubles), stubs, stubs_size, used))
+        note("double sites unavailable; Teleport stays native");
+    used += APPEARANCE_DOUBLE_HOOK_COUNT * guest_hook_stub_size();
+    GuestHook lost[APPEARANCE_LOST_HOOK_COUNT] = {
+        {"thrown weapon", (uint32_t)sites->lost_shot, kLostShotCall, {0}, appearance_lost_shot},
+        {"dropped weapon", (uint32_t)sites->lost_drop, kLostDropCall, {0}, appearance_lost_drop},
+        {"thrown weapon preload", (uint32_t)sites->lost_preload, 8, {0}, appearance_lost_preload},
+        {"actor load", (uint32_t)sites->actor_load, kActorResourcesLength, {0}, appearance_actor_resources},
+        {"actor release", (uint32_t)sites->actor_release, kActorResourcesLength, {0}, appearance_actor_resources},
+    };
+    if (install_group(image, size, entry, lost, COUNT(lost), stubs, stubs_size, used)) {
+        lost_calls.shot_record = (uint64_t(GUEST_HOOK_ABI *)(int32_t))(uintptr_t)(image + sites->lost_shot_record);
+        lost_calls.shot_owner = (uint64_t(GUEST_HOOK_ABI *)(uint64_t))(uintptr_t)(image + sites->lost_shot_owner);
+        lost_calls.drop_record = (uint64_t(GUEST_HOOK_ABI *)(uint64_t))(uintptr_t)(image + sites->lost_drop_record);
+        lost_calls.unit_of_id = (uint64_t(GUEST_HOOK_ABI *)(uint64_t, int32_t))(uintptr_t)(image + sites->lost_drop_unit);
+    } else {
+        note("thrown weapon sites unavailable; weapons out of the hands stay native");
+    }
+    used += APPEARANCE_LOST_HOOK_COUNT * guest_hook_stub_size();
+    GuestHook held[APPEARANCE_HELD_HOOK_COUNT] = {
+        {"held item preload", (uint32_t)sites->held_preload, kHeldPreloadLength, {0}, appearance_held_preload},
+    };
+    if (!install_group(image, size, entry, held, COUNT(held), stubs, stubs_size, used))
+        note("held item preload site unavailable; its texture is loaded when thrown");
+    used += APPEARANCE_HELD_HOOK_COUNT * guest_hook_stub_size();
     for (size_t i = 0; i < instance_count; ++i) {
         if (!instances[i].wizard_menu_portrait) continue;
         GuestHook menu[APPEARANCE_MENU_HOOK_COUNT] = {
@@ -588,15 +887,8 @@ int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, cons
             {"menu party portrait", (uint32_t)sites->menu_portrait[1], 5, {0}, appearance_unit_menu_portrait},
             {"menu record portrait", (uint32_t)sites->menu_portrait[2], 5, {0}, appearance_record_menu_portrait},
         };
-        for (size_t m = 0; m < COUNT(menu); ++m) {
-            if (!menu[m].offset || menu[m].offset + UINT64_C(5) > size || stubs_size < used) {
-                printf("Appearance runtime: Wizard menu portrait sites unavailable\n");
-                return 1;
-            }
-            memcpy(menu[m].original, image + menu[m].offset, menu[m].length);
-        }
-        if (guest_hooks_install(image, size, entry, NULL, menu, COUNT(menu), stubs + used, stubs_size - used, &bad) != GUEST_HOOK_OK)
-            printf("Appearance runtime: Wizard menu portrait hooks unavailable\n");
+        if (!install_group(image, size, entry, menu, COUNT(menu), stubs, stubs_size, used))
+            note("Wizard menu portrait hooks unavailable");
         break;
     }
     return 1;

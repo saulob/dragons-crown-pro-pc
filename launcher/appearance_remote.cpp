@@ -33,10 +33,11 @@ std::string RemoteAtlasEntry(CharacterClass klass, int base, int index) {
     return "PLAYER/" + Upper(ClassName(klass)) + "0" + std::to_string(base) + "_NET" + std::to_string(index + 1) + ".FTX";
 }
 
-std::string RemoteWeaponEntry(CharacterClass klass, int base, size_t weapon, int index) {
-    const std::span<const WeaponTexture> weapons = WeaponTexturesOf(klass);
-    if (weapon >= weapons.size()) return {};
-    return "PLAYER/" + Upper(ClassName(klass)) + "0" + std::to_string(base) + "_" + std::string(weapons[weapon].name) + "_NET" +
+std::string RemoteWeaponEntry(CharacterClass klass, int base, size_t pack, int index) {
+    const std::span<const WeaponPack> packs = WeaponPacksOf(klass);
+    if (pack >= packs.size()) return {};
+    return "PLAYER/" + Upper(ClassName(klass)) + "0" + std::to_string(base) + "_" +
+           std::string(WeaponTexturesOf(klass)[packs[pack].weapon].name) + (packs[pack].lost ? "_LOST" : "") + "_NET" +
            std::to_string(index + 1) + ".FTX";
 }
 
@@ -45,14 +46,13 @@ std::optional<std::vector<RemoteTextureSet>> PlanRemoteTextures(const CpkArchive
     for (int k = 0; k < an::kClassCount; ++k) {
         const CharacterClass klass = CharacterClass(k);
         std::vector<RemoteEntry> weapons;
-        const std::span<const WeaponTexture> textures = WeaponTexturesOf(klass);
-        for (size_t w = 0; w < textures.size(); ++w) {
-            const CpkEntry* weapon = archive.Find(WeaponAtlasName(klass, textures[w]));
-            if (!weapon) {
-                if (error) *error = WeaponAtlasName(klass, textures[w]) + " is not in the archive";
+        for (const WeaponPack& pack : WeaponPacksOf(klass)) {
+            const CpkEntry* weapon = archive.Find(WeaponPackName(klass, pack));
+            if (!weapon && !pack.lost) {
+                if (error) *error = WeaponPackName(klass, pack) + " is not in the archive";
                 return std::nullopt;
             }
-            weapons.push_back({{}, StoredSize(*weapon), 0});
+            weapons.push_back({{}, weapon ? StoredSize(*weapon) : 0, 0});
         }
         for (int base = 0; base < an::kBaseCount; ++base) {
             const CpkEntry* atlas = archive.Find(NativeColorAtlas(klass, base));
@@ -157,10 +157,8 @@ void RemoteLooks::ReleaseLocked(int slot) {
     published_[size_t(slot)].store(nullptr, std::memory_order_release);
     if (seat.texture >= 0) {
         Texture& texture = textures_[size_t(seat.texture)];
-        if (--texture.users <= 0) {
-            texture.users = 0;
-            texture.released_ms = host_.now_ms();
-        }
+        texture.users = std::max(0, texture.users - 1);
+        if (!texture.users) texture.released_ms = host_.now_ms();
     }
     seat.texture = -1;
 }
@@ -189,7 +187,7 @@ void RemoteLooks::AssignLocked(int slot) {
     }
     for (size_t i = 0; i < textures_.size(); ++i) {
         const Texture& texture = textures_[i];
-        if (texture.set.klass != klass || texture.set.base != base || texture.users > 0 || texture.building) continue;
+        if (texture.set.klass != klass || texture.set.base != base || texture.users > 0 || texture.holds > 0 || texture.building) continue;
         if (texture.used && now - texture.released_ms < kRemoteReuseQuietMs) continue;
         const bool better = chosen < 0 || (!texture.used && textures_[size_t(chosen)].used) ||
                             (texture.used == textures_[size_t(chosen)].used && texture.released_ms < textures_[size_t(chosen)].released_ms);
@@ -238,11 +236,12 @@ void RemoteLooks::PublishLocked(int slot) {
              "Player " + std::to_string(slot + 1) + " " + std::string(ClassName(klass)) + " colour " +
                  std::to_string(seat.recipe->base) + " look " + an::ShortHash(seat.hash));
     const CustomLook look = LookOfRecipe(*seat.recipe);
-    const std::span<const WeaponTexture> weapons = WeaponTexturesOf(klass);
-    for (size_t w = 0; w < weapons.size() && w < APPEARANCE_WEAPON_COUNT && w < texture.set.weapons.size(); ++w) {
-        if (!WeaponChanged(klass, w, look)) continue;
-        CopyText(instance->weapons[w].native, sizeof(instance->weapons[w].native), WeaponAtlasName(klass, weapons[w]));
-        CopyText(instance->weapons[w].entry, sizeof(instance->weapons[w].entry), texture.set.weapons[w].name);
+    const std::span<const WeaponPack> packs = WeaponPacksOf(klass);
+    for (size_t p = 0; p < packs.size() && p < texture.set.weapons.size(); ++p) {
+        if (!texture.set.weapons[p].size || !WeaponChanged(klass, packs[p].weapon, look)) continue;
+        AppearanceWeapon& weapon = (packs[p].lost ? instance->lost : instance->weapons)[packs[p].weapon];
+        CopyText(weapon.native, sizeof(weapon.native), WeaponPackName(klass, packs[p]));
+        CopyText(weapon.entry, sizeof(weapon.entry), texture.set.weapons[p].name);
     }
     const std::vector<uint8_t> bytes = an::Encode(*seat.recipe);
     std::memcpy(instance->recipe, bytes.data(), std::min(bytes.size(), sizeof(instance->recipe)));
@@ -250,6 +249,37 @@ void RemoteLooks::PublishLocked(int slot) {
     published_[size_t(slot)].store(instance.get(), std::memory_order_release);
     Log("Appearance runtime: remote slot " + std::to_string(slot) + " bound " + instance->entry + " (" + instance->label + ")");
     snapshots_.push_back(std::move(instance));
+    snapshot_sources_.push_back(Source{seat.texture, seat.hash});
+}
+
+// The texture that still has the look published with `serial`, or -1.
+int RemoteLooks::TextureOfSerialLocked(uint16_t serial) const {
+    if (!serial || serial > snapshot_sources_.size()) return -1;
+    const Source& source = snapshot_sources_[size_t(serial) - 1];
+    const Texture& texture = textures_[size_t(source.texture)];
+    return texture.ready && texture.hash == source.hash ? source.texture : -1;
+}
+
+bool RemoteLooks::Hold(uint16_t serial) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int index = TextureOfSerialLocked(serial);
+    if (index < 0) return false;
+    ++textures_[size_t(index)].holds;
+    return true;
+}
+
+const AppearanceInstance* RemoteLooks::Held(uint16_t serial) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int index = TextureOfSerialLocked(serial);
+    return index >= 0 && textures_[size_t(index)].holds > 0 ? snapshots_[size_t(serial) - 1].get() : nullptr;
+}
+
+void RemoteLooks::Release(uint16_t serial) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int index = TextureOfSerialLocked(serial);
+    if (index < 0 || textures_[size_t(index)].holds <= 0) return;
+    Texture& texture = textures_[size_t(index)];
+    if (!--texture.holds && !texture.users) texture.released_ms = host_.now_ms();
 }
 
 const AppearanceInstance* RemoteLooks::Of(int slot, int klass, int color) const {
@@ -316,9 +346,11 @@ void RemoteLooks::EvictIdleLocked() {
     const uint64_t now = host_.now_ms();
     for (size_t i = 0; i < textures_.size(); ++i) {
         Texture& texture = textures_[i];
-        if (!texture.ready || texture.users > 0 || now - texture.released_ms < kRemoteKeepMs) continue;
+        if (!texture.ready || texture.users > 0 || texture.holds > 0 || now - texture.released_ms < kRemoteKeepMs) continue;
         ServeLocked(texture.set.atlas, nullptr);
-        for (const RemoteEntry& weapon : texture.set.weapons) ServeLocked(weapon, nullptr);
+        for (const RemoteEntry& weapon : texture.set.weapons) {
+            if (weapon.size) ServeLocked(weapon, nullptr);
+        }
         Log("Appearance runtime: " + texture.set.atlas.name + " released, unused for " + std::to_string(kRemoteKeepMs / 1000) + " s");
         DropTextureLocked(int(i));
     }

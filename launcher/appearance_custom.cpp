@@ -191,12 +191,13 @@ constexpr Rgb kFighterSkin[] = {{241, 212, 123}, {236, 200, 104}, {212, 141, 63}
                                 {212, 183, 108}, {203, 170, 90}, {146, 100, 58}, {210, 177, 97}, {213, 189, 137}};
 // The helmet is drawn in 1100-1135 whole with its horns and visor glow; 1200-1299 draw the face under a lifted helmet.
 constexpr CustomPart kFighterParts[] = {
-    {.key = "armor", .label = "Armor", .regions = R(1) | R(4) | R(5) | R(6) | R(7) | R(8)},
-    {.key = "trim", .label = "Engraved Trim", .piece_range = {800, 899}},
-    {.key = "leather", .label = "Leather", .regions = R(2) | R(3)},
+    {.key = "armor", .label = "Armor", .regions = R(1) | R(4) | R(5) | R(6) | R(7) | R(8), .piece_range = {1300, 1374}},
+    {.key = "trim", .label = "Engraved Trim", .piece_range = {800, 899}, .baked_underlay = "armor"},
+    {.key = "leather", .label = "Leather", .regions = R(2) | R(3), .piece_regions = R(2) | R(3), .piece_range = {1300, 1374}},
     {.key = "eye", .label = "Eye", .mark = PaintedMark::kSkinTone, .piece_range = {1100, 1299}, .tone = kFighterGlow},
-    {.key = "crest", .label = "Crest", .piece_range = {900, 914}},
-    {.key = "crest_accent", .label = "Crest Accent", .piece_regions = R(5) | R(8), .mark = PaintedMark::kPainted, .piece_range = {900, 914}},
+    {.key = "crest", .label = "Crest", .piece_range = {900, 914}, .baked_underlay = "armor"},
+    {.key = "crest_accent", .label = "Crest Accent", .piece_regions = R(5) | R(8), .mark = PaintedMark::kPainted, .piece_range = {900, 914},
+     .baked_underlay = "armor"},
     {.key = "horns", .label = "Horns", .mark = PaintedMark::kHorn, .piece_range = {1100, 1135}},
     {.key = "helmet", .label = "Helmet", .piece_range = {1100, 1135}},
     {.key = "face", .label = "Face", .piece_range = {1200, 1299}, .tone = kFighterSkin, .tone_range = {1100, 1135}},
@@ -209,13 +210,63 @@ constexpr uint32_t kAmazonHair[] = {10, 11, 12, 13, 30, 31, 51, 52, 70, 71, 90, 
                                     150, 151, 170, 172, 190, 200, 201, 202, 203, 204, 205, 206, 207, 210, 211, 212,
                                     213, 214, 215, 216, 217, 220, 221, 222, 223, 224, 225, 226, 227, 240, 241, 242,
                                     243, 244, 245, 250, 251, 252, 253, 254, 255, 260, 261, 262, 263, 264, 265, 282,
-                                    283, 284, 286, 287, 300, 301, 302, 320, 321, 322, 323, 324, 325};
+                                    283, 284, 286, 287, 300, 301, 302, 320, 321, 322, 323, 324, 325, 2770, 2771, 2772,
+                                    2773, 2774, 2775, 2776, 2777};
 constexpr uint32_t kAmazonHeads[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 181};
 constexpr uint32_t kAmazonFace[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 181, 22, 42, 43, 44, 45, 48, 62, 82, 102,
                                     103, 122, 123, 124, 125, 126, 127, 142, 162, 183};
 constexpr uint32_t kAmazonSkin[] = {1, 3, 21, 41, 61, 81, 101, 121, 141, 161, 181, 500, 501, 510, 511, 512, 513, 524,
                                     527, 530, 531};
-constexpr uint32_t kAmazonThighs[] = {524, 527, 530, 531};
+// The other poses of the in-game model, sorted from the atlas by what each piece draws: tattooed thighs, then torsos and
+// hips with the bikini, armor alone, bare skin, limbs with armor on, and whole bodies smeared by speed.
+constexpr uint32_t kAmazonTattooed[] = {
+    527, 531, 533, 535, 562, 563, 564, 565, 572, 573, 574, 575, 576, 577, 583, 587, 610, 613, 650, 653,
+    670, 674, 1020, 1023, 1042, 1046, 1060, 1064, 1080, 1086, 1100, 1104, 1122, 1125, 1140, 1144, 1162, 1165, 1166, 1181,
+    1184, 1513, 1517, 1530, 1534, 1552, 1557, 1571, 1575, 1592, 1595, 1612, 1615, 1630, 1634, 2022, 2023, 2050, 2053, 2080,
+    2087, 2112, 2115, 2146, 2155, 2173, 2177, 2523, 2524, 2528, 2540, 2541, 2545, 2572, 2573, 2577, 2602, 2603, 2610, 2622,
+    2625, 2650, 2654, 2724, 2733, 2735, 2762, 2765};
+constexpr uint32_t kAmazonTorso[] = {
+    510, 511, 512, 515, 516, 524, 530, 532, 534, 540, 541, 544, 552, 553, 554, 555, 556, 557, 558, 580,
+    584, 590, 591, 592, 605, 640, 641, 642, 644, 664, 665, 666, 673, 1010, 1011, 1012, 1014, 1033, 1034, 1035,
+    1043, 1055, 1056, 1058, 1063, 1074, 1076, 1083, 1090, 1091, 1092, 1101, 1105, 1109, 1114, 1115, 1123, 1124, 1133, 1134,
+    1135, 1153, 1154, 1155, 1167, 1174, 1175, 1176, 1180, 1187, 1504, 1505, 1506, 1514, 1521, 1522, 1523, 1524, 1544, 1545,
+    1546, 1551, 1563, 1564, 1565, 1578, 1584, 1585, 1597, 1598, 1603, 1604, 1605, 1616, 1623, 1624, 1625, 1626, 2010, 2011,
+    2013, 2014, 2040, 2041, 2042, 2043, 2070, 2071, 2072, 2100, 2101, 2102, 2112, 2131, 2132, 2133, 2140, 2165, 2166, 2172,
+    2176, 2512, 2513, 2522, 2524, 2527, 2536, 2537, 2540, 2544, 2560, 2561, 2572, 2576, 2590, 2591, 2606, 2612, 2613, 2615,
+    2616, 2621, 2627, 2630, 2631, 2633, 2634, 2653, 2657, 2666, 2668, 2669, 2713, 2720, 2721, 2753, 2755, 2756, 2757};
+constexpr uint32_t kAmazonGear[] = {
+    503, 506, 520, 521, 526, 542, 546, 566, 581, 586, 615, 630, 634, 652, 655, 657, 658, 659, 663, 672,
+    676, 680, 683, 690, 694, 697, 1003, 1007, 1022, 1025, 1032, 1039, 1040, 1044, 1048, 1053, 1062, 1066, 1072, 1075,
+    1081, 1084, 1103, 1107, 1110, 1117, 1120, 1127, 1132, 1139, 1142, 1143, 1146, 1150, 1158, 1160, 1163, 1170, 1177, 1183,
+    1186, 1502, 1509, 1510, 1515, 1527, 1533, 1536, 1541, 1547, 1554, 1555, 1560, 1569, 1572, 1576, 1582, 1588, 1590, 1593,
+    1602, 1608, 1610, 1613, 1620, 1627, 1633, 1636, 1637, 2000, 2003, 2020, 2025, 2030, 2033, 2052, 2055, 2062, 2065, 2083,
+    2085, 2090, 2095, 2110, 2113, 2122, 2125, 2141, 2150, 2164, 2170, 2174, 2501, 2520, 2525, 2530, 2535, 2542, 2546, 2550,
+    2555, 2570, 2574, 2582, 2585, 2601, 2605, 2620, 2642, 2645, 2652, 2656, 2662, 2665, 2671, 2674, 2677, 2680, 2685, 2692,
+    2695, 2696, 2701, 2704, 2710, 2714, 2722, 2727, 2728, 2730, 2741, 2743, 2747, 2751, 2760, 2763, 2766, 3000, 3001, 3010,
+    3011};
+constexpr uint32_t kAmazonBare[] = {
+    500, 513, 517, 527, 531, 533, 535, 543, 550, 562, 563, 564, 565, 569, 572, 573, 574, 575, 576, 577,
+    583, 587, 593, 604, 610, 613, 632, 636, 643, 650, 653, 660, 667, 668, 670, 674, 1000, 1004, 1013, 1020,
+    1023, 1036, 1042, 1046, 1047, 1050, 1054, 1057, 1059, 1060, 1064, 1073, 1080, 1086, 1089, 1100, 1104, 1113, 1116, 1122,
+    1125, 1136, 1140, 1144, 1162, 1165, 1166, 1173, 1181, 1184, 1503, 1512, 1513, 1517, 1530, 1531, 1534, 1540, 1550, 1552,
+    1557, 1566, 1571, 1574, 1575, 1583, 1592, 1595, 1596, 1612, 1615, 1630, 1631, 1634, 2012, 2022, 2023, 2035, 2050, 2053,
+    2080, 2081, 2084, 2087, 2115, 2116, 2130, 2144, 2146, 2152, 2153, 2155, 2167, 2173, 2177, 2510, 2511, 2523, 2528, 2538,
+    2541, 2545, 2562, 2573, 2577, 2592, 2602, 2603, 2610, 2614, 2622, 2625, 2632, 2650, 2654, 2667, 2670, 2724, 2733, 2735,
+    2754, 2762, 2765};
+constexpr uint32_t kAmazonLimbs[] = {
+    501, 502, 504, 505, 522, 525, 559, 560, 561, 568, 570, 571, 582, 585, 614, 631, 633, 635, 637, 651,
+    654, 661, 662, 671, 675, 681, 682, 684, 685, 691, 692, 693, 695, 696, 1001, 1002, 1005, 1006, 1008, 1009,
+    1021, 1024, 1030, 1031, 1037, 1038, 1041, 1045, 1051, 1052, 1061, 1065, 1070, 1071, 1082, 1085, 1093, 1094, 1095, 1102,
+    1106, 1111, 1112, 1118, 1119, 1121, 1126, 1130, 1131, 1137, 1138, 1141, 1145, 1151, 1152, 1156, 1157, 1161, 1164, 1171,
+    1172, 1178, 1179, 1182, 1185, 1500, 1501, 1507, 1508, 1511, 1516, 1525, 1526, 1532, 1535, 1542, 1543, 1548, 1549, 1553,
+    1556, 1561, 1562, 1567, 1568, 1570, 1573, 1577, 1580, 1581, 1586, 1587, 1591, 1594, 1600, 1601, 1606, 1607, 1611, 1614,
+    1621, 1622, 1628, 1629, 1632, 1635, 2001, 2002, 2004, 2005, 2021, 2024, 2031, 2032, 2034, 2051, 2054, 2060, 2061, 2063,
+    2064, 2082, 2086, 2091, 2092, 2093, 2094, 2111, 2114, 2120, 2121, 2123, 2124, 2142, 2151, 2160, 2161, 2162, 2163, 2171,
+    2175, 2500, 2502, 2503, 2504, 2521, 2526, 2531, 2532, 2533, 2534, 2543, 2547, 2551, 2552, 2553, 2554, 2571, 2575, 2580,
+    2581, 2583, 2584, 2600, 2604, 2611, 2623, 2624, 2626, 2640, 2641, 2643, 2644, 2651, 2655, 2660, 2661, 2663, 2664, 2672,
+    2673, 2675, 2676, 2681, 2682, 2683, 2684, 2688, 2689, 2690, 2691, 2693, 2694, 2697, 2698, 2700, 2702, 2703, 2711, 2712,
+    2715, 2716, 2723, 2725, 2726, 2731, 2732, 2734, 2740, 2742, 2744, 2745, 2746, 2748, 2750, 2752, 2761, 2764, 2768};
+constexpr uint32_t kAmazonSmears[] = {669, 679, 1098, 1108, 2709};
 constexpr uint32_t kAmazonArmor[] = {502, 503, 504, 505, 506, 521, 522, 525, 526};
 // Every pose's feather, guard and block poses included.
 constexpr uint32_t kAmazonFeather[] = {360, 361, 362, 363, 365, 366, 367, 368, 370, 371, 372, 373};
@@ -224,12 +275,13 @@ constexpr uint32_t kAmazonBanded[] = {500, 501, 502, 503, 504, 505, 506, 521, 52
 constexpr CustomPart kAmazonParts[] = {
     {.key = "hair", .label = "Hair", .reveals_unpainted = true, .pieces = kAmazonHair, .tone_pieces = kAmazonHeads},
     {"skin", "Skin", R(5) | R(6) | R(8), true, kAmazonSkin, uint16_t(kAnyRegion & ~(R(1) | R(3)))},
-    {.key = "tattoo", .label = "Tattoo", .pieces = kAmazonThighs, .mark = PaintedMark::kTattooInk},
+    {.key = "tattoo", .label = "Tattoo", .pieces = kAmazonTattooed, .mark = PaintedMark::kTattooInk},
     {.key = "eye", .label = "Eye", .regions = R(2), .pieces = kAmazonFace, .piece_regions = R(2), .mark = PaintedMark::kPainted},
     {"feather", "Feather", 0, false, kAmazonFeather},
     {.key = "armor", .label = "Boots & Gauntlets", .regions = R(4) | R(7), .reveals_unpainted = true, .pieces = kAmazonArmor,
      .piece_regions = uint16_t(kAnyRegion & ~(R(5) | R(6) | R(8))), .dyed_pieces = kAmazonBanded},
-    {"bikini", "Bikini", R(1) | R(3), true},
+    {.key = "bikini", .label = "Bikini", .regions = R(1) | R(3), .reveals_unpainted = true, .pieces = kAmazonTorso,
+     .piece_regions = R(1) | R(3)},
     {.key = "axe", .label = "Axe", .weapon = 0},
 };
 // Elf pieces of every pose of the in-game model, sorted from the atlas: heads 0-123, collars, shorts, gloves and legs among
@@ -252,7 +304,7 @@ constexpr uint32_t kElfSkinPieces[] = {501, 503, 504, 512, 516, 521, 523, 526, 5
     688, 700, 703, 708, 709, 711, 713, 716, 720, 721, 723, 726, 729, 733, 734, 736, 737, 739, 742, 747,
     748, 750, 751, 754, 757, 762, 763, 765, 766, 768, 771, 774, 776, 777, 779, 782, 786, 787, 789, 790,
     791, 793, 794, 796, 797, 800, 811, 812, 817, 827, 830, 833, 834, 835, 836, 839, 845, 846, 848, 849,
-    851, 854, 857, 858, 861, 864, 869, 872, 877, 881, 883, 888};
+    851, 854, 857, 858, 861, 864, 869, 872, 876, 877, 881, 883, 888};
 constexpr uint32_t kElfLowerLegs[] = {508, 511, 513, 514, 515, 517, 518, 519, 524, 525, 527, 528, 531, 532, 536, 539, 552, 553, 555, 556,
     567, 570, 571, 580, 581, 583, 584, 601, 602, 604, 606, 607, 609, 619, 620, 622, 623, 629, 630, 632,
     638, 639, 641, 648, 649, 659, 660, 662, 663, 673, 674, 676, 677, 689, 691, 692, 701, 702, 704, 705,
@@ -289,11 +341,23 @@ struct Material {
     std::string_view part;
     std::array<Rgb, kNativeColorCount> colors;
 };
+struct Zone {
+    float x0 = 0.0f, y0 = 0.0f, x1 = 1.0f, y1 = 1.0f; // of the piece's box in the atlas
+};
 struct SharedPieces {
     std::span<const std::span<const uint32_t>> pieces;
     std::span<const Material> materials;
     size_t island; // fewer texels of one material inside another are a stroke of shading that happens to match it
     std::string_view dark = {}; // takes the texels too dark to tell; without it they follow the texels around them
+    std::span<const std::string_view> parts = {}; // the only parts the pieces paint; all the materials' when empty
+    std::string_view keeps = {}; // a part whose texels, found by its mark, stay its own
+    uint16_t regions = kAnyRegion; // only the texels in these colour regions
+    Zone zone = {};                // only this part of each piece, where parts of one material are told apart by place
+    bool round = false;            // the zone is the oval in its box
+    // Pieces with nothing painted under their parts: hidden, a part shows its baked underlay there. These parts stick out
+    // of the body and are cut out where they do.
+    std::span<const std::string_view> juts = {};
+    Zone head = {0.0f, 0.0f, 0.0f, 0.0f}; // or, for what is worn on the head, only the oval in this box is body
 };
 // The shorts' leather and cloth, bare skin, the laces, and the boot's cuff and leg, each in its lit and shaded tones (the
 // presets do not darken every channel alike).
@@ -318,10 +382,48 @@ constexpr std::span<const uint32_t> kElfLimbs[] = {kElfShorts, kElfSkinPieces};
 constexpr std::span<const uint32_t> kElfLegs[] = {kElfLowerLegs};
 constexpr SharedPieces kElfShared[] = {{kElfLimbs, kElfLegMaterials, 64}, {kElfLegs, kElfLegMaterials, 32, "boots"}};
 
-std::span<const SharedPieces> SharedPiecesOf(CharacterClass klass) {
-    if (klass == CharacterClass::kElf) return kElfShared;
-    return {};
-}
+constexpr Material kAmazonMaterials[] = {
+    {"skin", {{{239, 205, 157}, {231, 190, 135}, {251, 225, 183}, {243, 205, 168}, {235, 196, 141}}}},
+    {"skin", {{{152, 72, 39}, {119, 43, 20}, {159, 91, 59}, {174, 71, 55}, {135, 54, 26}}}},
+    {"skin", {{{96, 41, 22}, {60, 19, 10}, {105, 57, 34}, {126, 41, 33}, {77, 27, 15}}}},
+    {"skin", {{{170, 88, 46}, {140, 58, 25}, {177, 109, 69}, {188, 87, 62}, {156, 69, 32}}}},
+    {"skin", {{{133, 84, 52}, {99, 53, 28}, {145, 102, 72}, {158, 83, 69}, {114, 65, 37}}}},
+    {"skin", {{{105, 50, 25}, {70, 25, 13}, {116, 67, 41}, {134, 51, 41}, {86, 36, 16}}}},
+    {"skin", {{{240, 222, 186}, {237, 214, 180}, {254, 236, 209}, {246, 221, 196}, {240, 217, 182}}}},
+    {"bikini", {{{142, 36, 35}, {63, 49, 55}, {144, 80, 64}, {137, 66, 106}, {59, 70, 40}}}},
+    {"bikini", {{{71, 31, 24}, {32, 31, 36}, {108, 56, 40}, {84, 46, 82}, {16, 37, 11}}}},
+    {"bikini", {{{78, 66, 61}, {57, 59, 67}, {112, 79, 85}, {78, 61, 86}, {64, 70, 77}}}},
+    {"bikini", {{{41, 26, 21}, {26, 27, 36}, {69, 33, 37}, {39, 22, 46}, {30, 29, 32}}}},
+    {"armor", {{{83, 20, 19}, {33, 29, 36}, {108, 48, 36}, {85, 38, 78}, {20, 27, 12}}}},
+    {"armor", {{{38, 32, 27}, {27, 26, 25}, {49, 30, 22}, {43, 28, 26}, {42, 29, 18}}}},
+    {"armor", {{{160, 121, 72}, {153, 136, 126}, {184, 118, 95}, {200, 105, 68}, {153, 135, 126}}}},
+    {"armor", {{{87, 82, 79}, {70, 77, 79}, {113, 79, 61}, {100, 74, 73}, {99, 77, 64}}}},
+    {"armor", {{{166, 161, 153}, {148, 159, 164}, {192, 157, 133}, {179, 151, 147}, {177, 155, 139}}}},
+    {"armor", {{{65, 42, 27}, {42, 39, 43}, {94, 52, 49}, {60, 38, 58}, {49, 45, 45}}}},
+    {"armor", {{{36, 27, 22}, {15, 15, 19}, {60, 33, 33}, {50, 28, 47}, {19, 18, 17}}}},
+    {"armor", {{{110, 106, 102}, {89, 94, 102}, {147, 120, 127}, {114, 102, 127}, {96, 107, 116}}}},
+    {"hair", {{{163, 134, 102}, {121, 116, 129}, {149, 69, 71}, {161, 106, 134}, {69, 44, 36}}}},
+    {"hair", {{{238, 229, 212}, {222, 229, 232}, {251, 209, 182}, {236, 217, 228}, {181, 158, 134}}}},
+    {"hair", {{{224, 203, 172}, {198, 197, 196}, {234, 171, 138}, {223, 185, 196}, {147, 118, 94}}}},
+    {"hair", {{{200, 173, 136}, {165, 161, 164}, {198, 123, 100}, {198, 149, 165}, {107, 76, 60}}}},
+};
+constexpr std::span<const uint32_t> kAmazonTorsos[] = {kAmazonTorso};
+constexpr std::span<const uint32_t> kAmazonArmored[] = {kAmazonGear};
+constexpr std::span<const uint32_t> kAmazonSkins[] = {kAmazonBare};
+constexpr std::span<const uint32_t> kAmazonDressed[] = {kAmazonLimbs};
+constexpr std::span<const uint32_t> kAmazonBodies[] = {kAmazonSmears};
+constexpr std::string_view kSkinOnly[] = {"skin"};
+constexpr std::string_view kArmorOnly[] = {"armor"};
+constexpr std::string_view kSkinAndBikini[] = {"skin", "bikini"};
+constexpr std::string_view kSkinAndArmor[] = {"skin", "armor"};
+constexpr std::string_view kSkinArmorHair[] = {"skin", "armor", "hair"};
+constexpr SharedPieces kAmazonShared[] = {
+    {.pieces = kAmazonTorsos, .materials = kAmazonMaterials, .island = 64, .parts = kSkinAndBikini, .keeps = "tattoo"},
+    {.pieces = kAmazonArmored, .materials = kAmazonMaterials, .island = 64, .dark = "armor", .parts = kArmorOnly},
+    {.pieces = kAmazonSkins, .materials = kAmazonMaterials, .island = 64, .dark = "skin", .parts = kSkinOnly, .keeps = "tattoo"},
+    {.pieces = kAmazonDressed, .materials = kAmazonMaterials, .island = 64, .parts = kSkinAndArmor, .keeps = "tattoo"},
+    {.pieces = kAmazonBodies, .materials = kAmazonMaterials, .island = 64, .parts = kSkinArmorHair},
+};
 // Dwarf piece ids of every pose of the in-game model, sorted from the atlas by what each piece draws. Helmet, wrist and
 // boot pieces paint skin with the gear, so those parts take only the gear regions of their pieces.
 constexpr uint32_t kDwarfBeard[] = {0, 7, 20, 22, 30, 32, 34, 36, 40, 50, 54, 61, 68, 69, 70};
@@ -332,24 +434,117 @@ constexpr uint32_t kDwarfWristGuards[] = {106, 107, 108, 160, 161, 176, 190, 218
 constexpr uint32_t kDwarfBelt[] = {120, 121, 122, 123, 124, 127, 154, 178, 244, 245, 257, 275, 300, 301, 302, 303,
                                    304, 320, 333, 334, 335, 336, 355, 356, 357, 358, 382, 383, 390, 422, 423, 424,
                                    425, 450, 451, 452, 453, 479, 480, 481, 482, 502, 517, 530, 554, 555, 556, 557,
-                                   558, 559, 560};
+                                   558, 559, 560, 243, 305, 321, 542};
 constexpr uint32_t kDwarfBoots[] = {134, 135, 140, 141, 170, 179, 182, 202, 203, 206, 207, 209, 210, 246, 309, 315,
                                     316, 325, 338, 346, 348, 349, 368, 369, 374, 375, 380, 381, 393, 394, 400, 401,
                                     419, 420, 430, 431, 433, 460, 461, 484, 485, 500, 510, 533, 534};
+// The somersault, painted whole: forwards with the helmet, with the cape over it, and the sole side.
+constexpr uint32_t kDwarfRollHead[] = {260, 261};
+constexpr uint32_t kDwarfRollBack[] = {262};
+constexpr uint32_t kDwarfRollBelt[] = {263};
+constexpr uint32_t kDwarfRollSole[] = {264};
+constexpr uint32_t kDwarfRollFront[] = {265};
+constexpr uint32_t kDwarfCuffs[] = {362, 405, 410, 411, 514, 519, 544, 548};
+constexpr uint32_t kDwarfCuffSmears[] = {280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295};
+constexpr uint32_t kDwarfWaists[] = {201, 503};
+constexpr uint32_t kDwarfAnkles[] = {171, 172, 230, 247, 324, 511};
+constexpr uint32_t kDwarfVisors[] = {12, 16};
 constexpr uint16_t kDwarfGearRegions = R(1) | R(3) | R(6) | R(8);
 constexpr CustomPart kDwarfParts[] = {
-    {.key = "beard", .label = "Beard", .pieces = kDwarfBeard},
-    {.key = "cape", .label = "Cape", .piece_range = {800, 899}},
+    {.key = "beard", .label = "Beard", .pieces = kDwarfBeard, .baked_underlay = "skin"},
+    {.key = "cape", .label = "Cape", .piece_range = {800, 899}, .baked_underlay = "skin"},
     // Every gear texel belongs to a piece part; what is left, dark shading included, is skin.
     {.key = "skin", .label = "Skin", .regions = uint16_t((1u << kRegionCount) - 1), .reveals_unpainted = true},
     {.key = "helmet", .label = "Helmet", .pieces = kDwarfHelmets, .piece_regions = kDwarfGearRegions,
      .bare_underlay = "skin"},
     {.key = "eye", .label = "Eye", .pieces = kDwarfHelmets, .piece_regions = kDwarfGearRegions, .mark = PaintedMark::kSteady},
-    {.key = "feather", .label = "Feather", .pieces = kDwarfWings},
-    {.key = "wrist_guards", .label = "Wrist Guards", .pieces = kDwarfWristGuards, .piece_regions = kDwarfGearRegions},
-    {.key = "belt", .label = "Belt", .pieces = kDwarfBelt},
-    {.key = "boots", .label = "Boots", .pieces = kDwarfBoots, .piece_regions = kDwarfGearRegions},
+    {.key = "feather", .label = "Feather", .pieces = kDwarfWings, .baked_underlay = "skin"},
+    {.key = "wrist_guards", .label = "Wrist Guards", .pieces = kDwarfWristGuards, .piece_regions = kDwarfGearRegions,
+     .baked_underlay = "skin"},
+    {.key = "belt", .label = "Belt", .pieces = kDwarfBelt, .baked_underlay = "skin"},
+    {.key = "boots", .label = "Boots", .pieces = kDwarfBoots, .piece_regions = kDwarfGearRegions, .baked_underlay = "skin"},
     {.key = "hammers", .label = "Hammers", .weapon = 0},
+};
+constexpr Material kDwarfMaterials[] = {
+    {"skin", {{{225, 187, 92}, {233, 167, 60}, {100, 79, 51}, {255, 230, 170}, {255, 229, 165}}}},
+    {"skin", {{{103, 65, 22}, {88, 37, 8}, {23, 13, 5}, {115, 79, 34}, {120, 73, 30}}}},
+    {"skin", {{{71, 51, 31}, {56, 27, 13}, {15, 10, 6}, {76, 57, 36}, {82, 51, 32}}}},
+    {"skin", {{{150, 106, 48}, {138, 74, 24}, {42, 27, 12}, {175, 136, 80}, {179, 131, 74}}}},
+    {"skin", {{{57, 36, 15}, {44, 16, 4}, {11, 6, 3}, {57, 34, 11}, {62, 30, 9}}}},
+    {"skin", {{{37, 24, 13}, {25, 9, 3}, {7, 4, 2}, {28, 16, 2}, {32, 12, 1}}}},
+    {"beard", {{{179, 162, 113}, {26, 22, 13}, {171, 158, 121}, {81, 34, 11}, {199, 179, 106}}}},
+    {"beard", {{{147, 131, 89}, {11, 9, 5}, {140, 128, 96}, {49, 21, 7}, {157, 133, 72}}}},
+    {"beard", {{{241, 231, 184}, {85, 80, 56}, {234, 226, 190}, {182, 85, 28}, {249, 243, 204}}}},
+    {"beard", {{{213, 196, 139}, {51, 45, 26}, {203, 191, 147}, {135, 52, 17}, {231, 216, 145}}}},
+    {"feather", {{{67, 72, 68}, {52, 47, 35}, {73, 52, 24}, {48, 23, 38}, {26, 35, 37}}}},
+    {"feather", {{{177, 184, 170}, {130, 114, 82}, {198, 150, 79}, {146, 139, 167}, {121, 152, 159}}}},
+    {"feather", {{{74, 80, 78}, {57, 51, 40}, {112, 93, 42}, {39, 32, 71}, {31, 40, 47}}}},
+    {"feather", {{{113, 116, 85}, {84, 72, 42}, {97, 66, 29}, {80, 63, 51}, {58, 72, 53}}}},
+    {"cape", {{{23, 18, 16}, {24, 9, 9}, {23, 18, 16}, {13, 11, 9}, {26, 9, 8}}}},
+    {"cape", {{{53, 48, 42}, {86, 25, 19}, {53, 48, 42}, {34, 30, 26}, {66, 75, 41}}}},
+    {"cape", {{{35, 30, 27}, {51, 14, 13}, {35, 30, 27}, {21, 18, 16}, {40, 34, 18}}}},
+    {"cape", {{{84, 77, 68}, {141, 45, 35}, {84, 77, 68}, {58, 52, 45}, {114, 156, 100}}}},
+    {"cape", {{{19, 16, 16}, {13, 9, 9}, {19, 16, 16}, {11, 9, 9}, {20, 3, 8}}}},
+    {"helmet", {{{136, 130, 121}, {70, 67, 68}, {89, 95, 89}, {135, 98, 21}, {117, 122, 1}}}},
+    {"helmet", {{{47, 45, 43}, {24, 22, 21}, {17, 17, 17}, {4, 2, 2}, {12, 0, 0}}}},
+    {"helmet", {{{228, 225, 220}, {177, 177, 185}, {195, 209, 204}, {243, 242, 241}, {255, 255, 255}}}},
+    {"helmet", {{{183, 178, 170}, {119, 117, 109}, {135, 145, 138}, {210, 169, 60}, {209, 195, 81}}}},
+    {"helmet", {{{53, 49, 46}, {27, 25, 25}, {28, 30, 28}, {34, 20, 20}, {14, 1, 0}}}},
+    {"wrist_guards", {{{76, 63, 54}, {14, 10, 8}, {42, 41, 35}, {35, 23, 22}, {23, 4, 0}}}},
+    {"wrist_guards", {{{149, 135, 119}, {40, 33, 27}, {127, 101, 1}, {54, 60, 48}, {147, 130, 2}}}},
+    {"wrist_guards", {{{164, 148, 126}, {50, 40, 30}, {111, 111, 94}, {163, 123, 20}, {173, 148, 2}}}},
+    {"wrist_guards", {{{46, 38, 33}, {7, 5, 5}, {28, 23, 1}, {4, 6, 5}, {12, 0, 0}}}},
+    {"wrist_guards", {{{159, 148, 124}, {46, 39, 28}, {145, 116, 1}, {64, 72, 51}, {165, 150, 2}}}},
+    {"wrist_guards", {{{55, 48, 41}, {9, 7, 6}, {37, 30, 1}, {7, 9, 7}, {16, 1, 0}}}},
+    {"wrist_guards", {{{241, 240, 236}, {134, 131, 126}, {217, 234, 224}, {248, 247, 239}, {255, 255, 255}}}},
+    {"wrist_guards", {{{96, 88, 80}, {18, 16, 14}, {57, 59, 54}, {50, 36, 26}, {38, 32, 1}}}},
+    {"wrist_guards", {{{62, 53, 42}, {10, 8, 6}, {33, 33, 26}, {25, 19, 19}, {17, 1, 0}}}},
+    {"wrist_guards", {{{200, 193, 181}, {78, 72, 61}, {156, 164, 152}, {211, 189, 41}, {236, 219, 121}}}},
+    {"wrist_guards", {{{220, 213, 203}, {100, 93, 82}, {231, 192, 40}, {140, 150, 134}, {255, 253, 222}}}},
+    {"belt", {{{83, 65, 8}, {29, 16, 1}, {88, 70, 10}, {24, 19, 13}, {26, 19, 13}}}},
+    {"belt", {{{25, 24, 23}, {14, 13, 13}, {21, 20, 18}, {0, 0, 0}, {19, 0, 0}}}},
+    {"belt", {{{67, 63, 58}, {31, 28, 25}, {66, 63, 59}, {10, 0, 0}, {81, 33, 0}}}},
+    {"belt", {{{143, 136, 107}, {85, 71, 57}, {132, 125, 98}, {142, 118, 47}, {163, 137, 24}}}},
+    {"belt", {{{101, 99, 95}, {49, 48, 46}, {89, 75, 27}, {112, 108, 98}, {120, 85, 2}}}},
+    {"belt", {{{250, 249, 236}, {247, 246, 215}, {247, 247, 225}, {255, 255, 255}, {255, 255, 255}}}},
+    {"belt", {{{111, 106, 99}, {58, 55, 51}, {84, 79, 66}, {88, 64, 3}, {132, 96, 1}}}},
+    {"belt", {{{25, 16, 8}, {16, 5, 2}, {4, 2, 2}, {7, 4, 0}, {8, 3, 1}}}},
+    {"boots", {{{20, 16, 15}, {12, 9, 9}, {23, 19, 18}, {9, 7, 6}, {11, 7, 1}}}},
+    {"boots", {{{50, 49, 49}, {32, 30, 29}, {55, 54, 54}, {31, 30, 30}, {35, 27, 10}}}},
+    {"boots", {{{34, 32, 30}, {21, 19, 17}, {36, 34, 33}, {30, 18, 1}, {39, 30, 13}}}},
+    {"boots", {{{24, 23, 22}, {15, 13, 13}, {27, 26, 25}, {11, 10, 10}, {14, 9, 2}}}},
+};
+constexpr std::span<const uint32_t> kDwarfRollHeadPieces[] = {kDwarfRollHead};
+constexpr std::span<const uint32_t> kDwarfRollBackPieces[] = {kDwarfRollBack};
+constexpr std::span<const uint32_t> kDwarfRollBeltPieces[] = {kDwarfRollBelt};
+constexpr std::span<const uint32_t> kDwarfRollSolePieces[] = {kDwarfRollSole};
+constexpr std::span<const uint32_t> kDwarfRollFrontPieces[] = {kDwarfRollFront};
+constexpr std::span<const uint32_t> kDwarfCuffsPieces[] = {kDwarfCuffs};
+constexpr std::span<const uint32_t> kDwarfCuffSmearsPieces[] = {kDwarfCuffSmears};
+constexpr std::span<const uint32_t> kDwarfWaistsPieces[] = {kDwarfWaists};
+constexpr std::span<const uint32_t> kDwarfAnklesPieces[] = {kDwarfAnkles};
+constexpr std::span<const uint32_t> kDwarfVisorsPieces[] = {kDwarfVisors};
+constexpr std::string_view kRollHeadParts[] = {"skin", "beard", "feather", "cape", "belt", "wrist_guards", "helmet"};
+constexpr std::string_view kRollBackParts[] = {"skin", "beard", "feather", "cape", "belt"};
+constexpr std::string_view kRollBeltParts[] = {"skin", "beard", "feather", "cape", "belt", "boots"};
+constexpr std::string_view kRollSoleParts[] = {"skin", "beard", "feather", "cape", "belt", "boots", "wrist_guards"};
+constexpr std::string_view kSkinAndCuffs[] = {"skin", "wrist_guards"};
+constexpr std::string_view kCuffsOnly[] = {"wrist_guards"};
+constexpr std::string_view kSkinAndBelt[] = {"skin", "belt"};
+constexpr std::string_view kSkinAndBoots[] = {"skin", "boots"};
+constexpr std::string_view kSkinAndHelmet[] = {"skin", "helmet"};
+constexpr std::string_view kRollJuts[] = {"feather", "belt"};
+constexpr SharedPieces kDwarfShared[] = {
+    {.pieces = kDwarfRollHeadPieces, .materials = kDwarfMaterials, .island = 200, .parts = kRollHeadParts, .juts = kRollJuts},
+    {.pieces = kDwarfRollBackPieces, .materials = kDwarfMaterials, .island = 200, .parts = kRollBackParts, .juts = kRollJuts},
+    {.pieces = kDwarfRollBeltPieces, .materials = kDwarfMaterials, .island = 200, .parts = kRollBeltParts, .juts = kRollJuts},
+    {.pieces = kDwarfRollSolePieces, .materials = kDwarfMaterials, .island = 200, .parts = kRollSoleParts, .juts = kRollJuts},
+    {.pieces = kDwarfRollFrontPieces, .materials = kDwarfMaterials, .island = 200, .juts = kRollJuts},
+    {.pieces = kDwarfCuffsPieces, .materials = kDwarfMaterials, .island = 100, .parts = kSkinAndCuffs},
+    {.pieces = kDwarfCuffSmearsPieces, .materials = kDwarfMaterials, .island = 1, .dark = "wrist_guards", .parts = kCuffsOnly},
+    {.pieces = kDwarfWaistsPieces, .materials = kDwarfMaterials, .island = 200, .parts = kSkinAndBelt},
+    {.pieces = kDwarfAnklesPieces, .materials = kDwarfMaterials, .island = 100, .parts = kSkinAndBoots},
+    {.pieces = kDwarfVisorsPieces, .materials = kDwarfMaterials, .island = 16, .parts = kSkinAndHelmet},
 };
 constexpr uint32_t kSorceressHair[] = {8, 9, 18, 19, 29, 38, 39, 57, 58, 59, 100, 101, 102, 103, 104, 105, 106, 107,
                                        110, 111, 112, 113, 114, 115, 116, 117, 120, 121, 122, 123, 124, 125, 126,
@@ -359,9 +554,19 @@ constexpr uint32_t kSorceressHair[] = {8, 9, 18, 19, 29, 38, 39, 57, 58, 59, 100
                                        194, 195, 196, 197, 200, 201, 202, 203, 204, 205, 210, 211, 212};
 constexpr uint32_t kSorceressHat[] = {66, 70, 71, 72, 73, 74, 75, 76, 77, 80, 81, 82, 83, 84, 85, 86, 87, 88,
                                       89, 91, 92, 93, 94, 95, 96, 97, 98, 99, 1610, 1611, 1612, 1613, 1614, 1615, 1616};
+constexpr uint32_t kSorceressSash[] = {1000, 1001, 1002, 1003, 1009, 1014, 1019, 1024, 1039, 1044, 1046, 1053, 1057, 1083, 1087};
+// The Teleport Evasion's two bodies, painted whole.
+constexpr uint32_t kSorceressFade[] = {78};
+constexpr uint32_t kSorceressVanish[] = {79};
+constexpr uint32_t kSorceressFades[] = {78, 79};
+// Sleeves past the frills' range.
+constexpr uint32_t kSorceressSleeves[] = {1302, 1308, 1320, 1323, 1326, 1327, 1328, 1329, 1331, 1602};
+// Bare skin drawn with outlines as black as the hat.
+constexpr uint32_t kSorceressOutlined[] = {1007, 1015, 1020, 1025, 1036, 1037, 1040, 1041, 1050, 1064, 1065, 1070, 1080, 1084,
+                                           1085, 1212, 1272, 1278, 1290, 1300, 1322, 1466, 1509, 1517};
 // Torso, sleeve and sleeve-trail pieces that paint the bodice's cloth; sash, bust and hand pieces have only outlines in
 // its region and stay out.
-constexpr uint32_t kSorceressBodice[] = {1010, 1011, 1012, 1013, 1014, 1017, 1022, 1027, 1032, 1035, 1038, 1042, 1049,
+constexpr uint32_t kSorceressBodice[] = {1010, 1011, 1012, 1013, 1017, 1022, 1027, 1032, 1035, 1038, 1042, 1049,
                                          1052, 1056, 1062, 1066, 1067, 1072, 1075, 1076, 1079, 1082, 1086, 1092, 1093,
                                          1096, 1097, 1200, 1201, 1202, 1204, 1205, 1206, 1209, 1210, 1211, 1213, 1215,
                                          1216, 1218, 1219, 1220, 1221, 1223, 1224, 1226, 1228, 1231, 1232, 1234, 1235,
@@ -387,14 +592,63 @@ constexpr CustomPart kSorceressParts[] = {
     {"bodice", "Bodice", 0, true, kSorceressBodice, R(1)},
     {.key = "lace", .label = "Bust Lace", .reveals_unpainted = true, .piece_regions = kSorceressSkinRegions,
      .mark = PaintedMark::kDyed, .piece_range = {1000, 1099}},
-    {.key = "frills", .label = "Sleeve Frills", .reveals_unpainted = true, .piece_regions = kSorceressSkinRegions,
+    {.key = "frills", .label = "Sleeve Frills", .reveals_unpainted = true, .pieces = kSorceressSleeves, .piece_regions = kSorceressSkinRegions,
      .mark = PaintedMark::kDyed, .piece_range = {1200, 1299}},
     {.key = "hat", .label = "Hat", .regions = R(1), .reveals_unpainted = true, .pieces = kSorceressHat,
-     .piece_regions = uint16_t(kAnyRegion & ~(R(2) | R(6)))},
-    {"hat_band", "Hat Band", R(2) | R(6), false},
+     .piece_regions = uint16_t(kAnyRegion & ~(R(2) | R(6))), .baked_underlay = "hair"},
+    {.key = "hat_band", .label = "Hat Band", .regions = R(2) | R(6), .pieces = kSorceressFades, .piece_regions = R(2) | R(6),
+     .baked_underlay = "hair"},
     {"boots", "Boots", 0, true, kSorceressBoots},
-    {"accessories", "Accessories", R(3) | R(5), false},
+    {"accessories", "Accessories", R(3) | R(5), false, kSorceressSash},
     {.key = "staff", .label = "Staff", .weapon = 0},
+};
+constexpr Material kSorceressMaterials[] = {
+    {"hat", {{{17, 14, 15}, {9, 7, 10}, {6, 7, 14}, {12, 10, 25}, {22, 15, 16}}}},
+    {"hat", {{{68, 59, 59}, {52, 39, 47}, {45, 44, 49}, {46, 44, 60}, {69, 28, 30}}}},
+    {"hat", {{{33, 29, 28}, {22, 16, 20}, {17, 18, 24}, {23, 21, 36}, {34, 19, 19}}}},
+    {"hat_band", {{{56, 45, 90}, {83, 33, 32}, {76, 73, 42}, {13, 64, 76}, {92, 33, 55}}}},
+    {"hat_band", {{{104, 95, 170}, {165, 66, 64}, {137, 126, 76}, {77, 122, 119}, {143, 85, 113}}}},
+    {"hair", {{{63, 33, 22}, {66, 49, 42}, {60, 24, 44}, {85, 49, 14}, {65, 49, 58}}}},
+    {"hair", {{{85, 33, 19}, {80, 56, 49}, {75, 29, 47}, {104, 53, 11}, {79, 56, 64}}}},
+    {"hair", {{{124, 57, 39}, {124, 93, 87}, {113, 60, 77}, {143, 86, 45}, {122, 94, 100}}}},
+    {"skin", {{{211, 152, 109}, {214, 163, 127}, {211, 148, 105}, {212, 158, 120}, {199, 135, 93}}}},
+    {"skin", {{{162, 99, 69}, {167, 113, 88}, {163, 95, 66}, {163, 107, 80}, {142, 80, 52}}}},
+    {"skin", {{{241, 196, 155}, {241, 203, 168}, {241, 193, 150}, {240, 200, 163}, {234, 185, 141}}}},
+    {"dress", {{{23, 13, 20}, {14, 11, 12}, {11, 17, 14}, {10, 20, 27}, {45, 10, 14}}}},
+    {"dress", {{{71, 37, 63}, {46, 34, 42}, {51, 63, 60}, {43, 56, 77}, {108, 35, 47}}}},
+    {"dress", {{{39, 22, 36}, {25, 20, 23}, {25, 36, 29}, {19, 34, 48}, {74, 17, 23}}}},
+    {"bodice", {{{23, 19, 21}, {14, 9, 15}, {9, 11, 19}, {16, 13, 30}, {25, 16, 17}}}},
+    {"bodice", {{{58, 49, 52}, {43, 31, 41}, {36, 34, 43}, {40, 36, 55}, {58, 24, 27}}}},
+    {"accessories", {{{129, 86, 92}, {141, 65, 66}, {127, 114, 97}, {84, 116, 115}, {127, 102, 97}}}},
+    {"accessories", {{{57, 41, 47}, {44, 12, 8}, {28, 31, 23}, {10, 32, 49}, {28, 28, 23}}}},
+    {"lace", {{{207, 185, 167}, {220, 179, 165}, {210, 187, 148}, {204, 184, 185}, {211, 151, 149}}}},
+    {"lace", {{{119, 98, 87}, {134, 91, 83}, {122, 99, 67}, {115, 95, 109}, {128, 69, 69}}}},
+    {"boots", {{{68, 57, 55}, {51, 37, 44}, {44, 41, 47}, {46, 42, 58}, {67, 27, 28}}}},
+    {"boots", {{{28, 21, 20}, {18, 11, 13}, {13, 12, 19}, {20, 16, 31}, {29, 17, 17}}}},
+};
+constexpr std::span<const uint32_t> kSorceressFadePieces[] = {kSorceressFade};
+constexpr std::span<const uint32_t> kSorceressVanishPieces[] = {kSorceressVanish};
+constexpr std::span<const uint32_t> kSorceressOutlinedPieces[] = {kSorceressOutlined};
+constexpr std::string_view kFadeHead[] = {"hat", "hat_band", "hair", "skin", "lace"};
+constexpr std::string_view kFadeNape[] = {"hair", "skin", "dress", "bodice", "accessories", "lace"};
+constexpr std::string_view kFadeWaist[] = {"dress", "bodice", "accessories", "skin", "lace"};
+constexpr std::string_view kFadeBust[] = {"dress", "skin", "lace"};
+constexpr std::string_view kFadeSkirt[] = {"dress", "skin"};
+constexpr std::string_view kFadeFeet[] = {"boots", "skin"};
+constexpr SharedPieces kSorceressShared[] = {
+    {.pieces = kSorceressFadePieces, .materials = kSorceressMaterials, .island = 64, .parts = kFadeHead, .zone = {0.45f, 0.0f, 1.0f, 0.38f},
+     .head = {0.5f, 0.13f, 0.77f, 0.28f}},
+    {.pieces = kSorceressFadePieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeNape, .zone = {0.0f, 0.0f, 0.45f, 0.38f}},
+    {.pieces = kSorceressFadePieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeWaist, .zone = {0.0f, 0.38f, 1.0f, 0.68f}},
+    {.pieces = kSorceressFadePieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeFeet, .zone = {0.0f, 0.68f, 1.0f, 1.0f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 64, .parts = kFadeHead, .zone = {0.52f, 0.0f, 1.0f, 0.38f},
+     .head = {0.46f, 0.08f, 0.73f, 0.22f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeNape, .zone = {0.0f, 0.0f, 0.52f, 0.38f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeWaist, .zone = {0.0f, 0.38f, 0.62f, 0.62f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeBust, .zone = {0.62f, 0.38f, 1.0f, 0.62f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeSkirt, .zone = {0.0f, 0.62f, 0.68f, 1.0f}},
+    {.pieces = kSorceressVanishPieces, .materials = kSorceressMaterials, .island = 48, .parts = kFadeFeet, .zone = {0.68f, 0.62f, 1.0f, 1.0f}},
+    {.pieces = kSorceressOutlinedPieces, .materials = kSorceressMaterials, .island = 1, .dark = "skin", .parts = kSkinOnly, .regions = R(1)},
 };
 // Wizard pieces of every pose of the in-game model, sorted from the atlas. Spell effects and the spellbook belong to no
 // part, so no look changes them.
@@ -438,6 +692,112 @@ constexpr CustomPart kWizardParts[] = {
     {.key = "staff", .label = "Staff", .weapon = 0},
 };
 
+// Limbs and whole bodies smeared by speed: one piece draws the armour, its engraving, the leather and the crest.
+constexpr uint32_t kFighterSmearedLimbs[] = {1300, 1301, 1302, 1304, 1305, 1313, 1314, 1315, 1316, 1317, 1318, 1319, 1322, 1323,
+                                             1336, 1340, 1342, 1343, 1344, 1345, 1346, 1347, 1348, 1349, 1351, 1355, 1356};
+constexpr uint32_t kFighterSmearLeap[] = {1311};
+constexpr uint32_t kFighterSmearDash1[] = {1330, 1370};
+constexpr uint32_t kFighterSmearDash2[] = {1331, 1371};
+constexpr uint32_t kFighterSmearDash3[] = {1332, 1372};
+constexpr uint32_t kFighterSmearDash4[] = {1333, 1373};
+constexpr uint32_t kFighterSmearDash5[] = {1334, 1374};
+constexpr uint32_t kFighterSmearGuard[] = {1335};
+constexpr Material kFighterMaterials[] = {
+    {"armor", {{{120, 115, 109}, {58, 54, 44}, {91, 83, 24}, {59, 38, 44}, {103, 98, 92}}}},
+    {"armor", {{{164, 161, 154}, {84, 89, 71}, {174, 135, 39}, {74, 71, 71}, {170, 174, 151}}}},
+    {"armor", {{{60, 56, 54}, {26, 21, 19}, {30, 35, 10}, {20, 18, 17}, {37, 34, 32}}}},
+    {"armor", {{{126, 123, 114}, {62, 60, 46}, {100, 90, 26}, {63, 41, 46}, {85, 59, 59}}}},
+    {"armor", {{{46, 44, 43}, {20, 16, 16}, {19, 26, 7}, {15, 14, 14}, {39, 33, 28}}}},
+    {"armor", {{{174, 171, 163}, {94, 98, 82}, {194, 145, 42}, {76, 74, 71}, {131, 119, 112}}}},
+    {"armor", {{{48, 42, 38}, {23, 15, 13}, {20, 24, 6}, {16, 14, 12}, {25, 23, 21}}}},
+    {"armor", {{{81, 71, 60}, {38, 27, 21}, {43, 42, 13}, {27, 23, 20}, {51, 47, 41}}}},
+    {"armor", {{{79, 76, 73}, {34, 32, 27}, {45, 49, 15}, {26, 24, 24}, {65, 58, 53}}}},
+    {"armor", {{{90, 87, 82}, {41, 39, 31}, {55, 58, 17}, {31, 28, 28}, {44, 37, 36}}}},
+    {"armor", {{{56, 54, 51}, {23, 20, 18}, {28, 32, 10}, {18, 17, 16}, {21, 20, 19}}}},
+    {"armor", {{{72, 64, 78}, {34, 26, 39}, {39, 49, 14}, {23, 22, 26}, {40, 33, 40}}}},
+    {"trim", {{{194, 190, 174}, {137, 72, 32}, {217, 171, 49}, {90, 86, 75}, {134, 135, 135}}}},
+    {"trim", {{{173, 168, 151}, {114, 58, 24}, {192, 138, 39}, {74, 73, 69}, {89, 89, 89}}}},
+    {"trim", {{{126, 119, 107}, {77, 37, 16}, {98, 85, 24}, {63, 39, 44}, {63, 62, 62}}}},
+    {"trim", {{{66, 62, 57}, {36, 16, 7}, {32, 37, 10}, {21, 20, 18}, {23, 23, 23}}}},
+    {"trim", {{{68, 63, 59}, {36, 19, 11}, {35, 39, 11}, {22, 20, 19}, {34, 33, 32}}}},
+    {"leather", {{{77, 49, 31}, {32, 18, 16}, {33, 24, 9}, {25, 16, 13}, {47, 39, 28}}}},
+    {"leather", {{{118, 82, 58}, {57, 36, 33}, {67, 49, 18}, {56, 27, 31}, {81, 66, 52}}}},
+    {"leather", {{{71, 52, 40}, {32, 18, 16}, {32, 29, 10}, {23, 17, 14}, {44, 40, 30}}}},
+    {"leather", {{{50, 36, 28}, {23, 13, 12}, {18, 19, 5}, {16, 12, 9}, {25, 24, 18}}}},
+    {"crest", {{{120, 115, 109}, {58, 54, 44}, {91, 83, 24}, {59, 38, 44}, {103, 98, 92}}}},
+    {"crest", {{{164, 161, 154}, {84, 89, 71}, {174, 135, 39}, {74, 71, 71}, {170, 174, 151}}}},
+    {"crest", {{{60, 56, 54}, {26, 21, 19}, {30, 35, 10}, {20, 18, 17}, {37, 34, 32}}}},
+    {"crest", {{{126, 123, 114}, {62, 60, 46}, {100, 90, 26}, {63, 41, 46}, {85, 59, 59}}}},
+    {"crest", {{{46, 44, 43}, {20, 16, 16}, {19, 26, 7}, {15, 14, 14}, {39, 33, 28}}}},
+    {"crest", {{{174, 171, 163}, {94, 98, 82}, {194, 145, 42}, {76, 74, 71}, {131, 119, 112}}}},
+    {"crest", {{{48, 42, 38}, {23, 15, 13}, {20, 24, 6}, {16, 14, 12}, {25, 23, 21}}}},
+    {"crest", {{{81, 71, 60}, {38, 27, 21}, {43, 42, 13}, {27, 23, 20}, {51, 47, 41}}}},
+    {"crest", {{{79, 76, 73}, {34, 32, 27}, {45, 49, 15}, {26, 24, 24}, {65, 58, 53}}}},
+    {"crest", {{{90, 87, 82}, {41, 39, 31}, {55, 58, 17}, {31, 28, 28}, {44, 37, 36}}}},
+    {"crest", {{{56, 54, 51}, {23, 20, 18}, {28, 32, 10}, {18, 17, 16}, {21, 20, 19}}}},
+    {"crest_accent", {{{81, 104, 155}, {84, 72, 60}, {66, 99, 26}, {30, 59, 70}, {59, 60, 62}}}},
+    {"crest_accent", {{{84, 94, 128}, {57, 50, 48}, {59, 78, 23}, {29, 37, 46}, {50, 51, 54}}}},
+    {"crest_accent", {{{58, 55, 84}, {21, 23, 41}, {33, 46, 15}, {18, 19, 27}, {33, 31, 44}}}},
+};
+constexpr std::span<const uint32_t> kFighterLimbPieces[] = {kFighterSmearedLimbs};
+constexpr std::span<const uint32_t> kFighterBodyPieces[] = {kFighterSmearLeap, kFighterSmearDash1, kFighterSmearDash2, kFighterSmearDash3,
+                                                            kFighterSmearDash4, kFighterSmearDash5, kFighterSmearGuard};
+constexpr std::span<const uint32_t> kFighterLeapPieces[] = {kFighterSmearLeap};
+constexpr std::span<const uint32_t> kFighterDash1Pieces[] = {kFighterSmearDash1};
+constexpr std::span<const uint32_t> kFighterDash2Pieces[] = {kFighterSmearDash2};
+constexpr std::span<const uint32_t> kFighterDash3Pieces[] = {kFighterSmearDash3};
+constexpr std::span<const uint32_t> kFighterDash4Pieces[] = {kFighterSmearDash4};
+constexpr std::span<const uint32_t> kFighterDash5Pieces[] = {kFighterSmearDash5};
+constexpr std::span<const uint32_t> kFighterGuardPieces[] = {kFighterSmearGuard};
+constexpr std::string_view kSmearedLimbParts[] = {"armor", "leather"};
+constexpr std::string_view kSmearedBodyParts[] = {"armor", "trim", "leather"};
+constexpr std::string_view kSmearedCrestParts[] = {"crest", "crest_accent"};
+constexpr std::string_view kSmearJuts[] = {"leather"};
+constexpr SharedPieces kFighterShared[] = {
+    {.pieces = kFighterLimbPieces, .materials = kFighterMaterials, .island = 24, .parts = kSmearedLimbParts},
+    {.pieces = kFighterBodyPieces, .materials = kFighterMaterials, .island = 120, .parts = kSmearedBodyParts, .juts = kSmearJuts},
+    {.pieces = kFighterLeapPieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.420f, 0.425f, 0.590f, 0.580f}, .round = true, .juts = kSmearJuts},
+    {.pieces = kFighterDash1Pieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.438f, 0.302f, 0.528f, 0.424f}, .juts = kSmearJuts},
+    {.pieces = kFighterDash2Pieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.395f, 0.300f, 0.570f, 0.440f}, .round = true, .juts = kSmearJuts},
+    {.pieces = kFighterDash3Pieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.400f, 0.320f, 0.605f, 0.465f}, .round = true, .juts = kSmearJuts},
+    {.pieces = kFighterDash4Pieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.400f, 0.315f, 0.620f, 0.475f}, .round = true, .juts = kSmearJuts},
+    {.pieces = kFighterDash5Pieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.190f, 0.430f, 0.435f, 0.580f}, .round = true, .juts = kSmearJuts},
+    {.pieces = kFighterGuardPieces, .materials = kFighterMaterials, .island = 12, .parts = kSmearedCrestParts,
+     .zone = {0.279f, 0.218f, 0.390f, 0.317f}, .juts = kSmearJuts},
+};
+
+std::span<const SharedPieces> SharedPiecesOf(CharacterClass klass) {
+    switch (klass) {
+    case CharacterClass::kFighter: return kFighterShared;
+    case CharacterClass::kAmazon: return kAmazonShared;
+    case CharacterClass::kDwarf: return kDwarfShared;
+    case CharacterClass::kElf: return kElfShared;
+    case CharacterClass::kSorceress: return kSorceressShared;
+    default: return {};
+    }
+}
+
+// Shadows, sweat, flashes, rings, slashes and open mouths: drawn with a body's atlas, but part of no look.
+constexpr uint32_t kFighterEffects[] = {1360, 1361, 1362, 1363, 1364, 1365, 1410, 1411, 1412, 1413, 1414, 1415, 1416, 1417, 1420,
+                                        1422, 1423, 1430};
+constexpr uint32_t kAmazonEffects[] = {656, 2143};
+constexpr uint32_t kDwarfEffects[] = {4, 5, 6, 62, 63, 276, 311, 370, 702, 703, 706, 710, 711, 712, 713, 714, 720, 721, 722,
+                                      723, 724, 730, 732, 734};
+std::span<const uint32_t> EffectPiecesOf(CharacterClass klass) {
+    switch (klass) {
+    case CharacterClass::kFighter: return kFighterEffects;
+    case CharacterClass::kAmazon: return kAmazonEffects;
+    case CharacterClass::kDwarf: return kDwarfEffects;
+    default: return {};
+    }
+}
+
 // Piece ids read from each class's in-game model (PLAYER/<CLASS>00.MBS), checked against the select model's pieces.
 
 } // namespace
@@ -455,6 +815,23 @@ std::string WeaponAtlasName(CharacterClass klass, const WeaponTexture& weapon) {
     std::string name(ClassName(klass));
     for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
     return "PLAYER/" + name + "00_" + std::string(weapon.name) + ".FTX";
+}
+
+std::span<const WeaponPack> WeaponPacksOf(CharacterClass klass) {
+    static constexpr WeaponPack kHeld[] = {{0, false}};
+    static constexpr WeaponPack kThrown[] = {{0, false}, {0, true}};
+    static constexpr WeaponPack kFighterThrown[] = {{0, false}, {1, false}, {0, true}, {1, true}};
+    if (klass == CharacterClass::kFighter) return kFighterThrown;
+    if (klass == CharacterClass::kAmazon || klass == CharacterClass::kDwarf) return kThrown;
+    return kHeld;
+}
+
+std::string WeaponPackName(CharacterClass klass, const WeaponPack& pack) {
+    const std::span<const WeaponTexture> weapons = WeaponTexturesOf(klass);
+    if (pack.weapon >= weapons.size()) return {};
+    std::string name = WeaponAtlasName(klass, weapons[pack.weapon]);
+    if (pack.lost) name.insert(name.size() - 4, "_LOST");
+    return name;
 }
 
 const CustomPart* WeaponPartOf(CharacterClass klass, size_t weapon) {
@@ -1762,36 +2139,115 @@ uint16_t MajorityOwner(const RegionMap& map, const std::vector<uint8_t>& candida
     return *most ? uint16_t(1u << size_t(most - votes.begin())) : uint16_t(0);
 }
 
+// The parts of a piece's body, as the columns its convex outline spans in each row: what sticks out of it is no body.
+struct BodyOutline {
+    int top = 0;
+    std::vector<std::pair<float, float>> rows;
+    bool Holds(int x, int y) const {
+        if (y < top || size_t(y - top) >= rows.size()) return false;
+        const auto& [left, right] = rows[size_t(y - top)];
+        return float(x) >= left - 0.5f && float(x) <= right + 0.5f;
+    }
+};
+
+BodyOutline OutlineOf(const std::vector<std::pair<int, int>>& texels) {
+    std::map<int, std::pair<int, int>> spans;
+    for (const auto& [x, y] : texels) {
+        const auto [span, fresh] = spans.try_emplace(y, x, x);
+        if (!fresh) span->second = {std::min(span->second.first, x), std::max(span->second.second, x)};
+    }
+    BodyOutline outline;
+    if (spans.empty()) return outline;
+    outline.top = spans.begin()->first;
+    outline.rows.assign(size_t(spans.rbegin()->first - outline.top + 1), {0.0f, 0.0f});
+    for (const bool right : {false, true}) {
+        std::vector<std::pair<int, int>> chain; // (y, x), bulging outwards
+        for (const auto& [y, span] : spans) {
+            const std::pair<int, int> next{y, right ? span.second : span.first};
+            while (chain.size() >= 2) {
+                const auto &a = chain[chain.size() - 2], &b = chain.back();
+                const int64_t turn = int64_t(b.first - a.first) * (next.second - a.second) - int64_t(b.second - a.second) * (next.first - a.first);
+                if (right ? turn < 0 : turn > 0) break;
+                chain.pop_back();
+            }
+            chain.push_back(next);
+        }
+        for (size_t i = 0; i < chain.size(); ++i) {
+            const auto &a = chain[i], &b = chain[std::min(i + 1, chain.size() - 1)];
+            for (int y = a.first; y <= b.first; ++y) {
+                const float part = b.first > a.first ? float(y - a.first) / float(b.first - a.first) : 0.0f;
+                const float x = float(a.second) + part * float(b.second - a.second);
+                (right ? outline.rows[size_t(y - outline.top)].second : outline.rows[size_t(y - outline.top)].first) = x;
+            }
+        }
+    }
+    return outline;
+}
+
+bool InOval(const Zone& box, float u, float v) {
+    const float dx = (2.0f * u - box.x0 - box.x1) / (box.x1 - box.x0), dy = (2.0f * v - box.y0 - box.y1) / (box.y1 - box.y0);
+    return dx * dx + dy * dy <= 1.0f;
+}
+
 // On pieces several parts paint, each texel goes to the part whose material it is painted with. A texel too dark or
 // faint to tell, or nearly alone among texels of another part, goes to the part around it.
 void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, const SurfaceTexels* presets, RegionMap& map) {
     if (!presets || presets->presets.size() < size_t(kNativeColorCount)) return;
+    constexpr uint16_t kByRegion = 1u << 14; // stands for a part known by its regions alone; never stored
     const size_t count = size_t(map.width) * size_t(map.height);
     for (const SharedPieces& shared : SharedPiecesOf(klass)) {
+        const CustomPart* kept = shared.keeps.empty() ? nullptr : FindCustomPart(klass, shared.keeps);
+        const uint16_t kept_bit = kept ? PieceBitOf(klass, *kept) : 0;
         std::vector<uint8_t> candidate(count, 0);
+        std::vector<std::vector<std::pair<int, int>>> drawn;
+        std::set<uint16_t> sources;
+        std::vector<size_t> heads;
         for (const MbsLayer& layer : model.layers) {
             if (layer.texture != texture || !SamplesInsideTexture(model.sources[layer.source])) continue;
             const bool listed = std::any_of(shared.pieces.begin(), shared.pieces.end(), [&](std::span<const uint32_t> ids) {
                 return std::find(ids.begin(), ids.end(), layer.id) != ids.end();
             });
-            if (!listed) continue;
-            ForEachTexel(model.sources[layer.source], map.width, map.height, [&](int x, int y) {
+            if (!listed || !sources.insert(uint16_t(layer.source)).second) continue;
+            const MbsQuad& quad = model.sources[layer.source];
+            float x0 = 1.0f, y0 = 1.0f, x1 = 0.0f, y1 = 0.0f;
+            for (const MbsPoint& c : quad.corners) {
+                x0 = std::min(x0, c.x), y0 = std::min(y0, c.y), x1 = std::max(x1, c.x), y1 = std::max(y1, c.y);
+            }
+            std::vector<std::pair<int, int>>& texels = drawn.emplace_back();
+            ForEachTexel(quad, map.width, map.height, [&](int x, int y) {
+                const float u = ((float(x) + 0.5f) / float(map.width) - x0) / (x1 - x0);
+                const float v = ((float(y) + 0.5f) / float(map.height) - y0) / (y1 - y0);
+                const Zone& zone = shared.zone;
+                const bool right = u >= zone.x0 && (u < zone.x1 || zone.x1 >= 1.0f);
+                if (!right || v < zone.y0 || (v >= zone.y1 && zone.y1 < 1.0f)) return;
+                if (shared.round && !InOval(zone, u, v)) return;
                 const size_t at = size_t(y) * size_t(map.width) + size_t(x);
-                candidate[at] = map.region[at] != 0;
+                if (!map.region[at] || map.region[at] > kRegionCount || (map.pieces[at] & kept_bit)) return;
+                if (!(shared.regions >> (map.region[at] - 1) & 1)) return;
+                candidate[at] = 1;
+                if (!shared.juts.empty()) texels.emplace_back(x, y);
+                const Zone& head = shared.head;
+                if (head.x1 <= head.x0) return;
+                if (InOval(head, u, v)) heads.push_back(at);
             });
         }
+        const auto painted = [&](std::string_view key) {
+            return shared.parts.empty() || std::find(shared.parts.begin(), shared.parts.end(), key) != shared.parts.end();
+        };
         std::vector<uint16_t> owners;
-        uint16_t bits = 0;
         for (const Material& material : shared.materials) {
-            const CustomPart* part = FindCustomPart(klass, material.part);
-            owners.push_back(part ? PieceBitOf(klass, *part) : 0);
-            bits |= owners.back();
+            const CustomPart* part = painted(material.part) ? FindCustomPart(klass, material.part) : nullptr;
+            const uint16_t bit = part ? PieceBitOf(klass, *part) : 0;
+            owners.push_back(bit ? bit : part && part->regions ? kByRegion : uint16_t(0));
         }
         const CustomPart* dark = shared.dark.empty() ? nullptr : FindCustomPart(klass, shared.dark);
         const uint16_t dark_bit = dark ? PieceBitOf(klass, *dark) : 0;
-        std::vector<uint16_t> owner(count, 0);
+        std::vector<size_t> candidates;
         for (size_t at = 0; at < count; ++at) {
-            if (!candidate[at]) continue;
+            if (candidate[at]) candidates.push_back(at);
+        }
+        std::vector<uint16_t> owner(count, 0);
+        for (const size_t at : candidates) {
             const int x = int(at % size_t(map.width)), y = int(at / size_t(map.width));
             std::array<std::array<uint8_t, 4>, kNativeColorCount> texels{};
             float brightest = 0.0f;
@@ -1814,16 +2270,16 @@ void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, 
         }
         for (int pass = 0; pass < 32; ++pass) {
             std::vector<std::pair<size_t, uint16_t>> decided;
-            for (size_t at = 0; at < count; ++at) {
-                if (!candidate[at] || owner[at]) continue;
+            for (const size_t at : candidates) {
+                if (owner[at]) continue;
                 if (const uint16_t bit = MajorityOwner(map, candidate, owner, at)) decided.emplace_back(at, bit);
             }
             if (decided.empty()) break;
             for (const auto& [at, bit] : decided) owner[at] = bit;
         }
         std::vector<uint8_t> seen(count, 0);
-        for (size_t start = 0; start < count; ++start) {
-            if (!candidate[start] || !owner[start] || seen[start]) continue;
+        for (const size_t start : candidates) {
+            if (!owner[start] || seen[start]) continue;
             std::vector<size_t> island{start}, stack{start};
             std::array<int, kPieceBits> around{};
             seen[start] = 1;
@@ -1851,8 +2307,23 @@ void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, 
             if (island.size() >= shared.island || !*most) continue;
             for (const size_t at : island) owner[at] = uint16_t(1u << size_t(most - around.begin()));
         }
-        for (size_t at = 0; at < count; ++at) {
-            if (candidate[at] && owner[at]) map.pieces[at] = uint16_t((map.pieces[at] & ~bits) | owner[at]);
+        for (const size_t at : candidates) {
+            if (owner[at]) map.pieces[at] = uint16_t(owner[at] & ~kByRegion);
+        }
+        for (const size_t at : heads) {
+            if (map.pieces[at]) map.pieces[at] |= kBakedPiece;
+        }
+        if (shared.juts.empty()) continue;
+        uint16_t juts = 0;
+        for (const std::string_view key : shared.juts) juts |= PieceBitOf(klass, *FindCustomPart(klass, key));
+        for (const std::vector<std::pair<int, int>>& texels : drawn) {
+            const auto at = [&](const std::pair<int, int>& p) { return size_t(p.second) * size_t(map.width) + size_t(p.first); };
+            std::vector<std::pair<int, int>> body;
+            std::copy_if(texels.begin(), texels.end(), std::back_inserter(body), [&](const auto& p) { return owner[at(p)] && !(owner[at(p)] & juts); });
+            const BodyOutline outline = OutlineOf(body);
+            for (const auto& p : texels) {
+                if (map.pieces[at(p)] && outline.Holds(p.first, p.second)) map.pieces[at(p)] |= kBakedPiece;
+            }
         }
     }
 }
@@ -2088,7 +2559,7 @@ void AdoptOrphans(CharacterClass klass, const std::vector<uint16_t>& cover, Regi
         return map.region[at] && !map.pieces[at] && !PartOfRegion(klass, map.region[at]) && cover[at];
     };
     const auto owner_bit = [&](size_t at) -> uint16_t {
-        if (const uint16_t owned = map.pieces[at]) return owned;
+        if (const uint16_t owned = map.pieces[at]) return uint16_t(owned & ~kBakedPiece);
         const CustomPart* part = PartOfRegion(klass, map.region[at]);
         return part ? PieceBitOf(klass, *part) : 0;
     };
@@ -2113,6 +2584,25 @@ void AdoptOrphans(CharacterClass klass, const std::vector<uint16_t>& cover, Regi
         }
         if (adopted.empty()) break;
         for (const auto& [at, bit] : adopted) map.pieces[at] = bit;
+    }
+}
+
+// An effect's texels belong to no part, unless another piece draws them too.
+void ReleaseEffects(CharacterClass klass, const Mbs& model, uint8_t texture, RegionMap& map) {
+    const std::span<const uint32_t> effects = EffectPiecesOf(klass);
+    if (effects.empty()) return;
+    std::vector<uint8_t> drawn(map.region.size(), 0); // 1 by an effect, 2 by another piece
+    std::set<std::pair<uint16_t, bool>> done;
+    for (const MbsLayer& layer : model.layers) {
+        if (layer.texture != texture || !SamplesInsideTexture(model.sources[layer.source])) continue;
+        const bool effect = std::find(effects.begin(), effects.end(), layer.id) != effects.end();
+        if (!done.insert({uint16_t(layer.source), effect}).second) continue;
+        ForEachTexel(model.sources[layer.source], map.width, map.height, [&](int x, int y) {
+            drawn[size_t(y) * size_t(map.width) + size_t(x)] |= effect ? 1 : 2;
+        });
+    }
+    for (size_t at = 0; at < drawn.size(); ++at) {
+        if (drawn[at] == 1) map.pieces[at] = kEffectPiece;
     }
 }
 
@@ -2187,6 +2677,7 @@ void BuildPiecePlanes(CharacterClass klass, const Mbs& model, std::vector<Region
         ClaimSharedPieces(klass, model, bodies[i].texture, i < presets.size() ? &presets[i] : nullptr, map);
         ClaimRidges(klass, i < presets.size() ? &presets[i] : nullptr, map);
         AdoptOrphans(klass, cover, map);
+        ReleaseEffects(klass, model, bodies[i].texture, map);
     }
 }
 
@@ -2323,7 +2814,7 @@ LookShader::LookShader(CharacterClass klass, const CustomLook& look, const Regio
             while (!(piece_bit >> bit & 1)) ++bit;
             const double piece_weight = piece_weights_[bit];
             by_piece_[bit] = Change{color, hidden, piece_weight > 0.0 ? float(piece_sums_[bit][3] / piece_weight) : 128.0f};
-            if (hidden && !part.bare_underlay.empty()) PaintBareHead(klass, part, piece_bit, look, base);
+            if (hidden) PaintBareHead(klass, part, piece_bit, look, base);
         }
     }
     if (klass == CharacterClass::kFighter) PaintHelmetSprites(klass, look, base);
@@ -2450,8 +2941,9 @@ const LookShader::HelmetPatch* LookShader::PatchAt(int x, int y) const {
     return nullptr;
 }
 
-// The underlay's lit colour over the surface: the texels at least as bright as its mean, without its outlines and shade.
-std::optional<Rgb> LitColor(const RegionMap& map, const std::function<bool(size_t)>& is_underlay, const TexelReader& base) {
+// The underlay's mean colour over the surface; `lit`, that of the texels at least as bright as its mean, without its
+// outlines and shade.
+std::optional<Rgb> UnderlayColor(const RegionMap& map, const std::function<bool(size_t)>& is_underlay, const TexelReader& base, bool lit) {
     std::vector<std::array<uint8_t, 4>> texels;
     double mean = 0.0;
     for (int y = 0; y < map.height; y += 4) {
@@ -2468,7 +2960,7 @@ std::optional<Rgb> LitColor(const RegionMap& map, const std::function<bool(size_
     mean /= double(texels.size());
     double sum[3] = {}, weight = 0.0;
     for (const std::array<uint8_t, 4>& t : texels) {
-        if (Luma(t[0], t[1], t[2]) < mean) continue;
+        if (lit && Luma(t[0], t[1], t[2]) < mean) continue;
         for (int c = 0; c < 3; ++c) sum[c] += double(t[size_t(c)]) * t[3];
         weight += t[3];
     }
@@ -2481,21 +2973,24 @@ std::optional<Rgb> LitColor(const RegionMap& map, const std::function<bool(size_
 void LookShader::PaintBareHead(CharacterClass klass, const CustomPart& part, uint16_t piece_bit, const CustomLook& look,
                                const TexelReader& base) {
     const RegionMap& map = *map_;
-    const CustomPart* under = FindCustomPart(klass, part.bare_underlay);
+    const bool baked = part.bare_underlay.empty();
+    const CustomPart* under = FindCustomPart(klass, baked ? part.baked_underlay : part.bare_underlay);
     if (!under) return;
+    const uint16_t wanted = uint16_t(piece_bit | (baked ? kBakedPiece : 0));
+    if (std::none_of(map.pieces.begin(), map.pieces.end(), [&](uint16_t owned) { return (owned & wanted) == wanted; })) return;
     const uint16_t under_bit = PieceBitOf(klass, *under);
     const auto is_underlay = [&](size_t at) {
         const uint16_t owned = map.pieces.empty() ? 0 : map.pieces[at];
         if (under_bit) return (owned & under_bit) != 0;
         return !owned && map.region[at] <= kRegionCount && PartOfRegion(klass, map.region[at]) == under;
     };
-    const std::optional<Rgb> color = LitColor(map, is_underlay, base);
+    const std::optional<Rgb> color = UnderlayColor(map, is_underlay, base, !baked);
     if (!color) return; // nothing of the underlay on this surface to paint with: the part is cut out
     size_t bit = 0;
     while (!(piece_bit >> bit & 1)) ++bit;
     int x0 = map.width, y0 = map.height, x1 = -1, y1 = -1;
     for (size_t at = 0; at < map.pieces.size(); ++at) {
-        if (!(map.pieces[at] & piece_bit)) continue;
+        if ((map.pieces[at] & wanted) != wanted) continue;
         const int x = int(at % size_t(map.width)), y = int(at / size_t(map.width));
         x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
     }
@@ -2510,7 +3005,7 @@ void LookShader::PaintBareHead(CharacterClass klass, const CustomPart& part, uin
             const size_t i = size_t(y) * size_t(w) + size_t(x);
             painted[i] = uint8_t(std::lround(Luma(t[0], t[1], t[2])));
             alpha[i] = t[3];
-            inside[i] = (map.pieces[global(x, y)] & piece_bit) != 0;
+            inside[i] = (map.pieces[global(x, y)] & wanted) == wanted;
             luma[i] = inside[i] ? painted[i] : 0;
         }
     }
@@ -2580,7 +3075,7 @@ void LookShader::PaintBareHead(CharacterClass klass, const CustomPart& part, uin
             if (inside[i]) shade_[global(x, y)] = luma[i];
         }
     }
-    Bare bare{{float(color->r), float(color->g), float(color->b)}, weight > 0.0 ? float(sum / weight) : 128.0f, std::nullopt};
+    Bare bare{{float(color->r), float(color->g), float(color->b)}, weight > 0.0 ? float(sum / weight) : 128.0f, baked, std::nullopt};
     const PartLook* chosen = look.Find(under->key);
     if (chosen && (chosen->color || chosen->hidden)) {
         double luma_sum = 0.0, luma_weight = 0.0;
@@ -2634,7 +3129,7 @@ void LookShader::ApplyOwned(int x, int y, std::array<uint8_t, 4>& texel) const {
     for (size_t bit = 0; bit < by_piece_.size(); ++bit) {
         if (!(owned >> bit & 1) || !by_piece_[bit]) continue;
         const Change& change = *by_piece_[bit];
-        if (change.hidden && bare_[bit]) PaintBare(bit, size_t(y) * size_t(map_->width) + size_t(x), texel);
+        if (change.hidden && bare_[bit] && (!bare_[bit]->baked || (owned & kBakedPiece))) PaintBare(bit, size_t(y) * size_t(map_->width) + size_t(x), texel);
         else if (change.hidden) texel = {0, 0, 0, 0};
         else if (change.color) texel = Recolor(texel, *change.color, change.luma);
     }
@@ -2860,7 +3355,7 @@ void LoadPiecePlanes(CharacterClass klass, const EntryReader& read, const std::f
     };
     const bool toned = std::any_of(parts.begin(), parts.end(),
                                    [](const CustomPart& p) { return !p.tone_pieces.empty() || !p.dyed_pieces.empty(); });
-    const int wanted = uses(PaintedMark::kDyed) || uses(PaintedMark::kSkinTone) || uses(PaintedMark::kSteady) || uses(PaintedMark::kUndyed) || toned ? kNativeColorCount
+    const int wanted = uses(PaintedMark::kDyed) || uses(PaintedMark::kSkinTone) || uses(PaintedMark::kSteady) || uses(PaintedMark::kUndyed) || toned || !SharedPiecesOf(klass).empty() ? kNativeColorCount
                        : uses(PaintedMark::kTattooInk)                            ? 2
                                                                                   : 0;
     std::vector<std::shared_ptr<const FtxSurface>> surfaces;

@@ -446,11 +446,18 @@ bool DefaultMessages(Run& run) {
     return default_message_install(run.image, run.size, run.entry, MessageText, MessageText, run.stubs, default_message_stub_bytes()) == 1;
 }
 
+// The fixture plants only the main sites, so every optional group is reported absent; anything else is still printed.
+void ReportAppearanceNote(const char* text) {
+    if (!std::strstr(text, "unavailable")) std::printf("Appearance runtime: %s\n", text);
+}
+
 bool Appearance(Run& run) {
     if (!run.game) return false;
     AppearanceSites sites{};
+    appearance_hooks_set_notes(ReportAppearanceNote);
     const bool installed = appearance_hooks_locate(run.image, run.size, &sites) &&
                            appearance_hooks_install(run.image, run.size, run.entry, &sites, run.stubs, appearance_hooks_stub_bytes()) == 1;
+    appearance_hooks_set_notes(nullptr);
     appearance_hooks_set_weapon_names(nullptr, nullptr);
     return installed;
 }

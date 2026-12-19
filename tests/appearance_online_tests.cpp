@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -490,8 +492,8 @@ struct FakeTextures {
             const std::optional<an::Recipe> recipe = RecipeOfLook(klass, base, look);
             const uint8_t mark = recipe ? uint8_t(an::Hash(*recipe)) : 0;
             LookTextures textures{std::vector<uint8_t>(atlas_size, mark), {}};
-            for (size_t w = 0; w < WeaponTexturesOf(klass).size(); ++w)
-                if (WeaponChanged(klass, w, look)) textures.weapons.emplace_back(w, std::vector<uint8_t>(16, uint8_t(mark + 1 + w)));
+            for (size_t w = 0; w < WeaponPacksOf(klass).size(); ++w)
+                if (WeaponChanged(klass, WeaponPacksOf(klass)[w].weapon, look)) textures.weapons.emplace_back(w, std::vector<uint8_t>(16, uint8_t(mark + 1 + w)));
             return textures;
         };
         return host;
@@ -504,7 +506,7 @@ std::vector<RemoteTextureSet> FakePlan() {
         for (int base = 0; base < an::kBaseCount; ++base) {
             for (int i = 0; i < kRemoteLooksPerPreset; ++i) {
                 RemoteTextureSet set{CharacterClass(k), base, i, {RemoteAtlasEntry(CharacterClass(k), base, i), 64, 0}, {}};
-                for (size_t w = 0; w < WeaponTexturesOf(CharacterClass(k)).size(); ++w)
+                for (size_t w = 0; w < WeaponPacksOf(CharacterClass(k)).size(); ++w)
                     set.weapons.push_back({RemoteWeaponEntry(CharacterClass(k), base, w, i), 16, 0});
                 plan.push_back(set);
             }
@@ -517,6 +519,8 @@ void TestRemoteLooks() {
     CHECK(RemoteAtlasEntry(CharacterClass::kFighter, 0, 0) == "PLAYER/FIGHTER00_NET1.FTX");
     CHECK(RemoteAtlasEntry(CharacterClass::kSorceress, 4, 1) == "PLAYER/SORCERESS04_NET2.FTX");
     CHECK(RemoteWeaponEntry(CharacterClass::kFighter, 2, 1, 3) == "PLAYER/FIGHTER02_SHIELD01_NET4.FTX");
+    CHECK(RemoteWeaponEntry(CharacterClass::kFighter, 2, 3, 3) == "PLAYER/FIGHTER02_SHIELD01_LOST_NET4.FTX");
+    CHECK(RemoteWeaponEntry(CharacterClass::kAmazon, 0, 1, 0) == "PLAYER/AMAZON00_ARMS01_LOST_NET1.FTX");
     CHECK(RemoteWeaponEntry(CharacterClass::kElf, 0, 1, 0).empty());
 
     FakeTextures fake;
@@ -771,7 +775,7 @@ void TestHooks() {
     CHECK(effect_atlas() == mine.entry);
     copy_look(b);
     CHECK(effect_atlas() == "PLAYER/FIGHTER00_NET2.FTX");
-    // Issue #107: an effect given its actor's own class and preset (Teleport) wears the actor's seat look, remote ones too.
+    // Issue #107: an effect given its actor's own class and preset (an Elf's arrow) wears the actor's seat look, remote ones too.
     const auto clone_look = [&](const FakeSeat& actor) {
         GuestRegs regs{};
         regs.rdi = effect_address;
@@ -792,8 +796,39 @@ void TestHooks() {
     CHECK(effect_atlas() == "native");
     clone_look(b);
     CHECK(effect_atlas() == "PLAYER/FIGHTER00_NET2.FTX");
+    // Teleport's second actor, in no seat, wears its caster's look while that player's look is current.
+    FakeSeat twin(-1, -1, 0, 0, 0);
+    const auto teleport = [&](const FakeSeat& caster) {
+        GuestRegs regs{};
+        regs.rdi = FakeSeat::Address(twin.unit) + 0x1e8;
+        regs.rsi = FakeSeat::Address(caster.unit) + 0x1e8;
+        appearance_double_equipment(&regs);
+    };
+    CHECK(Atlas(twin) == "native");
+    teleport(host_a);
+    CHECK(Atlas(twin) == "PLAYER/FIGHTER00_NET1.FTX" && Weapon(twin, 1, 0) == "PLAYER/FIGHTER00_SHIELD01_NET1.FTX");
+    teleport(me);
+    CHECK(Atlas(twin) == mine.entry);
+    teleport(b);
+    CHECK(Atlas(twin) == "PLAYER/FIGHTER00_NET2.FTX");
+    // A weapon out of the hands: each player's own, never ours on a copied save.
+    const auto lost = [](const FakeSeat& actor, const char* native) -> std::string {
+        GuestRegs regs{};
+        regs.rbx = FakeSeat::Address(actor.owner);
+        regs.rdx = uint64_t(uintptr_t(native));
+        appearance_lost_preload(&regs);
+        return reinterpret_cast<const char*>(uintptr_t(regs.rdx));
+    };
+    const char* const sword = "player/fighter00_arms01_lost.ftx";
+    const char* const shield = "player/fighter00_shield01_lost.ftx";
+    CHECK(lost(host_a, shield) == "PLAYER/FIGHTER00_SHIELD01_LOST_NET1.FTX" && lost(host_a, sword) == sword);
+    CHECK(lost(b, sword) == "PLAYER/FIGHTER00_ARMS01_LOST_NET2.FTX" && lost(b, shield) == shield);
+    CHECK(lost(me, sword) == sword && lost(plain, sword) == sword);
     looks.Clear(2);
-    CHECK(effect_atlas() == "native" && Atlas(b) == "native");
+    CHECK(effect_atlas() == "native" && Atlas(b) == "native" && Atlas(twin) == "native" && lost(b, sword) == sword);
+    GuestRegs made{};
+    made.rbx = FakeSeat::Address(twin.unit);
+    appearance_unit_slot_init(&made);
 
     appearance_hooks_set_online(nullptr, nullptr, nullptr);
     appearance_hooks_set_instances(nullptr, 0);
@@ -801,6 +836,237 @@ void TestHooks() {
     appearance_hooks_set_weapon_names(nullptr, nullptr);
     g_seats.clear();
     g_remote = nullptr;
+}
+
+// Issue #107: weapons out of the hands online, through the game's own calls for their record and their owner.
+int HoldRemote(uint16_t serial) { return g_remote->Hold(serial); }
+const AppearanceInstance* HeldRemote(uint16_t serial) { return g_remote->Held(serial); }
+void ReleaseRemote(uint16_t serial) { g_remote->Release(serial); }
+
+struct GroundWeapon {
+    std::vector<uint8_t> object = std::vector<uint8_t>(0x3c90, 0);
+    uint64_t address() const { return FakeSeat::Address(object); }
+};
+
+struct Field {
+    static constexpr const char* kTextures[] = {"player/fighter00_arms01_lost.ftx", "player/fighter00_shield01_lost.ftx", "player/fighter00_arms03_lost.ftx"};
+    std::map<int, const FakeSeat*> players; // by the id the game gives the unit
+    std::vector<uint8_t> table = std::vector<uint8_t>(0x178, 0), unit = std::vector<uint8_t>(0x10, 0), entry = std::vector<uint8_t>(0x1e8, 0),
+                         link = std::vector<uint8_t>(0x98, 0), record = std::vector<uint8_t>(0x10, 0);
+};
+Field* g_field = nullptr;
+
+void PutWord(std::vector<uint8_t>& block, size_t at, uint64_t value) { std::memcpy(block.data() + at, &value, 8); }
+uint64_t GUEST_HOOK_ABI TextureRecord(int32_t index) {
+    if (index < 0) return 0;
+    PutWord(g_field->record, 8, uint64_t(uintptr_t(Field::kTextures[index])));
+    return FakeSeat::Address(g_field->record);
+}
+uint64_t GUEST_HOOK_ABI ItemRecord(uint64_t item) {
+    int32_t index = 0;
+    std::memcpy(&index, reinterpret_cast<const void*>(uintptr_t(item)), 4);
+    return TextureRecord(index);
+}
+uint64_t GUEST_HOOK_ABI UnitsOf(uint64_t unit) { return unit; }
+uint64_t ActorOfId(int id) {
+    const auto found = g_field->players.find(id);
+    return found == g_field->players.end() ? 0 : FakeSeat::Address(found->second->owner);
+}
+uint64_t GUEST_HOOK_ABI ShotOwner(uint64_t shot) {
+    int16_t id = 0;
+    std::memcpy(&id, reinterpret_cast<const void*>(uintptr_t(shot + 0x392c)), 2);
+    return ActorOfId(id);
+}
+uint64_t GUEST_HOOK_ABI UnitOfId(uint64_t, int32_t id) {
+    const uint64_t actor = ActorOfId(id);
+    if (!actor) return 0;
+    PutWord(g_field->entry, 0x1e0, actor);
+    PutWord(g_field->link, 0x90, FakeSeat::Address(g_field->entry));
+    return FakeSeat::Address(g_field->link);
+}
+
+std::string Asked(void(GUEST_HOOK_ABI* handler)(GuestRegs*), const GroundWeapon& weapon) {
+    GuestRegs regs{};
+    regs.rdi = weapon.address();
+    handler(&regs);
+    return regs.skip ? std::string(reinterpret_cast<const char*>(uintptr_t(regs.rax))) : "native";
+}
+std::string Dropped(const GroundWeapon& weapon) { return Asked(appearance_lost_drop, weapon); }
+std::string Thrown(const GroundWeapon& weapon) { return Asked(appearance_lost_shot, weapon); }
+void Gone(const GroundWeapon& weapon) {
+    GuestRegs regs{};
+    regs.rdi = weapon.address();
+    appearance_actor_resources(&regs);
+}
+std::string Drop(GroundWeapon& weapon, int32_t owner, int32_t index) {
+    Gone(weapon);
+    const uint64_t unit = FakeSeat::Address(g_field->unit);
+    std::memcpy(weapon.object.data() + 0x9b8, &unit, 8);
+    std::memcpy(weapon.object.data() + 0x2984, &index, 4);
+    std::memcpy(weapon.object.data() + 0x29d8, &owner, 4);
+    return Dropped(weapon);
+}
+std::string Throw(GroundWeapon& weapon, int16_t owner, int32_t index) {
+    Gone(weapon);
+    std::memcpy(weapon.object.data() + 0x392c, &owner, 2);
+    std::memcpy(weapon.object.data() + 0x3c84, &index, 4);
+    return Thrown(weapon);
+}
+
+void TestWeaponsOutliveTheirPlayer() {
+    const an::Recipe blue = Make(0, 0, {Colored(10, 0, 0, 255), Colored(11, 0, 200, 0)}), red = Make(0, 0, {Colored(10, 255, 0, 0)}),
+                     gold = Make(0, 0, {Colored(10, 200, 160, 0)}), white = Make(0, 0, {Colored(10, 250, 250, 250)});
+    const std::string arms = "PLAYER/FIGHTER00_ARMS01_LOST_NET", shield = "PLAYER/FIGHTER00_SHIELD01_LOST_NET", ftx = ".FTX";
+    FakeTextures fake;
+    RemoteLooks looks(FakePlan(), fake.Host());
+    g_remote = &looks;
+    Field field;
+    g_field = &field;
+    PutWord(field.table, 0x170, uint64_t(uintptr_t(&UnitsOf)));
+    PutWord(field.unit, 0, FakeSeat::Address(field.table));
+    const FakeSeat me(0, APPEARANCE_SEAT_LOCAL, 0, 0, 0x11), a(1, APPEARANCE_SEAT_REMOTE, 0, 0, 0x22), b(2, APPEARANCE_SEAT_REMOTE, 0, 0, 0x22),
+        c(3, APPEARANCE_SEAT_REMOTE, 0, 0, 0x44);
+    g_seats = {&me, &a, &b, &c};
+    field.players = {{0, &me}, {1, &a}, {2, &b}, {3, &c}};
+    AppearanceInstance mine{};
+    std::memset(mine.identity, 0x11, sizeof(mine.identity));
+    std::snprintf(mine.entry, sizeof(mine.entry), "PLAYER/FIGHTER00_D1C01_AAAAAAAA.FTX");
+    std::snprintf(mine.lost[0].native, sizeof(mine.lost[0].native), "PLAYER/FIGHTER00_ARMS01_LOST.FTX");
+    std::snprintf(mine.lost[0].entry, sizeof(mine.lost[0].entry), "PLAYER/FIGHTER00_ARMS01_LOST_D1C01_AAAAAAAA.FTX");
+    appearance_hooks_set_instances(&mine, 1);
+    appearance_hooks_set_record_of_unit(SeatOfUnit);
+    appearance_hooks_set_online(RemoteOf, RemoteSerial, Seen);
+    const AppearanceLostCalls calls{TextureRecord, ShotOwner, ItemRecord, UnitOfId};
+    appearance_hooks_set_lost_calls(&calls);
+    const AppearanceRemoteHolds holds{HoldRemote, HeldRemote, ReleaseRemote};
+    appearance_hooks_set_remote_holds(&holds);
+
+    looks.Set(1, Encoded(blue));
+    looks.Set(2, Encoded(red));
+    looks.Drain();
+    GroundWeapon sword, guard, second, other, local;
+    CHECK(Drop(sword, 1, 0) == arms + "1" + ftx && Drop(guard, 1, 1) == shield + "1" + ftx && Throw(second, 1, 0) == arms + "1" + ftx);
+    CHECK(Drop(other, 2, 0) == arms + "2" + ftx && Drop(local, 0, 0) == mine.lost[0].entry);
+
+    // Its player leaves: every weapon already out keeps its look and the look's texture stays, however long it lies there.
+    looks.Clear(1);
+    field.players.erase(1);
+    const auto all_kept = [&] {
+        return Dropped(sword) == arms + "1" + ftx && Dropped(guard) == shield + "1" + ftx && Thrown(second) == arms + "1" + ftx &&
+               Dropped(other) == arms + "2" + ftx && Dropped(local) == mine.lost[0].entry;
+    };
+    CHECK(Atlas(a) == "native" && all_kept());
+    const std::vector<uint8_t> painted = fake.served[arms + "1" + ftx];
+    CHECK(!painted.empty());
+    fake.now += 3 * kRemoteKeepMs;
+    looks.Drain();
+    CHECK(all_kept() && fake.served[arms + "1" + ftx] == painted);
+
+    // Another player takes the seat: the old weapons do not become theirs, theirs are their own, and the held texture is
+    // not rewritten for a third look even when no other is free.
+    field.players[1] = &a;
+    looks.Set(1, Encoded(gold));
+    looks.Set(3, Encoded(white));
+    looks.Drain();
+    CHECK(Atlas(a) == "PLAYER/FIGHTER00_NET3.FTX" && Atlas(c) == "native");
+    fake.now += 3 * kRemoteKeepMs;
+    looks.Drain();
+    CHECK(Atlas(c) == "native" && all_kept() && fake.served[arms + "1" + ftx] == painted);
+    GroundWeapon theirs;
+    CHECK(Drop(theirs, 1, 0) == arms + "3" + ftx && all_kept());
+
+    // The texture is given up only with the last weapon that wears it; then the look waiting for one is drawn.
+    Gone(sword);
+    Gone(guard);
+    looks.Drain();
+    CHECK(Atlas(c) == "native" && Thrown(second) == arms + "1" + ftx);
+    Gone(second);
+    Gone(second); // once per weapon, however often it is released
+    looks.Drain();
+    CHECK(Atlas(c) == "native"); // drawn a moment ago
+    fake.now += kRemoteReuseQuietMs;
+    looks.Drain();
+    CHECK(Atlas(c) == "PLAYER/FIGHTER00_NET1.FTX");
+    CHECK(Dropped(other) == arms + "2" + ftx && Dropped(theirs) == arms + "3" + ftx);
+    // A new object at a released weapon's address starts over: a native weapon, another item, nobody's.
+    CHECK(Drop(sword, 1, 2) == "native" && Drop(guard, 3, 1) == "native" && Throw(second, 7, 0) == "native" && Drop(second, -1, 0) == "native");
+
+    // Reconnecting with the same look while a weapon lies there: the same texture, nothing rebuilt, one look each.
+    const int builds = fake.builds;
+    looks.Clear(2);
+    CHECK(Dropped(other) == arms + "2" + ftx && Drop(sword, 2, 0) == "native");
+    looks.Set(2, Encoded(red));
+    looks.Drain();
+    CHECK(fake.builds == builds && Atlas(b) == "PLAYER/FIGHTER00_NET2.FTX" && Drop(sword, 2, 0) == arms + "2" + ftx);
+    Gone(other);
+    looks.Clear(2);
+    fake.now += 3 * kRemoteKeepMs;
+    looks.Drain();
+    CHECK(Dropped(sword) == arms + "2" + ftx && fake.served.count(arms + "2" + ftx));
+
+    // Two players with one identical character share a texture; either one leaving takes nothing from the other's weapons.
+    looks.Set(2, Encoded(gold));
+    looks.Drain();
+    CHECK(looks.TextureOf(1) == looks.TextureOf(2) && Drop(other, 2, 0) == arms + "3" + ftx);
+    looks.Clear(1);
+    CHECK(Dropped(theirs) == arms + "3" + ftx && Dropped(other) == arms + "3" + ftx);
+    looks.Clear(2);
+    Gone(theirs);
+    fake.now += 3 * kRemoteKeepMs;
+    looks.Drain();
+    CHECK(Dropped(other) == arms + "3" + ftx && fake.served.count(arms + "3" + ftx));
+
+    // A player changing looks: the weapon on the ground keeps the old one, the next one wears the new one.
+    looks.Set(2, Encoded(red));
+    looks.Drain();
+    GroundWeapon before;
+    CHECK(Drop(before, 2, 0) == arms + "2" + ftx);
+    looks.Clear(3);
+    fake.now += kRemoteReuseQuietMs;
+    looks.Set(2, Encoded(blue));
+    looks.Drain();
+    CHECK(Dropped(before) == arms + "2" + ftx && Drop(guard, 2, 0) == arms + "1" + ftx);
+
+    // Nothing is left behind once every weapon and player is gone.
+    looks.Reset();
+    for (const GroundWeapon* weapon : {&sword, &guard, &second, &other, &theirs, &before, &local}) Gone(*weapon);
+    fake.now += kRemoteKeepMs;
+    looks.Drain();
+    CHECK(fake.served.empty());
+    for (const uint16_t serial : {uint16_t(1), uint16_t(2), uint16_t(3)}) CHECK(!looks.Held(serial) && !looks.Hold(serial));
+    CHECK(!looks.Hold(0) && !looks.Hold(0x7fff) && !looks.Held(0x7fff));
+    looks.Release(1);
+
+    // More weapons than the hooks track: some follow their player again, and no texture stays held.
+    fake.now += kRemoteReuseQuietMs;
+    looks.Set(1, Encoded(blue));
+    looks.Drain();
+    std::vector<GroundWeapon> many(400);
+    for (GroundWeapon& weapon : many) CHECK(Drop(weapon, 1, 0) == arms + std::to_string(looks.TextureOf(1) % kRemoteLooksPerPreset + 1) + ftx);
+    looks.Clear(1);
+    for (const GroundWeapon& weapon : many) Gone(weapon);
+    fake.now += kRemoteKeepMs;
+    looks.Drain();
+    CHECK(fake.served.empty());
+
+    appearance_hooks_set_remote_holds(nullptr);
+    appearance_hooks_set_lost_calls(nullptr);
+    appearance_hooks_set_online(nullptr, nullptr, nullptr);
+    appearance_hooks_set_instances(nullptr, 0);
+    appearance_hooks_set_record_of_unit(nullptr);
+    g_seats.clear();
+    g_remote = nullptr;
+    g_field = nullptr;
+}
+
+// The loaders wire the holds next to the online looks, on every platform.
+void TestHoldsAreWired() {
+    for (const char* file : {"src/loader.c", "android/native/game_patches_android.c"}) {
+        std::ifstream in(std::string(DCP_SOURCE_DIR) + "/" + file, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("appearance_hooks_set_online(dcp_remote_appearance_of") != std::string::npos);
+        CHECK(text.find("appearance_hooks_set_remote_holds(dcp_remote_appearance_holds());") != std::string::npos);
+    }
 }
 
 // The game's seat lookup without record_of_unit, as in the shipped game: the unit's virtual 0xd0 returns the game,
@@ -931,6 +1197,8 @@ int main() {
     TestLateJoinAndReconnect();
     TestRemoteLooks();
     TestHooks();
+    TestWeaponsOutliveTheirPlayer();
+    TestHoldsAreWired();
     TestSeatLookupTranslated();
     TestEndToEnd();
     std::printf("appearance online tests: %d checks, %d failures\n", g_checks, g_failures);

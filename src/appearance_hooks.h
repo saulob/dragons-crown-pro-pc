@@ -28,6 +28,9 @@ enum {
     APPEARANCE_HOOK_COUNT = 12,
     APPEARANCE_MENU_HOOK_COUNT = 3,
     APPEARANCE_CLONE_HOOK_COUNT = 3,
+    APPEARANCE_DOUBLE_HOOK_COUNT = 2,
+    APPEARANCE_LOST_HOOK_COUNT = 5,
+    APPEARANCE_HELD_HOOK_COUNT = 1,
     APPEARANCE_RECIPE_BYTES = 84, /* appearance_net.h kMaxBytes */
     APPEARANCE_SEAT_OWNER = 0x21e0, /* in a party seat: -1 empty, 0 this client, 1 another online player */
     APPEARANCE_SEAT_LOCAL = 0,
@@ -48,6 +51,7 @@ typedef struct {
     char entry[APPEARANCE_ENTRY_BYTES]; /* the per-character atlas in the archive */
     char label[APPEARANCE_LABEL_BYTES]; /* "DATA 1 slot 2 Amazon colour 0" */
     AppearanceWeapon weapons[APPEARANCE_WEAPON_COUNT];
+    AppearanceWeapon lost[APPEARANCE_WEAPON_COUNT]; /* the same weapons thrown and on the ground */
     uint8_t recipe[APPEARANCE_RECIPE_BYTES]; /* the look as the other players of an online room get it */
     uint8_t recipe_size;
     uint8_t wizard_menu_portrait;
@@ -64,6 +68,11 @@ typedef struct {
     uint64_t unit_weapon[APPEARANCE_WEAPON_COUNT][2], select_weapon[APPEARANCE_WEAPON_COUNT], weapon_name[APPEARANCE_WEAPON_COUNT];
     uint64_t menu_portrait[APPEARANCE_MENU_HOOK_COUNT];
     uint64_t effect_clone[APPEARANCE_CLONE_HOOK_COUNT]; /* explicit sets that copy the actor's own class and preset */
+    uint64_t double_equipment, unit_slot_init;          /* the Teleport double: its equipment copy, every unit's creation */
+    uint64_t lost_shot, lost_drop, lost_preload;        /* the thrown weapon's, the dropped one's and the preloaded names */
+    uint64_t actor_load, actor_release;                 /* every actor's resources: a new life, its end */
+    uint64_t held_preload;                              /* another equipped item's preloaded names */
+    uint64_t lost_shot_record, lost_shot_owner, lost_drop_record, lost_drop_unit; /* functions their handlers call */
 } AppearanceSites;
 
 /* 1 when every site is found exactly where its shape is unique and all name calls reach the same atlas function. */
@@ -95,13 +104,35 @@ typedef const AppearanceInstance *(*AppearanceRemoteSerial)(uint16_t serial);
 typedef void (*AppearanceLocalSeen)(int slot, const AppearanceInstance *instance);
 void appearance_hooks_set_online(AppearanceRemoteOf remote_of, AppearanceRemoteSerial remote_serial, AppearanceLocalSeen seen);
 
+/* A weapon object keeps the remote look it was made with, its owner gone or not: `hold` (0 when the look is no longer
+ * there) is paired with one `release`, and `held` gives a held look back. NULL: such weapons follow their owner. */
+typedef struct {
+    int (*hold)(uint16_t serial);
+    const AppearanceInstance *(*held)(uint16_t serial);
+    void (*release)(uint16_t serial);
+} AppearanceRemoteHolds;
+void appearance_hooks_set_remote_holds(const AppearanceRemoteHolds *holds);
+
 /* The game's weapon and shield texture name functions (class, item); installing sets them, the tests replace them. */
 typedef const char *(GUEST_HOOK_ABI *AppearanceWeaponName)(int klass, uint32_t item);
 void appearance_hooks_set_weapon_names(AppearanceWeaponName weapon, AppearanceWeaponName shield);
 
+/* The game's functions a thrown or dropped weapon is traced with; installing sets them, the tests replace them. */
+typedef struct {
+    uint64_t(GUEST_HOOK_ABI *shot_record)(int32_t index);             /* the texture record, its name at +8 */
+    uint64_t(GUEST_HOOK_ABI *shot_owner)(uint64_t shot);              /* the actor that threw it */
+    uint64_t(GUEST_HOOK_ABI *drop_record)(uint64_t item);
+    uint64_t(GUEST_HOOK_ABI *unit_of_id)(uint64_t units, int32_t id); /* 0 once the owner is gone */
+} AppearanceLostCalls;
+void appearance_hooks_set_lost_calls(const AppearanceLostCalls *calls);
+
+/* Where the install reports a hook or group it could not place; the default prints "Appearance runtime: <text>". */
+typedef void (*AppearanceNote)(const char *text);
+void appearance_hooks_set_notes(AppearanceNote sink);
+
 size_t appearance_hooks_stub_bytes(void);
 
-/* Installs all six hooks or none; returns 1 when installed. */
+/* Installs all the main hooks or none, then each optional group found; returns 1 when installed. */
 int appearance_hooks_install(uint8_t *image, uint64_t size, uint64_t entry, const AppearanceSites *sites, uint8_t *stubs,
                              size_t stubs_size);
 
@@ -111,6 +142,13 @@ void GUEST_HOOK_ABI appearance_effect_copy(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_set(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_clone(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_effect_atlas(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_double_equipment(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_unit_slot_init(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_lost_shot(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_lost_drop(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_lost_preload(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_held_preload(GuestRegs *regs);
+void GUEST_HOOK_ABI appearance_actor_resources(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_unit_weapon(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_unit_shield(GuestRegs *regs);
 void GUEST_HOOK_ABI appearance_select_weapon(GuestRegs *regs);

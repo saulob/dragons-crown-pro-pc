@@ -54,6 +54,8 @@ struct CustomPart {
     std::span<const uint32_t> dyed_pieces = {};
     // Hidden, the part is painted with this part's colour, shaded like it: the bare head the game never draws.
     std::string_view bare_underlay = {};
+    // The same, only where the part is painted into a piece that draws the whole body, with nothing under it.
+    std::string_view baked_underlay = {};
     // kSkinTone without regions: the material's colour in each preset, one run of kNativeColorCount per material.
     std::span<const Rgb> tone = {};
     // Pieces another part draws whole, where this part's material is painted too: it takes their texels whose colour
@@ -84,6 +86,14 @@ struct WeaponTexture {
 };
 std::span<const WeaponTexture> WeaponTexturesOf(CharacterClass klass);
 std::string WeaponAtlasName(CharacterClass klass, const WeaponTexture& weapon); // PLAYER/FIGHTER00_ARMS01.FTX
+// The texture packs the default weapons are drawn with: each one in the hands, then the ones the class can throw, as they
+// fly and lie on the ground.
+struct WeaponPack {
+    uint8_t weapon; // index into WeaponTexturesOf(klass)
+    bool lost;
+};
+std::span<const WeaponPack> WeaponPacksOf(CharacterClass klass);
+std::string WeaponPackName(CharacterClass klass, const WeaponPack& pack); // PLAYER/FIGHTER00_ARMS01_LOST.FTX
 const CustomPart* WeaponPartOf(CharacterClass klass, size_t weapon);
 const CustomPart* WeaponPartOfTexture(CharacterClass klass, uint8_t texture);
 
@@ -265,6 +275,9 @@ struct RegionMap {
 };
 
 inline constexpr size_t kPieceBits = 16;
+// Bits of RegionMap::pieces above every part's: an effect no look changes, and a texel of a part painted over the body.
+inline constexpr uint16_t kEffectPiece = 1u << 15;
+inline constexpr uint16_t kBakedPiece = 1u << 13;
 // The bit of the part's piece set in RegionMap::pieces, or 0 for a part with no pieces of its own.
 uint16_t PieceBitOf(CharacterClass klass, const CustomPart& part);
 
@@ -344,7 +357,7 @@ std::optional<std::vector<uint16_t>> ParsePiecePlane(std::span<const uint8_t> by
                                                      int height);
 // Cache keys: a change to the region learning or to any part table must change these.
 inline constexpr std::string_view kRegionCacheVersion = "regions-2";
-inline constexpr std::string_view kPieceCacheVersion = "pieces-23";
+inline constexpr std::string_view kPieceCacheVersion = "pieces-25";
 
 // How much of the hidden helmet's blurred shading the bare head keeps: metal is shinier than skin.
 inline constexpr float kBareContrast = 0.6f;
@@ -377,6 +390,7 @@ private:
     struct Bare {
         std::array<float, 3> color{};
         float luma = 128.0f;
+        bool baked = false; // only where the part is painted over the body
         std::optional<Change> underlay;
     };
     // A helmet sprite with the helmet hidden: repainted with the bare head, or cleared.
