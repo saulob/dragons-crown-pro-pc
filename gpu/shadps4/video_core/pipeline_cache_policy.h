@@ -311,4 +311,40 @@ constexpr FailureAction OnPipelineFailure(PipelineOrigin origin, bool game_retri
     return game_retried ? FailureAction::Fatal : FailureAction::RetryWithWarmUpPaused;
 }
 
+constexpr std::uint32_t kMaxFailureLines = 8;
+constexpr std::size_t kMaxFailureDetail = 240;
+
+/// The log line of the `count`th failed creation of a session, which bug reports keep; empty past the limit.
+inline std::string FailureLine(std::uint32_t count, FailureAction action, std::string_view detail) {
+    if (count == 0 || count > kMaxFailureLines) {
+        return {};
+    }
+    std::string line = "Pipeline creation: failure " + std::to_string(count);
+    switch (action) {
+    case FailureAction::DropCachedEntry:
+        line += " (warm-up, left to the game): ";
+        break;
+    case FailureAction::RetryWithWarmUpPaused:
+        line += " (game, retried with the warm-up paused): ";
+        break;
+    case FailureAction::Fatal:
+        line += " (game, fatal): ";
+        break;
+    }
+    for (const char c : detail.substr(0, kMaxFailureDetail)) {
+        line += c == '\n' || c == '\r' ? ' ' : c;
+    }
+    return line;
+}
+
+/// Prints FailureLine once per failure, from any thread.
+inline void ReportFailure(FailureAction action, std::string_view detail) {
+    static std::atomic<std::uint32_t> count{0};
+    const std::string line = FailureLine(count.fetch_add(1) + 1, action, detail);
+    if (!line.empty()) {
+        std::printf("%s\n", line.c_str());
+        std::fflush(stdout);
+    }
+}
+
 } // namespace PipelineCachePolicy

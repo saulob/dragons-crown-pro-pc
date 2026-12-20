@@ -2,7 +2,7 @@
 # objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. Prints
 # GROUP|<group>-compile|PASS or FAIL.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity')][string]$Group = 'touchscreen')
+param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity', 'vulkan-renderer')][string]$Group = 'touchscreen')
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tools\_common.ps1')
@@ -55,6 +55,19 @@ $integrityUnits = @(
     @{ Source = 'launcher/online_page.cpp'; Target = 'dcp_launcher' }
     @{ Source = 'launcher/leaderboard_page.cpp'; Target = 'dcp_launcher' }
 )
+$vulkan = 'gpu/shadps4/video_core/renderer_vulkan'
+$rendererUnits = @(
+    @{ Source = "$vulkan/vk_vertex_input_state.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_graphics_pipeline_key.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_graphics_pipeline.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_instance.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_pipeline_cache.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_pipeline_serialization.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_rasterizer.cpp"; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_draw_prep.cpp"; Target = 'dcpgpu' }
+    @{ Source = 'gpu/shadps4/shader_recompiler/frontend/fetch_shader.cpp'; Target = 'dcpgpu' }
+    @{ Source = 'launcher/incident_report.cpp'; Target = 'dcp_launcher_core' }
+)
 $units = @(
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/runtime_pad.c'; Target = 'dragons_crown_pro' }
@@ -67,6 +80,7 @@ if ($Group -eq 'launcher-language') { $units = $languageUnits }
 if ($Group -eq 'build-parity') { $units = $parityUnits }
 if ($Group -eq 'ai-cooking') { $units = $cookingUnits }
 if ($Group -eq 'character-integrity') { $units = $integrityUnits }
+if ($Group -eq 'vulkan-renderer') { $units = $rendererUnits }
 
 $failures = 0
 $json = (& ninja -C $BuildDir -t compdb 2>$null | Out-String)
@@ -99,7 +113,8 @@ try {
         $job.Process.WaitForExit()
         $lines = @(Get-Content -LiteralPath (Join-Path $work "unit$($job.Index).out"), (Join-Path $work "unit$($job.Index).err") -ErrorAction SilentlyContinue)
         $diagnostics = @($lines | Where-Object { $_ -match '(warning|error):' })
-        $warningPolicy = $job.Command -match ' -Wall ' -and $job.Command -match ' -Wextra '
+        # The video core builds with the compiler's default warnings.
+        $warningPolicy = $job.Unit.Target -eq 'dcpgpu' -or ($job.Command -match ' -Wall ' -and $job.Command -match ' -Wextra ')
         $compiled = $job.Process.ExitCode -eq 0 -and (Test-Path -LiteralPath $job.Object) -and (Get-Item -LiteralPath $job.Object).Length -gt 0
         if ($compiled -and $diagnostics.Count -eq 0 -and $warningPolicy) {
             Write-Host "COMPILE|$($job.Unit.Source)|$($job.Unit.Target)|PASS"

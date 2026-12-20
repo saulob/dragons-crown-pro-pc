@@ -368,7 +368,13 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         physical_device, compat.Modern() || compat.UsesExtension(VulkanCompat::Ext::FormatFeatureFlags2));
     CollectDeviceParameters();
     LogCompatibility();
-    Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix());
+    vertex_input_choice = VertexInputRoute::Choose({.windows = VertexInputRoute::kWindowsHost,
+                                                    .vendor_id = properties.vendorID,
+                                                    .driver_id = u32(driver_id),
+                                                    .name = properties.deviceName.data()},
+                                                   VertexInputRoute::Requested());
+    Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix() +
+                                    VertexInputRoute::CacheSuffix(vertex_input_choice));
     SetHostShaderTarget(!compat.Modern());
     DCP_GPU_MILESTONE("Vulkan physical device selected and compatibility profile evaluated");
     if (!compat.supported) {
@@ -390,6 +396,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         std::fflush(stdout);
         throw DeviceInitializationError(failure);
     }
+    LogVertexInput();
 #ifdef __ANDROID__
     dcp_vulkan_driver_device_ready(properties.vendorID, properties.deviceID, properties.deviceName.data());
 #endif
@@ -597,6 +604,7 @@ bool Instance::CreateDevice() {
     depth_clip_enable = (modern || reported.depth_clip_enable.depthClipEnable) &&
                         add_extension(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
     vertex_input_dynamic_state =
+        !vertex_input_choice.fixed &&
         (modern || reported.vertex_input_dynamic.vertexInputDynamicState) &&
         add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
     list_restart = add_extension(VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
@@ -1277,6 +1285,14 @@ void Instance::LogCompatibility() const {
     for (const std::string& warning : compat.warnings) {
         fmt::print("GPU: Vulkan compatibility warning: {}\n", warning);
     }
+    std::fflush(stdout);
+}
+
+void Instance::LogVertexInput() const {
+    fmt::print("{}\n", VertexInputRoute::Describe(vertex_input_choice, GetVertexInputMode(),
+                                                 VertexInputRoute::Requested(),
+                                                 {properties.vendorID, properties.deviceID,
+                                                  u32(driver_id), properties.driverVersion}));
     std::fflush(stdout);
 }
 

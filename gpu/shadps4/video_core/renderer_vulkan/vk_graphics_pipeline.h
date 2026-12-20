@@ -159,10 +159,9 @@ public:
         return key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid && key.num_samples == 1;
     }
 
-    /// Gets the attributes and bindings for vertex inputs.
-    template <typename Attribute, typename Binding>
-    void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
-                         VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+    /// Reads the draw's attributes, bindings and streams from guest memory.
+    void GetVertexInputs(VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
+                         VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
                          VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
                          u32 step_rate_1) const;
 

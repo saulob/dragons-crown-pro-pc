@@ -30,6 +30,8 @@
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
+#   tools/build.sh --vulkan-compatibility build the video core and run the Vulkan compatibility, vertex input, pipeline cache,
+#                              renderer selection and bug report tests (no game build)
 #   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
 #                              supported-build parity tests (no game build)
 #   tools/build.sh --character-highlight build and run only the Character Highlight tests (no game build)
@@ -52,7 +54,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/tools/_linux_build.sh"
 build_dir=$(linux_build_dir "$root")
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 cooking=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 vulkan_compatibility=0 native_frames=0 ai_cooking=0 cooking=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
 original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
@@ -73,6 +75,7 @@ while (($#)); do
         --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
+        --vulkan-compatibility) vulkan_compatibility=1 ;;
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
         --cooking) cooking=1 ;;
@@ -83,7 +86,7 @@ while (($#)); do
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -122,7 +125,7 @@ if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z
     else
         kind=build
         ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
-            vulkan_pipeline || native_frames || ai_cooking || cooking || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
+            vulkan_pipeline || vulkan_compatibility || native_frames || ai_cooking || cooking || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
         validation_start "Linux $kind" "$command" 1
         validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
     fi
@@ -600,6 +603,23 @@ if ((vulkan_pipeline)); then
     "$build_dir/bin/dcp-frame-pacing-tests"
     exit 0
 fi
+if ((vulkan_compatibility)); then
+    failed=0
+    vulkan_tests=(dcp-vertex-input-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-gpu-compat-tests dcp-pipeline-cache-tests
+                  dcp-issue84-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-incident-tests)
+    step 'Building the video core and the Vulkan compatibility tests'
+    rm -f "${vulkan_tests[@]/#/$build_dir/bin/}"
+    if ! ninja -C "$build_dir" -j 4 dcpgpu; then
+        echo 'GROUP|vulkan-renderer-build|FAIL'
+        exit 1
+    fi
+    echo 'GROUP|vulkan-renderer-build|PASS'
+    ninja -C "$build_dir" -j 4 "${vulkan_tests[@]}"
+    for name in "${vulkan_tests[@]}"; do
+        run_test "$name" "$build_dir/bin/$name" || failed=1
+    done
+    exit "$failed"
+fi
 if ((native_frames)); then
     step 'Building the native high refresh rate tests'
     ninja -C "$build_dir" dcp-native-frames-tests dcp-frame-pacing-tests dcp-present-tests dcp-build-parity-tests
@@ -725,7 +745,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -804,9 +824,10 @@ if ((test)); then
     if ((test_only)); then
         printf 'Vulkan compatibility GPU tests: SKIPPED (--test-only)\n'
     else
-        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks, quad list interpolation on both quad routes and the menu overlay draw sequences in every vertex input mode on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
     fi
-    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' "$build_dir/bin/dcp-issue84-tests"
+    run_test 'vertex input tests (production selection, pipeline key, prepared draws, cache entries, Vulkan commands and draw sequences; no device)' "$build_dir/bin/dcp-vertex-input-tests"
+    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route, vertex input route)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"

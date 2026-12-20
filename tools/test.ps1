@@ -129,10 +129,14 @@
   negotiation, extension equivalents, fallback selection, synchronization2 conversion, render pass emulation, probe and
   Renderer row on synthetic devices; dcp-vulkan-compat-gpu-tests: headless execution of the render pass, legacy barrier
   and descriptor set fallbacks, rect and quad lists through the generated tessellation shaders and the float
-  controls query on this machine's GPU, SKIPPED without one; dcp-issue84-tests: Adreno routes and draw diagnostics;
+  controls query and the menu overlay's draw sequences in every vertex input mode against computed pixels on this
+  machine's GPU, SKIPPED without one; dcp-vertex-input-tests: the renderer's vertex input selection, pipeline key,
+  prepared draws, cache entries and Vulkan calls; dcp-issue84-tests: Adreno routes and draw diagnostics;
   dcp-renderer-selection-tests: every Renderer choice, Auto, migration of the retired vulkan_compatibility key; the GPU
-  compatibility, pipeline cache, launcher startup, Options menu and launcher suites) and reports their result alone. No
-  game, no window. The normal run includes the same tests.
+  compatibility, pipeline cache, launcher startup, Options menu, launcher and bug report suites), builds the video core,
+  compiles the renderer sources behind Issue #84 without a warning, repeats the renderer part on Linux (WSL) and reports
+  their result alone. No game, no window. -SkipLinux leaves the Linux part out (INCOMPLETE). The normal run includes the
+  suites.
 .PARAMETER StartupBoots
   Builds the loader and runs only the DCP-YE8YUH headless boots of the local builds (JP 1.02 with Skip Intro on and off, JP 1.00
   and 1.03, USA 1.00 control). They are part of -Full and are not in the default run: the JP 1.02 boot with Skip Intro off alone
@@ -906,8 +910,9 @@ $tests = @(
     (Test-Step 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' 'dcp-pipeline-cache-tests'),
     (Test-Step 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' 'dcp-gpu-compat-tests'),
     (Test-Step 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' 'dcp-vulkan-compat-tests'),
-    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
-    (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' 'dcp-issue84-tests'),
+    (Test-Step 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks, quad list interpolation on both quad routes and the menu overlay draw sequences in every vertex input mode on this GPU; SKIPPED without one)' 'dcp-vulkan-compat-gpu-tests'),
+    (Test-Step 'vertex input tests (production selection, pipeline key, prepared draws, cache entries, Vulkan commands and draw sequences; no device)' 'dcp-vertex-input-tests'),
+    (Test-Step 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route, vertex input route)' 'dcp-issue84-tests'),
     (Test-Step 'water diagnostics tests (AMD only, deduplication, cap)' 'dcp-water-diag-tests'),
     (Test-Step 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' 'dcp-pixel-diag-tests'),
     (Test-Step 'narrow water reader tests (16:10 skip, 16:9 and ultrawide untouched, signature)' 'dcp-narrow-water-reader-tests'),
@@ -1087,7 +1092,15 @@ $gamescopePacingSuites = @('dcp-present-tests', 'dcp-frame-pacing-tests')
 $nativeHighRefreshRateSuites = @('dcp-native-frames-tests', 'dcp-frame-pacing-tests', 'dcp-present-tests', 'dcp-options-menu-tests',
                                  'dcp-launcher-tests', 'dcp-build-parity-tests')
 $vulkanCompatibilitySuites = @('dcp-vulkan-compat-tests', 'dcp-vulkan-compat-gpu-tests', 'dcp-renderer-selection-tests', 'dcp-gpu-compat-tests', 'dcp-pipeline-cache-tests',
-                               'dcp-issue84-tests', 'dcp-opengl-backend-tests', 'dcp-launcher-startup-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests')
+                               'dcp-issue84-tests', 'dcp-opengl-backend-tests', 'dcp-launcher-startup-tests', 'dcp-options-menu-tests', 'dcp-launcher-tests', 'dcp-incident-tests', 'dcp-vertex-input-tests')
+# The groups each suite must print, on Windows and on Linux: a group that is missing fails the run.
+$vulkanCompatibilityGroups = [ordered]@{
+    'dcp-vertex-input-tests' = @('selection', 'key', 'prepared-reuse', 'fetch-identity', 'descriptions', 'cache', 'commands', 'sequences' | ForEach-Object { "GROUP|vertex-input-$_|PASS" })
+    'dcp-incident-tests' = @('GROUP|vertex-input-report|PASS')
+    'dcp-vulkan-compat-tests' = @('profiles', 'negotiation', 'sync', 'render-pass', 'renderer' | ForEach-Object { "GROUP|vulkan-compat-$_|PASS" })
+    'dcp-vulkan-compat-gpu-tests' = @('GROUP|vertex-input-gpu|PASS') + @('vulkan12-render-pass-legacy-sync-descriptor-sets', 'vulkan11-render-pass-legacy-sync-descriptor-sets',
+        'vulkan12-extensions', 'vulkan11-extensions' | ForEach-Object { "GROUP|vulkan-compat-gpu-$_|PASS" })
+}
 $touchscreenModeSuites = @('dcp-touch-absolute-tests', 'dcp-touchscreen-steamos-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests',
                            'dcp-pad-runtime-tests', 'dcp-android-pad-tests', 'dcp-sdl-compat-tests',
                            'dcp-launcher-tests', 'dcp-build-parity-tests', 'dcp-options-menu-tests')
@@ -1281,7 +1294,13 @@ if ($VoiceLanguage) {
     )
     $requiredSuites = $nativeHighRefreshRateSuites
 } elseif ($VulkanCompatibility) {
-    $tests = @($tests | Where-Object { $vulkanCompatibilitySuites -contains $_.Exe -and -not $_.Key })
+    $tests = @(
+        ($tests | Where-Object { $vulkanCompatibilitySuites -contains $_.Exe -and -not $_.Key } | ForEach-Object { if ($vulkanCompatibilityGroups.Contains($_.Exe)) { $_.Capture = $true }; $_ })
+        (Test-Step 'Vulkan renderer production sources (object compile with the build flags, zero warnings, nothing linked)' -Script 'tests\touchscreen_compile_tests.ps1' -Capture `
+            -Key 'Vulkan renderer production compile' -Arguments @('-BuildDir', $buildDir, '-Group', 'vulkan-renderer') -Nominal 90)
+        (Test-Step 'Linux Vulkan renderer build and tests (WSL: tools/build.sh --vulkan-compatibility; skipped with -SkipLinux or without WSL)' `
+            -Command { Get-LinuxBuildCommand '--vulkan-compatibility' } -Key 'Linux Vulkan compatibility tests (WSL)' -Lane 'linux' -Nominal 600)
+    )
     $requiredSuites = $vulkanCompatibilitySuites
 } elseif ($TouchscreenMode) {
     $tests = @(
@@ -1398,8 +1417,8 @@ if ($Cooking) {
 if ($CharacterIntegrity) {
     foreach ($suite in $characterIntegritySuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir -j 4 @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir -j 4 @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir -j 4 dcpgpu @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
 if ($buildFailed) {
@@ -1934,11 +1953,38 @@ if ($NativeHighRefreshRate) {
 }
 if ($VulkanCompatibility) {
     Write-Host ''
+    $linuxKey = 'Linux Vulkan compatibility tests (WSL)'
+    $gpuSuite = 'dcp-vulkan-compat-gpu-tests'
+    $hardware = $vulkanCompatibilityGroups[$gpuSuite]
+    $required = [ordered]@{ 'Vulkan renderer production compile' = @('GROUP|vulkan-renderer-compile|PASS') }
+    foreach ($key in $vulkanCompatibilityGroups.Keys) { $required[$key] = $vulkanCompatibilityGroups[$key] }
+    $required[$linuxKey] = @('GROUP|vulkan-renderer-build|PASS') + @($vulkanCompatibilityGroups.Values | ForEach-Object { $_ })
+    $incomplete = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $skipped.Keys) { if (-not (Test-Blocked $key)) { $incomplete.Add("${key} did not run ($($skipped[$key]))") } }
+    foreach ($key in $required.Keys) {
+        foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped $hardware)) {
+            Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
+            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+        }
+    }
+    $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
+    if ($blockedNames.Count -and -not $failed.Contains('test build')) { $failed.Add('test build'); $exitCodes['test build'] = 1 }
+    Write-Host "Vulkan compatibility: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
+    if ($blockedNames.Count) { Write-Host ('BLOCKED by the test build: ' + ($blockedNames -join ', ')) -ForegroundColor Yellow }
     if ($failed.Count -gt 0) {
         Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
         exit 1
     }
-    Write-Host 'Vulkan compatibility tests passed.' -ForegroundColor Green
+    if (@($captured[$gpuSuite] | Where-Object { "$_".Trim() -eq 'GROUP|vertex-input-gpu|SKIPPED' }).Count) {
+        $incomplete.Add('the vertex input scenes were not drawn: no usable Vulkan device on Windows')
+    }
+    if ($incomplete.Count -gt 0) {
+        Write-Host 'INCOMPLETE: part of the Vulkan validation did not run:' -ForegroundColor Yellow
+        foreach ($reason in $incomplete) { Write-Host "  - $reason" -ForegroundColor Yellow }
+        exit 3
+    }
+    Write-Host 'Vulkan compatibility tests passed on Windows and Linux.' -ForegroundColor Green
+    Write-Host 'The GPU scenes ran on the devices printed above: they are not a visual confirmation on an Adreno X2-45.'
     exit 0
 }
 if ($EditorTranslation -or $EditorRelease) {

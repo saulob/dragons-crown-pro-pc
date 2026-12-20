@@ -1,5 +1,6 @@
 // Focused tests of the Bug Report page's logic: which logs it offers, what the privacy filter leaves, and that the preview
 // and the request are the same report. Synthetic logs in a temporary folder; no window, no network.
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "dcp_issue84_diag.h"
 #include "game_profile.h"
 #include "incident_report.h"
 #include "localization/ui_text.h"
@@ -19,6 +21,8 @@
 #include "page_activation.h"
 #include "net/lobby_link.h"
 #include "report_history.h"
+#include "video_core/pipeline_cache_policy.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 
 namespace fs = std::filesystem;
 using namespace dcp;
@@ -2292,6 +2296,10 @@ const std::string kDesktopHead =
     "GPU: Vulkan device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280)\n"
     "GPU: Vulkan compatibility: requested Auto, loader 1.4, instance 1.4, device 1.3\n"
     "GPU: Vulkan compatibility: profile=vulkan13 requested=auto supported api=1.3 rendering=dynamic rendering (core)\n"
+    "GPU: vertex input static (Qualcomm Adreno X2-45 Windows driver), device 0x5143:0x1, driver id 8 version 0x1\n"
+    "Issue84 diag: active vendor=0x5143 device=0x1 vertex_input=static\n"
+    "Issue84 diag [tess-rect-quad] f=200 d=3 topo=QuadList\n"
+    "Issue84 summary f=300 draws=9000 fixed_vertex_input_draws=8990\nIssue84 summary f=1200 draws=36000\n"
     "GPU [Render.Vulkan] <Warning> vk_instance.cpp:480 operator(): Extension VK_AMD_gcn_shader unavailable.\n"
     "GPU: Vulkan device extensions: VK_KHR_swapchain, VK_KHR_push_descriptor, VK_EXT_memory_budget\n"
     "Swapchain: images requested 3, got 3 (surface min 2, max 8), Fifo, default count, extent 1920x1080\n"
@@ -2302,6 +2310,35 @@ const std::string kDeviceLostEnd =
     "GPU device lost context: device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280), profile vulkan13; VRAM 8192 MiB\n"
     "STOP: GPU library assertion failed (see GPU log above)\n";
 
+/// What the renderer itself writes about its vertex input reaches the report; its per-draw events do not.
+void TestVertexInputReachesTheReport() {
+    namespace Route = Vulkan::VertexInputRoute;
+    using PipelineCachePolicy::FailureAction;
+    const Route::Choice choice = Route::Choose(
+        {true, Route::kQualcommVendorId, Route::kQualcommProprietaryDriverId, "Qualcomm(R) Adreno(TM) X2-45 GPU"}, "");
+    std::string log = "Renderer: selected auto, active Vulkan\nGPU: Vulkan device Qualcomm(R) Adreno(TM) X2-45 GPU (driver 512.879.0)\n";
+    log += Route::Describe(choice, Route::Resolve(choice, true, true), "", {0x5143, 0x44050001, 8, 0x80200000}) + "\n";
+    log += DcpIssue84Diag::FormatActive({.vendor_id = 0x5143, .device_id = 0x44050001}) + "\n";
+    DcpIssue84Diag::Monitor monitor;
+    monitor.Init(0x5143, "");
+    for (uint32_t frame = 1; frame <= 5000; ++frame) {
+        DcpIssue84Diag::DrawInfo draw{.frame = frame, .pipeline_hash = 1 + frame % 3, .prim_type = DcpIssue84Diag::kQuadList};
+        draw.fixed_vertex_input = true;
+        draw.first_use = monitor.NotePipeline(draw.pipeline_hash, true, true);
+        monitor.Observe(draw, [&](const char* line) { log += std::string(line) + "\n"; });
+        if (frame == 10) {
+            log += PipelineCachePolicy::FailureLine(1, FailureAction::RetryWithWarmUpPaused, "pipeline 0x1: ErrorUnknown") + "\n";
+        }
+    }
+    const std::string facts = SessionFacts(log);
+    CHECK(Has(facts, "Renderer: selected auto, active Vulkan\n") && Has(facts, "X2-45 GPU (driver 512.879.0)\n"));
+    CHECK(Has(facts, "GPU: vertex input static (Qualcomm Adreno X2-45 Windows driver), device 0x5143:0x44050001, driver id 8"));
+    CHECK(Has(facts, "Issue84 diag: active vendor=0x5143 device=0x44050001 vertex_input=static "));
+    CHECK(Has(facts, " fixed_vertex_input_draws=300 fixed_vertex_input_pipes=3\n"));
+    CHECK(Has(facts, "Pipeline creation: failure 1 (game, retried with the warm-up paused): pipeline 0x1: ErrorUnknown\n"));
+    CHECK(!Has(facts, "Issue84 diag [") && std::count(facts.begin(), facts.end(), '\n') == 6);
+}
+
 void TestDesktopSessionFactsSurviveClipping() {
     const std::string facts = SessionFacts(kDesktopHead);
     CHECK(Has(facts, "Build: version=1.7.0") && Has(facts, "Build: git_commit=ea45d4b") && Has(facts, "CPU: Example"));
@@ -2310,6 +2347,10 @@ void TestDesktopSessionFactsSurviveClipping() {
     CHECK(Has(facts, "GPU: Vulkan compatibility: profile=vulkan13") && Has(facts, "Swapchain: images requested 3"));
     CHECK(!Has(facts, "device extensions") && !Has(facts, "<Warning>") && !Has(facts, "[run]") && !Has(facts, "guest thread"));
     CHECK(!Has(facts, "requested Auto, loader"));
+    // Issue #84: the vertex input route and the first draw counters, not every draw event.
+    CHECK(Has(facts, "GPU: vertex input static (Qualcomm") && Has(facts, "Issue84 diag: active vendor=0x5143"));
+    CHECK(Has(facts, "fixed_vertex_input_draws=8990") && !Has(facts, "Issue84 summary f=1200"));
+    CHECK(!Has(facts, "[tess-rect-quad]"));
 
     TempFolder temp;
     std::string text = kDesktopHead;
@@ -2338,6 +2379,9 @@ int main() {
     TestAndroidSessionEnd();
     TestAndroidSessionFactsSurviveClipping();
     TestDesktopSessionFactsSurviveClipping();
+    const int before_vertex_input = g_failures;
+    TestVertexInputReachesTheReport();
+    std::printf("GROUP|vertex-input-report|%s\n", g_failures == before_vertex_input ? "PASS" : "FAIL");
     TestNewestFiveFirst();
     TestFewerThanFive();
     TestSessionsThatAreNotGameLogs();

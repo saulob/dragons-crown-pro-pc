@@ -108,6 +108,37 @@ and rect lists keep tessellation. A draw whose indices are outside mapped GPU me
 without stream buffer space draws nothing and logs `Quad lists: triangles route skipped a draw` (at most eight times).
 The pipeline key carries the route, so pipelines of different routes are never shared.
 
+### Vertex input on Adreno X2-45
+
+The renderer normally sets each draw's vertex formats and strides with `VK_EXT_vertex_input_dynamic_state`. In the
+Issue #84 screenshots (Windows, Adreno X2-45, driver 512.879), a full-screen overlay with a constant 8-bit vertex colour
+shows a colour that rises linearly from 0 to saturation inside one triangle, with a slope that points to a vertex value
+far above 1.0. The cause is not proven:
+
+- **Likely**: the vertex is read with another draw's format. An 8-bit integer divided by 255 cannot exceed 1.0 when it is
+  loaded with its own format, and yuzu found this extension broken on other Qualcomm drivers.
+- **Possible**: the value is loaded correctly and damaged later, between the driver's tessellation stages, in
+  interpolation or in the fragment shader. The bound above says nothing about those stages.
+  `DCP_QUAD_LIST_ROUTE=triangles` takes tessellation out.
+- **Unlikely**: blending, a feedback loop, old target contents or a missing barrier. One constant-colour translucent draw
+  does not turn them into a linear ramp that follows the triangle, and the log had no snapshot or feedback hazard. They
+  are not excluded.
+
+With Qualcomm's own Windows driver on that GPU, the renderer therefore leaves the extension off and puts formats and
+strides in each pipeline, the path it already had for drivers without the extension. Such pipelines use their own cache
+folder (suffix `-svi`). Every other GPU and driver, Android included, keeps dynamic vertex input. The log says which one
+is used and why in `GPU: vertex input static|dynamic (...)`, with the vendor, device and driver ids.
+`DCP_VERTEX_INPUT=static` or `dynamic` forces one for a comparison; `dynamic` cannot turn on an extension the driver
+lacks, and any other value is ignored and named in that line. A pipeline from disk is used only when its vertex formats
+and strides agree with its key and with the vertex input in use. Pipelines that cannot be created are logged as
+`Pipeline creation: failure N (...)`, at most eight times, and bug reports keep those lines.
+
+The GPU tests draw the overlay's state (patches from a quad list, 8-bit integer colour, source alpha blending) among
+triangle fans with other formats and strides, for 32 frames and across a reload of the driver's pipeline cache, with
+every vertex input mode the device has, and compare each pixel with a computed one. They use equivalent shaders, not the
+game's, and show the driver's defect only on an affected driver. That this ends the flashing on the X2-45 is not yet
+confirmed on that hardware.
+
 The shader recompiler follows GCN for float NaN inputs (shadPS4 #5257): `V_MIN/MAX_F32`, `V_MIN3/MAX3_F32` return the
 operand that is not NaN (SPIR-V `NMin`/`NMax`), `V_MED3_F32` is `V_MIN3_F32` when an input is NaN, and the clamp output
 modifier turns NaN into 0 when the shader's `DX10_CLAMP` bit is set (otherwise it stays `FClamp`). Unordered compares
@@ -126,8 +157,9 @@ A summary has the draws seen (direct, indirect, indexed, classified, unclassifie
 and pipelines, unique pipelines, blending, snapshots, feedback hazards, interpolation use, pipelines whose depth or
 colour format fell back, the route (interpolation, static pipeline state, vertex input, feedback loop) and the quad list
 route: the one requested and the one in effect, the direct quad draws of each route and the indirect ones the indexed
-triangles route left on tessellation. The
-startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
+triangles route left on tessellation, then `fixed_vertex_input_draws` and `fixed_vertex_input_pipes`, the draws and
+pipelines that hold their own vertex formats.
+The startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
 from an x86-64 one; its `CPU:` line then names the translator's virtual processor.
 
 ## Presentation
@@ -399,4 +431,5 @@ The PS4 runtime's own environment variables, for testing and diagnosis:
 | `DCP_STRICT_HANDLES` | Invalid Windows handle use raises an exception (fault report) |
 | `DCP_EMULATE_LZCNT` | Rewrites the game's LZCNT instructions even on a processor that has LZCNT, to test the path used without it |
 | `DCP_DMEM_MB` | Direct memory reported to the game, raised above the retail 5056 MiB (up to 16384) |
+| `DCP_VERTEX_INPUT` | `static` or `dynamic` forces where Vulkan vertex formats and strides come from (automatic otherwise) |
 | `DCP_LAUNCHER_SHOTS` | Used by `tests/launcher_shots.cpp`: renders the launcher pages into PNGs and quits |

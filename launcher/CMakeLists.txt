@@ -309,6 +309,7 @@ target_compile_options(dcp-update-network-tests PRIVATE -Wall -Wextra)
 # Focused tests of the Bug Report page's logic, on synthetic logs in temporary folders: no window, no network.
 add_executable(dcp-incident-tests EXCLUDE_FROM_ALL ../tests/incident_tests.cpp)
 target_compile_definitions(dcp-incident-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(dcp-incident-tests PRIVATE ../gpu/shim ../gpu/shadps4)
 target_link_libraries(dcp-incident-tests PRIVATE dcp_launcher_core)
 set_target_properties(dcp-incident-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-incident-tests PRIVATE -Wall -Wextra)

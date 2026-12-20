@@ -271,6 +271,15 @@ try {
     $problems = @(Get-GroupProblems 'suite' $two $null @() @{ suite = 'no WSL' })
     Check ($problems.Count -eq 1 -and $problems[0].State -eq 'UNAVAILABLE' -and $problems[0].Text -like '*no WSL*') 'a missing dependency is neither a failure nor a pass'
     Check (@(Get-GroupProblems 'suite' $two $two @() @{}).Count -eq 0) 'groups that passed have no problems'
+    $noDevice = @('GROUP|a|PASS', 'GROUP|b|SKIPPED')
+    $problems = @(Get-GroupProblems 'suite' $two $noDevice @() @{} @('GROUP|b|PASS'))
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'UNAVAILABLE' -and -not $problems[0].Fails) 'a hardware group without its device is unavailable, not failed'
+    $problems = @(Get-GroupProblems 'suite' $two $noDevice @() @{})
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'MISSING' -and $problems[0].Fails) 'a group that needs no hardware cannot be skipped'
+    $problems = @(Get-GroupProblems 'suite' $two @('GROUP|a|PASS') @() @{} @('GROUP|b|PASS'))
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'MISSING' -and $problems[0].Fails) 'a hardware group that prints nothing still fails the run'
+    $problems = @(Get-GroupProblems 'suite' $two @('GROUP|a|PASS', 'GROUP|b|FAIL') @('suite') @{} @('GROUP|b|PASS'))
+    Check ($problems.Count -eq 1 -and $problems[0].State -eq 'FAILED' -and $problems[0].Fails) 'a hardware group that failed still fails the run'
 } finally {
     Stop-LiveNative
     $script:StaleExecutables = @()

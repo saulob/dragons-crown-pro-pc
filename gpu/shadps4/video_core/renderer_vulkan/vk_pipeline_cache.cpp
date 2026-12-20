@@ -35,6 +35,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 
 namespace Vulkan {
 
@@ -701,7 +702,16 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
         }
     }
     const auto it = graphics_pipelines.find(prepared.key);
-    return it != graphics_pipelines.end() ? it->second.get() : nullptr;
+    if (it == graphics_pipelines.end()) {
+        return nullptr;
+    }
+    // The V# tables live outside the verified user data: the guest may have written them after a worker keyed them.
+    const auto& fetch = it->second->GetFetchShader();
+    if (fetch && !VertexInputRoute::MatchesKey(fetch, it->second->GetStage(Shader::SwStage::Vertex),
+                                               instance.GetVertexInputMode(), prepared.key)) {
+        return nullptr;
+    }
+    return it->second.get();
 }
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
@@ -818,7 +828,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGamePipeline(
                 instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache,
                 sel.infos, sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
         } catch (const PipelineCreationFailed& error) {
-            if (OnPipelineFailure(PipelineOrigin::Game, retried) == FailureAction::Fatal) {
+            const auto action = OnPipelineFailure(PipelineOrigin::Game, retried);
+            ReportFailure(action, error.what());
+            if (action == FailureAction::Fatal) {
                 ASSERT_MSG(false, "Failed to create graphics pipeline: {}", error.what());
                 throw;
             }
@@ -1160,26 +1172,9 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
     }
 
     const auto* vs_info = sel.infos[static_cast<u32>(SwStage::Vertex)];
-    if (vs_info && sel.fetch_shader && !instance.IsVertexInputDynamicState()) {
-        // Without vertex input dynamic state, the pipeline needs to specialize on format.
-        // Stride will still be handled outside the pipeline using dynamic state.
-        const bool static_strides = !instance.IsExtendedDynamicStateSupported();
-        u32 vertex_binding = 0;
-        for (const auto& attrib : sel.fetch_shader->attributes) {
-            const auto& buffer = attrib.GetSharp(*vs_info);
-            ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
-                       "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
-                       MaxVertexBufferCount);
-            if (static_strides) {
-                key.static_state.vertex_buffer_strides[vertex_binding] =
-                    static_cast<u16>(buffer.GetStride());
-            }
-            key.vertex_buffer_formats[vertex_binding++] =
-                Vulkan::LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
-        }
-    }
-
-    return true;
+    return !vs_info || !sel.fetch_shader ||
+           VertexInputRoute::WriteKey(*sel.fetch_shader, *vs_info, instance.GetVertexInputMode(),
+                                      sel.worker != nullptr, key);
 }
 
 bool PipelineCache::RefreshComputeKey() {

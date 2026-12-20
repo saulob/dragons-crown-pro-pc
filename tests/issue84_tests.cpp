@@ -1,6 +1,6 @@
 // Focused Issue #84 regression tests (Qualcomm Adreno X2-45 profile):
 // feedback-loop snapshot fallback, provoking-vertex pass breaks, static pipeline key audit,
-// cache version invalidation, and bounded diagnostics.
+// cache version invalidation, vertex input route, and bounded diagnostics.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -628,7 +628,7 @@ void TestGeneratedStagesForwardClipDistances() {
     // The discard fragment shader and the quad geometry shader are kept with the patch stages,
     // so a pipeline preloaded from the cache never compiles an empty module.
     const std::string serialization =
-        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
+        ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline_key.cpp");
     CHECK(Contains(serialization, "sdata.Write(tes);\n    sdata.Write(fragment);\n    sdata.Write(geometry);"));
     CHECK(Contains(serialization, "sdata.Read(tes);\n    sdata.Read(fragment);\n    sdata.Read(geometry);"));
 }
@@ -708,7 +708,7 @@ void TestQuadListRoute() {
     CHECK(Contains(raster, "index_bind = {stream.Handle(), offset, vk::IndexType::eUint32};"));
     CHECK(Contains(raster, ".indirect = true"));
     CHECK(Contains(raster, "Quad lists: %s route requested, using %s\\n"));
-    CHECK(Contains(raster, "rect_lists=tessellation quad_lists=%s"));
+    CHECK(Contains(raster, ".quad_lists = QuadListRoute::Name(QuadListRoute::Effective("));
 
     const std::string boot = ReadSource("android/native/game_boot.c");
     CHECK(Contains(boot, "*route = strcmp(value, \"geometry\") == 0 ? \"geometry\" : strcmp(value, \"triangles\") == 0 ? \"triangles\" : NULL;"));
@@ -784,6 +784,48 @@ void TestQuadListTriangleConversion() {
     CHECK(EmitSequentialTriangles(first, 0, none.data()) == 0);
 }
 
+// The behaviour is in tests/vertex_input_tests.cpp: these only keep the renderer on those functions.
+void TestVertexInputRouteWiring() {
+    const std::string folder = "gpu/shadps4/video_core/renderer_vulkan/";
+    const std::string instance = ReadSource((folder + "vk_instance.cpp").c_str());
+    const std::string pipeline = ReadSource((folder + "vk_graphics_pipeline.cpp").c_str());
+    const std::string cache = ReadSource((folder + "vk_pipeline_cache.cpp").c_str());
+    const std::string store = ReadSource((folder + "vk_pipeline_serialization.cpp").c_str());
+    const std::string raster = ReadSource((folder + "vk_rasterizer.cpp").c_str());
+
+    // Chosen from the device before the cache folder is named and the device is created.
+    const auto chosen = instance.find("vertex_input_choice = VertexInputRoute::Choose(");
+    const auto named = instance.find("Storage::DataBase::SetNamespace(");
+    const auto created = instance.find("if (!CreateDevice())");
+    CHECK(chosen != std::string::npos && chosen < named && named < created);
+    CHECK(Contains(instance, "VertexInputRoute::CacheSuffix(vertex_input_choice));"));
+    CHECK(Contains(instance, "!vertex_input_choice.fixed &&\n        (modern || reported.vertex_input_dynamic.vertexInputDynamicState) &&\n        add_extension("));
+    CHECK(Contains(cache, "VertexInputRoute::WriteKey(") && Contains(cache, "!VertexInputRoute::MatchesKey("));
+    CHECK(Contains(pipeline, "VertexInputRoute::DescribeFixedInputs("));
+    const auto blocking = store.find("!VertexInputRoute::StoredInputsFit(sel.fetch_shader");
+    const auto background = store.find("!VertexInputRoute::StoredInputsFit(vertex->fetch");
+    CHECK(blocking != std::string::npos && background != std::string::npos);
+    CHECK(Contains(raster, "VertexInputRoute::SetLayout(cmdbuf") && Contains(raster, "VertexInputRoute::BindStreams(cmdbuf"));
+}
+
+void TestVertexInputCounter() {
+    using namespace DcpIssue84Diag;
+    Monitor mon;
+    mon.Init(kQualcommVendorId, "");
+    const auto sink = [](const char*) {};
+    DrawInfo draw{};
+    draw.prim_type = kQuadList;
+    mon.Observe(draw, sink);
+    draw.fixed_vertex_input = true;
+    mon.Observe(draw, sink);
+    mon.Observe(draw, sink);
+    CHECK(mon.NotePipeline(1, true, true) && !mon.NotePipeline(1, true, true) && mon.NotePipeline(2, true, false));
+    CHECK(mon.GetStats().fixed_vertex_input == 2 && mon.GetStats().fixed_vertex_input_pipelines == 1);
+    const std::string summary = FormatSummary(300, mon.GetStats(), {}, 0);
+    CHECK(Contains(summary, "vertex_input:static") && Contains(summary, " fixed_vertex_input_draws=2"));
+    CHECK(Contains(summary, " fixed_vertex_input_pipes=1"));
+}
+
 int main() {
     TestFeedbackLoopFallbackRouting();
     TestProvokingVertexPassBreak();
@@ -798,6 +840,8 @@ int main() {
     TestGeneratedStagesForwardClipDistances();
     TestQuadListRoute();
     TestQuadListTriangleConversion();
+    TestVertexInputRouteWiring();
+    TestVertexInputCounter();
     if (g_failures) {
         std::printf("issue #84 tests: %d failure(s)\n", g_failures);
         return 1;

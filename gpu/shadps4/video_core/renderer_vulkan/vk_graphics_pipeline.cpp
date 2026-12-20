@@ -20,6 +20,8 @@
 #include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_emit.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 #include "common/elf_info.h"
 #include "dcp_milestone.h"
 #include "dcp_present.h"
@@ -110,13 +112,12 @@ GraphicsPipeline::GraphicsPipeline(
     pipeline_layout = std::move(layout);
     SetObjectName(device, *pipeline_layout, "Graphics PipelineLayout {}", debug_str);
 
-    if (!preloading) {
-        VertexInputs<AmdGpu::Buffer> guest_buffers;
-        if (!state_route.dynamic_vertex_input) {
-            const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
-            GetVertexInputs(sdata.vertex_attributes, sdata.vertex_bindings, sdata.divisors,
-                            guest_buffers, vs_info.step_rate_0, vs_info.step_rate_1);
-        }
+    const auto vertex_input_mode = instance.GetVertexInputMode();
+    if (!preloading && infos[u32(Shader::SwStage::Vertex)]) {
+        const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
+        VertexInputRoute::DescribeFixedInputs(fetch_shader, *infos[u32(Shader::SwStage::Vertex)], vertex_input_mode, key,
+                                              {vs_info.step_rate_0, vs_info.step_rate_1},
+                                              instance.IsVertexAttributeDivisorSupported(), sdata);
     }
 
     const bool eds1 = instance.IsExtendedDynamicStateSupported();
@@ -233,10 +234,8 @@ GraphicsPipeline::GraphicsPipeline(
     if (state_route.dynamic_color_write_mask) {
         dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
     }
-    if (state_route.dynamic_vertex_input) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (eds1 && !sdata.vertex_bindings.empty()) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
+    if (const auto state = VertexInputRoute::PipelineDynamicState(vertex_input_mode, !sdata.vertex_bindings.empty())) {
+        dynamic_states.push_back(*state);
     }
 
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
@@ -597,67 +596,23 @@ GraphicsPipeline::~GraphicsPipeline() {
     }
 }
 
-template <typename Attribute, typename Binding>
-void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const {
-    using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
-    if (!fetch_shader || fetch_shader->attributes.empty()) {
+void GraphicsPipeline::GetVertexInputs(VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
+                                       VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
+                                       VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
+                                       u32 step_rate_1) const {
+    if (!fetch_shader) {
         return;
     }
     const auto& vs_info = GetStage(Shader::SwStage::Vertex);
+    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     for (const auto& attrib : fetch_shader->attributes) {
-        const auto step_rate = attrib.GetStepRate();
         const auto buffer = attrib.GetSharp(vs_info);
-        attributes.push_back(Attribute{
-            .location = attrib.semantic,
-            .binding = attrib.semantic,
-            .format = LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
-            .offset = 0,
-        });
-        bindings.push_back(Binding{
-            .binding = attrib.semantic,
-            .stride = buffer.GetStride(),
-            .inputRate = step_rate == InstanceIdType::None ? vk::VertexInputRate::eVertex
-                                                           : vk::VertexInputRate::eInstance,
-        });
-        const u32 divisor = step_rate == InstanceIdType::OverStepRate0
-                                ? step_rate_0
-                                : (step_rate == InstanceIdType::OverStepRate1 ? step_rate_1 : 1);
-        if constexpr (std::is_same_v<Binding, vk::VertexInputBindingDescription2EXT>) {
-            bindings.back().divisor = divisor;
-        } else if (step_rate != InstanceIdType::None) {
-            if (instance.IsVertexAttributeDivisorSupported()) {
-                divisors.push_back(vk::VertexInputBindingDivisorDescriptionEXT{
-                    .binding = attrib.semantic,
-                    .divisor = divisor,
-                });
-            } else if (divisor == 0) {
-                // Core Vulkan 1.0 eInstance reads element 0 for all instances when stride is 0.
-                bindings.back().stride = 0;
-            } else if (divisor != 1) {
-                LOG_ERROR(Render_Vulkan,
-                          "Vertex attribute divisor {} reached static vertex input without "
-                          "VK_EXT_vertex_attribute_divisor",
-                          divisor);
-            }
-        }
+        VertexInputRoute::AppendInput(attrib, LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
+                                      buffer.GetStride(), {step_rate_0, step_rate_1},
+                                      instance.IsVertexAttributeDivisorSupported(), attributes, bindings, divisors);
         guest_buffers.emplace_back(buffer);
     }
 }
-
-// Declare templated GetVertexInputs for necessary types.
-template void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<vk::VertexInputAttributeDescription>& attributes,
-    VertexInputs<vk::VertexInputBindingDescription>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
-template void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
-    VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 
 vk::Pipeline GraphicsPipeline::HighlightMaskPipeline() const {
     std::scoped_lock lock{mask_pipeline_mutex};
@@ -771,10 +726,9 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     if (state_route.dynamic_color_write_mask) {
         dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
     }
-    if (state_route.dynamic_vertex_input) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (eds1 && mask_has_vertex_bindings) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
+    if (const auto state =
+            VertexInputRoute::PipelineDynamicState(instance.GetVertexInputMode(), mask_has_vertex_bindings)) {
+        dynamic_states.push_back(*state);
     }
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),

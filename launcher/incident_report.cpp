@@ -46,7 +46,8 @@ constexpr std::string_view kSessionFactMarks[] = {
 // messages never match. The extension list is left out: it is long and names no hardware.
 constexpr std::string_view kDesktopFactPrefixes[] = {
     "Build: version=", "Build: git_commit=", "CPU: ", "Host: ", "DCP: game build ", "Renderer: ", "Display: ",
-    "GPU: selected ", "GPU: Vulkan device ", "GPU: Vulkan compatibility: profile=", "Swapchain: images requested ",
+    "GPU: selected ", "GPU: Vulkan device ", "GPU: Vulkan compatibility: profile=", "GPU: vertex input ", "Issue84 diag: active ",
+    "Issue84 summary f=300 ", "Pipeline creation: failure ", "Swapchain: images requested ",
     "Character integrity: store ", "Leaderboards: character integrity: ", "Combat Statistics: character ",
 };
 constexpr std::string_view kDesktopFactExclusion = "GPU: Vulkan device extensions: ";

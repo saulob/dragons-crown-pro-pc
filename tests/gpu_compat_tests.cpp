@@ -346,7 +346,7 @@ void TestRendererUsesRoutes() {
     CHECK(Contains(pipeline, "if (state_route.dynamic_color_write_mask) {\n        dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);"));
     // eDepthBoundsTestEnable is an extended_dynamic_state state; eDepthBounds is core.
     CHECK(Contains(pipeline, "if (state_route.dynamic_depth_bounds) {\n        if (eds1) {\n            dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);\n        }\n        dynamic_states.push_back(vk::DynamicState::eDepthBounds);"));
-    CHECK(Contains(pipeline, "if (state_route.dynamic_vertex_input) {\n        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);"));
+    CHECK(Contains(pipeline, "VertexInputRoute::PipelineDynamicState(vertex_input_mode, !sdata.vertex_bindings.empty())"));
     // Without VK_EXT_extended_dynamic_state the depth-stencil state is baked from the key, so the struct is always attached.
     CHECK(Contains(pipeline, ".pDepthStencilState =\n            (state_route.static_depth_stencil_state || !eds1) ? &depth_stencil_info : nullptr"));
     CHECK(Contains(pipeline, ".depthTestEnable = bool(key.static_state.depth_test_enable),"));

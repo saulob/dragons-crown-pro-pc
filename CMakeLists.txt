@@ -657,6 +657,14 @@ target_include_directories(dcp-opengl-backend-tests PRIVATE gpu/shim gpu/shadps4
 target_compile_definitions(dcp-opengl-backend-tests PRIVATE DCP_GLSLANG="${GLSLANG_COMPILER}")
 target_link_libraries(dcp-opengl-backend-tests PRIVATE dcpgpu $<$<BOOL:${WIN32}>:onecore>)
 
+# Issue #84: the renderer's vertex input, pipeline key and cache code from dcpgpu, with recording entry points
+# (tools/test.ps1); no Vulkan device. Not part of the default build.
+add_executable(dcp-vertex-input-tests EXCLUDE_FROM_ALL tests/vertex_input_tests.cpp)
+set_target_properties(dcp-vertex-input-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-vertex-input-tests PRIVATE gpu/shim gpu/shadps4 src ${CMAKE_BINARY_DIR}/gpu/include
+    gpu/third_party/gcn/include gpu/third_party/half/include gpu/third_party/xbyak)
+target_link_libraries(dcp-vertex-input-tests PRIVATE dcpgpu $<$<BOOL:${WIN32}>:onecore>)
+
 # Focused tests of the OpenGL write watch against real page faults, and of the state tracker and stream ring against
 # recording entry points (tools/test.ps1); no OpenGL context. Not part of the default build.
 add_executable(dcp-opengl-perf-tests EXCLUDE_FROM_ALL tests/opengl_perf_tests.cpp)
@@ -789,7 +797,8 @@ find_package(fmt REQUIRED)
 set(DCP_COMPAT_SHADER_DIR ${CMAKE_BINARY_DIR}/vulkan_compat_shaders)
 set(DCP_COMPAT_SHADERS "")
 foreach(SHADER compat_fill.vert compat_fill.frag compat_patch.vert compat_patch.frag compat_store.comp
-        compat_quad.vert compat_quad.frag compat_quad_clip.vert compat_quad_clip.frag)
+        compat_quad.vert compat_quad.frag compat_quad_clip.vert compat_quad_clip.frag compat_vertex_overlay.vert
+        compat_vertex_sprite.vert)
     string(REPLACE "." "_" SHADER_NAME ${SHADER})
     string(TOUPPER ${SHADER_NAME} SHADER_SYMBOL)
     set(SHADER_HEADER ${DCP_COMPAT_SHADER_DIR}/${SHADER_NAME}.h)

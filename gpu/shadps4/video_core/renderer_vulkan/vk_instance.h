@@ -11,6 +11,7 @@
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 
 #define TRACY_VK_USE_SYMBOL_TABLE
 #include <tracy/TracyVulkan.hpp>
@@ -241,6 +242,12 @@ public:
     /// Returns true when VK_EXT_vertex_input_dynamic_state is supported.
     bool IsVertexInputDynamicState() const {
         return vertex_input_dynamic_state;
+    }
+
+    /// Where pipelines of this device take their vertex formats and strides from.
+    VertexInputRoute::Mode GetVertexInputMode() const {
+        return VertexInputRoute::Resolve(vertex_input_choice, vertex_input_dynamic_state,
+                                         IsExtendedDynamicStateSupported());
     }
 
     /// Returns true when VK_KHR_fragment_shader_barycentric is supported.
@@ -598,6 +605,7 @@ private:
     /// Dispatcher, fallbacks, queues and allocator of the created device.
     bool FinishDevice(std::span<const char* const> enabled_extensions, bool calibrated_timestamps);
     void LogCompatibility() const;
+    void LogVertexInput() const;
 
 private:
     vk::UniqueInstance instance;
@@ -645,6 +653,7 @@ private:
     bool dynamic_state_3{};
     bool depth_range_unrestricted{};
     bool vertex_input_dynamic_state{};
+    VertexInputRoute::Choice vertex_input_choice{};
     bool list_restart{};
     bool provoking_vertex{};
     bool provoking_vertex_mode_per_pipeline{true};

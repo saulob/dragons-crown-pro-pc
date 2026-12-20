@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
 namespace Serialization {
@@ -660,7 +661,10 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
         return false;
     }
 
-    fetch_shader_data = spec.fetch_shader_data;
+    // Only the vertex stage has one: a later stage must not drop it.
+    if (spec.fetch_shader_data) {
+        fetch_shader_data = spec.fetch_shader_data;
+    }
     return true;
 }
 
@@ -717,47 +721,10 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
     return true;
 }
 
-void GraphicsPipelineKey::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer key{ar};
-
-    key.Write(this, sizeof(*this));
-}
-
-bool GraphicsPipelineKey::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader key{ar};
-
-    key.Read(this, sizeof(*this));
-    return true;
-}
-
-void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer sdata{ar};
-
-    sdata.Write(&vertex_attributes, sizeof(vertex_attributes));
-    sdata.Write(&vertex_bindings, sizeof(vertex_bindings));
-    sdata.Write(&divisors, sizeof(divisors));
-    sdata.Write(multisampling);
-    sdata.Write(tcs);
-    sdata.Write(tes);
-    sdata.Write(fragment);
-    sdata.Write(geometry);
-}
-
-bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader sdata{ar};
-
-    sdata.Read(&vertex_attributes, sizeof(vertex_attributes));
-    sdata.Read(&vertex_bindings, sizeof(vertex_bindings));
-    sdata.Read(&divisors, sizeof(divisors));
-    sdata.Read(multisampling);
-    sdata.Read(tcs);
-    sdata.Read(tes);
-    sdata.Read(fragment);
-    sdata.Read(geometry);
-    return true;
-}
-
 bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
+    sel.infos.fill(nullptr);
+    sel.modules.fill(nullptr);
+    sel.fetch_shader.reset();
     sel.graphics_key.Deserialize(ar);
 
     GraphicsPipeline::SerializationSupport sdata{};
@@ -783,6 +750,10 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         }
     }
 
+    if (!VertexInputRoute::StoredInputsFit(sel.fetch_shader, instance.GetVertexInputMode(), sel.graphics_key, sdata)) {
+        return false;
+    }
+
     std::unique_ptr<GraphicsPipeline> pipeline;
     try {
         pipeline = std::make_unique<GraphicsPipeline>(
@@ -790,6 +761,7 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true);
     } catch (const PipelineCreationFailed& error) {
         LOG_WARNING(Render_Vulkan, "Pipeline warm-up: {}; left to the game", error.what());
+        PipelineCachePolicy::ReportFailure(PipelineCachePolicy::FailureAction::DropCachedEntry, error.what());
         Storage::DataBase::Instance().Remove(
             Storage::BlobType::PipelineKey,
             GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(sel.graphics_key)));
@@ -1179,6 +1151,12 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
         }
         entry.stages[i] = stage;
     }
+    const auto& vertex = entry.stages[u32(Shader::SwStage::Vertex)];
+    if (!entry.compute && vertex && vertex->module &&
+        !VertexInputRoute::StoredInputsFit(vertex->fetch, instance.GetVertexInputMode(), entry.graphics_key,
+                                           entry.sdata)) {
+        return skip();
+    }
     entry.queued = std::chrono::steady_clock::now();
     warm.read.Push(std::move(entry));
 }
@@ -1283,7 +1261,9 @@ void PipelineCache::PumpWarmUp() {
                 usable = stage.info != nullptr;
                 infos[i] = stage.info;
                 modules[i] = stage.result;
-                fetch = stage.fetch; // the blocking load keeps the last stage's too
+                if (stage.fetch) {
+                    fetch = stage.fetch;
+                }
             }
         }
         if (!usable) {
@@ -1313,6 +1293,8 @@ void PipelineCache::PumpWarmUp() {
                 } catch (const PipelineCreationFailed& error) {
                     LOG_WARNING(Render_Vulkan, "Pipeline warm-up: {}; left to the game",
                                 error.what());
+                    PipelineCachePolicy::ReportFailure(PipelineCachePolicy::FailureAction::DropCachedEntry,
+                                                       error.what());
                     Storage::DataBase::Instance().Remove(
                         Storage::BlobType::PipelineKey,
                         GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(graphics_key)));
@@ -1418,27 +1400,6 @@ bool Info::Deserialize(Serialization::Archive& ar) {
     info.Read(flattened_ud_buf);
 
     return srt_info.Deserialize(ar);
-}
-
-void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer fetch{ar};
-    ar.Grow(6 + attributes.size() * sizeof(VertexAttribute));
-
-    fetch.Write(size);
-    fetch.Write(vertex_offset_sgpr);
-    fetch.Write(instance_offset_sgpr);
-    fetch.Write(attributes);
-}
-
-bool Gcn::FetchShaderData::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader fetch{ar};
-
-    fetch.Read(size);
-    fetch.Read(vertex_offset_sgpr);
-    fetch.Read(instance_offset_sgpr);
-    fetch.Read(attributes);
-
-    return true;
 }
 
 void PersistentSrtInfo::Serialize(Serialization::Archive& ar) const {

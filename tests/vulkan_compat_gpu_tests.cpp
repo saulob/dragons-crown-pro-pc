@@ -2,6 +2,7 @@
 // caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote,
 // including rect and quad lists drawn through the renderer's generated tessellation and geometry shaders.
 // Validation layer errors fail a scenario when the layer is installed; no usable device reports SKIPPED.
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +13,10 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -37,9 +41,13 @@
 #include "compat_quad_frag.h"
 #include "compat_quad_vert.h"
 #include "compat_store_comp.h"
+#include "compat_vertex_overlay_vert.h"
+#include "compat_vertex_sprite_vert.h"
 #include "fault_buffer_process_comp.h"
 #include "video_core/buffer_cache/fault_report.h"
 #include "video_core/renderer_vulkan/vk_quad_list_route.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_emit.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -981,6 +989,534 @@ void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore tim
     DestroyQuadRig(rig);
 }
 
+/// One vertex as the menu's draws read it: a position, texture coordinates and an 8-bit color, 32 bytes apart.
+struct LayoutVertex {
+    std::array<float, 3> position;
+    std::array<float, 2> uv;
+    std::array<u8, 4> color;
+    std::array<u16, 4> wide_color;
+};
+static_assert(sizeof(LayoutVertex) == 32);
+
+struct SceneQuad {
+    vk::Rect2D area;
+    u32 stride;
+    std::array<u8, 4> color;
+    std::array<u8, 4> wide_color;
+};
+
+struct SceneDraw {
+    u32 quad;
+    bool sprite; // the sprite's shader, else the overlay's
+    bool quad_list; // through the generated tessellation stages, else a triangle fan
+    bool blend = false;
+    bool wide = false; // reads the 16-bit color
+};
+
+struct Scene {
+    const char* name;
+    std::vector<SceneQuad> quads;
+    std::vector<SceneDraw> draws;
+};
+
+using ScenePixels = std::array<std::array<float, 4>, Gpu::kSize * Gpu::kSize>;
+
+constexpr u32 kSceneFrames = 32;
+constexpr std::array<u8, 4> kOverlayColor{16, 24, 49, 160};
+
+vk::Rect2D CellArea(u32 cell) {
+    constexpr u32 size = Gpu::kSize / 4;
+    return {{s32(cell % 4 * size), s32(cell / 4 * size)}, {size, size}};
+}
+
+std::array<u8, 4> CellColor(u32 cell) {
+    return {u8(40 + cell * 8), u8(200 - cell * 8), u8(cell * 16), u8(255 - cell * 4)};
+}
+
+std::array<u8, 4> Inverted(const std::array<u8, 4>& color) {
+    return {u8(255 - color[0]), u8(255 - color[1]), u8(255 - color[2]), u8(255 - color[3] / 2)};
+}
+
+std::vector<SceneQuad> CellQuads(u32 even_stride, u32 odd_stride) {
+    std::vector<SceneQuad> quads;
+    for (u32 cell = 0; cell < 16; ++cell) {
+        quads.push_back({CellArea(cell), cell % 2 ? odd_stride : even_stride, CellColor(cell),
+                         Inverted(CellColor(cell))});
+    }
+    return quads;
+}
+
+/// The draws around the translucent menu overlay of Issue #84, and the state changes that could break them.
+std::vector<Scene> VertexInputScenes() {
+    const vk::Rect2D full{{0, 0}, {Gpu::kSize, Gpu::kSize}};
+    const SceneQuad overlay{full, 32, kOverlayColor, Inverted(kOverlayColor)};
+    const SceneQuad backdrop{full, 32, {220, 190, 120, 255}, {0, 0, 0, 255}};
+    std::vector<Scene> scenes;
+
+    Scene alternating{"alternating incompatible layouts", CellQuads(48, 32), {}};
+    for (u32 round = 0; round < 4; ++round) {
+        for (u32 cell = 0; cell < 16; ++cell) {
+            alternating.draws.push_back({.quad = cell, .sprite = cell % 2 != 0, .quad_list = cell % 2 == 0});
+        }
+    }
+    scenes.push_back(std::move(alternating));
+
+    Scene strides{"one shader, two strides", CellQuads(32, 64), {}};
+    Scene formats{"one shader, two color formats", CellQuads(32, 32), {}};
+    Scene reread{"one buffer read two ways", CellQuads(32, 32), {}};
+    Scene replay{"two draws replayed without other state", CellQuads(32, 48), {}};
+    for (u32 cell = 0; cell < 16; ++cell) {
+        const bool odd = cell % 2 != 0;
+        strides.draws.push_back({.quad = cell, .sprite = false, .quad_list = true});
+        formats.draws.push_back({.quad = cell, .sprite = false, .quad_list = true, .wide = odd});
+        reread.draws.push_back({.quad = cell, .sprite = odd, .quad_list = !odd, .wide = odd});
+        reread.draws.push_back({.quad = cell, .sprite = !odd, .quad_list = odd, .blend = true, .wide = !odd});
+        replay.draws.push_back({.quad = cell % 2, .sprite = odd, .quad_list = !odd});
+    }
+    scenes.push_back(std::move(strides));
+    scenes.push_back(std::move(formats));
+    scenes.push_back(std::move(reread));
+    scenes.push_back(std::move(replay));
+
+    Scene menu{"translucent overlay between sprites", CellQuads(32, 32), {}};
+    menu.quads.push_back(overlay);
+    for (u32 cell = 0; cell < 16; ++cell) {
+        menu.draws.push_back({.quad = cell, .sprite = true, .quad_list = false});
+    }
+    menu.draws.push_back({.quad = 16, .sprite = false, .quad_list = true, .blend = true});
+    for (u32 cell = 5; cell < 11; ++cell) {
+        menu.draws.push_back({.quad = cell, .sprite = true, .quad_list = false, .blend = true});
+    }
+    scenes.push_back(std::move(menu));
+
+    scenes.push_back({"triangle fan, then quad list",
+                      {backdrop, overlay},
+                      {{.quad = 0, .sprite = true, .quad_list = false},
+                       {.quad = 1, .sprite = false, .quad_list = true, .blend = true}}});
+    scenes.push_back({"quad list, then triangle fan",
+                      {backdrop, overlay},
+                      {{.quad = 0, .sprite = false, .quad_list = true},
+                       {.quad = 1, .sprite = true, .quad_list = false, .blend = true}}});
+    return scenes;
+}
+
+/// Changes every frame, so a pixel left over from another frame shows.
+std::array<u8, 4> SceneClearColor(u32 frame) {
+    return {u8(frame * 37), u8(255 - frame * 5), u8(frame * 91), 255};
+}
+
+/// What the frame must hold, computed from the vertex data alone.
+ScenePixels ReferencePixels(const Scene& scene, u32 frame) {
+    ScenePixels pixels;
+    const std::array<u8, 4> clear = SceneClearColor(frame);
+    pixels.fill({float(clear[0]), float(clear[1]), float(clear[2]), float(clear[3])});
+    for (const SceneDraw& draw : scene.draws) {
+        const SceneQuad& quad = scene.quads[draw.quad];
+        const std::array<u8, 4>& color = draw.wide ? quad.wide_color : quad.color;
+        const float alpha = draw.blend ? float(color[3]) / 255.0f : 1.0f;
+        for (u32 y = 0; y < quad.area.extent.height; ++y) {
+            for (u32 x = 0; x < quad.area.extent.width; ++x) {
+                auto& pixel = pixels[(u32(quad.area.offset.y) + y) * Gpu::kSize + u32(quad.area.offset.x) + x];
+                for (u32 i = 0; i < 4; ++i) {
+                    pixel[i] = std::round(float(color[i]) * alpha + pixel[i] * (1.0f - alpha));
+                }
+            }
+        }
+    }
+    return pixels;
+}
+
+/// Draws scenes through the renderer's own vertex input calls (vk_vertex_input_emit.h), one mode at a time.
+class SceneRenderer {
+public:
+    SceneRenderer(QuadRig& rig_, Vulkan::VertexInputRoute::Mode mode_, bool tessellation_)
+        : rig{rig_}, device{rig_.gpu.device}, mode{mode_}, tessellation{tessellation_} {
+        using Shader::Backend::SPIRV::AuxShaderType;
+        using Shader::Backend::SPIRV::EmitAuxilaryTessShader;
+        constexpr u32 kSpirv13 = 0x00010300;
+        const auto fs = QuadFragmentInputs(false);
+        overlay_vert = rig.gpu.Module(COMPAT_VERTEX_OVERLAY_VERT);
+        sprite_vert = rig.gpu.Module(COMPAT_VERTEX_SPRITE_VERT);
+        if (tessellation) {
+            control = rig.gpu.Module(EmitAuxilaryTessShader(AuxShaderType::QuadListTCS, fs, kSpirv13));
+            evaluation = rig.gpu.Module(EmitAuxilaryTessShader(AuxShaderType::PassthroughTES, fs, kSpirv13));
+        }
+        cache = device.createPipelineCache({}).value;
+    }
+
+    SceneRenderer(const SceneRenderer&) = delete;
+    SceneRenderer& operator=(const SceneRenderer&) = delete;
+
+    ~SceneRenderer() {
+        DestroyPipelines();
+        device.destroyPipelineCache(cache);
+        for (const vk::ShaderModule module : {overlay_vert, sprite_vert, control, evaluation}) {
+            device.destroyShaderModule(module);
+        }
+    }
+
+    /// The wrong pixels of every frame; half way, the pipelines are built again from the saved driver cache.
+    u32 Run(const Scene& scene) {
+        Buffer vertices = Upload(scene);
+        u32 wrong = 0;
+        for (u32 frame = 0; frame < kSceneFrames; ++frame) {
+            if (frame == kSceneFrames / 2) {
+                ReloadCache();
+            }
+            DrawFrame(scene, vertices.buffer, frame);
+            wrong += Compare(scene, frame, wrong == 0);
+        }
+        rig.gpu.Destroy(vertices);
+        return wrong;
+    }
+
+private:
+    using Mode = Vulkan::VertexInputRoute::Mode;
+
+    struct Layout {
+        std::vector<vk::VertexInputBindingDescription2EXT> bindings;
+        std::vector<vk::VertexInputAttributeDescription2EXT> attributes;
+        std::vector<vk::DeviceSize> offsets;
+        std::vector<vk::DeviceSize> strides;
+    };
+
+    /// One binding per attribute over the same memory, like a guest fetch shader.
+    static Layout MakeLayout(const SceneDraw& draw, u32 stride) {
+        Layout out;
+        const auto add = [&](vk::Format format, std::size_t offset) {
+            const u32 slot = u32(out.bindings.size());
+            out.bindings.push_back({.binding = slot,
+                                    .stride = stride,
+                                    .inputRate = vk::VertexInputRate::eVertex,
+                                    .divisor = 1});
+            out.attributes.push_back({.location = slot, .binding = slot, .format = format, .offset = 0});
+            out.offsets.push_back(offset);
+            out.strides.push_back(stride);
+        };
+        add(vk::Format::eR32G32B32Sfloat, offsetof(LayoutVertex, position));
+        if (draw.sprite) {
+            add(vk::Format::eR32G32Sfloat, offsetof(LayoutVertex, uv));
+        }
+        add(draw.wide ? vk::Format::eR16G16B16A16Uint : vk::Format::eR8G8B8A8Uint,
+            draw.wide ? offsetof(LayoutVertex, wide_color) : offsetof(LayoutVertex, color));
+        return out;
+    }
+
+    bool Patches(const SceneDraw& draw) const {
+        return draw.quad_list && tessellation;
+    }
+
+    Buffer Upload(const Scene& scene) {
+        size = 0;
+        bases.clear();
+        for (const SceneQuad& quad : scene.quads) {
+            bases.push_back(size);
+            size += vk::DeviceSize{quad.stride} * 4;
+        }
+        const Buffer vertices = rig.gpu.MakeBuffer(size, vk::BufferUsageFlagBits::eVertexBuffer);
+        std::memset(vertices.mapped, 0x5a, size);
+        for (std::size_t i = 0; i < scene.quads.size(); ++i) {
+            const SceneQuad& quad = scene.quads[i];
+            const auto ndc = [](u32 pixel) { return float(pixel) / float(Gpu::kSize) * 2.0f - 1.0f; };
+            const u32 left = u32(quad.area.offset.x);
+            const u32 top = u32(quad.area.offset.y);
+            for (u32 corner = 0; corner < 4; ++corner) {
+                const u32 x = left + (corner == 1 || corner == 2 ? quad.area.extent.width : 0);
+                const u32 y = top + (corner >= 2 ? quad.area.extent.height : 0);
+                const LayoutVertex vertex{
+                    .position = {ndc(x), ndc(y), 0.5f},
+                    .uv = {1.0f, 1.0f},
+                    .color = quad.color,
+                    .wide_color = {quad.wide_color[0], quad.wide_color[1], quad.wide_color[2], quad.wide_color[3]}};
+                std::memcpy(static_cast<u8*>(vertices.mapped) + bases[i] + corner * quad.stride, &vertex,
+                            sizeof(vertex));
+            }
+        }
+        return vertices;
+    }
+
+    vk::Pipeline Pipeline(const SceneDraw& draw, u32 stride) {
+        const bool fixed_format = mode != Mode::Dynamic;
+        const auto key = std::make_tuple(draw.sprite, draw.quad_list, draw.blend, fixed_format && draw.wide,
+                                         mode == Mode::Fixed ? stride : 0u);
+        const auto [it, created] = pipelines.try_emplace(key);
+        if (created) {
+            it->second = CreatePipeline(draw, stride);
+        }
+        return it->second;
+    }
+
+    vk::Pipeline CreatePipeline(const SceneDraw& draw, u32 stride) {
+        const bool patches = Patches(draw);
+        std::vector<vk::PipelineShaderStageCreateInfo> stages{{.stage = vk::ShaderStageFlagBits::eVertex,
+                                                               .module = draw.sprite ? sprite_vert : overlay_vert,
+                                                               .pName = "main"}};
+        if (patches) {
+            stages.push_back(
+                {.stage = vk::ShaderStageFlagBits::eTessellationControl, .module = control, .pName = "main"});
+            stages.push_back(
+                {.stage = vk::ShaderStageFlagBits::eTessellationEvaluation, .module = evaluation, .pName = "main"});
+        }
+        stages.push_back({.stage = vk::ShaderStageFlagBits::eFragment, .module = rig.frag[0], .pName = "main"});
+
+        const Layout layout = MakeLayout(draw, stride);
+        std::vector<vk::VertexInputBindingDescription> bindings;
+        std::vector<vk::VertexInputAttributeDescription> attributes;
+        for (const auto& binding : layout.bindings) {
+            bindings.push_back(
+                {.binding = binding.binding, .stride = binding.stride, .inputRate = binding.inputRate});
+        }
+        for (const auto& attribute : layout.attributes) {
+            attributes.push_back({.location = attribute.location,
+                                  .binding = attribute.binding,
+                                  .format = attribute.format,
+                                  .offset = attribute.offset});
+        }
+        const vk::PipelineVertexInputStateCreateInfo vertex_input{
+            .vertexBindingDescriptionCount = u32(bindings.size()),
+            .pVertexBindingDescriptions = bindings.data(),
+            .vertexAttributeDescriptionCount = u32(attributes.size()),
+            .pVertexAttributeDescriptions = attributes.data()};
+        const vk::PipelineInputAssemblyStateCreateInfo assembly{
+            .topology = patches ? vk::PrimitiveTopology::ePatchList : vk::PrimitiveTopology::eTriangleFan};
+        const vk::PipelineTessellationStateCreateInfo tess{.patchControlPoints = 4};
+        const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
+        const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone,
+                                                              .lineWidth = 1.0f};
+        const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+        const vk::PipelineColorBlendAttachmentState blend{
+            .blendEnable = draw.blend,
+            .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+            .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+            .colorBlendOp = vk::BlendOp::eAdd,
+            .srcAlphaBlendFactor = vk::BlendFactor::eSrcAlpha,
+            .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+            .alphaBlendOp = vk::BlendOp::eAdd,
+            .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                              vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+        const vk::PipelineColorBlendStateCreateInfo blending{.attachmentCount = 1, .pAttachments = &blend};
+        std::vector<vk::DynamicState> dynamic_states{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+        if (const auto state = Vulkan::VertexInputRoute::PipelineDynamicState(mode, !bindings.empty())) {
+            dynamic_states.push_back(*state);
+        }
+        const vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = u32(dynamic_states.size()),
+                                                         .pDynamicStates = dynamic_states.data()};
+        const vk::Format color_format = vk::Format::eR8G8B8A8Unorm;
+        const vk::PipelineRenderingCreateInfo rendering{.colorAttachmentCount = 1,
+                                                        .pColorAttachmentFormats = &color_format};
+        const vk::GraphicsPipelineCreateInfo info{
+            .pNext = &rendering,
+            .stageCount = u32(stages.size()),
+            .pStages = stages.data(),
+            .pVertexInputState = mode == Mode::Dynamic ? nullptr : &vertex_input,
+            .pInputAssemblyState = &assembly,
+            .pTessellationState = patches ? &tess : nullptr,
+            .pViewportState = &viewport,
+            .pRasterizationState = &raster,
+            .pMultisampleState = &multisample,
+            .pColorBlendState = &blending,
+            .pDynamicState = &dynamic,
+            .layout = rig.layout,
+        };
+        const auto [result, pipeline] = device.createGraphicsPipeline(cache, info);
+        CHECK(result == vk::Result::eSuccess);
+        return pipeline;
+    }
+
+    void DestroyPipelines() {
+        for (const auto& [key, pipeline] : pipelines) {
+            device.destroyPipeline(pipeline);
+        }
+        pipelines.clear();
+    }
+
+    void ReloadCache() {
+        const auto [result, data] = device.getPipelineCacheData(cache);
+        CHECK(result == vk::Result::eSuccess);
+        DestroyPipelines();
+        device.destroyPipelineCache(cache);
+        cache = device.createPipelineCache({.initialDataSize = data.size(), .pInitialData = data.data()}).value;
+    }
+
+    void RecordDraws(vk::CommandBuffer cmd, const Scene& scene, vk::Buffer vertices) {
+        namespace Route = Vulkan::VertexInputRoute;
+        vk::Pipeline bound{};
+        for (const SceneDraw& draw : scene.draws) {
+            const u32 stride = scene.quads[draw.quad].stride;
+            const vk::Pipeline pipeline = Pipeline(draw, stride);
+            if (pipeline != bound) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+                bound = pipeline;
+            }
+            Layout layout = MakeLayout(draw, stride);
+            for (vk::DeviceSize& offset : layout.offsets) {
+                offset += bases[draw.quad];
+            }
+            if (mode == Mode::Dynamic) {
+                Route::SetLayout(cmd, layout.bindings, layout.attributes);
+            }
+            const std::vector<vk::Buffer> buffers(layout.offsets.size(), vertices);
+            std::vector<vk::DeviceSize> sizes;
+            for (const vk::DeviceSize offset : layout.offsets) {
+                sizes.push_back(size - offset);
+            }
+            Route::BindStreams(cmd, mode,
+                               {.buffers = buffers,
+                                .offsets = layout.offsets,
+                                .sizes = sizes,
+                                .strides = layout.strides});
+            cmd.draw(4, 1, 0, 0);
+        }
+    }
+
+    void DrawFrame(const Scene& scene, vk::Buffer vertices, u32 frame) {
+        const vk::CommandBuffer cmd =
+            device.allocateCommandBuffers({.commandPool = rig.pool, .commandBufferCount = 1}).value.front();
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+                vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eNone,
+                vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentRead);
+        const std::array<u8, 4> clear = SceneClearColor(frame);
+        const std::array<float, 4> clear_color{float(clear[0]) / 255.0f, float(clear[1]) / 255.0f,
+                                               float(clear[2]) / 255.0f, float(clear[3]) / 255.0f};
+        const vk::RenderingAttachmentInfo color_attachment{.imageView = rig.color.view,
+                                                           .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                                                           .loadOp = vk::AttachmentLoadOp::eClear,
+                                                           .storeOp = vk::AttachmentStoreOp::eStore,
+                                                           .clearValue = {.color = {.float32 = clear_color}}};
+        cmd.beginRendering({.renderArea = {{0, 0}, {Gpu::kSize, Gpu::kSize}},
+                            .layerCount = 1,
+                            .colorAttachmentCount = 1,
+                            .pColorAttachments = &color_attachment});
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, rig.layout, 0, rig.set, nullptr);
+        cmd.setViewport(0, vk::Viewport{0, 0, float(Gpu::kSize), float(Gpu::kSize), 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, {Gpu::kSize, Gpu::kSize}});
+        const std::array<s32, 2> push{s32(kQuadColors), 0};
+        cmd.pushConstants(rig.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 8,
+                          push.data());
+        RecordDraws(cmd, scene, vertices);
+        cmd.endRendering();
+        Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+                vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+                vk::AccessFlagBits2::eTransferRead);
+        cmd.copyImageToBuffer(rig.color.image, vk::ImageLayout::eTransferSrcOptimal, rig.readback.buffer,
+                              vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                  .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                         .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        SubmitAndWait(rig, cmd);
+        device.freeCommandBuffers(rig.pool, cmd);
+    }
+
+    u32 Compare(const Scene& scene, u32 frame, bool report) {
+        const ScenePixels expected = ReferencePixels(scene, frame);
+        const auto* pixels = static_cast<const u8*>(rig.readback.mapped);
+        u32 wrong = 0;
+        for (u32 i = 0; i < expected.size(); ++i) {
+            const auto& e = expected[i];
+            const u8* p = pixels + i * 4;
+            if (SameColor(p, {u8(e[0]), u8(e[1]), u8(e[2]), u8(e[3])})) {
+                continue;
+            }
+            if (report && wrong == 0) {
+                std::printf("  %s: frame %u, pixel %u,%u is %u,%u,%u,%u, expected %.0f,%.0f,%.0f,%.0f\n", scene.name,
+                            frame, i % Gpu::kSize, i / Gpu::kSize, unsigned(p[0]), unsigned(p[1]), unsigned(p[2]),
+                            unsigned(p[3]), double(e[0]), double(e[1]), double(e[2]), double(e[3]));
+            }
+            ++wrong;
+        }
+        return wrong;
+    }
+
+    QuadRig& rig;
+    vk::Device device;
+    Mode mode;
+    bool tessellation;
+    vk::ShaderModule overlay_vert{};
+    vk::ShaderModule sprite_vert{};
+    vk::ShaderModule control{};
+    vk::ShaderModule evaluation{};
+    vk::PipelineCache cache{};
+    std::map<std::tuple<bool, bool, bool, bool, u32>, vk::Pipeline> pipelines;
+    std::vector<vk::DeviceSize> bases;
+    vk::DeviceSize size = 0;
+};
+
+bool HasVertexInputDynamicState(vk::PhysicalDevice physical) {
+    const auto extensions = physical.enumerateDeviceExtensionProperties().value;
+    if (std::none_of(extensions.begin(), extensions.end(), [](const vk::ExtensionProperties& extension) {
+            return std::strcmp(extension.extensionName, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) == 0;
+        })) {
+        return false;
+    }
+    vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT dynamic_input{};
+    vk::PhysicalDeviceFeatures2 features{.pNext = &dynamic_input};
+    physical.getFeatures2(&features);
+    return dynamic_input.vertexInputDynamicState;
+}
+
+struct VertexInputTally {
+    u32 scenarios = 0;
+    u32 failures = 0;
+};
+VertexInputTally g_vertex_input;
+
+/// Issue #84: every vertex input mode this device can run has to draw the scenes right. On a device that gets fixed
+/// vertex input, the dynamic result is only printed: a mismatch there reproduces the driver's defect.
+void TestVertexInputScenes(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick, const DeviceInfo& info,
+                           bool extended_dynamic_state, bool tessellation) {
+    namespace Route = Vulkan::VertexInputRoute;
+    const int failures_before = g_failures;
+    vk::PhysicalDeviceDriverProperties driver{};
+    if (info.EffectiveVersion() >= Api12 || info.Has(Ext::DriverProperties)) {
+        vk::PhysicalDeviceProperties2 properties{.pNext = &driver};
+        gpu.physical.getProperties2(&properties);
+    }
+    const Route::Choice choice = Route::Choose({.windows = Route::kWindowsHost,
+                                                .vendor_id = gpu.physical.getProperties().vendorID,
+                                                .driver_id = u32(driver.driverID),
+                                                .name = info.name},
+                                               "");
+    const bool extension = HasVertexInputDynamicState(gpu.physical);
+    const Route::Mode chosen = Route::Resolve(choice, extension, extended_dynamic_state);
+
+    QuadRig rig{gpu, pool, timeline, tick};
+    CreateQuadRig(rig);
+    const auto scenes = VertexInputScenes();
+    const auto run = [&](Route::Mode mode, const char* name, bool available) {
+        if (!available) {
+            std::printf("  vertex input %s: not supported by this device\n", name);
+            return;
+        }
+        SceneRenderer renderer{rig, mode, tessellation};
+        u32 wrong = 0;
+        for (const Scene& scene : scenes) {
+            const u32 pixels = renderer.Run(scene);
+            if (pixels != 0) {
+                std::printf("  vertex input %s, %s: %u wrong pixel(s)\n", name, scene.name, pixels);
+            }
+            wrong += pixels;
+        }
+        const bool avoided = choice.fixed && mode != Route::Mode::Fixed;
+        std::printf("  vertex input %s: %u scenes, %u frames each, %u wrong pixel(s)%s%s\n", name,
+                    unsigned(scenes.size()), kSceneFrames, wrong, mode == chosen ? ", used by the renderer" : "",
+                    avoided ? ", avoided on this driver" : "");
+        CHECK(avoided || wrong == 0);
+    };
+    run(Route::Mode::Fixed, "fixed", true);
+    run(Route::Mode::DynamicStrides, "dynamic strides", extended_dynamic_state);
+    run(Route::Mode::Dynamic, "dynamic", extension);
+    DestroyQuadRig(rig);
+    ++g_vertex_input.scenarios;
+    g_vertex_input.failures += u32(g_failures - failures_before);
+}
+
 /// Push descriptor calls (emulated or native) on one command buffer recorded twice.
 void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
     const vk::Device device = gpu.device;
@@ -1595,6 +2131,15 @@ bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 fam
     if (decision.sync == SyncPath::Khr) {
         add(sync2);
     }
+    vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT dynamic_input{.vertexInputDynamicState = true};
+    if (HasVertexInputDynamicState(physical)) {
+        extensions.push_back(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+        add(dynamic_input);
+    }
+    vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_state{.extendedDynamicState = true};
+    if (decision.extended_dynamic_state) {
+        add(dynamic_state);
+    }
     const vk::DeviceCreateInfo info{.pNext = &base,
                                     .queueCreateInfoCount = 1,
                                     .pQueueCreateInfos = &queue,
@@ -1719,6 +2264,8 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                 }
                 TestQuadListInterpolation(gpu, pool, timeline, tick, chosen.getFeatures().tessellationShader,
                                           chosen.getFeatures().geometryShader);
+                TestVertexInputScenes(gpu, pool, timeline, tick, info, decision.extended_dynamic_state,
+                                      chosen.getFeatures().tessellationShader);
                 TestDescriptors(gpu, pool, timeline, tick);
                 TestFaultReport(gpu, pool, timeline, tick);
                 if (chosen.getFeatures().shaderInt64) {
@@ -1823,6 +2370,7 @@ int main() {
     TestSyntheticDispatchValidation();
     vk::detail::DynamicLoader loader;
     if (!loader.success()) {
+        std::printf("GROUP|vertex-input-gpu|SKIPPED\n");
         std::printf("vulkan compat gpu tests: SKIPPED (no Vulkan loader)\n");
         return 0;
     }
@@ -1850,6 +2398,9 @@ int main() {
             break;
         }
     }
+    std::printf("GROUP|vertex-input-gpu|%s\n", g_vertex_input.failures != 0    ? "FAIL"
+                                               : g_vertex_input.scenarios != 0 ? "PASS"
+                                                                               : "SKIPPED");
     std::printf("vulkan compat gpu tests: %d scenarios, %d passed, %d failed, %d skipped; %d checks, %d failed\n",
                 int(std::size(scenarios)), passed, failed, skipped, g_checks, g_failures);
     return failed || g_failures ? 1 : 0;

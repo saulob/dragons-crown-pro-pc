@@ -32,6 +32,8 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_emit.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 
@@ -100,17 +102,19 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
             .quad_effective = QuadListRoute::Key(QuadListRoute::Effective(
                 QuadListRoute::Requested(), instance.IsGeometryStageSupported())),
         });
-        std::printf("Issue84 diag: active vendor=%#06x feedback_layout_only=%s "
-                    "provoking_per_pipeline=%s depth_bounds=%s tessellation=%s geometry=%s "
-                    "rect_lists=tessellation quad_lists=%s\n",
-                    instance.GetVendorID(),
-                    instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable() ? "yes" : "no",
-                    instance.IsProvokingVertexModePerPipelineSupported() ? "yes" : "no",
-                    instance.IsDepthBoundsSupported() ? "yes" : "no",
-                    instance.IsTessellationSupported() ? "yes" : "no",
-                    instance.IsGeometryStageSupported() ? "yes" : "no",
-                    QuadListRoute::Name(QuadListRoute::Effective(
-                        QuadListRoute::Requested(), instance.IsGeometryStageSupported())));
+        const auto active = DcpIssue84Diag::FormatActive({
+            .vendor_id = instance.GetVendorID(),
+            .device_id = instance.GetDeviceID(),
+            .dynamic_vertex_input = instance.IsVertexInputDynamicState(),
+            .feedback_layout_only = instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable(),
+            .provoking_per_pipeline = instance.IsProvokingVertexModePerPipelineSupported(),
+            .depth_bounds = instance.IsDepthBoundsSupported(),
+            .tessellation = instance.IsTessellationSupported(),
+            .geometry = instance.IsGeometryStageSupported(),
+            .quad_lists = QuadListRoute::Name(QuadListRoute::Effective(
+                QuadListRoute::Requested(), instance.IsGeometryStageSupported())),
+        });
+        std::printf("%s\n", active.c_str());
     }
     if (QuadListRoute::Requested() != QuadListRoute::Route::Tessellation) {
         std::printf("Quad lists: %s route requested, using %s\n",
@@ -1753,17 +1757,17 @@ void Rasterizer::EmitVertexBuffers() {
     // dcp: only the used entries go into the recording chunk (the static vectors hold 32 of
     // each: ~3 KiB copied per draw).
     auto& v = vertex_binds;
-    const bool dynamic_input = instance.IsVertexInputDynamicState();
+    const auto mode = instance.GetVertexInputMode();
     const u32 num_buffers = v.num_buffers;
     scheduler.ReserveRecordData(
         v.bindings.size() * sizeof(v.bindings[0]) + v.attributes.size() * sizeof(v.attributes[0]) +
         num_buffers * (sizeof(vk::Buffer) + 3 * sizeof(vk::DeviceSize)) + 128);
-    if (dynamic_input) {
+    if (mode == VertexInputRoute::Mode::Dynamic) {
         scheduler.Record([bindings = scheduler.RecordData(std::span<const vk::VertexInputBindingDescription2EXT>{v.bindings.data(), v.bindings.size()}),
                           attributes = scheduler.RecordData(std::span<const vk::VertexInputAttributeDescription2EXT>{
                               v.attributes.data(), v.attributes.size()})](
                              vk::CommandBuffer cmdbuf) {
-            cmdbuf.setVertexInputEXT(bindings, attributes);
+            VertexInputRoute::SetLayout(cmdbuf, bindings, attributes);
         });
     }
     if (num_buffers == 0) {
@@ -1771,17 +1775,16 @@ void Rasterizer::EmitVertexBuffers() {
     }
     const auto buffers = scheduler.RecordData(std::span<const vk::Buffer>{v.host_buffers.data(), num_buffers});
     const auto offsets = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_offsets.data(), num_buffers});
-    if (dynamic_input || !instance.IsExtendedDynamicStateSupported()) {
-        scheduler.Record([num_buffers, buffers, offsets](vk::CommandBuffer cmdbuf) {
-            cmdbuf.bindVertexBuffers(0, num_buffers, buffers.data(), offsets.data());
+    if (mode != VertexInputRoute::Mode::DynamicStrides) {
+        scheduler.Record([mode, buffers, offsets](vk::CommandBuffer cmdbuf) {
+            VertexInputRoute::BindStreams(cmdbuf, mode, {buffers, offsets});
         });
         return;
     }
     const auto sizes = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_sizes.data(), num_buffers});
     const auto strides = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_strides.data(), num_buffers});
-    scheduler.Record([num_buffers, buffers, offsets, sizes, strides](vk::CommandBuffer cmdbuf) {
-        cmdbuf.bindVertexBuffers2(0, num_buffers, buffers.data(), offsets.data(), sizes.data(),
-                                  strides.data());
+    scheduler.Record([mode, buffers, offsets, sizes, strides](vk::CommandBuffer cmdbuf) {
+        VertexInputRoute::BindStreams(cmdbuf, mode, {buffers, offsets, sizes, strides});
     });
 }
 
@@ -1798,7 +1801,6 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     auto& bindings = v.bindings;
     attributes.clear();
     bindings.clear();
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     VertexInputs<AmdGpu::Buffer> guest_buffers;
     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
     const auto& fetch = pipeline->GetFetchShader();
@@ -1825,7 +1827,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
         bindings.assign(ready->bindings, ready->bindings + ready->count);
         guest_buffers.assign(ready->buffers, ready->buffers + ready->count);
     } else {
-        pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
+        pipeline->GetVertexInputs(attributes, bindings, guest_buffers,
                                   regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
     }
 
@@ -1910,7 +1912,9 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
                                  ? buffer.GetSize()
                                  : (instance.IsNullDescriptorSupported() ? 0 : 4096));
         host_strides.push_back(buffer.base_address != 0 && buffer.GetSize() > 0
-                                   ? buffer.GetStride()
+                                   ? VertexInputRoute::StreamStride(
+                                         bindings[host_strides.size()], buffer.GetStride(),
+                                         instance.IsVertexAttributeDivisorSupported())
                                    : 0);
     }
 
@@ -3015,9 +3019,12 @@ void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_ind
     info.quad_route = static_cast<u8>(key.quad_list_triangles  ? QuadListRoute::Route::Triangles
                                       : key.quad_list_geometry ? QuadListRoute::Route::Geometry
                                                                : QuadListRoute::Route::Tessellation);
+    info.fixed_vertex_input = std::ranges::any_of(
+        key.vertex_buffer_formats, [](vk::Format format) { return format != vk::Format::eUndefined; });
     info.provoking_last = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
     info.first_use = issue84_diag.NotePipeline(info.pipeline_hash,
-                                               DcpIssue84Diag::IsTessEmulated(info.prim_type));
+                                               DcpIssue84Diag::IsTessEmulated(info.prim_type),
+                                               info.fixed_vertex_input);
     if (info.first_use) {
         FillIssue84PipelineSample(pipeline, info);
         const auto depth = LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format);
