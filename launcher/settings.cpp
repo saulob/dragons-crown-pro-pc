@@ -13,6 +13,9 @@
 
 #include "character_highlight_core.h"
 #include "dcp_comms.h"
+#ifndef __ANDROID__
+#include "dcp_displays.h"
+#endif
 #include "dcp_keyboard_player.h"
 #include "dcp_pad_assign.h"
 #include "dcp_keys.h"
@@ -46,6 +49,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kRenderResolutionKey, kNativeResolution},
     {kAspectRatioKey, kDefaultAspectRatio},
     {kTrueUltrawideKey, "0"},
+    {kTrueAspectRatioKey, "0"},
     {kCameraModeKey, "original"},
     {kCameraZoomKey, "dynamic"},
     {kGraphicsCardKey, ""},
@@ -258,7 +262,8 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
                            [&](const DcpResolution& resolution) { return value == resolution.key; });
     }
     if (key == kAspectRatioKey) {
-        return std::any_of(std::begin(dcp_aspect_ratios), std::end(dcp_aspect_ratios),
+        return dcp_aspect_is_auto(std::string(value).c_str()) ||
+               std::any_of(std::begin(dcp_aspect_ratios), std::end(dcp_aspect_ratios),
                            [&](const DcpAspectRatio& aspect) { return value == aspect.key; });
     }
     if (IsOnlineSetting(key)) {
@@ -500,6 +505,17 @@ bool LauncherWanted(bool game_ready, bool show_setting, bool shift_held, bool sk
     return !skip_once && (shift_held || show_setting);
 }
 
+bool AspectRatioIsAutomatic(const trg::SettingsStore& settings) {
+    return dcp_aspect_is_auto(settings.Get(kAspectRatioKey, kDefaultAspectRatio).c_str()) != 0;
+}
+
+bool TrueAspectRatioSetting(const LauncherSettings& settings) {
+    if (!settings.Has(kTrueAspectRatioKey)) {
+        return AspectRatioIsAutomatic(settings);
+    }
+    return settings.GetBool(kTrueAspectRatioKey, false);
+}
+
 } // namespace dcp
 
 extern "C" int dcp_render_resolution(const char* settings_file, const char* image_dir) {
@@ -511,14 +527,52 @@ extern "C" int dcp_render_resolution(const char* settings_file, const char* imag
     return dcp_resolution_index(settings.Get(kRenderResolutionKey, kNativeResolution).c_str());
 }
 
-extern "C" int dcp_aspect_ratio(const char* settings_file, const char* image_dir) {
+extern "C" int dcp_aspect_ratio_for(const char* settings_file, const char* image_dir, int display_width,
+                                    int display_height) {
     using namespace dcp;
     if (RestrictedToNativeResolution(BuildOfImageDir(image_dir))) {
         return 0;
     }
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
-    return dcp_aspect_index(settings.Get(kAspectRatioKey, kDefaultAspectRatio).c_str());
+    return dcp_aspect_resolve(settings.Get(kAspectRatioKey, kDefaultAspectRatio).c_str(), display_width, display_height);
 }
+
+extern "C" int dcp_aspect_ratio(const char* settings_file, const char* image_dir) {
+    return dcp_aspect_ratio_for(settings_file, image_dir, 0, 0);
+}
+
+extern "C" int dcp_aspect_ratio_is_auto(const char* settings_file, const char* image_dir) {
+    using namespace dcp;
+    if (RestrictedToNativeResolution(BuildOfImageDir(image_dir))) {
+        return 0;
+    }
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return AspectRatioIsAutomatic(settings) ? 1 : 0;
+}
+
+#ifndef __ANDROID__
+extern "C" int dcp_display_size(const char* settings_file, int* width, int* height) {
+    using namespace dcp;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    const bool video_was_ready = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    if (!video_was_ready && !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        return 0;
+    }
+    const std::vector<Display> displays = ListDisplays();
+    const Display* display = DisplayForSetting(displays, settings.GetInt(kMonitorKey, 1));
+    const bool known = display && display->bounds.w > 0 && display->bounds.h > 0;
+    if (known) {
+        if (width) *width = display->bounds.w;
+        if (height) *height = display->bounds.h;
+    }
+    if (!video_was_ready) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+    return known ? 1 : 0;
+}
+#endif
 
 extern "C" unsigned dcp_saved_cheats(const char* settings_file) {
     using namespace dcp;
@@ -587,6 +641,15 @@ extern "C" int dcp_true_ultrawide(const char* settings_file) {
     }
     const LauncherSettings settings(PathFromUtf8(settings_file));
     return settings.GetBool(kTrueUltrawideKey, false) ? 1 : 0;
+}
+
+extern "C" int dcp_true_aspect_ratio(const char* settings_file) {
+    using namespace dcp;
+    if (!settings_file || !*settings_file) {
+        return 0;
+    }
+    const LauncherSettings settings(PathFromUtf8(settings_file));
+    return TrueAspectRatioSetting(settings) ? 1 : 0;
 }
 
 extern "C" int dcp_camera_mode(const char* settings_file) {
@@ -767,6 +830,10 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     } else {
         line("Render resolution " + settings.Get(kRenderResolutionKey, kNativeResolution) + ", aspect ratio " +
              settings.Get(kAspectRatioKey, kDefaultAspectRatio) + ", True Ultrawide requested " + OnOff(ultrawide));
+    }
+    if (settings.GetBool(kTrueAspectRatioKey, false)) {
+        line(std::string("True Aspect Ratio requested on") +
+             (run ? std::string(", ") + (run->true_aspect_effective ? "in effect" : "not in effect") : std::string()));
     }
 
     const bool voices_supported = SupportsVoiceLanguage(build);

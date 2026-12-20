@@ -527,7 +527,8 @@ setting. The log has `performance hints:` lines (at most 24 per run) and the boo
 - **Aspect ratio and cutouts.** Phones are typically 19.5:9 to 21:9. The existing True Ultrawide and aspect handling
   ([GRAPHICS.md](GRAPHICS.md), "True Ultrawide") applies to these ratios; display cutouts and rounded corners need
   safe-area insets for the HUD and the launcher. Whether True Ultrawide is enabled by default on phones is decided in
-  phase 06.
+  phase 06. 4:3 and 16:10 handhelds and tablets use True Aspect Ratio ([GRAPHICS.md](GRAPHICS.md#true-aspect-ratio)): choose
+  the shape in the launcher's Display page, or leave Aspect Ratio on **Automatic (Match Display)**, which follows the screen in landscape.
 - **Render resolution.** The existing render-resolution setting is the main performance control on phones; a default
   below native resolution is expected.
 - **Refresh rate and pacing.** The game's native tick is 59.94 Hz. Phones often run at 90 or 120 Hz; the app should

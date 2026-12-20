@@ -585,7 +585,7 @@ rankings come from Online Play (Leaderboards below), with their own consent per 
   tick, or a cheat, multiplier or F10 action that changed a value during the session (the same sink that marks saves).
   A flag never clears, so turning a cheat off before the win does not make the attempt eligible. The Boss Battle copy is
   never marked and the campaign save is only marked by its own existing rule. Appearance, accessibility, frame rate,
-  resolution, Ultrawide, renderer and presentation options are not considered. Eligible means: save clean (0), nothing
+  resolution, aspect ratio, Ultrawide, renderer and presentation options are not considered. Eligible means: save clean (0), nothing
   during the attempt, and for a win a time of the current timing version that the wall clock allows (a fight cannot
   take longer in game time than in real time, with 5% and 2 s of slack). Unknown integrity is never eligible. A
   cooperative fight is eligible only when every player reported it and every report was eligible. Ineligible results
@@ -743,7 +743,7 @@ Editor changes and unknown integrity keep a result off the competitive boards. T
 on the lobby, whatever `CLEAN_ONLINE_REQUIRED` says (Character integrity below): a player with cheats or an edited save may still
 play online where the lobby allows it and read the boards while taking part, and none of their results ranks. The shared
 trophy collection stays apart from the clean competitive boards; cosmetic changes, graphics, accessibility,
-Vulkan, resolution, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
+Vulkan, resolution, aspect ratio, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
 not rank until that timing is confirmed in a real fight. Integrity flags are a signal from official clients, not
 tamper-proof anti-cheat.
 
@@ -884,7 +884,8 @@ one: its target and zoom still arrive from the host, the shared-camera clamp sti
 and enemies, map records and the off-screen tests still use it, so a player's camera choice cannot change what another
 PC simulates. Follow Player follows the one character this PC controls (as host or client); Character integrity,
 cheat detection, Combat Statistics, Boss Battle and the Leaderboards treat it as the visual setting it is, like True
-Ultrawide. A wider zoom shows more of the stage than the game's own view, as True Ultrawide does at 21:9 and 32:9.
+Ultrawide. A wider zoom shows more of the stage than the game's own view, as True Ultrawide does at 21:9 and 32:9 and
+True Aspect Ratio above and below at 16:10, 4:3 and 5:4.
 
 ### Character integrity
 
@@ -1235,7 +1236,7 @@ look, both ways:
 | Native class, colour preset and costume of the game | Shown everywhere (game state) |
 | Editor look: colours, hidden parts, Hide Helmet, Wizard Hood and Fighter Helmet styles, weapon and shield looks | This port only (`appearance`, recipe schema 1); others draw native |
 | Summer Collection costume | This port only; others draw the native costume |
-| Advanced Camera, True Ultrawide | Local view only; never sent |
+| Advanced Camera, True Ultrawide, True Aspect Ratio | Local view only; never sent |
 | Custom Sprite, Transmogrify | Not part of this port |
 
 A project that wants looks declares `appearance` and implements recipe schema 1 (Custom appearance online); a recipe it

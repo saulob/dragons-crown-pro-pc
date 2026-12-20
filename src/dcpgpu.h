@@ -103,6 +103,9 @@ uint64_t dcpgpu_latency_press_ns(void);
 /* 1 while the final presenter should black out the ultrawide side extensions for the frame being built: the real
  * loading/saving fade is drawn, or the fixed-screen transition fallback is active. Set once per guest frame. */
 void dcpgpu_ultrawide_side_mask(int wanted);
+/* The rows of the game's picture to show, as fractions of its height from the top; the rest is black. 0 and 1 show it
+ * all. Set once per guest frame on a target taller than 16:9 (True Aspect Ratio). */
+void dcpgpu_present_rows(float top, float bottom);
 /* One title menu update (the menu cursor, -1 when the scene is not the title's); presenter telemetry. */
 void dcpgpu_debug_title_tick(int cursor);
 

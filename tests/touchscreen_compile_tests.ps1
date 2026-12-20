@@ -2,7 +2,7 @@
 # objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. Prints
 # GROUP|<group>-compile|PASS or FAIL.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity', 'vulkan-renderer')][string]$Group = 'touchscreen')
+param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity', 'vulkan-renderer', 'aspect-ratio')][string]$Group = 'touchscreen')
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tools\_common.ps1')
@@ -68,6 +68,21 @@ $rendererUnits = @(
     @{ Source = 'gpu/shadps4/shader_recompiler/frontend/fetch_shader.cpp'; Target = 'dcpgpu' }
     @{ Source = 'launcher/incident_report.cpp'; Target = 'dcp_launcher_core' }
 )
+$aspectUnits = @(
+    @{ Source = 'src/advanced_camera.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/pass_points.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/ultrawide_hooks.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
+    @{ Source = 'src/dcp_touchscreen.c'; Target = 'dcp_keys' }
+    @{ Source = 'launcher/resolution.c'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/settings.cpp'; Target = 'dcp_launcher_core' }
+    @{ Source = 'launcher/launcher.cpp'; Target = 'dcp_launcher' }
+    @{ Source = 'gpu/shim/window.cpp'; Target = 'dcpgpu' }
+    @{ Source = 'gpu/shim/dcp_settings.cpp'; Target = 'dcpgpu' }
+    @{ Source = 'gpu/shim/dcp_options_menu.cpp'; Target = 'dcpgpu' }
+    @{ Source = "$vulkan/vk_presenter.cpp"; Target = 'dcpgpu' }
+    @{ Source = 'gpu/shadps4/video_core/renderer_opengl/gl_presenter.cpp'; Target = 'dcpgpu' }
+)
 $units = @(
     @{ Source = 'src/loader.c'; Target = 'dragons_crown_pro' }
     @{ Source = 'src/runtime_pad.c'; Target = 'dragons_crown_pro' }
@@ -81,6 +96,7 @@ if ($Group -eq 'build-parity') { $units = $parityUnits }
 if ($Group -eq 'ai-cooking') { $units = $cookingUnits }
 if ($Group -eq 'character-integrity') { $units = $integrityUnits }
 if ($Group -eq 'vulkan-renderer') { $units = $rendererUnits }
+if ($Group -eq 'aspect-ratio') { $units = $aspectUnits }
 
 $failures = 0
 $json = (& ninja -C $BuildDir -t compdb 2>$null | Out-String)

@@ -182,6 +182,10 @@ or saving fade, or the fixed-screen transition fallback below, is active for the
 `gpu/shim/dcp_ultrawide_sides.h`'s `SidesOf`, empty at 16:9 or narrower. The centre, and the crest or scene behind
 it, are untouched.
 
+On a target taller than 16:9 with True Aspect Ratio, `Presenter::PrepareFrame` blacks out the rows the game's world does not
+fill (`HiddenRows`) in the finished frame, after the post-process pass and before any path to the screen. The rows come from
+the game's hooks once per frame (`dcpgpu_present_rows`). The OpenGL presenter, which also serves Direct3D 11, does the same.
+
 Swapchain recreation (a window resize, F11, a display mode or VSync change) waits for the device under the queue submission
 lock, because the GPU command thread keeps submitting meanwhile. The overlay's redraw of the last frame takes that frame
 out of the free queue while it shows it, so the GPU thread can neither draw into it nor recreate it at a new window size.
@@ -326,12 +330,53 @@ match stays off on its own and the log line says which:
   plates, ornaments, menus, the fade's crest, text) and every y is left as it is. Each written polygon is remembered, so
   it is never extended twice whatever the animation's matrix, and a reloaded model is extended again.
 
+## True Aspect Ratio
+
+A target of 16:10, 4:3 or 5:4 squeezes the picture because the same two canvases, 812 × 456 and 1280 × 720, always cover
+the whole target. With `true_aspect_ratio` on, the canvases keep their width and shape and the target shows what lies above
+and below them (Vert+). Growth is the target's height per width over 16:9's, computed from the real render target: × 1.1111
+at 16:10, × 1.3333 at 4:3, × 1.4222 at 5:4.
+
+It uses True Ultrawide's hooks (`src/ultrawide_hooks.c`) without its widened projection, and only for these shapes: with 16:9,
+21:9 and 32:9 nothing of it runs. Everything happens in the frame commit's copy of each pass, so the game's own passes, camera,
+view rectangle, spawns and limits stay those of 16:9.
+
+- **Passes**: each copy's projection, view-projection and window matrices get their y scaled by 1 / growth about the centre.
+  Circles stay circles, and the HUD keeps its 16:9 size and places. Pass 0x29, which is the target's own pixels, is left alone.
+- **Gameplay** (the playfield layer drew, or the stage is wider than one view): the taller view is centred on the region when it
+  is taller than the region, and otherwise moves only as far as the floor or ceiling needs. The 16:9 view always stays inside
+  it, so nobody the game shows is cut. The move is eased where the region's height steps and immediate on a camera cut. Each
+  layer moves with its own parallax. Rows past the region's art are clipped in the world passes and black on screen.
+- **Fixed pictures** (one-screen stages without a playfield, the route map, the town map, the title, menus, the opening, the
+  endings and the credits): the world and the screen passes are clipped to the centred 16:9 rows. The game has no prerendered
+  video files; these scenes are drawn as models, so they keep their proportions like the rest.
+- **Full-width pieces**: fades, menu dims, cinematic bars and flat backings that cross the whole 16:9 and touch its top or
+  bottom edge continue to the frame's edge. Everything else keeps its place.
+- **Points on the world**: the game places health bars, names, prompts and arrows by converting a point from one pass to
+  another with its own passes. `src/pass_points.c` hooks that function, found by signature from the pointer's draw on every
+  build, and converts between the world and the screen through what is drawn. It serves Advanced Camera and its zooms in every
+  shape too (issue #105).
+- **Input**: the mouse, the trackpad, PS Vita Direct Touch and the hand pointer go through the same conversion in reverse, also
+  in the rows above and below the 16:9. A finger that lands on black rows is ignored; a drag that starts on the picture can end
+  there.
+
+If the hooks do not all verify in an executable, the game renders 16:9 instead and Presentation letterboxes it; the log says
+so. The render height is the Render resolution's, so fewer pixels are drawn than at 16:9 of the same height, but more of the
+stage is inside them.
+
+**Limitations.** How much of the taller view has art depends on the stage. In an offline measurement of 123
+stages, art covered every shown row in 98.5% of the positions checked at 16:9 and 16:10 and in 97% at 4:3 and 5:4, and the stage's
+own height filled on average 99.5% of the frame at 16:10, 95% at 4:3 and 90% at 5:4; the rest is black. Objects the game itself removes or wakes up near its own
+view can appear or vanish inside the extra rows, because their timing is not changed. World indicators use the previous tick's
+view, so they can trail by one frame during a fast camera move. The other players' hand pointers online are placed for
+their own 16:9 view. The fixed pictures above are not extended: they have no art past 16:9.
+
 ## Advanced Camera
 
 `camera_mode` (Original, Stable, Follow Player) and `camera_zoom` (Dynamic, 50%, 75%, 85%, 100%, 125%) in `dcp.ini`;
 both default to Original and Dynamic, where nothing changes. The Options menu (F1, Display page) switches both while
-playing. Code: `src/advanced_camera.c`, sharing True Ultrawide's camera view and frame commit hooks
-(`src/ultrawide_hooks.c`).
+playing. Code: `src/advanced_camera.c`, sharing the camera view and frame commit hooks of True
+Ultrawide and True Aspect Ratio (`src/ultrawide_hooks.c`).
 
 **The game's camera.** Each simulation tick the camera task (CUSA10454 1.00 `0x11890`) builds its view rectangle
 (`0x10ac0`) and then the view of every stage layer's pass (`0x110b0`). The rectangle starts at 812 × 456 world units
@@ -376,13 +421,16 @@ width; for each pass the world move comes first and True Ultrawide's clip-space 
 scale and True Ultrawide on the canvas width, so neither is applied twice. True Ultrawide's one-screen pictures are
 fixed screens for both.
 
+**True Aspect Ratio.** Advanced Camera settles its centre and zoom for the 16:9 view first; the taller view is then built
+around that result and kept inside the region, so every mode and zoom combines with 16:10, 4:3 and 5:4.
+
 **Native frames.** The camera is decided once per simulation tick; the render thread's extra frames interpolate the
 moved parts in screen space as before, and its camera-cut test sees the presented matrices, so a jump is not smeared.
 
 **Limitations.** Objects the game culls because they are outside its own view (map records past the 50-unit margin)
 can appear late at the edges of a wider or offset view. A view wider than the region's art (the corridor's art above or
-below, far background layers) can show their ends at 50% in some stages. World-space indicators drawn in screen passes
-from the game's view, absolute touch (PS Vita Direct Touch) and the game's Absolute cursor modes keep the game's framing.
+below, far background layers) can show their ends at 50% in some stages. World-space indicators, absolute touch (PS Vita Direct
+Touch) and the cursor follow the presented camera (`src/pass_points.c`), the indicators one tick behind it.
 Fixed zoom changes the reach of the camera but not the movement limits: players are still held inside the game's own
 view. Local co-op keeps one shared screen.
 

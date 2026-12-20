@@ -201,8 +201,9 @@ Display\s	Tela\s
  (not connected)	 (desconectada)
  (primary)	 (principal)
 Aspect Ratio	Proporção
-Sets the game's target rendering format and the Window size choices.	Define o formato de renderização do jogo e as opções de Tamanho da janela.
+Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.	Define a proporção do jogo e as opções de Tamanho da janela. Automático ajusta à tela selecionada.
 This game build renders at 16:9; the other aspect ratios are not available for it.	Esta versão do jogo renderiza em 16:9; as outras proporções não estão disponíveis para ela.
+Automatic (Match Display)	Automático (Ajustar à tela)
 16:9 Original	16:9 Original
 16:10	16:10
 21:9 Ultrawide	21:9 Ultrawide
@@ -212,6 +213,9 @@ This game build renders at 16:9; the other aspect ratios are not available for i
 True Ultrawide	True Ultrawide
 Experimental. Expands gameplay beyond 16:9. Some scenes may show unintended background elements. Available with 21:9 and 32:9.	Experimental. Expande a jogabilidade além de 16:9. Algumas cenas podem mostrar elementos de fundo indesejados. Disponível com 21:9 e 32:9.
 This game build's scene projection is not verified; True Ultrawide is not available for it.	A projeção de cena desta versão do jogo não foi verificada; o True Ultrawide não está disponível para ela.
+True Aspect Ratio	True Aspect Ratio
+Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay 16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.	Mantém as proporções do jogo e mostra mais do cenário acima e abaixo. Telas com imagem fixa continuam em 16:9 com barras pretas. Desligado comprime a imagem 16:9 para caber no formato. Disponível com 16:10, 4:3 e 5:4.
+This game build's scene projection is not verified; True Aspect Ratio is not available for it.	A projeção de cena desta versão do jogo não foi verificada; o True Aspect Ratio não está disponível para ela.
 Camera Mode	Modo da Câmera
 Camera Zoom	Zoom da Câmera
 Original (Default)	Original (Padrão)

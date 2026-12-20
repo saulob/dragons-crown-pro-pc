@@ -1,5 +1,8 @@
-// Focused tests of the True Ultrawide side areas the final presenter blacks out during a fade.
+// Focused tests of the areas the final presenter blacks out: True Ultrawide's sides during a fade and the rows True Aspect
+// Ratio leaves empty.
+#include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 #include "dcp_ultrawide_sides.h"
 
@@ -29,10 +32,30 @@ void TestSides() {
     CHECK(SidesOf({}).left.Empty());
 }
 
+void TestHiddenRows() {
+    RowAreas rows = HiddenRows({1280, 960}, {});
+    CHECK(rows.above.Empty() && rows.below.Empty());
+    rows = HiddenRows({1280, 960}, {0.125f, 0.875f});
+    CHECK(rows.above.top == 0 && rows.above.bottom == 120 && rows.above.left == 0 && rows.above.right == 1280);
+    CHECK(rows.below.top == 840 && rows.below.bottom == 960 && rows.below.right == 1280);
+    rows = HiddenRows({1280, 800}, {0.0f, 0.95f});
+    CHECK(rows.above.Empty() && rows.below.top == 760 && rows.below.bottom == 800);
+    rows = HiddenRows({1280, 1024}, {-0.5f, 1.5f});
+    CHECK(rows.above.Empty() && rows.below.Empty());
+    // Rows that make no sense hide nothing.
+    for (const Rows bad : {Rows{0.9f, 0.1f}, Rows{0.5f, 0.5f}, Rows{std::nanf(""), std::nanf("")}}) {
+        rows = HiddenRows({1280, 960}, bad);
+        CHECK(rows.above.Empty() && rows.below.Empty());
+    }
+    rows = HiddenRows({}, {0.1f, 0.9f});
+    CHECK(rows.above.Empty() && rows.below.Empty());
+}
+
 } // namespace
 
 int main() {
     TestSides();
+    TestHiddenRows();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

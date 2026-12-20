@@ -54,6 +54,7 @@ void dcpgpu_comms_wheel_step(const DcpCommsPadIn *in, DcpCommsPadOut *out) {
 int dcpgpu_latency_trace_enabled(void) { return 0; }
 uint64_t dcpgpu_latency_press_ns(void) { return 0; }
 void dcpgpu_ultrawide_side_mask(int wanted) { (void)wanted; }
+void dcpgpu_present_rows(float top, float bottom) { (void)top; (void)bottom; }
 void dcpgpu_debug_title_tick(int cursor) { (void)cursor; }
 int dcpgpu_native_frames_target(void) { return 1; }
 int dcpgpu_native_frames_allowed(void) { return 0; }

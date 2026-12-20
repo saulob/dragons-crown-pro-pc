@@ -76,6 +76,44 @@ double dcp_true_ultrawide_scale(const DcpAspectRatio *aspect, const DcpResolutio
     return (double)target->width * 9 / ((double)target->height * 16);
 }
 
+int dcp_true_aspect_applies(const DcpAspectRatio *aspect) {
+    return aspect->width * 9 < aspect->height * 16;
+}
+
+double dcp_true_aspect_growth(const DcpAspectRatio *aspect, const DcpResolution *target) {
+    if (!dcp_true_aspect_applies(aspect)) return 1.0;
+    const double growth = (double)target->height * 16 / ((double)target->width * 9);
+    return growth > 1.0 ? growth : 1.0;
+}
+
+int dcp_aspect_closest(int width, int height) {
+    int best = 0;
+    double least = 0.0;
+    if (width <= 0 || height <= 0) return 0;
+    for (int i = 0; i < DCP_ASPECT_COUNT; ++i) {
+        const double shape = (double)dcp_aspect_ratios[i].width / dcp_aspect_ratios[i].height;
+        const double ratio = (double)width / height / shape, apart = ratio > 1.0 ? ratio : 1.0 / ratio;
+        if (i && apart >= least) continue;
+        best = i;
+        least = apart;
+    }
+    return best;
+}
+
+int dcp_aspect_is_auto(const char *key) {
+    return key && !strcmp(key, DCP_ASPECT_AUTO_KEY);
+}
+
+int dcp_aspect_resolve(const char *key, int display_width, int display_height) {
+    if (!dcp_aspect_is_auto(key)) return dcp_aspect_index(key);
+    if (display_width < display_height) {
+        const int landscape = display_height;
+        display_height = display_width;
+        display_width = landscape;
+    }
+    return dcp_aspect_closest(display_width, display_height);
+}
+
 const DcpOrthoSite dcp_pass_ortho_sites[DCP_PASS_ORTHO_SITE_COUNT] = {
     {0x10686, -640.0f}, {0x106bb, -640.0f}, {0x10699, 640.0f},
     {0x106d5, 640.0f},  {0x106f7, -406.0f}, {0x10703, 406.0f},

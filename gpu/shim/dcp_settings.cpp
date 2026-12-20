@@ -88,9 +88,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "render_resolution") {
         v.render_resolution = DcpGraphics::ParseRenderResolution(value);
     } else if (key == "aspect_ratio") {
-        v.aspect_ratio = DcpGraphics::ParseAspectRatio(value).key;
+        v.aspect_ratio = value == DcpGraphics::AutoAspectRatioKey ? DcpGraphics::AutoAspectRatioKey
+                                                                  : DcpGraphics::ParseAspectRatio(value).key;
     } else if (key == "true_ultrawide") {
         v.true_ultrawide = ParseBool(value, v.true_ultrawide);
+    } else if (key == "true_aspect_ratio") {
+        v.true_aspect_ratio = ParseBool(value, v.true_aspect_ratio);
     } else if (key == "voice_language") {
         v.voice_language = dcp_voice_language_parse(value.c_str());
     } else if (key == "dcp_japanese_npc_voices") {
@@ -310,7 +313,7 @@ bool Read(const std::string& path, Values& values) {
         return false;
     }
     std::string renderer, legacy;
-    bool has_renderer = false, has_nintendo = false, legacy_nintendo = false;
+    bool has_renderer = false, has_nintendo = false, legacy_nintendo = false, has_true_aspect = false;
     for (std::string line; std::getline(in, line);) {
         std::string key, value;
         if (!ParseLine(line, key, value)) {
@@ -318,6 +321,9 @@ bool Read(const std::string& path, Values& values) {
         }
         if (key == "nintendo_controls") {
             has_nintendo = true;
+            Set(values, key, value);
+        } else if (key == "true_aspect_ratio") {
+            has_true_aspect = true;
             Set(values, key, value);
         } else if (key.rfind("nintendo_controls_p", 0) == 0) {
             legacy_nintendo = legacy_nintendo || ParseBool(value, false);
@@ -336,6 +342,9 @@ bool Read(const std::string& path, Values& values) {
     }
     if (!has_nintendo && legacy_nintendo) {
         values.nintendo_controls = true;
+    }
+    if (!has_true_aspect && values.aspect_ratio == DcpGraphics::AutoAspectRatioKey) {
+        values.true_aspect_ratio = true;
     }
     return true;
 }

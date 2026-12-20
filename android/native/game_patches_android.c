@@ -43,6 +43,8 @@
 #include "early_story_session.h"
 #include "party_hook.h"
 #include "party_pass_guard.h"
+#include "game_surface.h"
+#include "pass_points.h"
 #include "runtime_integrity.h"
 #include "runtime_online.h"
 #include "system_type_hook.h"
@@ -88,6 +90,7 @@ static const DcpAndroidFeature kFeatures[] = {
     SHARED("party_pass_guard_install", "Online party pass guard"),
     SHARED("dcp_apply_resolution", "Render resolution and aspect ratio"),
     SHARED("install_true_ultrawide", "True Ultrawide"),
+    SHARED("install_true_aspect", "True Aspect Ratio"),
     SHARED("install_text_translation", "Menu & Subtitles translations"),
     SHARED("voice_hooks_install", "Voice Language"),
     SHARED("install_custom_appearance", "Character editor appearances"),
@@ -105,6 +108,13 @@ const DcpAndroidFeature *dcp_android_features(size_t *count) {
 }
 
 static size_t align16(size_t n) { return (n + 15) & ~(size_t)15; }
+
+/* Automatic: the shape closest to the game's surface, 16:9 when the surface never arrives. */
+static int screen_aspect(void) {
+    int width = 0, height = 0;
+    if (dcp_game_surface_wait(10000, NULL)) dcp_game_surface_size(&width, &height);
+    return dcp_aspect_resolve(DCP_ASPECT_AUTO_KEY, width, height);
+}
 
 void dcp_android_patches_plan(const char *image_dir, const char *app0, const char *settings_file, const char *user_dir,
                               DcpAndroidPatchPlan *plan) {
@@ -130,7 +140,7 @@ void dcp_android_patches_plan(const char *image_dir, const char *app0, const cha
         if (build.resolution_site_count || build.resolution_by_signature) {
             plan->gpu_features |= DCP_GPU_FEATURE_RENDER_RESOLUTION;
             plan->render_resolution = plan->settings.render_resolution;
-            plan->aspect_ratio = plan->settings.aspect_ratio;
+            plan->aspect_ratio = plan->settings.aspect_auto ? screen_aspect() : plan->settings.aspect_ratio;
         }
     }
     const DcpResolution target =
@@ -153,7 +163,8 @@ void dcp_android_patches_plan(const char *image_dir, const char *app0, const cha
     bytes[DCP_PATCH_NATIVE_FRAMES] = known ? native_frames_stub_bytes() : 0;
 #ifdef DCP_ANDROID_GPU
     bytes[DCP_PATCH_CAMERA_WORLD] = known && plan->build_true_ultrawide ? ultrawide_hooks_stub_bytes() : 0;
-    bytes[DCP_PATCH_CAMERA_POINTER] = known && plan->build_true_ultrawide ? advanced_camera_pointer_stub_bytes() : 0;
+    bytes[DCP_PATCH_CAMERA_POINTER] =
+        known && plan->build_true_ultrawide ? advanced_camera_pointer_stub_bytes() + pass_points_stub_bytes() : 0;
     bytes[DCP_PATCH_ULTRAWIDE_SLOTS] = known && plan->build_true_ultrawide && s->true_ultrawide &&
                                                dcp_true_ultrawide_applies(&dcp_aspect_ratios[plan->aspect_ratio])
                                            ? DCP_PASS_ORTHO_SITE_COUNT * sizeof(float)
@@ -222,8 +233,8 @@ static void unavailable(DcpAndroidPatchResult *out, const char *what, const char
 }
 
 /* The desktop loader's render size step (src/loader.c): the build's table, or its signatures in the loaded image. */
-static void apply_resolution(const DcpAndroidPatchPlan *plan, const DcpGameBuild *build, uint8_t *image, uint64_t size,
-                             DcpAndroidPatchResult *out) {
+static void apply_resolution(const DcpAndroidPatchPlan *plan, const DcpAspectRatio *aspect, const DcpGameBuild *build,
+                             uint8_t *image, uint64_t size, DcpAndroidPatchResult *out) {
     const DcpResolutionSite *sites = build->resolution_sites;
     size_t count = build->resolution_site_count;
     DcpResolutionSite found[DCP_RENDER_SIZE_SIGNATURE_COUNT];
@@ -237,8 +248,7 @@ static void apply_resolution(const DcpAndroidPatchPlan *plan, const DcpGameBuild
         sites = found;
         count = DCP_RENDER_SIZE_SIGNATURE_COUNT;
     }
-    const DcpResolution target = {dcp_resolutions[plan->render_resolution].key, NULL, plan->render_width,
-                                  plan->render_height, plan->render_pro_memory};
+    const DcpResolution target = dcp_render_target(&dcp_resolutions[plan->render_resolution], aspect);
     char error[320] = "";
     if (!count || !dcp_apply_resolution(image, size, sites, count, &target, error, sizeof(error))) {
         unavailable(out, "Render resolution and aspect ratio", count ? error : "no render size sites for this build");
@@ -246,7 +256,7 @@ static void apply_resolution(const DcpAndroidPatchPlan *plan, const DcpGameBuild
     }
     applied(out, "Render resolution and aspect ratio");
     printf("DCP: render resolution %dx%d (%s), aspect ratio %s%s\n", target.width, target.height, target.key,
-           dcp_aspect_ratios[plan->aspect_ratio].name, target.pro_memory ? ", PS4 Pro memory path" : "");
+           aspect->name, target.pro_memory ? ", PS4 Pro memory path" : "");
 }
 
 #ifdef DCP_ANDROID_GPU
@@ -292,6 +302,40 @@ static int install_true_ultrawide(const DcpAndroidPatchPlan *plan, const DcpGame
     return effective;
 }
 
+static int true_aspect_wanted(const DcpAndroidPatchPlan *plan) {
+    return plan->settings.true_aspect_ratio && dcp_true_aspect_applies(&dcp_aspect_ratios[plan->aspect_ratio]);
+}
+
+/* The desktop loader's True Aspect Ratio steps (src/loader.c). */
+static int true_aspect_possible(const DcpAndroidPatchPlan *plan, const DcpFeatureSites *located, const uint8_t *image,
+                                uint64_t size, uint64_t entry) {
+    if (!plan->region_bytes[DCP_PATCH_CAMERA_WORLD]) return 0;
+    if (!plan->features_by_signature) return ultrawide_hooks_can_grow(image, size, entry, NULL);
+    return located->ultrawide && ultrawide_hooks_can_grow(image, size, entry, &located->ultrawide_sites);
+}
+
+static void install_true_aspect(const DcpAndroidPatchPlan *plan, const DcpFeatureSites *located, uint8_t *image,
+                                uint64_t size, uint64_t entry, uint8_t *stubs, DcpAndroidPatchResult *out) {
+    const DcpAspectRatio *aspect = &dcp_aspect_ratios[plan->aspect_ratio];
+    const DcpResolution target = dcp_render_target(&dcp_resolutions[plan->render_resolution], aspect);
+    const double growth = dcp_true_aspect_growth(aspect, &target);
+    uint8_t *const world = stubs + plan->region_offset[DCP_PATCH_CAMERA_WORLD];
+    const size_t world_bytes = plan->region_bytes[DCP_PATCH_CAMERA_WORLD];
+    char hooks[400] = "";
+    ultrawide_hooks_set_growth((float)growth);
+    if (plan->features_by_signature)
+        ultrawide_hooks_install_located(image, size, entry, &located->ultrawide_sites, world, world_bytes, 1.0, hooks,
+                                        sizeof(hooks));
+    else ultrawide_hooks_install(image, size, entry, world, world_bytes, 1.0, hooks, sizeof(hooks));
+    if (!ultrawide_hooks_world_ready()) {
+        unavailable(out, "True Aspect Ratio", hooks);
+        return;
+    }
+    applied(out, "True Aspect Ratio");
+    printf("DCP: True Aspect Ratio on (%s, %dx%d): vertical x%.4f, horizontal unchanged; %s\n", aspect->name, target.width,
+           target.height, growth, hooks[0] ? hooks : "hooks installed");
+}
+
 /* The desktop loader's Advanced Camera orchestration (install_advanced_camera in src/loader.c) with the live Options
  * menu as its settings source. */
 static int install_advanced_camera(const DcpAndroidPatchPlan *plan, const DcpFeatureSites *located,
@@ -299,7 +343,8 @@ static int install_advanced_camera(const DcpAndroidPatchPlan *plan, const DcpFea
                                    uint64_t size, uint64_t entry, uint8_t *stubs, DcpAndroidPatchResult *out) {
     static const UltrawideCameraBridge bridge = {advanced_camera_observe_camera, advanced_camera_settle,
                                                  advanced_camera_observe_bank,   advanced_camera_commit,
-                                                 advanced_camera_presented,      advanced_camera_present_view_projection};
+                                                 advanced_camera_presented,      advanced_camera_present_view_projection,
+                                                 advanced_camera_shape,          advanced_camera_rows};
     char hooks[400] = "";
     int installed = 0;
     uint8_t *const world = stubs + plan->region_offset[DCP_PATCH_CAMERA_WORLD];
@@ -307,7 +352,7 @@ static int install_advanced_camera(const DcpAndroidPatchPlan *plan, const DcpFea
     if (!world_bytes) {
         unavailable(out, "Advanced Camera", "not verified for this game build");
     } else if (ultrawide_hooks_world_ready()) {
-        snprintf(hooks, sizeof(hooks), "sharing True Ultrawide's camera view and frame commit hooks");
+        snprintf(hooks, sizeof(hooks), "sharing the aspect ratio's camera view and frame commit hooks");
         installed = 1;
     } else if (plan->features_by_signature) {
         if (!located->ultrawide) unavailable(out, "Advanced Camera", located->ultrawide_failure);
@@ -333,6 +378,12 @@ static int install_advanced_camera(const DcpAndroidPatchPlan *plan, const DcpFea
                                                   stubs + plan->region_offset[DCP_PATCH_CAMERA_POINTER],
                                                   plan->region_bytes[DCP_PATCH_CAMERA_POINTER]))
             unavailable(out, "Advanced Camera pointer draw", "hook refused");
+        const uint32_t points = pointer_site ? pass_points_locate(image, size, *pointer_site) : 0;
+        const size_t pointer_bytes = advanced_camera_pointer_stub_bytes();
+        if (!points || !pass_points_install(image, size, entry, points,
+                                            stubs + plan->region_offset[DCP_PATCH_CAMERA_POINTER] + pointer_bytes,
+                                            plan->region_bytes[DCP_PATCH_CAMERA_POINTER] - pointer_bytes))
+            unavailable(out, "World indicators", "the point conversion was not found");
         printf("DCP: Advanced Camera available (%s): %s; camera controller %s\n", plan->build_label,
                hooks[0] ? hooks : "world hooks", vtable ? "found" : "not found, scripted cameras unseen");
     }
@@ -644,7 +695,15 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
         if (known) timer_failure = cooking_timer_locate(image, size, plan->build_key, &timer_site);
     }
 
-    if (plan->render_resolution || plan->aspect_ratio) apply_resolution(plan, &build, image, size, out);
+    const DcpAspectRatio *aspect = &dcp_aspect_ratios[plan->aspect_ratio];
+#ifdef DCP_ANDROID_GPU
+    const int true_aspect = true_aspect_wanted(plan) && true_aspect_possible(plan, &located, image, size, entry);
+    if (true_aspect_wanted(plan) && !true_aspect) {
+        unavailable(out, "True Aspect Ratio", "its sites were not found, 16:9 is used");
+        aspect = &dcp_aspect_ratios[0];
+    }
+#endif
+    if (plan->render_resolution || aspect != &dcp_aspect_ratios[0]) apply_resolution(plan, aspect, &build, image, size, out);
 #ifdef DCP_ANDROID_GPU
     if (app0) set_text_language(plan->settings_file, image_dir, app0);
 #endif
@@ -805,6 +864,7 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
 #ifdef DCP_ANDROID_GPU
     if (plan->region_bytes[DCP_PATCH_ULTRAWIDE_SLOTS])
         install_true_ultrawide(plan, &build, &located, image, size, entry, stubs, out);
+    if (true_aspect) install_true_aspect(plan, &located, image, size, entry, stubs, out);
     install_advanced_camera(plan, &located, pointer_located ? &pointer_site : NULL, pointer_failure, image, size, entry,
                             stubs, out);
 #else

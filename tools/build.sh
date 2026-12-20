@@ -39,6 +39,9 @@
 #                              the recipe catalog check and the supported-build parity contract (no game build)
 #   tools/build.sh --cooking          rebuild and run only the cooking tests: Stop Cooking Timer, AI Companion Cooking,
 #                              the Options menu and the supported-build parity contract (no game build)
+#   tools/build.sh --aspect-ratio     rebuild and run only the aspect ratio tests: True Aspect Ratio with every research image
+#                              required, True Ultrawide, Advanced Camera, presentation, cursor, mouse, touchscreen, launcher,
+#                              Options menu and the supported-build parity contract (no game build)
 #   tools/build.sh --character-integrity rebuild and run only the Character Integrity, save-data, cheat, editor identity,
 #                              Leaderboards and Boss Battle tests and compile the game side of them (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
@@ -54,7 +57,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 . "$root/tools/_linux_build.sh"
 build_dir=$(linux_build_dir "$root")
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 vulkan_compatibility=0 native_frames=0 ai_cooking=0 cooking=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 vulkan_compatibility=0 native_frames=0 ai_cooking=0 cooking=0 aspect_ratio=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
 original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
@@ -79,6 +82,7 @@ while (($#)); do
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
         --cooking) cooking=1 ;;
+        --aspect-ratio) aspect_ratio=1 ;;
         --character-integrity) character_integrity=1 ;;
         --character-highlight) character_highlight=1 ;;
         --android-storage) android_storage=1 ;;
@@ -86,7 +90,7 @@ while (($#)); do
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -125,7 +129,7 @@ if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z
     else
         kind=build
         ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
-            vulkan_pipeline || vulkan_compatibility || native_frames || ai_cooking || cooking || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
+            vulkan_pipeline || vulkan_compatibility || native_frames || ai_cooking || cooking || aspect_ratio || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
         validation_start "Linux $kind" "$command" 1
         validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
     fi
@@ -665,6 +669,26 @@ if ((cooking)); then
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
 fi
+if ((aspect_ratio)); then
+    failed=0
+    aspect_tests=(dcp-true-aspect-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ultrawide-sides-tests dcp-options-menu-tests
+                  dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-mouse-tests dcp-cursor-tests
+                  dcp-present-tests dcp-narrow-water-reader-tests dcp-launcher-tests dcp-build-parity-tests)
+    run_test 'Linux build tree tests' bash "$root/tests/linux_build_tree_tests.sh" "$root" || failed=1
+    step 'Building the aspect ratio tests'
+    rm -f "${aspect_tests[@]/#/$build_dir/bin/}"
+    ninja -C "$build_dir" -j 4 "${aspect_tests[@]}"
+    for name in "${aspect_tests[@]}"; do
+        arguments=()
+        case $name in
+            dcp-true-aspect-tests) arguments=(--require-images) ;;
+            dcp-launcher-tests) arguments=(true-aspect) ;;
+            dcp-build-parity-tests) arguments=(contract) ;;
+        esac
+        run_test "$name" "$build_dir/bin/$name" "${arguments[@]}" || failed=1
+    done
+    exit "$failed"
+fi
 if ((character_integrity)); then
     failed=0
     integrity_tests=(dcp-character-integrity-tests dcp-character-override-tests dcp-savedata-tests dcp-cheats-tests dcp-inventory-editor-tests
@@ -745,7 +769,7 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-true-aspect-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
 ninja -C "$build_dir" "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
@@ -832,6 +856,7 @@ if ((test)); then
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"
     run_test 'Advanced Camera tests' "$build_dir/bin/dcp-advanced-camera-tests"
+    run_test 'True Aspect Ratio tests' "$build_dir/bin/dcp-true-aspect-tests"
     run_test 'AI Companion Cooking tests' "$build_dir/bin/dcp-ai-cooking-tests"
     run_test 'Stop Cooking Timer tests' "$build_dir/bin/dcp-cooking-timer-tests"
     run_test 'True Ultrawide side area tests' "$build_dir/bin/dcp-ultrawide-sides-tests"

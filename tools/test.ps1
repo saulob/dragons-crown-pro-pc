@@ -199,6 +199,14 @@
   parity contract, a compile of the production sources with the build's flags and the same lane on Linux (WSL:
   tools/build.sh --ai-cooking). The test executables are rebuilt first, never reused. Prints one row per build. No game,
   no window, no link of the game.
+.PARAMETER AspectRatio
+  Builds and runs only the aspect ratio validation: dcp-true-aspect-tests with every research image and the real stage data
+  required (targets of 16:10, 4:3 and 5:4 screens, shapes, scene kinds, Advanced Camera and zooms, scenery layers, water,
+  four-player indicators, cursor and touch conversion, overlays, multiplayer, 16:9, 21:9 and 32:9 unchanged), the True
+  Ultrawide, Advanced Camera, presentation, cursor, mouse and touchscreen suites, the launcher, Options menu and Android
+  parts, the eight-build parity contract, a compile of the production sources and the same lane on Linux (WSL:
+  tools/build.sh --aspect-ratio). The test executables are rebuilt first and a group that prints nothing fails the run. No
+  game, no window, no link of the game.
 .PARAMETER VoiceLanguage
   Builds and runs the DCP-EBJ9GG combat and cooking regression, the feature locators, the supported-build parity suite
   and the build diagnostics. The same suites run under -Full. No game is started or linked.
@@ -262,7 +270,7 @@
   missing fails the run like one that fails.
 #>
 [CmdletBinding()]
-param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$LauncherLobby, [switch]$DriverPage, [switch]$CharacterHighlight, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$Cooking, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
+param([switch]$SkipLinux, [switch]$StrictRegional, [switch]$Full, [switch]$FullSequential, [switch]$BossBattleOnline, [switch]$BossBattleTelemetry, [switch]$Leaderboards, [switch]$EarlyStorySession, [switch]$LauncherRenderer, [switch]$HeadlessCli, [switch]$LauncherLobby, [switch]$DriverPage, [switch]$CharacterHighlight, [switch]$GameInstall, [switch]$EditorTranslation, [switch]$EditorRelease, [switch]$SavePage, [switch]$AppearanceStore, [switch]$AppearancePoses, [switch]$CharacterIntegrity, [switch]$InventoryEditor, [switch]$GamescopePacing, [switch]$NativeHighRefreshRate, [switch]$VulkanCompatibility, [switch]$TouchscreenMode, [switch]$KeyboardPlayer, [switch]$BuildParity, [switch]$AiCooking, [switch]$Cooking, [switch]$AspectRatio, [switch]$VoiceLanguage, [switch]$StartupBoots, [switch]$WizardHoodStyle, [string]$WizardHoodBuildDir,
       [switch]$RecompLauncher, [string]$RecompLauncherBuildDir, [switch]$AndroidAll, [switch]$All, [switch]$AndroidTests, [switch]$ValidationReport, [switch]$FullValidationFix)
 
 $script:Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -828,7 +836,7 @@ $requiredSuites = 'dcp-build-parity-tests', 'dcp-boss-battle-tests', 'dcp-boss-b
                   'dcp-menu-buttons-tests', 'dcp-skip-offers-tests', 'dcp-exit-game-tests', 'dcp-feature-sites-tests', 'dcp-voice-tests',
                   'dcp-launcher-tests', 'dcp-launcher-startup-tests', 'dcp-korean-localization-tests', 'dcp-issue84-tests', 'dcp-item-attack-cap-tests',
                   'dcp-save-editor-tests', 'dcp-save-page-tests', 'dcp-inventory-editor-tests', 'dcp-character-override-tests',
-                  'dcp-character-integrity-tests'
+                  'dcp-character-integrity-tests', 'dcp-true-aspect-tests'
 $supportedBuilds = 'CUSA10454 1.00 USA', 'CUSA10454 1.01 USA', 'CUSA07001 1.00 Japan', 'CUSA07001 1.02 Japan', 'CUSA07001 1.03 Japan',
                    'CUSA10209 1.00 Asia/Hong Kong', 'CUSA10209 1.02 Asia/Hong Kong', 'CUSA10487 1.03 Europe'
 
@@ -867,6 +875,7 @@ $tests = @(
     (Test-Step 'Discord Rich Presence tests (IPC frames, area lookup, activity, no Discord)' 'dcp-discord-tests'),
     (Test-Step 'True Ultrawide hook tests' 'dcp-ultrawide-tests' -Parity),
     (Test-Step 'Advanced Camera tests (settings, fit, easing, set transform, pointer, shared world hooks)' 'dcp-advanced-camera-tests'),
+    (Test-Step 'True Aspect Ratio tests (16:10, 4:3 and 5:4: shapes, scenes, camera, layers, indicators, cursor and touch, overlays, real stage data; 16:9 and ultrawide unchanged)' 'dcp-true-aspect-tests' -Parity),
     (Test-Step 'AI Companion Cooking tests (native semantics, profile assignment, the six flows, planner, hook sites and virtual pad, verified builds)' 'dcp-ai-cooking-tests' -Parity),
     (Test-Step 'Stop Cooking Timer tests (held decrement on the camp timer only, camp observer, every build, integrity, online refusal)' 'dcp-cooking-timer-tests' -Parity),
     (Test-Step 'Cooking recipe tables (src/ai_cooking_recipes.c against the local CUSA10454 1.00 image; skipped without Python or the image)' -Block { Invoke-CookingRecipeTables } -Capture -Key 'Cooking recipe tables'),
@@ -1020,6 +1029,11 @@ $androidTestKeys = @('Android diagnostics tests', 'Android Java compile', 'Andro
                      'Android device deploy tests', 'validation report tests')
 $aiCookingSuites = @('dcp-ai-cooking-tests', 'dcp-build-parity-tests')
 $cookingSuites = @('dcp-cooking-timer-tests', 'dcp-ai-cooking-tests', 'dcp-options-menu-tests', 'dcp-build-parity-tests')
+$aspectRatioSuites = @('dcp-true-aspect-tests', 'dcp-ultrawide-tests', 'dcp-advanced-camera-tests', 'dcp-ultrawide-sides-tests', 'dcp-options-menu-tests',
+                       'dcp-touchscreen-steamos-tests', 'dcp-touch-absolute-tests', 'dcp-steam-deck-trackpad-tests', 'dcp-mouse-tests', 'dcp-cursor-tests',
+                       'dcp-present-tests', 'dcp-narrow-water-reader-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests')
+$aspectRatioGroups = @('targets', 'shapes', 'off', 'scenes', 'cameras', 'layers', 'motion', 'indicators', 'input', 'overlays', 'presentation',
+                       'multiplayer', 'executables', 'stages')
 # The result line each focused selector must print: a selector that finds nothing to check (or prints nothing) is a failure.
 $defaultFocusGroups = [ordered]@{
     'dcp-launcher-tests' = @('GROUP|launcher-icons|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-mobile-ui|PASS')
@@ -1027,7 +1041,7 @@ $defaultFocusGroups = [ordered]@{
     'dcp-online-hle-tests' = @('GROUP|appearance|PASS')
     'Android package validator tests' = @('PASS  Android launcher: the project icons are the official artwork, embedded like the page icons and never fetched')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $CharacterHighlight -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $Cooking -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
+$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $CharacterHighlight -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $Cooking -or $AspectRatio -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -1353,6 +1367,22 @@ if ($VoiceLanguage) {
             -Key 'Linux cooking tests (WSL)' -Lane 'linux' -Nominal 300)
     )
     $requiredSuites = $cookingSuites
+} elseif ($AspectRatio) {
+    $tests = @(
+        (Test-Step 'True Aspect Ratio (production hooks on real target sizes, every research image and the real stage data required)' 'dcp-true-aspect-tests' -Capture `
+            -Key 'dcp-true-aspect-tests' -Arguments @('--require-images'))
+        ($tests | Where-Object { $aspectRatioSuites -contains $_.Exe -and $_.Exe -notin 'dcp-true-aspect-tests', 'dcp-launcher-tests', 'dcp-build-parity-tests' })
+        (Test-Step 'aspect ratio settings, rows, old configurations and Portuguese text (dcp-launcher-tests true-aspect)' 'dcp-launcher-tests' -Capture `
+            -Key 'dcp-launcher-tests true-aspect' -Arguments @('true-aspect'))
+        (Test-Step 'supported-build parity contract (dcp-build-parity-tests contract: the aspect ratio hooks on all eight builds)' 'dcp-build-parity-tests' -Capture `
+            -Key 'dcp-build-parity-tests contract' -Arguments @('contract') -Nominal 90)
+        ($tests | Where-Object { $_.Key -in 'Android diagnostics tests', 'Android package validator tests', 'Android Java compile', 'link closure' })
+        (Test-Step 'aspect ratio production sources (object compile with the build flags, zero warnings, nothing linked)' -Script 'tests\touchscreen_compile_tests.ps1' -Capture `
+            -Key 'aspect ratio production compile' -Arguments @('-BuildDir', $buildDir, '-Group', 'aspect-ratio') -Nominal 90)
+        (Test-Step 'Linux aspect ratio tests (WSL: tools/build.sh --aspect-ratio; skipped with -SkipLinux or without WSL)' -Command { Get-LinuxBuildCommand '--aspect-ratio' } `
+            -Key 'Linux aspect ratio tests (WSL)' -Lane 'linux' -Nominal 300)
+    )
+    $requiredSuites = $aspectRatioSuites
 } elseif ($BuildParity) {
     $grouped = 'dcp-launcher-tests', 'dcp-inventory-editor-tests', 'dcp-save-editor-tests'
     $tests = @(
@@ -1414,11 +1444,14 @@ if ($AiCooking) {
 if ($Cooking) {
     foreach ($suite in $cookingSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
+if ($AspectRatio) {
+    foreach ($suite in $aspectRatioSuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
+}
 if ($CharacterIntegrity) {
     foreach ($suite in $characterIntegritySuites) { Remove-Item -LiteralPath (Join-Path $buildDir "bin\$suite.exe") -Force -ErrorAction SilentlyContinue }
 }
-if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir -j 4 @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir -j 4 dcpgpu @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
-& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
+if ($VoiceLanguage) { & ninja -C $buildDir @voiceLanguageSuites -k 0 } elseif ($BossBattleOnline) { & ninja -C $buildDir @bossBattleOnlineSuites -k 0 } elseif ($BossBattleTelemetry) { & ninja -C $buildDir @bossBattleTelemetrySuites -k 0 } elseif ($Leaderboards) { & ninja -C $buildDir @leaderboardsSuites -k 0 } elseif ($EarlyStorySession) { & ninja -C $buildDir @earlyStorySessionSuites -k 0 } elseif ($LauncherRenderer) { & ninja -C $buildDir @launcherRendererSuites -k 0 } elseif ($HeadlessCli) { & ninja -C $buildDir @headlessCliSuites -k 0 } elseif ($LauncherLobby) { & ninja -C $buildDir @launcherLobbySuites -k 0 } elseif ($DriverPage) { & ninja -C $buildDir -j 4 @driverPageSuites -k 0 } elseif ($CharacterHighlight) { & ninja -C $buildDir -j 4 @characterHighlightSuites -k 0 } elseif ($GameInstall) { & ninja -C $buildDir @gameInstallBuildTargets -k 0 } elseif ($EditorTranslation) { & ninja -C $buildDir @editorTranslationSuites -k 0 } elseif ($EditorRelease) { & ninja -C $buildDir @editorReleaseSuites -k 0 } elseif ($SavePage) { & ninja -C $buildDir @savePageSuites -k 0 } elseif ($AppearanceStore) { & ninja -C $buildDir @appearanceStoreSuites -k 0 } elseif ($AppearancePoses) { & ninja -C $buildDir -j 4 @appearancePosesSuites -k 0 } elseif ($CharacterIntegrity) { & ninja -C $buildDir -j 4 @characterIntegritySuites -k 0 } elseif ($InventoryEditor) { & ninja -C $buildDir @inventoryEditorSuites -k 0 } elseif ($GamescopePacing) { & ninja -C $buildDir @gamescopePacingSuites -k 0 } elseif ($NativeHighRefreshRate) { & ninja -C $buildDir @nativeHighRefreshRateSuites -k 0 } elseif ($VulkanCompatibility) { & ninja -C $buildDir -j 4 dcpgpu @vulkanCompatibilitySuites -k 0 } elseif ($TouchscreenMode) { & ninja -C $buildDir @touchscreenModeSuites -k 0 } elseif ($KeyboardPlayer) { & ninja -C $buildDir -j 4 @keyboardPlayerSuites -k 0 } elseif ($BuildParity) { & ninja -C $buildDir @buildParitySuites -k 0 } elseif ($AiCooking) { & ninja -C $buildDir -j 4 @aiCookingSuites -k 0 } elseif ($Cooking) { & ninja -C $buildDir -j 4 @cookingSuites -k 0 } elseif ($AspectRatio) { & ninja -C $buildDir -j 4 @aspectRatioSuites -k 0 } elseif ($FullValidationFix) { & ninja -C $buildDir @fullValidationFixSuites -k 0 } elseif ($AndroidTests) { & ninja -C $buildDir @androidTestSuites -k 0 } elseif ($StartupBoots) { & ninja -C $buildDir @startupBootsBuildTargets -k 0 } elseif ($useDefaultFocus) { & ninja -C $buildDir @defaultFocusSuites -k 0 } else {
+& ninja -C $buildDir dcp-memory-windows-tests dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dragons_crown_pro dcp-appearance-online-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-crash-dump-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-text-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-native-frames-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-comms-wheel-ui-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-pixel-diag-tests dcp-narrow-water-reader-tests dcp-savedata-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-true-aspect-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-update-helper-tests dcp-log-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests -k 0
 }
 $buildFailed = $LASTEXITCODE -ne 0
 if ($buildFailed) {
@@ -1929,6 +1962,45 @@ if ($Cooking) {
         exit 1
     }
     Write-Host 'Cooking tests passed.' -ForegroundColor Green
+    exit 0
+}
+if ($AspectRatio) {
+    $linuxKey = 'Linux aspect ratio tests (WSL)'
+    $trueAspectLines = @($aspectRatioGroups | ForEach-Object { "GROUP|true-aspect-$_|PASS" })
+    $required = [ordered]@{
+        'dcp-true-aspect-tests' = $trueAspectLines
+        'dcp-launcher-tests true-aspect' = @('GROUP|launcher-true-aspect|PASS')
+        'dcp-build-parity-tests contract' = @('GROUP|parity-contract|PASS')
+        'aspect ratio production compile' = @('GROUP|aspect-ratio-compile|PASS')
+        $linuxKey = $trueAspectLines + @('GROUP|launcher-true-aspect|PASS', 'GROUP|parity-contract|PASS')
+    }
+    foreach ($key in $required.Keys) {
+        foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped)) {
+            Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
+            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+        }
+    }
+    $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
+    if ($blockedNames.Count -and -not $failed.Contains('test build')) { $failed.Add('test build'); $exitCodes['test build'] = 1 }
+    Write-Host ''
+    Write-Host 'True Aspect Ratio (production hooks on modelled frames and real stage data, not gameplay):' -ForegroundColor Cyan
+    foreach ($line in @($captured['dcp-true-aspect-tests'] | Where-Object { "$_" -match '^(CAMERAS|LOCAL-IMAGE|LOCAL-STAGES)\||^\d+ checks, ' })) { Write-Host "  $line" }
+    foreach ($name in 'Android diagnostics tests', 'Android Java compile', $linuxKey) {
+        if ($skipped.ContainsKey($name)) { Write-Host "  ${name}: SKIPPED ($($skipped[$name]))" -ForegroundColor Yellow }
+    }
+    Write-Host ''
+    Write-Host "Aspect ratio: $((Get-RunCounts @($tests | ForEach-Object { Get-TestName $_ }) $failed $skipped).Text)" -ForegroundColor Cyan
+    if ($failed.Count -gt 0) {
+        Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
+        exit 1
+    }
+    $incomplete = @($skipped.Keys | Where-Object { -not (Test-Blocked $_) } | ForEach-Object { "$_ did not run ($($skipped[$_]))" })
+    if ($incomplete.Count -gt 0) {
+        Write-Host 'INCOMPLETE: part of the aspect ratio validation did not run:' -ForegroundColor Yellow
+        foreach ($reason in $incomplete) { Write-Host "  - $reason" -ForegroundColor Yellow }
+        exit 3
+    }
+    Write-Host 'Aspect ratio tests passed.' -ForegroundColor Green
     exit 0
 }
 if ($GamescopePacing) {

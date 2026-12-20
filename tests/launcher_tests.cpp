@@ -4575,7 +4575,7 @@ void TestSettingsSummary(const fs::path& base) {
                            "frame_rate = 120\nshow_fps = 1\ntrue_ultrawide = 1\ndcp_japanese_npc_voices = 1\n"
                            "arachnophobia_safe_mode = 1\nstory_skip_offer = 1\ntutorial_skip_offer = 1\n";
     const LauncherSettings settings(file);
-    const DcpRunSettings run = {kUs.label, 1, 2560, 1080, "native", "21:9 Ultrawide", 0, 1u, 0, 0, 1, 2u};
+    const DcpRunSettings run = {kUs.label, 1, 2560, 1080, "native", "21:9 Ultrawide", 0, 1u, 0, 0, 1, 2u, 0};
     const std::string text = SettingsSummary(settings, &kUs, TextLanguagesOf(&kUs), &run);
     const auto has = [&](const std::string& part) { return text.find(part) != std::string::npos; };
     CHECK(has("Settings: Dragon's Crown Pro PC v" + net::port_version() + ", " + net::host_platform() + ", online protocol " +
@@ -4842,6 +4842,270 @@ void TestFrameRate(const fs::path& base) {
         CHECK(FrameRateLabel(fps).find("Experimental") == std::string::npos);
         CHECK(FrameRateLabel(fps) == (fps ? std::to_string(fps) + " FPS" : std::string("Unlimited")));
     }
+}
+
+// True Aspect Ratio: off unless saved on, beside True Ultrawide's own value, and only for shapes narrower than 16:9.
+void TestTrueAspectRatio(const fs::path& base) {
+    const fs::path file = base / "true_aspect_ratio" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    CHECK(std::string(kTrueAspectRatioKey) == "true_aspect_ratio");
+    bool managed = false;
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        managed |= setting.key == kTrueAspectRatioKey && setting.default_value == "0";
+    }
+    CHECK(managed);
+    CHECK(dcp_true_aspect_ratio(nullptr) == 0 && dcp_true_aspect_ratio("") == 0);
+    CHECK(dcp_true_aspect_ratio(file.string().c_str()) == 0);
+    {
+        LauncherSettings settings(file);
+        settings.SetBool(kTrueAspectRatioKey, true);
+        CHECK(dcp_true_aspect_ratio(file.string().c_str()) == 0); // pending until Save
+        CHECK(settings.Save());
+    }
+    CHECK(dcp_true_aspect_ratio(file.string().c_str()) == 1 && dcp_true_ultrawide(file.string().c_str()) == 0);
+    CHECK(WrittenValue(ReadAll(file), kTrueAspectRatioKey, "1"));
+    const std::pair<const char*, int> saved[] = {{"true", 1}, {"false", 0}, {"on", 1}, {"", 0}, {"2", 0}, {"garbage", 0}};
+    for (const auto& [text, on] : saved) {
+        WriteAll(file, std::string("true_aspect_ratio=") + text + "\n");
+        CHECK(dcp_true_aspect_ratio(file.string().c_str()) == on);
+    }
+    // Settings saved before it existed, with any shape, keep their picture and True Ultrawide's value.
+    for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {
+        WriteAll(file, std::string("aspect_ratio=") + aspect.key + "\ntrue_ultrawide=1\n");
+        CHECK(dcp_true_aspect_ratio(file.string().c_str()) == 0 && dcp_true_ultrawide(file.string().c_str()) == 1);
+        const LauncherSettings settings(file);
+        CHECK(SettingsSummary(settings, &kUs, TextLanguagesOf(&kUs), nullptr).find("True Aspect Ratio") == std::string::npos);
+    }
+    WriteAll(file, "aspect_ratio=4:3\ntrue_aspect_ratio=1\n");
+    const LauncherSettings settings(file);
+    DcpRunSettings run = {kUs.label, 1, 1440, 1080, "native", "4:3", 0, 0u, 0, 0, 0, 0u, 1};
+    const auto summary = [&] { return SettingsSummary(settings, &kUs, TextLanguagesOf(&kUs), &run); };
+    CHECK(summary().find("Settings: True Aspect Ratio requested on, in effect\n") != std::string::npos);
+    run.true_aspect_effective = 0;
+    CHECK(summary().find("Settings: True Aspect Ratio requested on, not in effect\n") != std::string::npos);
+
+    for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {
+        const std::string key = aspect.key;
+        const bool narrow = key == "16:10" || key == "4:3" || key == "5:4";
+        CHECK(dcp_true_aspect_applies(&aspect) == (narrow ? 1 : 0));
+        CHECK(!(dcp_true_aspect_applies(&aspect) && dcp_true_ultrawide_applies(&aspect)));
+    }
+}
+
+// Automatic (Match Display): a saved preference that resolves to a listed shape on the selected display. The shape of
+// the display, never the window, decides it; the saved choices and the internal indices stay as they were.
+void TestAutomaticAspectRatio(const fs::path& base) {
+    const fs::path file = base / "automatic_aspect" / "dcp.ini";
+    fs::remove_all(file.parent_path());
+    const std::string path = file.string();
+
+    CHECK(std::string(DCP_ASPECT_AUTO_KEY) == "auto" && dcp_aspect_is_auto("auto") && !dcp_aspect_is_auto("16:9"));
+    CHECK(!dcp_aspect_is_auto(nullptr) && !dcp_aspect_is_auto("") && !dcp_aspect_is_auto("Auto") && !dcp_aspect_is_auto("auto "));
+    CHECK(IsValidSetting(kAspectRatioKey, "auto") && !IsValidSetting(kAspectRatioKey, "Auto") && !IsValidSetting(kAspectRatioKey, "automatic"));
+
+    // The concrete shapes keep their indices: Automatic has none and never reaches a function that expects a shape.
+    const char* const keys[DCP_ASPECT_COUNT] = {"16:9", "16:10", "21:9", "32:9", "4:3", "5:4"};
+    for (int i = 0; i < DCP_ASPECT_COUNT; ++i) {
+        CHECK(std::string(dcp_aspect_ratios[i].key) == keys[i] && dcp_aspect_index(keys[i]) == i);
+        CHECK(dcp_aspect_resolve(keys[i], 1280, 800) == i);
+        CHECK(dcp_aspect_resolve(keys[i], 0, 0) == i);
+    }
+    CHECK(DCP_ASPECT_COUNT == 6 && dcp_aspect_index("auto") == 0 && dcp_aspect_index(nullptr) == 0);
+
+    // The six shapes on real displays, a window never taking part.
+    struct Display {
+        int width, height, shape;
+    };
+    const Display displays[] = {{1920, 1080, 0}, {3840, 2160, 0}, {1280, 800, 1}, {1920, 1200, 1}, {1024, 768, 4},
+                                {1280, 960, 4},  {1440, 1080, 4}, {1280, 1024, 5}, {2560, 1080, 2}, {3440, 1440, 2},
+                                {5120, 1440, 3}, {1280, 720, 0},  {2560, 1600, 1}, {3840, 1600, 2}, {7680, 2160, 3}};
+    for (const Display& display : displays) {
+        CHECK(dcp_aspect_resolve("auto", display.width, display.height) == display.shape);
+        CHECK(dcp_aspect_resolve("auto", display.height, display.width) == display.shape); // portrait surface, landscape play
+        CHECK(dcp_aspect_closest(display.width, display.height) == display.shape);
+        const DcpAspectRatio& shape = dcp_aspect_ratios[display.shape];
+        CHECK(DcpGraphics::ResolveAspectRatio("auto", display.width, display.height).key == std::string_view(shape.key));
+        CHECK(DcpGraphics::ResolveAspectRatio("auto", display.height, display.width).key == std::string_view(shape.key));
+    }
+    // The video core's shape table agrees with the launcher's for every common display, and a fixed shape ignores it.
+    for (int width = 640; width <= 7680; width += 160) {
+        for (int height = 480; height <= 2400; height += 120) {
+            CHECK(DcpGraphics::ResolveAspectRatio("auto", width, height).key ==
+                  std::string_view(dcp_aspect_ratios[dcp_aspect_resolve("auto", width, height)].key));
+            CHECK(DcpGraphics::ResolveAspectRatio("4:3", width, height).key == std::string_view("4:3"));
+        }
+    }
+    // Without a valid size Automatic is 16:9 and stays the saved preference.
+    for (const Display& none : {Display{0, 0, 0}, Display{-1, 1080, 0}, Display{1920, 0, 0}, Display{0, 1080, 0}, Display{-5, -5, 0}}) {
+        CHECK(dcp_aspect_resolve("auto", none.width, none.height) == 0);
+        CHECK(DcpGraphics::ResolveAspectRatio("auto", none.width, none.height).key == std::string_view("16:9"));
+    }
+
+    // Persistence: written as `auto`, read back after the settings are reopened, and valid for the game.
+    CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 3440, 1440) == 0 && !dcp_aspect_ratio_is_auto(path.c_str(), nullptr));
+    {
+        LauncherSettings settings(file);
+        CHECK(!AspectRatioIsAutomatic(settings));
+        settings.Set(kAspectRatioKey, DCP_ASPECT_AUTO_KEY);
+        CHECK(AspectRatioIsAutomatic(settings) && dcp_aspect_ratio_is_auto(path.c_str(), nullptr) == 0); // pending until Save
+        CHECK(settings.Save());
+    }
+    CHECK(WrittenValue(ReadAll(file), "aspect_ratio", "auto"));
+    {
+        const LauncherSettings reopened(file);
+        CHECK(reopened.Get(kAspectRatioKey, kDefaultAspectRatio) == "auto" && AspectRatioIsAutomatic(reopened));
+    }
+    CHECK(dcp_aspect_ratio_is_auto(path.c_str(), nullptr) == 1);
+    DcpSettings::Values values;
+    CHECK(DcpSettings::Read(path, values) && values.aspect_ratio == "auto");
+    for (const Display& display : displays) {
+        CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, display.width, display.height) == display.shape);
+    }
+    CHECK(dcp_aspect_ratio(path.c_str(), nullptr) == 0 && dcp_aspect_ratio_for(path.c_str(), nullptr, 0, 0) == 0);
+    CHECK(AspectRatioIsAutomatic(LauncherSettings(file))); // still Automatic after reading it with no display
+
+    // Monitor and resolution changes recalculate; the window size and mode never do (Windowed or Borderless).
+    for (const char* mode : {"windowed", "borderless"}) {
+        for (const char* window : {"1280\nwindow_height=720", "2560\nwindow_height=1440", "800\nwindow_height=1200"}) {
+            WriteAll(file, std::string("aspect_ratio=auto\ndisplay_mode=") + mode + "\nwindow_width=" + window + "\nmonitor=2\n");
+            CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 800) == 1);
+            CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 2560, 1080) == 2);
+            CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 1024) == 5);
+        }
+    }
+    {
+        const std::pair<int, int> deck{1280, 800}, phone{2400, 1080}, tablet{2000, 1200};
+        CHECK(dcp_aspect_resolve("auto", deck.first, deck.second) == 1);
+        CHECK(dcp_aspect_resolve("auto", phone.second, phone.first) == 2 && dcp_aspect_resolve("auto", phone.first, phone.second) == 2);
+        CHECK(dcp_aspect_resolve("auto", tablet.first, tablet.second) == 1 && dcp_aspect_resolve("auto", tablet.second, tablet.first) == 1);
+    }
+
+    // Older configurations: nothing is rewritten and nothing becomes Automatic.
+    for (int i = 0; i < DCP_ASPECT_COUNT; ++i) {
+        WriteAll(file, std::string("aspect_ratio=") + keys[i] + "\ntrue_ultrawide=1\n");
+        const std::string before = ReadAll(file);
+        CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 800) == i && !dcp_aspect_ratio_is_auto(path.c_str(), nullptr));
+        CHECK(!AspectRatioIsAutomatic(LauncherSettings(file)) && ReadAll(file) == before);
+        CHECK(dcp_true_aspect_ratio(path.c_str()) == 0 && dcp_true_ultrawide(path.c_str()) == 1);
+    }
+    WriteAll(file, "vsync=0\n");
+    CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 3440, 1440) == 0 && !dcp_aspect_ratio_is_auto(path.c_str(), nullptr));
+    for (const char* invalid : {"AUTO", "automatic", "auto:", "16:9 auto", ""}) {
+        WriteAll(file, std::string("aspect_ratio=") + invalid + "\n");
+        CHECK(dcp_aspect_ratio_for(path.c_str(), nullptr, 3440, 1440) == 0 && !dcp_aspect_ratio_is_auto(path.c_str(), nullptr));
+    }
+
+    // A manual choice replaces Automatic, and choosing Automatic again replaces it; True Aspect Ratio stays the user's.
+    WriteAll(file, "aspect_ratio=auto\n");
+    for (int round = 0; round < 2; ++round) {
+        {
+            LauncherSettings settings(file);
+            settings.Set(kAspectRatioKey, "21:9");
+            CHECK(settings.Save());
+        }
+        CHECK(WrittenValue(ReadAll(file), "aspect_ratio", "21:9") && dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 800) == 2);
+        CHECK(!dcp_aspect_ratio_is_auto(path.c_str(), nullptr));
+        {
+            LauncherSettings settings(file);
+            settings.Set(kAspectRatioKey, DCP_ASPECT_AUTO_KEY);
+            CHECK(settings.Save());
+        }
+        CHECK(WrittenValue(ReadAll(file), "aspect_ratio", "auto") && dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 800) == 1);
+    }
+
+    // True Aspect Ratio: On by default only while Automatic is selected and the choice was never made; a saved choice,
+    // On or Off, stays through every display and every change of the aspect ratio. A fixed shape keeps Off as the default.
+    WriteAll(file, "aspect_ratio=auto\n");
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 1 && dcp_true_ultrawide(path.c_str()) == 0);
+    CHECK(TrueAspectRatioSetting(LauncherSettings(file)));
+    WriteAll(file, "aspect_ratio=auto\ntrue_aspect_ratio=0\n");
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 0 && !TrueAspectRatioSetting(LauncherSettings(file)));
+    WriteAll(file, "aspect_ratio=auto\ntrue_aspect_ratio=1\n");
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 1);
+    WriteAll(file, "aspect_ratio=4:3\n");
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 0 && !TrueAspectRatioSetting(LauncherSettings(file)));
+    WriteAll(file, "aspect_ratio=16:10\ntrue_aspect_ratio=1\n");
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 1);
+    WriteAll(file, "aspect_ratio=auto\ntrue_aspect_ratio=0\ntrue_ultrawide=1\n");
+    {
+        LauncherSettings settings(file);
+        settings.Set(kAspectRatioKey, "16:10");
+        settings.Set(kAspectRatioKey, DCP_ASPECT_AUTO_KEY);
+        CHECK(settings.Save());
+    }
+    CHECK(dcp_true_aspect_ratio(path.c_str()) == 0 && dcp_true_ultrawide(path.c_str()) == 1);
+    WriteAll(file, "aspect_ratio=auto\n");
+    DcpSettings::Values video;
+    CHECK(DcpSettings::Read(path, video) && video.true_aspect_ratio && !video.true_ultrawide);
+    WriteAll(file, "aspect_ratio=auto\ntrue_aspect_ratio=0\n");
+    DcpSettings::Values off;
+    CHECK(DcpSettings::Read(path, off) && !off.true_aspect_ratio);
+    WriteAll(file, "aspect_ratio=4:3\n");
+    DcpSettings::Values fixed;
+    CHECK(DcpSettings::Read(path, fixed) && !fixed.true_aspect_ratio);
+
+    // Which control the resolved shape shows: True Aspect Ratio for 16:10, 4:3 and 5:4, True Ultrawide for 21:9 and
+    // 32:9, neither for 16:9.
+    for (const Display& display : displays) {
+        const DcpAspectRatio& shape = dcp_aspect_ratios[dcp_aspect_resolve("auto", display.width, display.height)];
+        const bool narrow = display.shape == 1 || display.shape == 4 || display.shape == 5;
+        const bool wide = display.shape == 2 || display.shape == 3;
+        CHECK(dcp_true_aspect_applies(&shape) == (narrow ? 1 : 0) && dcp_true_ultrawide_applies(&shape) == (wide ? 1 : 0));
+    }
+
+    // The settings summary names the preference when no run is known.
+    WriteAll(file, "aspect_ratio=auto\n");
+    CHECK(SettingsSummary(LauncherSettings(file), &kUs, TextLanguagesOf(&kUs), nullptr).find("aspect ratio auto") != std::string::npos);
+}
+
+// The Display rows: Automatic is the first Aspect Ratio choice and the separate Match row is gone, with its text.
+void TestAutomaticAspectRows() {
+    const std::string source = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t automatic = source.find("aspects.push_back({DCP_ASPECT_AUTO_KEY, kAutomaticAspectName});");
+    const size_t listed = source.find("for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {", automatic);
+    const size_t combo = source.find("ui.Combo(\"Aspect Ratio\"");
+    CHECK(automatic != std::string::npos && automatic < listed && listed < combo);
+    CHECK(source.find("if (!restricted) {\n            aspects.push_back({DCP_ASPECT_AUTO_KEY") != std::string::npos);
+    CHECK(source.find("constexpr char kAutomaticAspectName[] = \"Automatic (Match Display)\";") != std::string::npos);
+    CHECK(source.find("AspectRatioIsAutomatic(settings_), \"Off\", \"On\")") != std::string::npos);
+    CHECK(source.find("dcp_aspect_resolve(settings_.Get(kAspectRatioKey, kDefaultAspectRatio).c_str()") != std::string::npos);
+    for (const char* gone : {"MatchScreenRow", "kMatchScreenHelp", "Match this display", "ButtonRow(\"Match", "dcp_aspect_closest("}) {
+        CHECK(source.find(gone) == std::string::npos);
+    }
+    const std::string portuguese = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* gone : {"Match this display", "Ajustar a esta tela", "\nMatch\t", "Chooses the aspect ratio closest to this display",
+                             "Sets the game's target rendering format"}) {
+        CHECK(portuguese.find(gone) == std::string::npos);
+    }
+    CHECK(source.find("Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.") !=
+          std::string::npos);
+
+    localization::SetActiveLanguage(kPortugueseBrazilKey);
+    CHECK(std::string(Tr("Automatic (Match Display)")) == "Automático (Ajustar à tela)");
+    CHECK(std::string(Tr("Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.")) ==
+          "Define a proporção do jogo e as opções de Tamanho da janela. Automático ajusta à tela selecionada.");
+    for (const char* kept : {"16:9 Original", "16:10", "21:9 Ultrawide", "32:9 Super Ultrawide", "4:3", "5:4"}) {
+        CHECK(std::string(Tr(kept)) == kept);
+    }
+    localization::SetActiveLanguage("english");
+    CHECK(std::string(Tr("Automatic (Match Display)")) == "Automatic (Match Display)");
+}
+
+// The Display rows: one proportion control at a time and their Portuguese text.
+void TestTrueAspectRatioRows() {
+    const std::string source = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
+    const size_t narrow = source.find("if (dcp_true_aspect_applies(&SavedAspectRatio())) {");
+    const size_t aspect_row = source.find("ui.Toggle(\"True Aspect Ratio\""), wide_row = source.find("ui.Toggle(\"True Ultrawide\"");
+    CHECK(narrow != std::string::npos && narrow < aspect_row && aspect_row < wide_row && wide_row != std::string::npos);
+    CHECK(source.find("ui.Toggle(\"True Aspect Ratio\"", aspect_row + 1) == std::string::npos);
+    localization::SetActiveLanguage(kPortugueseBrazilKey);
+    for (const char* text :
+         {"Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+          "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.",
+          "This game build's scene projection is not verified; True Aspect Ratio is not available for it."}) {
+        CHECK(std::string(Tr(text)) != text);
+    }
+    localization::SetActiveLanguage("english");
 }
 
 // True Ultrawide: off unless saved on, only for shapes wider than 16:9, and it widens the six horizontal extent loads of
@@ -15759,6 +16023,28 @@ int main(int argc, char** argv) {
         std::printf("GROUP|launcher-touchscreen|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
+    // dcp-launcher-tests true-aspect: the True Aspect Ratio setting, the Display rows and their Portuguese text, with the
+    // aspect ratio, True Ultrawide and settings checks they share.
+    if (argc == 2 && std::string(argv[1]) == "true-aspect") {
+        const fs::path base = fs::temp_directory_path() / ("dcp_launcher_true_aspect_" + std::to_string(getpid()));
+        fs::remove_all(base);
+        fs::create_directories(base);
+        TestSettings(base);
+        TestDefaultsAgree();
+        TestAspectRatio(base);
+        TestTrueUltrawide(base);
+        TestTrueAspectRatio(base);
+        TestAutomaticAspectRatio(base);
+        TestSettingsSummary(base);
+        InGroup("true-aspect", TestTrueAspectRatioRows);
+        InGroup("true-aspect", TestAutomaticAspectRows);
+        InGroup("true-aspect", TestLauncherLocalization);
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-true-aspect|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
     // dcp-launcher-tests keyboard-player: the ISSUE108-F8C294 Keyboard Player setting, Controls page, Portuguese text and
     // real frames at every display scale, with the existing settings, defaults and localization checks they rely on.
     if (argc == 2 && std::string(argv[1]) == "keyboard-player") {
@@ -15911,6 +16197,7 @@ int main(int argc, char** argv) {
         TestFrameRate(base);
         TestAspectRatio(base);
         TestTrueUltrawide(base);
+        TestTrueAspectRatio(base);
         TestInstalledTextLanguages(base);
         TestTextLanguageSwitching(base);
         TestVoiceLanguageResources(base);
@@ -16030,6 +16317,10 @@ int main(int argc, char** argv) {
     TestGameProcess();
     TestAspectRatio(base);
     TestTrueUltrawide(base);
+    TestTrueAspectRatio(base);
+    TestAutomaticAspectRatio(base);
+    TestTrueAspectRatioRows();
+    TestAutomaticAspectRows();
     TestFrameRate(base);
     TestPresentation(base);
     TestRenderer(base);

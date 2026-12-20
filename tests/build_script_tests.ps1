@@ -88,7 +88,7 @@ if ($sync.Count -ne 1 -or $ninja.Count -eq 0 -or $sync[0].Extent.StartOffset -gt
 
 $selectorTargets = @($commands | Where-Object { $_.GetCommandName() -eq 'ninja' } | ForEach-Object { $_.CommandElements } |
         Where-Object { $_ -is [Management.Automation.Language.VariableExpressionAst] -and $_.Splatted })
-$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites', 'gameInstallBuildTargets', 'startupBootsBuildTargets', 'characterHighlightSuites'
+$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites', 'gameInstallBuildTargets', 'startupBootsBuildTargets', 'characterHighlightSuites', 'aspectRatioSuites'
 foreach ($name in $expectedSelectors) {
     if (@($selectorTargets | Where-Object { $_.VariablePath.UserPath -eq $name }).Count -eq 0) {
         Write-Host "FAIL: a focused selector no longer hands `$$name to ninja; update this test"
@@ -180,7 +180,8 @@ $expectedLanes = 'headless: DCP-YE8YUH JP boot reaches title', 'headless: DCP-YE
     'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
     'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)', 'linux: Linux appearance poses tests (WSL)',
     'linux: Linux native high refresh rate tests (WSL)', 'linux: Linux AI Companion Cooking tests (WSL)',
-    'linux: Linux Character Highlight tests (WSL)', 'linux: Linux cooking tests (WSL)'
+    'linux: Linux Character Highlight tests (WSL)', 'linux: Linux cooking tests (WSL)', 'linux: Linux aspect ratio tests (WSL)',
+    'linux: Linux character integrity tests (WSL)', 'linux: Linux Vulkan compatibility tests (WSL)'
 # One per focused list (LauncherLobby, DriverPage, default); only -Full runs lanes side by side.
 $expectedLanes += @('linux: Linux launcher tests (WSL)') * 3
 if ($testText -notmatch [regex]::Escape('$parallel = $Full -and -not $FullSequential')) {

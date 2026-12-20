@@ -58,6 +58,26 @@ int dcp_true_ultrawide_applies(const DcpAspectRatio *aspect);
  * or 1 when it does not apply to the aspect ratio. The vertical extent is never changed. */
 double dcp_true_ultrawide_scale(const DcpAspectRatio *aspect, const DcpResolution *target);
 
+/* 1 for the shapes True Aspect Ratio applies to: narrower than 16:9. */
+int dcp_true_aspect_applies(const DcpAspectRatio *aspect);
+
+/* The factor True Aspect Ratio adds to the view's height: the render target's height per width over 16:9's, or 1 when it
+ * does not apply to the aspect ratio. */
+double dcp_true_aspect_growth(const DcpAspectRatio *aspect, const DcpResolution *target);
+
+/* Index of the listed shape closest to a screen of that size, 0 (16:9) when the size is not positive. */
+int dcp_aspect_closest(int width, int height);
+
+/* The aspect_ratio value that follows the display instead of naming a shape; it has no index in dcp_aspect_ratios. */
+#define DCP_ASPECT_AUTO_KEY "auto"
+
+/* 1 for DCP_ASPECT_AUTO_KEY. */
+int dcp_aspect_is_auto(const char *key);
+
+/* Index into dcp_aspect_ratios of the shape the saved aspect_ratio `key` selects on a display of that size, taken in
+ * landscape. Automatic is the closest listed shape, 16:9 without a positive size; any other key is dcp_aspect_index. */
+int dcp_aspect_resolve(const char *key, int display_width, int display_height);
+
 /* A `vmovss xmm0, [rip+disp32]` in the scene pass setup that loads one horizontal extent of a fixed 16:9 orthographic
  * canvas (1280 x 720 or 812 x 456). */
 typedef struct {

@@ -45,6 +45,7 @@
 #include "native_frames.h"
 #include "network_access.h"
 #include "party_hook.h"
+#include "pass_points.h"
 #include "runtime_cheats.h"
 #include "scan_fixture.h"
 #include "skip_intro.h"
@@ -246,16 +247,47 @@ bool Ultrawide(Run& run) {
            dcp_apply_true_ultrawide(run.image, run.size, slots, loads, DCP_ORTHO_LOADS, 1.3125, error, sizeof(error)) == 1;
 }
 
-// The camera view and frame commit hooks are True Ultrawide's; Advanced Camera adds the pointer draw.
+// The camera view and frame commit hooks are True Ultrawide's; Advanced Camera adds the pointer draw and the points the
+// game converts between passes.
 bool AdvancedCamera(Run& run) {
     if (!run.game || !run.game->true_ultrawide) return false;
     DcpExecRange range;
     const DcpImageView view = run.View(range);
     uint32_t site = 0;
     char failure[192];
-    return dcp_resolve_camera_pointer(run.game, &view, &site, failure, sizeof(failure)) == 1 &&
+    if (dcp_resolve_camera_pointer(run.game, &view, &site, failure, sizeof(failure)) != 1) return false;
+    const uint32_t points = pass_points_locate(run.image, run.size, site);
+    return points != 0 &&
            advanced_camera_pointer_install(run.image, run.size, run.entry, site, run.stubs,
-                                           advanced_camera_pointer_stub_bytes()) == 1;
+                                           advanced_camera_pointer_stub_bytes()) == 1 &&
+           pass_points_install(run.image, run.size, run.entry, points, run.stubs + advanced_camera_pointer_stub_bytes(),
+                               pass_points_stub_bytes()) == 1;
+}
+
+// A target taller than 16:9 uses True Ultrawide's hooks with its growth and leaves the pass projections alone.
+bool TrueAspect(Run& run) {
+    if (!run.game || !run.game->true_ultrawide) return false;
+    char detail[720] = {};
+    ultrawide_hooks_forget();
+    bool installed = false;
+    if (!run.game->features_by_signature) {
+        if (!ultrawide_hooks_can_grow(run.image, run.size, run.entry, nullptr)) return false;
+        ultrawide_hooks_set_growth(4.0f / 3.0f);
+        installed = ultrawide_hooks_install(run.image, run.size, run.entry, run.stubs, ultrawide_hooks_stub_bytes(), 1.0, detail,
+                                            sizeof(detail)) == 1;
+    } else {
+        DcpExecRange range;
+        const DcpImageView view = run.View(range);
+        DcpFeatureSites located;
+        dcp_resolve_features(run.game, &view, 0, 1, &located);
+        if (!located.ultrawide || !ultrawide_hooks_can_grow(run.image, run.size, run.entry, &located.ultrawide_sites)) return false;
+        ultrawide_hooks_set_growth(4.0f / 3.0f);
+        installed = ultrawide_hooks_install_located(run.image, run.size, run.entry, &located.ultrawide_sites, run.stubs,
+                                                    ultrawide_hooks_stub_bytes(), 1.0, detail, sizeof(detail)) == 1;
+    }
+    installed = installed && ultrawide_hooks_world_ready() && std::string_view(detail).find("off (") == std::string_view::npos;
+    ultrawide_hooks_forget();
+    return installed;
 }
 
 bool Lzcnt(Run& run) {
@@ -534,6 +566,7 @@ enum Flags : unsigned {
     kOptional = 8,    // some of its sites only add to it: a refused one is left alone
     kData = 16,       // patches data found by content, not instructions
     kMayKeep = 32,    // some builds already have what it asks for
+    kAlternative = 64, // takes another feature's place: the two are never installed together
 };
 
 struct Feature {
@@ -548,6 +581,7 @@ const std::vector<Feature>& Features() {
     static const std::vector<Feature> features = {
         {"Render resolution and 4K", Resolution, ResolutionPath, kNone},
         {"True Ultrawide", Ultrawide, CheatPath, kParts},
+        {"True Aspect Ratio", TrueAspect, CheatPath, kParts | kAlternative},
         {"Advanced Camera", AdvancedCamera, Shared, kNone},
         {"LZCNT compatibility", Lzcnt, [](const GameBuild& b) { return RecordPath(lzcnt_builds, b); }, kAnyImage},
         {"Cheats", Cheats, CheatPath, kIndependent},
@@ -682,7 +716,9 @@ void CheckTogether(const Subject& subject, bool online) {
     for (size_t i = 0; i < Features().size(); ++i) {
         const Feature& feature = Features()[i];
         const std::string_view name = feature.name;
-        if (feature.expect(*subject.build) == Path::kNotNeeded || name == "Menu Buttons (Japanese)") continue;
+        if (feature.expect(*subject.build) == Path::kNotNeeded || name == "Menu Buttons (Japanese)" ||
+            (feature.flags & kAlternative))
+            continue;
         const bool online_only = name == "Party hooks" || name == "Party pass guard" || name == "Early Story Online" || name == "Boss Battle Online" ||
                                  name == "Quick Chat" || name == "Online System type" || name == "Character stat hooks";
         if (name == "Early Story Online" || (online ? name == "Cheats" || name == "Boss Battle" : online_only)) continue;
@@ -880,6 +916,7 @@ constexpr Installer kInstallers[] = {
     {"native_frames_install", "Native frames"},
     {"party_hook_install_located", "Party hooks"},
     {"party_pass_guard_install", "Party pass guard"},
+    {"pass_points_install", "Advanced Camera"},
     {"runtime_cheat_hooks_install", "Cheats"},
     {"runtime_cheat_hooks_install_located", "Cheats"},
     {"runtime_log_install_cleanup", nullptr},

@@ -342,6 +342,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     gl::Uniform1i(prepare_swap, DisplayStoresBlueFirst(pixel_format) != image_blue_first);
     gl::Uniform1i(prepare_decode, DisplayIsSrgb(pixel_format) && !image->is_srgb);
     gl::DrawArrays(GL_TRIANGLES, 0, 3);
+    // The frame keeps the guest's row order: its first row is the top one.
+    const auto hidden = DcpUltrawide::HiddenRows({width, height}, DcpUltrawide::PresentedRows());
+    if (!hidden.above.Empty() || !hidden.below.Empty()) {
+        gl::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        state.Enable(GlState::Cap::ScissorTest, true);
+        for (const auto& area : {hidden.above, hidden.below}) {
+            if (!area.Empty()) {
+                state.Scissor(0, GLint(area.top), GLsizei(width), GLsizei(area.bottom - area.top));
+                gl::Clear(GL_COLOR_BUFFER_BIT);
+            }
+        }
+        state.Enable(GlState::Cap::ScissorTest, false);
+    }
     state.Enable(GlState::Cap::FramebufferSrgb, true);
 
     auto& settings = DcpSettings::Get();

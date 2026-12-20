@@ -31,6 +31,7 @@
 #include "dcp_touch_route.h"
 #include "dcp_trackpad.h"
 #include "dcp_touchscreen.h"
+#include "dcp_ultrawide_sides.h"
 #include "runtime_online_overlay.h"
 #ifdef _WIN32
 #include "video_core/renderer_opengl/gl_angle.h"
@@ -167,6 +168,8 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title, GraphicsApi api
     int window_x = SDL_WINDOWPOS_CENTERED, window_y = SDL_WINDOWPOS_CENTERED;
     if (display) {
         window_x = window_y = SDL_WINDOWPOS_CENTERED_DISPLAY(display->id);
+        DcpSettings::Get().display_width = display->bounds.w;
+        DcpSettings::Get().display_height = display->bounds.h;
     }
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
@@ -615,6 +618,9 @@ void WindowSDL::HandleTouch(const SDL_Event& event, bool ui) {
         LogTouchRoute(DCP_TOUCH_ROUTE_UPDATED);
         dcp_touch_telemetry_record(DCP_TOUCH_EVENT_DETECTED);
         cursor.ControllerActivity();
+        if (const auto rows = DcpUltrawide::PresentedRows(); !dcp_touch_on_rows(area, finger.y, rows.top, rows.bottom)) {
+            break;
+        }
         dcp_touchscreen_down(screen, finger.fingerID, area, finger.x, finger.y, finger.timestamp);
         break;
     case SDL_EVENT_FINGER_MOTION:

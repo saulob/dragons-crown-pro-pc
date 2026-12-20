@@ -54,7 +54,15 @@
 namespace {
 // Set by the guest's True Ultrawide hooks (src/ultrawide_hooks.c), once per guest frame.
 std::atomic<bool> g_ultrawide_side_mask{false};
+// The rows to show as two 16-bit fractions, top in the low half: one value, never half of an update.
+constexpr float kRowUnit = 65535.0f;
+std::atomic<u32> g_presented_rows{0xFFFF0000u};
 } // namespace
+
+DcpUltrawide::Rows DcpUltrawide::PresentedRows() {
+    const u32 packed = g_presented_rows.load(std::memory_order_relaxed);
+    return {float(packed & 0xFFFFu) / kRowUnit, float(packed >> 16) / kRowUnit};
+}
 
 bool DcpUltrawide::SideMaskWanted() {
     return g_ultrawide_side_mask.load(std::memory_order_relaxed);
@@ -348,6 +356,70 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
     return {};
 }
 
+namespace {
+/// Blacks out the rows True Aspect Ratio hides, in the prepared picture: every later path (blit, rotation, repeats) takes
+/// it from there. `frame` is in eGeneral.
+void HideRows(vk::CommandBuffer cmdbuf, const Frame& frame) {
+    const auto hidden = DcpUltrawide::HiddenRows({frame.width, frame.height}, DcpUltrawide::PresentedRows());
+    std::array<vk::ClearRect, 2> rects;
+    u32 count = 0;
+    for (const auto& area : {hidden.above, hidden.below}) {
+        if (!area.Empty()) {
+            rects[count++] = vk::ClearRect{
+                .rect = {{s32(area.left), s32(area.top)}, {area.right - area.left, area.bottom - area.top}},
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            };
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    const auto barrier = [&](vk::PipelineStageFlags2 src, vk::AccessFlags2 written, vk::PipelineStageFlags2 dst,
+                             vk::AccessFlags2 access) {
+        const vk::ImageMemoryBarrier2 image_barrier{
+            .srcStageMask = src,
+            .srcAccessMask = written,
+            .dstStageMask = dst,
+            .dstAccessMask = access,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = frame.image,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &image_barrier,
+        });
+    };
+    // The post process pass left the picture ready for the fragment shader.
+    constexpr auto kOutput = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+    constexpr auto kShader = vk::PipelineStageFlagBits2::eFragmentShader;
+    barrier(kShader, vk::AccessFlagBits2::eNone, kOutput,
+            vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+    const vk::ClearAttachment black{
+        .aspectMask = vk::ImageAspectFlagBits::eColor,
+        .colorAttachment = 0,
+        .clearValue = vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}},
+    };
+    const vk::RenderingAttachmentInfo attachment{
+        .imageView = frame.image_view,
+        .imageLayout = vk::ImageLayout::eGeneral,
+        .loadOp = vk::AttachmentLoadOp::eLoad,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+    };
+    cmdbuf.beginRendering(vk::RenderingInfo{
+        .renderArea = {{0, 0}, {frame.width, frame.height}},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &attachment,
+    });
+    cmdbuf.clearAttachments(1, &black, count, rects.data());
+    cmdbuf.endRendering();
+    barrier(kOutput, vk::AccessFlagBits2::eColorAttachmentWrite, kShader, vk::AccessFlagBits2::eShaderRead);
+}
+} // namespace
+
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
                                VAddr cpu_address) {
     auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
@@ -437,6 +509,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                                  fsr_settings, frame->is_hdr);
 
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    HideRows(cmdbuf, *frame);
 
     if (diag_slot >= 0) {
         PixelDiag::CaptureImage(instance, draw_scheduler, DcpPixelDiag::Stage::PostProcessOutput,
@@ -1526,4 +1599,9 @@ void Presenter::SetExpectedGameSize(s32 width, s32 height) {
 
 extern "C" void dcpgpu_ultrawide_side_mask(int wanted) {
     g_ultrawide_side_mask.store(wanted != 0, std::memory_order_relaxed);
+}
+
+extern "C" void dcpgpu_present_rows(float top, float bottom) {
+    const auto unit = [](float share) { return u32(std::lround(std::clamp(share, 0.0f, 1.0f) * kRowUnit)); };
+    g_presented_rows.store(unit(top) | unit(bottom) << 16, std::memory_order_relaxed);
 }

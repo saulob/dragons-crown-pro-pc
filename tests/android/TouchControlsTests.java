@@ -575,7 +575,8 @@ final class TouchControlsTests {
         layout.viewport(2048, 1536, 0, 0, 0, 0);
         check(near(layout.height() - layout.y("cross"), 175) && near(layout.y("l1"), 105),
                 "4:3 keeps the face buttons at the bottom and the shoulders at the top");
-        int[][] sizes = {{1280, 720}, {1600, 720}, {2340, 1080}, {2400, 1080}, {1920, 1200}, {2000, 1200}, {2048, 1536}};
+        int[][] sizes = {{1280, 720}, {1600, 720}, {2340, 1080}, {2400, 1080}, {1920, 1200}, {2000, 1200}, {2048, 1536},
+            {640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1440, 1080}, {1920, 1440}, {1280, 800}, {2560, 1600}, {1280, 1024}};
         float[] scales = {TouchSettings.MIN_SCALE, 1f, TouchSettings.MAX_SCALE};
         for (int[] size : sizes) {
             for (float scale : scales) {
@@ -593,6 +594,19 @@ final class TouchControlsTests {
                         TouchLayout.MENU_Y * layout.unit())), "the menu is reachable on " + where);
                 layout.release();
             }
+        }
+
+        TouchSettings custom = TouchSettings.load(file);
+        custom.position("cross", 1060, 500);
+        custom.position("l1", 300, 140);
+        TouchLayout moved = new TouchLayout(custom);
+        for (int[] size : new int[][] {{1280, 960}, {640, 480}, {1280, 1024}, {1280, 800}}) {
+            moved.viewport(size[0], size[1], 0, 0, 0, 0);
+            String where = size[0] + "x" + size[1];
+            check(near(moved.width() - moved.x("cross"), 220) && near(moved.height() - moved.y("cross"), 220),
+                    "a moved face button keeps its distance from the corner on " + where);
+            check(near(moved.x("l1"), 300) && near(moved.y("l1"), 140), "a moved shoulder stays where it was put on " + where);
+            check("cross".equals(moved.hit(moved.x("cross"), moved.y("cross"))), "the moved button answers there on " + where);
         }
     }
 }

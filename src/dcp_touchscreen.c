@@ -82,6 +82,11 @@ int dcp_touch_point(DcpTouchArea area, float window_x, float window_y, uint16_t 
     return inside;
 }
 
+int dcp_touch_on_rows(DcpTouchArea area, float window_y, float top, float bottom) {
+    const float v=area.height>0.0f ? (window_y-area.y)/area.height : window_y;
+    return v>=top && v<=bottom;
+}
+
 static void clear_contact(DcpTouchscreen *s) {
     s->contact=CONTACT_NONE;
     s->click_reads=0;

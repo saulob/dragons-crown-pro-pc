@@ -139,6 +139,15 @@ void WireUltrawide(Fx* fx) {
     }
 }
 
+// The pointer draw converts its point with the game's pass conversion, called just before the site.
+void WireCameraPointer(Fx* fx) {
+    static constexpr uint8_t kConversion[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0xc5, 0xfa, 0x10, 0x01};
+    fx_context(fx, "pass conversion");
+    const uint64_t site = SiteOf(fx, "Advanced Camera", "pointer draw");
+    const uint64_t function = fx_rel(fx, site - 4, site, 0x40);
+    fx_put(fx, function, kConversion, sizeof(kConversion));
+}
+
 void WireVoice(Fx* fx) {
     fx_context(fx, "Voice Language");
     static constexpr uint32_t kNarrators[DCP_NARRATOR_BANKS] = {120000, 20000,  130000, 140000, 150000, 160000, 170000,
@@ -304,6 +313,7 @@ void PlantScanned(Fx* fx, const dcp::GameBuild& layout, const dcp::TranslationPr
     }
     PlantLayout(fx);
     WireUltrawide(fx);
+    WireCameraPointer(fx);
     WireVoice(fx);
     WireEarlyStory(fx);
     const std::vector<uint64_t> loads = SitesOf(fx, "Exit Game", "part table");

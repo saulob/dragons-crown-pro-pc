@@ -21,6 +21,7 @@
 #include <string_view>
 #include <vector>
 
+#include "advanced_camera.h"
 #include "appearance_hooks.h"
 #include "boss_battle.h"
 #include "boss_battle_online.h"
@@ -57,6 +58,7 @@
 #include "menu_buttons.h"
 #include "network_access.h"
 #include "party_hook.h"
+#include "pass_points.h"
 #include "save_discovery.h"
 #include "skip_intro.h"
 #include "skip_offers.h"
@@ -1512,7 +1514,8 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
                         system_type_hook_stub_bytes() + ultrawide_hooks_stub_bytes() + lzcnt_compat_stub_bytes() +
                         exit_game_hook_stub_bytes() + skip_intro_stub_bytes() + gallery_unlock_stub_bytes() +
                         boss_battle_stub_bytes() + endgame_unlocks_stub_bytes() + kraken_fix_stub_bytes() +
-                        party_pass_guard_stub_bytes() + touch_absolute_stub_bytes() + appearance_hooks_stub_bytes();
+                        party_pass_guard_stub_bytes() + touch_absolute_stub_bytes() + appearance_hooks_stub_bytes() +
+                        advanced_camera_pointer_stub_bytes() + pass_points_stub_bytes();
     std::vector<uint8_t> memory(base + room + page, 0);
     std::memcpy(memory.data(), image.bytes.data(), size);
     uint8_t* area = memory.data() + base;
@@ -1536,6 +1539,8 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
     uint8_t* party_guard_area = take(party_pass_guard_stub_bytes());
     uint8_t* touch_area = take(touch_absolute_stub_bytes());
     uint8_t* appearance_area = take(appearance_hooks_stub_bytes());
+    uint8_t* pointer_area = take(advanced_camera_pointer_stub_bytes());
+    uint8_t* points_area = take(pass_points_stub_bytes());
     uint8_t* image_bytes = memory.data();
 
     const char* name = nullptr;
@@ -1662,6 +1667,24 @@ NativeInstall InstallEverything(const GameBuild& build, const BootImage& image, 
                                        error, sizeof(error)) == 1);
     }
     CHECK(std::string_view(detail).find("off (") == std::string_view::npos);
+
+    // The view an aspect ratio presents: the hooks of a taller target go into the untouched image, the pointer draw and the
+    // conversion of points between passes beside everything above.
+    {
+        const DcpExecRange executable{0, size};
+        const DcpImageView original{image.bytes.data(), size, &executable, 1};
+        const DcpGameBuild game = LoaderView(build);
+        char failure[200];
+        uint32_t pointer_site = 0;
+        CHECK(ultrawide_hooks_can_grow(image.bytes.data(), size, entry,
+                                       build.features_by_signature ? &located.ultrawide_sites : nullptr) == 1);
+        CHECK(dcp_resolve_camera_pointer(&game, &original, &pointer_site, failure, sizeof(failure)) == 1);
+        const uint32_t points = pass_points_locate(image.bytes.data(), size, pointer_site);
+        CHECK(points != 0 && pass_points_locate(image_bytes, size, pointer_site) == points);
+        CHECK(advanced_camera_pointer_install(image_bytes, size, entry, pointer_site, pointer_area, advanced_camera_pointer_stub_bytes()) == 1);
+        CHECK(pass_points_install(image_bytes, size, entry, points, points_area, pass_points_stub_bytes()) == 1);
+        CHECK(image_bytes[points] == 0xe9 && image_bytes[pointer_site] == 0xe9);
+    }
 
     // Boss Battle and the endgame unlocks go in last, as the loader installs them, over everything above.
     {
@@ -1812,8 +1835,8 @@ std::vector<std::string> ContractOf(Feature feature) {
     case kCheats: return {"Cheats"};
     case kOnlinePlay: return {"Online System type", "Party hooks", "Early Story Online", "Quick Chat"};
     case kTrueUltrawide: return {"True Ultrawide"};
-    case kRenderResolution:
-    case kAspectRatio: return {"Render resolution and 4K"};
+    case kAspectRatio: return {"Render resolution and 4K", "True Aspect Ratio"};
+    case kRenderResolution: return {"Render resolution and 4K"};
     case kStorySkip: return {"Story Skip Offer"};
     case kTutorialSkip: return {"Tutorial Skip Offer"};
     case kSkipIntro: return {"Skip Intro"};

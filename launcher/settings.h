@@ -33,6 +33,8 @@ inline constexpr char kAspectRatioKey[] = "aspect_ratio";
 inline constexpr char kDefaultAspectRatio[] = "16:9";
 // Widens the scene's horizontal view (Hor+) for the aspect ratios wider than 16:9 (dcp_true_ultrawide_scale).
 inline constexpr char kTrueUltrawideKey[] = "true_ultrawide";
+// Extends the scene's vertical view (Vert+) for the aspect ratios narrower than 16:9 (dcp_true_aspect_growth).
+inline constexpr char kTrueAspectRatioKey[] = "true_aspect_ratio";
 // Advanced Camera (src/advanced_camera_settings.h): changed live by the Options menu too.
 inline constexpr char kCameraModeKey[] = "camera_mode";
 inline constexpr char kCameraZoomKey[] = "camera_zoom";
@@ -229,6 +231,12 @@ bool LauncherWanted(bool game_ready, bool show_setting, bool shift_held, bool sk
 
 // The saved Voice Language key with the legacy rule applied (dcp_voice_language_resolve).
 std::string VoiceLanguageSetting(const LauncherSettings& settings);
+
+// Whether the saved Aspect Ratio is Automatic (Match Display): the shape follows the selected display.
+bool AspectRatioIsAutomatic(const trg::SettingsStore& settings);
+
+// True Aspect Ratio as the game applies it: the saved choice, or On while Automatic is selected and the choice was never made.
+bool TrueAspectRatioSetting(const LauncherSettings& settings);
 
 // The "Settings:" lines of the run log (dcp_log_settings_summary).
 std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* build,

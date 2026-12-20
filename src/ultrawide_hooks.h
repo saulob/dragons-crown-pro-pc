@@ -137,6 +137,28 @@ int ultrawide_is_matte_band(const float u[6], const float y[6], float half);
 /* The horizontal widening of the pass projections. */
 void ultrawide_hooks_configure(float scale);
 
+/* ---- narrower than 16:9 (True Aspect Ratio) ---- */
+
+/* A vertical part of the target, as fractions of its height from the top. */
+typedef struct {
+    float top, bottom;
+} UltrawideRows;
+
+/* The centred 16:9 rows of a target `growth` times taller than 16:9. */
+UltrawideRows ultrawide_centre_rows(float growth);
+/* Scales a committed set's clip and window y by 1 / `growth` about the centre, so the fixed 16:9 canvases keep their
+ * shape on the taller target and its extra rows show what lies past them. */
+void ultrawide_fit_height(uint8_t *set, float growth);
+/* Narrows a pass's viewport to `rows` and compensates clip y, so every point keeps its pixel; 0 for the whole height. */
+int ultrawide_clip_height(float viewport[4], float projection[16], float view_projection[16], UltrawideRows rows);
+/* The canvas points of a piece across the whole 16:9 width: those past its top or bottom edge move out to the taller
+ * frame's. 0 when the piece is not one, or already covers the frame. */
+int ultrawide_grow_piece(const float *x, float *y, int count, float growth);
+/* The target's height over 16:9's, for the hooks installed after it; 1 is off. Takes the place of the widening. */
+void ultrawide_hooks_set_growth(float growth);
+/* The rows last sent to the presenter, for the test build. */
+UltrawideRows ultrawide_presented_rows(void);
+
 void GUEST_HOOK_ABI ultrawide_fill_hook(GuestRegs *regs);
 void GUEST_HOOK_ABI ultrawide_camera_hook(GuestRegs *regs);
 void GUEST_HOOK_ABI ultrawide_commit_hook(GuestRegs *regs);
@@ -177,12 +199,19 @@ typedef struct {
     int (*presented)(float *centre_x, float *width);
     /* Moves pass `id`'s view-projection as the commit moves its set; 0 when it does not. */
     int (*present_view_projection)(uint32_t id, float matrix[16]);
+    /* True Aspect Ratio: what this frame drew, before the settle; then the rows its world fills, 0 for the centred
+     * 16:9 alone. */
+    void (*shape)(float growth, int playfield, int map);
+    int (*rows)(float *top, float *bottom);
 } UltrawideCameraBridge;
 
 /* NULL removes it. Ignored until the world group is installed. */
 void ultrawide_hooks_set_camera_bridge(const UltrawideCameraBridge *bridge);
 /* 1 once the world group is installed, with True Ultrawide or alone. */
 int ultrawide_hooks_world_ready(void);
+/* 1 when the hooks a taller target needs can go into this image (`sites`: a locator's, NULL for the records'); nothing is
+ * written. */
+int ultrawide_hooks_can_grow(const uint8_t *image, uint64_t size, uint64_t entry, const DcpUltrawideSites *sites);
 /* The world group alone (camera view call and frame commit) for Advanced Camera while True Ultrawide is off: True
  * Ultrawide's own work stays off and the fill, part and fade sites are not written. The located form first verifies every
  * site of the whole set. 1 when the group is in, or already was. */

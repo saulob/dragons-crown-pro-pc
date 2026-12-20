@@ -222,7 +222,7 @@ only read, and a failed step leaves the active build as it was.
 | --- | --- | --- | --- | --- | --- | --- |
 | Menu & Subtitles | 5 Western | 5 Western | Japanese, English (port) | Chinese, Korean, English (port) | Chinese, Korean, English (port) | 5 Western |
 | Render resolution, Aspect Ratio | yes | yes (sites found by signature) | yes | yes | yes (sites found by signature) | yes (sites found by signature) |
-| True Ultrawide | yes | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
+| True Ultrawide, True Aspect Ratio | yes | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
 | Advanced Camera | yes (pointer draw found by signature) | yes (pointer draw found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) | yes (found by signature) |
 | Story and Tutorial Skip Offers | yes | yes (found by signature) | yes | yes | yes (found by signature) | yes (found by signature) |
 | Online Play, System type | yes | yes (found by signature) | yes | yes | yes (found by signature) | yes (found by signature) |
@@ -470,7 +470,7 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Page | Setting | When it applies |
 |---|---|---|
 | Display | Display mode (also F11), VSync | at once |
-| Display | Aspect Ratio (also saves the window width that goes with it), True Ultrawide | saved now, applies at the next start; shown only for builds that support them |
+| Display | Aspect Ratio (also saves the window width that goes with it), True Ultrawide or, with 16:10, 4:3 and 5:4, True Aspect Ratio | saved now, applies at the next start; shown only for builds that support them |
 | Display | Camera Mode, Camera Zoom | at once; shown when Advanced Camera's hooks are installed |
 | Graphics | Presentation, Upscaling (FSR 1), Sharpening, Sharpening strength, Anti-aliasing | at once |
 | Graphics | Renderer, Render resolution (builds that support it), Texture filtering | saved now, applies at the next start |
@@ -513,6 +513,7 @@ use the same defaults).
 | `render_resolution` | `native`, `480p`, `720p`, `1440p`, `1800p`, `4K` | `native` | at start |
 | `aspect_ratio` | `16:9`, `16:10`, `21:9`, `32:9`, `4:3`, `5:4` | `16:9` | at start |
 | `true_ultrawide` | 1, 0 (`true`, `false` are read too) | 0 | at start (21:9 and 32:9 only) |
+| `true_aspect_ratio` | 1, 0 (`true`, `false` are read too) | 0 | at start (16:10, 4:3 and 5:4 only) |
 | `frame_rate` | 30, 60, 90, 120, 144, 165, 240, 0 (Unlimited) | 60 | at start |
 | `show_fps_title` | 1, 0 | 0 | live |
 | `show_resolution_title` | 1, 0 | 0 | at start |
@@ -568,14 +569,19 @@ vertex descriptor validation and the 10% stick dead zone are not exposed.
   monitor's usable area; a size that fits opens unchanged. The window opens centred there. This is applied at start only: the saved
   Window size is not changed, and a window you resize afterwards is left alone. The picture keeps its shape and is
   letterboxed or pillarboxed in the window. The listed sizes (heights 720, 900, 1080, 1440, 2160) follow the Aspect Ratio.
-- **Aspect Ratio**: 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3, 5:4 (`aspect_ratio` in `dcp.ini`;
+- **Aspect Ratio**: Automatic (Match Display), 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3, 5:4 (`aspect_ratio` in `dcp.ini`;
   an unknown value is 16:9). It sets the shape of the game's render target. The game's 2D scene is still laid out for its
   original 1280 × 720 canvas, so only 16:9 Original is undistorted: 21:9 and 32:9 stretch the gameplay horizontally instead
-  of showing more of the world (issue #1) unless True Ultrawide is on, and 16:10, 4:3 and 5:4 squeeze it. In those narrower shapes the port skips the one draw that painted black rectangles in water (issue #32); 16:9 and wider are untouched. The HUD, menus and
-  prerendered videos are not adjusted. Changing it moves the saved Window size to the same height in the new shape. Borderless Fullscreen on a monitor
+  of showing more of the world (issue #1) unless True Ultrawide is on, and 16:10, 4:3 and 5:4 squeeze it unless True Aspect Ratio is on. In those narrower shapes the port skips the one draw that painted black rectangles in water (issue #32); 16:9 and wider are untouched. Without those
+  options the HUD, menus and cutscenes follow the same stretch or squeeze. Changing it moves the saved Window size to the same height in the new shape. Borderless Fullscreen on a monitor
   of another shape shows bars, as set by Presentation. The Japanese and Asia and Hong Kong builds are not yet tested in game.
   Every supported build offers every shape (see Render resolution for how the USA 1.01, Asia and Hong Kong 1.02 and
-  Europe 1.03 sites are found).
+  Europe 1.03 sites are found). **Automatic (Match Display)** (`aspect_ratio = auto`) is the first choice and a saved preference of its own, not
+  a shape: each start it uses the listed shape closest to the selected monitor (on Android, the game's surface in
+  landscape), 16:9 when no display is known, and the Window size choices follow that shape. The monitor's size decides it,
+  never the window's, so Windowed and Borderless Fullscreen resolve alike. While Automatic is saved and True Aspect Ratio was
+  never chosen, 16:10, 4:3 and 5:4 start with it On; choosing Off is kept. True Ultrawide keeps its own saved value. 16:9 shows neither
+  control. The in-game Options menu (F1) offers the same choice.
 - **True Ultrawide** (experimental, Off by default; `true_ultrawide` in `dcp.ini`, a missing or unknown value is Off): with
   21:9 or 32:9 the game draws more of the world instead of stretching it. The vertical view stays the one of 16:9 and the
   horizontal view grows by the render target's shape over 16:9 (× 1.3125 for 21:9, × 2 for 32:9), so characters and
@@ -587,10 +593,17 @@ vertex descriptor validation and the 10% stick dead zone are not exposed.
   reach the frame edges; the route map keeps its 16:9 composition, centred. The HUD, menus and text keep their 16:9 layout and proportions,
   centred; fades, cinematic bars, the loading and saving fades and the bottom dialogue and narration bands reach the
   frame edges, other message bands keep their 16:9 width, and the town map is scaled up evenly to fill the width (at
-  32:9 only as far as its markers stay on screen, with black beyond). The row is disabled for the other shapes, where it
-  changes nothing. Off gives back the Aspect Ratio's own picture exactly. It is available on
+  32:9 only as far as its markers stay on screen, with black beyond). The row is disabled at 16:9, and 16:10, 4:3 and 5:4 show
+  True Aspect Ratio in its place. Off gives back the Aspect Ratio's own picture exactly. It is available on
   every supported build; on CUSA10454 1.01, CUSA10209 1.02 and CUSA10487 1.03 its sites are found by signature, and if any of them does
   not resolve the feature stays off and the log says which.
+- **True Aspect Ratio** (Off by default, On under Automatic until chosen; `true_aspect_ratio` in `dcp.ini`, a missing or unknown value is Off): with 16:10,
+  4:3 or 5:4 the game keeps its proportions and the 16:9 view's width and shows more of the stage above and below (× 1.11,
+  × 1.33 and × 1.42 in height). The view stays inside the stage's floor and ceiling, and rows a stage has no art for are
+  black. Screens drawn as one fixed picture (the title, menus, the Inn, the guilds, the shop, the maps, story scenes, the
+  endings, the credits) keep their whole 16:9 picture with black bars. Off is the squeezed picture of earlier versions, and
+  existing settings files stay Off. `true_ultrawide` keeps its own value for 21:9 and 32:9. It is offered on every supported
+  build and applies at the next start; if an executable's sites do not all match, the game renders 16:9 and the log says so.
 - **Camera Mode**: Original (Default), Stable or Follow Player (`camera_mode=original`, `stable` or `follow_player`).
   Original keeps the game's camera. Stable smooths the small camera movements and zoom changes the game makes as
   characters and the pointer move. Follow Player keeps the camera on the character this PC controls, also online as
@@ -680,9 +693,13 @@ map and fade hooks installed`, or the reason it is
 off: not requested, a shape not wider than 16:9, a build whose sites are not verified, or a site that does not match (the
 game then starts with the plain Aspect Ratio picture).
 
+**True Aspect Ratio** prints one line when asked for, for example `DCP: True Aspect Ratio on (4:3, 1440x1080, CUSA10454 1.00
+USA): vertical x1.3333, horizontal unchanged; fill hooks installed; world window hooks installed; widget, map and fade hooks
+installed`, or `DCP: True Aspect Ratio not available for this game build, 16:9 used instead of 4:3`.
+
 **Advanced Camera** logs one line at start, for example `DCP: Advanced Camera available (CUSA10454 1.00 USA): camera view
-and frame commit hooks installed; pointer draw hook installed; camera controller found; camera mode Stable, camera zoom
-75%`, sharing True Ultrawide's hooks when that is on, or why it is unavailable (the game's camera is then used). While
+and frame commit hooks installed; pointer draw hook installed, world indicators follow the view; camera controller found; camera mode Stable, camera zoom
+75%`, sharing the hooks of True Ultrawide or True Aspect Ratio when one is on, or why it is unavailable (the game's camera is then used). While
 playing it logs each settings change (`Advanced Camera: camera mode Follow Player, camera zoom Dynamic`) and, at most
 every 10 seconds each, when it hands the view to the game and back (`Advanced Camera: original camera shown (scripted
 camera)`, `Advanced Camera: active`).
@@ -1544,7 +1561,7 @@ first frame (`Modules: ...`), and the Vulkan layers that are installed. The game
 
 Before the game starts, a short `Settings:` block sums up the run for support: port version, platform, online protocol
 and game build; Online Play (with the Ping display and the cheat lock); window mode, frame rate and frame counter; the
-render resolution, aspect ratio and effective True Ultrawide; the Menu & Subtitles language, Voice Language and
+render resolution, aspect ratio and effective True Ultrawide or True Aspect Ratio; the Menu & Subtitles language, Voice Language and
 Arachnophobia Safe Mode; and the Story and Tutorial Skip Offers. The values are the ones in effect for this run (after
 build gating and `DCP_ONLINE`). It never shows the Online name, Friend Code or account; the `Online: on as ...` line
 keeps those details. `dcp-launcher-tests --log-settings <dcp.ini> <image dir> [<app0>]` prints the same lines from a

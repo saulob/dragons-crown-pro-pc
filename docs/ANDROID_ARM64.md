@@ -451,7 +451,7 @@ xmm7; a nested call (guest, host, guest) enters with the SysV stack alignment. T
 | Desktop feature | Android |
 |---|---|
 | Exit Game (title row), Skip Intro, Unlock Gallery, Japanese Menu Buttons, Story and Tutorial skip offers, Unlock Labyrinth and Ultimate Tower, startup save, item attack cap and Kraken fixes, PS Vita Direct Touch, native frames, cheats, AI Companion Cooking, render resolution and aspect ratio, Boss Battle (offline) | shared installers |
-| Advanced Camera, True Ultrawide, Character Highlight table | shared, `-Gpu` packages only |
+| Advanced Camera, True Ultrawide, True Aspect Ratio, Character Highlight table | shared, `-Gpu` packages only |
 | Online Play (platform report, party, party pass guard), Early Story Online, Comms Wheel, Boss Battle Online and statistics, Combat Statistics, online cheat restrictions and Save Integrity | shared, `-Gpu` packages only: the desktop network stack (`src/net/`, `runtime_online`) over OpenSSL's static `libssl`, with the platform reported as `Android` and the system CA directory as the trust store |
 | Menu & Subtitles translations (Brazilian Portuguese, English on Japanese builds, Russian, Korean), Voice Language | shared, `-Gpu` packages only: the launcher's translation tables are embedded as on the desktop and the same installers run |
 | Character editor appearances and overrides | shared, `-Gpu` packages only: `install_custom_appearance` and `install_character_overrides` with the appearance runtime (`launcher/appearance_runtime.cpp`, `launcher/wizard_hood.cpp`) over libpng 1.6.58; the weapon-name call goes through `GUEST_CALL` |

@@ -1,5 +1,7 @@
 #include "advanced_camera.h"
 
+#include "pass_points.h"
+
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -156,6 +158,19 @@ AdvancedCameraShot advanced_camera_fit(const AdvancedCameraView *view, AdvancedC
             shot.y = clampf(shot.y, view->bound_top + shot.height * 0.5f, view->bound_bottom - shot.height * 0.5f);
     }
     return shot;
+}
+
+AdvancedCameraRows advanced_camera_grow(const AdvancedCameraView *view, AdvancedCameraShot shot, float growth) {
+    const float half = shot.height * 0.5f, tall = shot.height * growth, reach = (tall - shot.height) * 0.5f;
+    AdvancedCameraRows rows = {0.0f, shot.y - half, shot.y + half};
+    if (!(growth > 1.0f) || !bounded(view)) return rows;
+    const float top = view->bound_top, bottom = view->bound_bottom;
+    const float centre =
+        tall >= bottom - top ? (top + bottom) * 0.5f : clampf(shot.y, top + tall * 0.5f, bottom - tall * 0.5f);
+    rows.rise = clampf(centre - shot.y, -reach, reach);
+    rows.top = fminf(rows.top, top);
+    rows.bottom = fmaxf(rows.bottom, bottom);
+    return rows;
 }
 
 typedef struct {
@@ -334,6 +349,8 @@ static struct {
     AdvancedCameraReason reason;
     int fit_limited;
     int mode, zoom;
+    float growth, rise, rows_top, rows_bottom;
+    int rows_open, rise_known;
     /* logging */
     int logged_mode, logged_zoom, settings_logged;
     AdvancedCameraReason logged_reason, pending_reason;
@@ -559,7 +576,42 @@ static void settle_identity(AdvancedCameraReason reason) {
     }
 }
 
+void advanced_camera_shape(float growth, int playfield, int map) {
+    state.growth = growth;
+    state.rows_open =
+        growth > 1.0f && state.view_known && !map && (playfield || !advanced_camera_fixed_screen(&state.view));
+}
+
+/* The taller view's centre on top of the settled shot, eased where the region's height steps. */
+static void settle_rows(int jumped) {
+    if (!state.rows_open) {
+        state.rise_known = 0;
+        return;
+    }
+    const AdvancedCameraView *view = &state.view;
+    const AdvancedCameraShot shot = {view->centre.x + state.transform.offset.x, view->centre.y + state.transform.offset.y,
+                                     (view->bottom - view->top) / state.transform.scale};
+    const AdvancedCameraRows rows = advanced_camera_grow(view, shot, state.growth);
+    const float tall = shot.height * state.growth, reach = (tall - shot.height) * 0.5f;
+    if (jumped || !state.rise_known || fabsf(rows.rise - state.rise) < 0.5f) state.rise = rows.rise;
+    else state.rise += (rows.rise - state.rise) * 0.2f;
+    state.rise = clampf(state.rise, -reach, reach);
+    state.rise_known = 1;
+    state.transform.offset.y += state.rise;
+    const float centre = shot.y + state.rise;
+    state.rows_top = clampf(0.5f + (rows.top - centre) / tall, 0.0f, 1.0f);
+    state.rows_bottom = clampf(0.5f + (rows.bottom - centre) / tall, 0.0f, 1.0f);
+}
+
+int advanced_camera_rows(float *top, float *bottom) {
+    if (!state.rows_open) return 0;
+    if (top) *top = state.rows_top;
+    if (bottom) *bottom = state.rows_bottom;
+    return 1;
+}
+
 void advanced_camera_settle(void) {
+    const int moved_at_once = !state.view_known || cut();
     ++state.ticks;
     state.mode = advanced_camera_mode_or_default(read_setting(g_mode_source));
     state.zoom = advanced_camera_zoom_or_default(read_setting(g_zoom_source));
@@ -605,6 +657,7 @@ void advanced_camera_settle(void) {
         state.transform.offset.y = fitted.y - view->centre.y;
         state.transform.scale = native_height / fitted.height;
     }
+    settle_rows(moved_at_once);
     if (state.view_known) {
         state.last_view = state.view;
         state.last_stage = state.stage;
@@ -645,6 +698,10 @@ void advanced_camera_observe_bank(const uint8_t *passes) {
                                                 screen_inverse);
     }
     publish_pointer(affine);
+    PassPointsFrame points = {passes, state.transform, state.growth, state.growth > 1.0f && !state.rows_open,
+                              state.parallax_known, {{0.0f, 0.0f}}};
+    memcpy(points.parallax, state.parallax, sizeof(points.parallax));
+    pass_points_publish(&points);
 }
 
 const AdvancedCameraTransform *advanced_camera_transform(void) {

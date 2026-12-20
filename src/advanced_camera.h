@@ -47,6 +47,15 @@ float advanced_camera_reference_height(const AdvancedCameraView *view);
  * (centred when taller, kept inside otherwise). */
 AdvancedCameraShot advanced_camera_fit(const AdvancedCameraView *view, AdvancedCameraShot wanted);
 
+/* A view `growth` times taller than `shot`, whose own rows always stay inside it: `rise` is how far its centre moves
+ * from the shot's towards the middle of the region, or only as far as the region's floor or ceiling needs, and
+ * [top, bottom] the world rows with art, the shot's and the region's. World units. */
+typedef struct {
+    float rise, top, bottom;
+} AdvancedCameraRows;
+
+AdvancedCameraRows advanced_camera_grow(const AdvancedCameraView *view, AdvancedCameraShot shot, float growth);
+
 /* 1 for a stage no wider than one view (town facility screens, illustrated scenes). */
 int advanced_camera_fixed_screen(const AdvancedCameraView *view);
 
@@ -108,6 +117,12 @@ void advanced_camera_set_settings_source(int (*mode)(void), int (*zoom)(void));
 void advanced_camera_observe_camera(const uint8_t *camera);
 /* A player unit's tick: its party slot and who controls its seat (Character Highlight: 1 here, 2 another machine). */
 void advanced_camera_observe_unit(uint64_t unit, int slot, int kind);
+/* True Aspect Ratio, before the settle: the target is `growth` times taller than 16:9 (1 or less: off), the playfield
+ * layer drew this frame, and a map screen did. */
+void advanced_camera_shape(float growth, int playfield, int map);
+/* After the settle: the rows of the target the world fills, as fractions of its height. 0 while only the centred 16:9
+ * may show: no gameplay view, a map or an illustration. */
+int advanced_camera_rows(float *top, float *bottom);
 /* The first pass of a frame commit: decides this tick's transform from what the walk saw. */
 void advanced_camera_settle(void);
 /* After pass `id` of the main view was copied into `set`; 1 when it was moved. */

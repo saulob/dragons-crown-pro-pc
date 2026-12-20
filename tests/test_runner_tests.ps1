@@ -286,6 +286,12 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# -AspectRatio judges its required groups through the shared helper (run of 2026-12-20: blocked suites were also reported as missing).
+$selector = Get-Content -Raw -LiteralPath (Join-Path $realRoot 'tools\test.ps1')
+$start = $selector.IndexOf('if ($AspectRatio) {' + "`n" + '    $linuxKey')
+$aspectBlock = if ($start -ge 0) { $selector.Substring($start, [Math]::Min(2600, $selector.Length - $start)) } else { '' }
+Check ($aspectBlock -match 'Get-GroupProblems \$key' -and $aspectBlock -match "Failed.Add\('test build'\)|\.Add\('test build'\)" -and $aspectBlock -notmatch 'did not print') 'the aspect ratio selector reports required groups through Get-GroupProblems and the test build verdict'
+
 # The full run of 2026-12-14: 146 suites, three failed, and the TRG patch chain row inside the launcher gate.
 $suites = New-Object System.Collections.Generic.List[string]
 $rows = New-Object System.Collections.Generic.List[string]

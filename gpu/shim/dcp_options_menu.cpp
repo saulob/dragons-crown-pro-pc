@@ -126,7 +126,9 @@ std::vector<Info> Hotkeys() {
 }
 
 bool Offered(const DcpOptions::Setting& setting) {
-    return DcpOptions::Available(setting, DcpSettings::Get());
+    return DcpOptions::Available(setting, DcpSettings::Get()) &&
+           DcpOptions::FitsShape(setting.id, DcpOptions::ResolvedShape(Model().Shown(DcpOptions::Id::AspectRatio),
+                                                                       DcpSettings::Get()));
 }
 
 std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {

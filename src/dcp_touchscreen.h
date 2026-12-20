@@ -64,6 +64,8 @@ DcpTouchscreen *dcp_touchscreen_global(void);
 DcpTouchArea dcp_touch_area_from_pixels(int x, int y, int width, int height, int surface_width, int surface_height);
 /* Maps a window fraction to touch surface units, clamped to the picture. Returns whether the point is on the picture. */
 int dcp_touch_point(DcpTouchArea area, float window_x, float window_y, uint16_t *x, uint16_t *y);
+/* Whether a window height is on the rows [top, bottom] of the picture, as fractions of its height; the others are black. */
+int dcp_touch_on_rows(DcpTouchArea area, float window_y, float top, float bottom);
 
 /* Window thread. Positions are window fractions; times are SDL event timestamps in nanoseconds. Only the first finger is
  * followed, and only when it lands on the picture. */

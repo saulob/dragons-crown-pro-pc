@@ -42,6 +42,7 @@
 #include "vulkan_smoke.h"
 #ifdef DCP_ANDROID_GPU
 #include "dcp_present.h"
+#include "dcp_ultrawide_sides.h"
 #include "comms_session.h"
 #include "dcpgpu.h"
 #include "game_process.h"
@@ -521,6 +522,16 @@ static DcpTouchArea GameTouchArea() {
 #endif
 }
 
+static bool OnShownRows(jfloat y) {
+#ifdef DCP_ANDROID_GPU
+    const DcpUltrawide::Rows rows = DcpUltrawide::PresentedRows();
+    return dcp_touch_on_rows(GameTouchArea(), y, rows.top, rows.bottom) != 0;
+#else
+    (void)y;
+    return true;
+#endif
+}
+
 static bool OverlayCapturesInput() {
 #ifdef DCP_ANDROID_GPU
     return dcpgpu_overlay_captures_input() != 0;
@@ -556,7 +567,9 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadTo
             if (menu & (uint64_t(1) << f)) dcp_game_ui_finger(3, f, 0.0f, 0.0f);
     }
     switch (action) {
-    case 0: dcp_touchscreen_down(screen, id, GameTouchArea(), x, y, time); break;
+    case 0:
+        if (OnShownRows(y)) dcp_touchscreen_down(screen, id, GameTouchArea(), x, y, time);
+        break;
     case 1: dcp_touchscreen_motion(screen, id, GameTouchArea(), x, y); break;
     case 2: dcp_touchscreen_up(screen, id, GameTouchArea(), x, y, time); break;
     case 3: dcp_touchscreen_cancel(screen, id); break;

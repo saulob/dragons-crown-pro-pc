@@ -208,12 +208,16 @@ inline constexpr char kRendererHelp[] =
 #endif
 inline constexpr Choice kRenderResolutions[] = {{"native", "Native (1080p)"}, {"480p", "480p"},   {"720p", "720p"},
                                                 {"1440p", "1440p"},           {"1800p", "1800p"}, {"4K", "4K"}};
-inline constexpr Choice kAspectRatios[] = {{"16:9", "16:9 Original"},
+inline constexpr Choice kAspectRatios[] = {{"auto", "Automatic (Match Display)"},
+                                           {"16:9", "16:9 Original"},
                                            {"16:10", "16:10"},
                                            {"21:9", "21:9 Ultrawide"},
                                            {"32:9", "32:9 Super Ultrawide"},
                                            {"4:3", "4:3"},
                                            {"5:4", "5:4"}};
+inline constexpr char kTrueAspectRatioHelp[] =
+    "Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+    "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.";
 inline constexpr Choice kCameraModes[] = {
     {"original", "Original (Default)"}, {"stable", "Stable"}, {"follow_player", "Follow Player"}};
 inline constexpr Choice kCameraZooms[] = {{"dynamic", "Dynamic (Default)"}, {"50", "50%"},   {"75", "75%"},
@@ -257,6 +261,7 @@ enum class Id {
     VSync,
     AspectRatio,
     TrueUltrawide,
+    TrueAspectRatio,
     CameraMode,
     CameraZoom,
     Renderer,
@@ -318,6 +323,8 @@ inline constexpr Setting kSettings[] = {
      "Experimental. Expands gameplay beyond 16:9. Some scenes may show unintended background elements. Available with "
      "21:9 and 32:9.",
      Apply::Restart, kOffOn, DcpSettings::TrueUltrawide},
+    {Id::TrueAspectRatio, Page::Display, "true_aspect_ratio", "True Aspect Ratio", kTrueAspectRatioHelp, Apply::Restart,
+     kOffOn, DcpSettings::TrueUltrawide},
     {Id::CameraMode, Page::Display, ADVANCED_CAMERA_MODE_KEY, "Camera Mode", kCameraModeHelp, Apply::Live, kCameraModes,
      DcpSettings::AdvancedCamera},
     {Id::CameraZoom, Page::Display, ADVANCED_CAMERA_ZOOM_KEY, "Camera Zoom", kCameraZoomHelp, Apply::Live, kCameraZooms,
@@ -441,8 +448,11 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
         return std::string(DcpGraphics::DisplayModeKeys[size_t(std::clamp(v.display_mode.load(), 0,
                                                                           int(DcpGraphics::DisplayModeCount) - 1))]);
     case Id::VSync: return flag(v.vsync);
-    case Id::AspectRatio: return std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
+    case Id::AspectRatio:
+        return v.aspect_ratio == DcpGraphics::AutoAspectRatioKey ? std::string(DcpGraphics::AutoAspectRatioKey)
+                                                                : std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
     case Id::TrueUltrawide: return flag(v.true_ultrawide);
+    case Id::TrueAspectRatio: return flag(v.true_aspect_ratio);
     case Id::CameraMode: return advanced_camera_mode_key(v.camera_mode.load());
     case Id::CameraZoom: return advanced_camera_zoom_key(v.camera_zoom.load());
     case Id::Renderer:
@@ -511,6 +521,20 @@ inline bool Available(const Setting& setting, const DcpSettings::Values& v) {
     return OnPlatform(setting.id) && (setting.feature == 0 || (v.features.load() & setting.feature) != 0);
 }
 
+// True Ultrawide and True Aspect Ratio are the same choice for wider and narrower shapes: one row, the chosen shape's;
+// 16:9 offers neither. `aspect_ratio` names a shape; Automatic is resolved first (ResolvedShape).
+inline bool FitsShape(Id id, std::string_view aspect_ratio) {
+    const DcpGraphics::AspectRatio& aspect = DcpGraphics::ParseAspectRatio(aspect_ratio);
+    if (id == Id::TrueAspectRatio) return DcpGraphics::NarrowerThanOriginal(aspect);
+    if (id == Id::TrueUltrawide) return DcpGraphics::WiderThanOriginal(aspect);
+    return true;
+}
+
+// The shape a Shown or saved aspect_ratio selects on the display the game is on.
+inline std::string_view ResolvedShape(std::string_view aspect_ratio, const DcpSettings::Values& v) {
+    return DcpGraphics::ResolveAspectRatio(aspect_ratio, v.display_width, v.display_height).key;
+}
+
 // What the video core and the window read each frame. Only called for Live settings.
 inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     const bool on = value == "1";
@@ -552,6 +576,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     }
     case Id::AspectRatio:
     case Id::TrueUltrawide:
+    case Id::TrueAspectRatio:
     case Id::Renderer:
     case Id::RenderResolution:
     case Id::TextureFiltering:
@@ -625,8 +650,10 @@ private:
         DcpSettings::Entries entries{{setting.key, std::string(value)}};
         if (setting.id == Id::AspectRatio) {
             const int height = values_.requested_height > 0 ? values_.requested_height.load() : kDefaultWindowHeight;
-            entries.emplace_back("window_width",
-                                 std::to_string(DcpGraphics::WindowWidthFor(height, DcpGraphics::ParseAspectRatio(value))));
+            entries.emplace_back(
+                "window_width",
+                std::to_string(DcpGraphics::WindowWidthFor(
+                    height, DcpGraphics::ResolveAspectRatio(value, values_.display_width, values_.display_height))));
         }
         return entries;
     }

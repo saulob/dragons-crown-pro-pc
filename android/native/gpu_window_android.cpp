@@ -193,6 +193,8 @@ bool WindowSDL::PollEvents() {
     if (w > 0 && h > 0) {
         width.store(w, std::memory_order_relaxed);
         height.store(h, std::memory_order_relaxed);
+        DcpSettings::Get().display_width = w;
+        DcpSettings::Get().display_height = h;
     }
     DcpPresent::WindowVisibility next;
     next.hidden = dcp_game_surface_hidden() != 0;

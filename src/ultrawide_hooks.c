@@ -19,6 +19,17 @@ int ultrawide_side_mask_wanted(void) {
     return side_mask_wanted;
 }
 
+static UltrawideRows presented_rows = {0.0f, 1.0f};
+
+__attribute__((weak)) void dcpgpu_present_rows(float top, float bottom) {
+    presented_rows.top = top;
+    presented_rows.bottom = bottom;
+}
+
+UltrawideRows ultrawide_presented_rows(void) {
+    return presented_rows;
+}
+
 enum { PASSES_PER_VIEW = 0x2b, VERTEX_STRIDE = 0x20, MAX_FILL_VERTICES = 4 };
 
 /* Passes 0x20-0x22 and 0x25-0x28: the ones the pass setup gives the 1280 x 720 canvas; 0x00-0x1f, 0x23, 0x24 and 0x2a
@@ -43,7 +54,10 @@ enum {
     LAYER_PARALLAX = 0x348,   /* float, x */
     PASS_SIZE = 0xb30,
     PASS_PROJECTION = 0x100,  /* row-vector 4 x 4 */
+    PASS_WINDOW = 0x180,
     PASS_VIEW_PROJECTION = 0x1c0,
+    PASS_FORWARD = 0x200,     /* to window pixels, and back */
+    PASS_INVERSE = 0x240,
     PASS_VIEWPORT = 0x284,    /* float left, top, right, bottom as the executor programs it */
     PASS_SETS = 0x2b0,        /* three frame sets, each starting with a copy of the pass's first 0x2a8 bytes */
     PASS_SET_INDEX = 0xb20,
@@ -56,6 +70,7 @@ enum {
     MAX_BAND_POLYGONS = 4096,
     PLAYFIELD_LAYER = 0x10,   /* stage layer 15, where the characters walk */
     ROUTE_MAP_PASS = 0x26,
+    PIXEL_PASS = 0x29,        /* the target's own pixels, no canvas */
     WORLDMAP_DRAW_SIZE = 0x270,
     MODEL_DRAW_PART_RETURN = 0xea, /* the model draw's return from each part */
     PART_LAYER = 0xc4,        /* s16 */
@@ -98,8 +113,22 @@ static const UltrawideRecord *installed;
 static int ultrawide_logic, world_installed;
 static const UltrawideCameraBridge *camera_bridge;
 
+/* True Aspect Ratio: the height over 16:9's, the installed groups, and whether the last frame's world went past 16:9. */
+static float growth = 1.0f;
+static unsigned groups_installed;
+static int rows_open;
+
 void ultrawide_hooks_configure(float scale) {
     widening = scale;
+}
+
+void ultrawide_hooks_set_growth(float target_growth) {
+    growth = target_growth > 1.0f ? target_growth : 1.0f;
+    rows_open = 0;
+}
+
+static int narrow(void) {
+    return growth > 1.0f;
 }
 
 int ultrawide_is_screen_pass(uint32_t layer) {
@@ -228,6 +257,73 @@ void ultrawide_cover_view(float matrix[16], float factor) {
     }
 }
 
+UltrawideRows ultrawide_centre_rows(float target_growth) {
+    const float half = target_growth > 1.0f ? 0.5f / target_growth : 0.5f;
+    const UltrawideRows rows = {0.5f - half, 0.5f + half};
+    return rows;
+}
+
+void ultrawide_fit_height(uint8_t *set, float target_growth) {
+    float projection[16], view_projection[16], window[16], forward[16], inverse[16];
+    memcpy(projection, set + PASS_PROJECTION, sizeof(projection));
+    memcpy(view_projection, set + PASS_VIEW_PROJECTION, sizeof(view_projection));
+    memcpy(window, set + PASS_WINDOW, sizeof(window));
+    memcpy(forward, set + PASS_FORWARD, sizeof(forward));
+    memcpy(inverse, set + PASS_INVERSE, sizeof(inverse));
+    const float centre = window[13];
+    for (int row = 0; row < 4; ++row) {
+        projection[row * 4 + 1] /= target_growth;
+        view_projection[row * 4 + 1] /= target_growth;
+        const float middle = forward[row * 4 + 3] * centre;
+        forward[row * 4 + 1] = (forward[row * 4 + 1] - middle) / target_growth + middle;
+    }
+    for (int column = 0; column < 4; ++column) {
+        inverse[12 + column] += centre * (1.0f - target_growth) * inverse[4 + column];
+        inverse[4 + column] *= target_growth;
+    }
+    memcpy(set + PASS_PROJECTION, projection, sizeof(projection));
+    memcpy(set + PASS_VIEW_PROJECTION, view_projection, sizeof(view_projection));
+    memcpy(set + PASS_FORWARD, forward, sizeof(forward));
+    memcpy(set + PASS_INVERSE, inverse, sizeof(inverse));
+}
+
+int ultrawide_clip_height(float viewport[4], float projection[16], float view_projection[16], UltrawideRows rows) {
+    const float y0 = viewport[1], y1 = viewport[3], height = y1 - y0;
+    if (!(height > 0.0f) || (rows.top <= 0.0f && rows.bottom >= 1.0f)) return 0;
+    const float a = roundf(y0 + height * fmaxf(rows.top, 0.0f)), b = roundf(y0 + height * fminf(rows.bottom, 1.0f));
+    if (!(b > a) || (a <= y0 && b >= y1)) return 0;
+    /* Clip y points up, rows go down. */
+    const float gain = height / (b - a), offset = (a + b - y0 - y1) / (b - a);
+    for (int row = 0; row < 4; ++row) {
+        projection[row * 4 + 1] = projection[row * 4 + 1] * gain + projection[row * 4 + 3] * offset;
+        view_projection[row * 4 + 1] = view_projection[row * 4 + 1] * gain + view_projection[row * 4 + 3] * offset;
+    }
+    viewport[1] = a;
+    viewport[3] = b;
+    return 1;
+}
+
+int ultrawide_grow_piece(const float *x, float *y, int count, float target_growth) {
+    if (!(target_growth > 1.0f) || count < 2) return 0;
+    float left = x[0], right = x[0], top = y[0], bottom = y[0];
+    for (int i = 1; i < count; ++i) {
+        left = fminf(left, x[i]);
+        right = fmaxf(right, x[i]);
+        top = fminf(top, y[i]);
+        bottom = fmaxf(bottom, y[i]);
+    }
+    const float edge = kScreenHalfHeight - 5.0f, limit = kScreenHalfHeight * target_growth;
+    if (left > 2.0f - kScreenHalfWidth || right < kScreenHalfWidth - 2.0f) return 0;
+    const int up = top <= -edge && bottom > -edge && top > -limit, down = bottom >= edge && top < edge && bottom < limit;
+    if (!up && !down) return 0;
+    const float out = limit - kScreenHalfHeight + 2.0f;
+    for (int i = 0; i < count; ++i) {
+        if (up && y[i] <= -edge) y[i] -= out;
+        else if (down && y[i] >= edge) y[i] += out;
+    }
+    return 1;
+}
+
 float ultrawide_world_share(float view_width, float scale, int32_t left, int32_t right) {
     if (!(scale > 1.0f) || !(view_width > 0.0f) || !bounded(left, right)) return 1.0f;
     const float wanted = view_width * scale, width = (float)right - (float)left;
@@ -312,10 +408,25 @@ static uint64_t pointer_at(uint64_t address) {
     return value;
 }
 
+static void grow_fill(uint8_t *vertices, uint32_t count) {
+    float x[MAX_FILL_VERTICES], y[MAX_FILL_VERTICES];
+    if (count < 2 || count > MAX_FILL_VERTICES) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        load(&x[i], vertices + i * VERTEX_STRIDE, sizeof(float));
+        load(&y[i], vertices + i * VERTEX_STRIDE + 4, sizeof(float));
+    }
+    if (!ultrawide_grow_piece(x, y, (int)count, growth)) return;
+    for (uint32_t i = 0; i < count; ++i) memcpy(vertices + i * VERTEX_STRIDE + 4, &y[i], sizeof(float));
+}
+
 /* At a quad builder's call to the submit: rdi = layer, rdx = the built vertices, ecx = their count, r8 = a model
  * matrix, r9 = a texture. Only untextured canvas-space quads are fills. */
 void GUEST_HOOK_ABI ultrawide_fill_hook(GuestRegs *regs) {
     if (regs->r8 || regs->r9 || !ultrawide_is_screen_pass((uint32_t)regs->rdi)) return;
+    if (narrow()) {
+        grow_fill((uint8_t *)(uintptr_t)regs->rdx, (uint32_t)regs->rcx);
+        return;
+    }
     ultrawide_widen_fill((uint8_t *)(uintptr_t)regs->rdx, (uint32_t)regs->rcx, VERTEX_STRIDE, widening);
 }
 
@@ -373,7 +484,7 @@ void GUEST_HOOK_ABI ultrawide_camera_hook(GuestRegs *regs) {
     const uint8_t *camera = (const uint8_t *)(uintptr_t)regs->rdi;
     if (!installed || !camera) return;
     if (camera_bridge) camera_bridge->observe_camera(camera);
-    if (!ultrawide_logic) return;
+    if (!ultrawide_logic || narrow()) return;
     float centre, view_left, view_right;
     int32_t left, right;
     load(&centre, camera + CAMERA_CENTRE, 4);
@@ -481,6 +592,37 @@ static void place_backdrop(uint8_t *set, uint64_t source, float reach) {
     memcpy(set + PASS_VIEW_PROJECTION, view_projection, sizeof(view_projection));
 }
 
+static UltrawideRows world_rows = {0.0f, 1.0f};
+
+/* The first pass of a taller frame's commit, after the camera settled: the rows its world fills. Without every hook
+ * group a map or a fade would go unseen, so the world then stays in the centred 16:9. */
+static void settle_rows(void) {
+    float top = 0.0f, bottom = 1.0f;
+    rows_open = camera_bridge && camera_bridge->rows(&top, &bottom);
+    const UltrawideRows open = {top, bottom};
+    world_rows = rows_open ? open : ultrawide_centre_rows(growth);
+    dcpgpu_present_rows(world_rows.top, world_rows.bottom);
+    memset(&frame, 0, sizeof(frame));
+}
+
+static void commit_rows(uint8_t *set, uint32_t layer) {
+    const uint32_t id = layer % PASSES_PER_VIEW;
+    if (id == PIXEL_PASS) return;
+    ultrawide_fit_height(set, growth);
+    if (!id) return;
+    if (rows_open && layer < PASSES_PER_VIEW && !ultrawide_is_world_pass(id)) return;
+    float viewport[4], projection[16], view_projection[16];
+    load(viewport, set + PASS_VIEWPORT, sizeof(viewport));
+    load(projection, set + PASS_PROJECTION, sizeof(projection));
+    load(view_projection, set + PASS_VIEW_PROJECTION, sizeof(view_projection));
+    if (!ultrawide_clip_height(viewport, projection, view_projection,
+                               layer < PASSES_PER_VIEW ? world_rows : ultrawide_centre_rows(growth)))
+        return;
+    memcpy(set + PASS_VIEWPORT, viewport, sizeof(viewport));
+    memcpy(set + PASS_PROJECTION, projection, sizeof(projection));
+    memcpy(set + PASS_VIEW_PROJECTION, view_projection, sizeof(view_projection));
+}
+
 /* In the frame commit, just after pass rbx + r13 was copied into its current set: that copy is what the executor
  * draws from, so the windows change this frame only and never the game's own pass. */
 void GUEST_HOOK_ABI ultrawide_commit_hook(GuestRegs *regs) {
@@ -489,16 +631,22 @@ void GUEST_HOOK_ABI ultrawide_commit_hook(GuestRegs *regs) {
     const uint32_t layer = (uint32_t)(offset / PASS_SIZE), id = layer % PASSES_PER_VIEW;
     if (layer == 0) {
         if (camera_bridge) {
+            camera_bridge->shape(growth, frame.playfield, frame.route_map || frame.town_map || groups_installed != 7u);
             camera_bridge->settle();
             camera_bridge->observe_bank((const uint8_t *)(uintptr_t)passes);
         }
-        if (ultrawide_logic) settle_frame(passes);
+        if (narrow()) settle_rows();
+        else if (ultrawide_logic) settle_frame(passes);
     }
     uint8_t *pass = (uint8_t *)(uintptr_t)(passes + offset);
     if (pass[PASS_SET_INDEX] > 2) return;
     uint8_t *set = pass + PASS_SETS + pass[PASS_SET_INDEX] * SET_SIZE;
     /* The world move first, the clip-space window second: the window follows what is drawn. */
     if (camera_bridge && layer < PASSES_PER_VIEW) camera_bridge->commit(set, id);
+    if (narrow()) {
+        commit_rows(set, layer);
+        return;
+    }
     if (!ultrawide_logic) return;
     if (id + 1 < PASSES_PER_VIEW && committed.backdrop_sets[id] == (uint64_t)(uintptr_t)set) {
         place_backdrop(set, (uint64_t)(uintptr_t)pass + PASS_SIZE, committed.backdrop_reach[id]);
@@ -680,6 +828,39 @@ static void widen_widget(uint8_t *command, uint64_t model) {
     memcpy(command + COMMAND_MATRIX, matrix, sizeof(matrix));
 }
 
+/* A taller frame: the flat backings, bars and fades a screen part draws across the whole 16:9 reach the frame's top and
+ * bottom, in the model data like the bands above. Only a part at its own size: an animated one is grown at rest. */
+static void grow_part(const uint8_t *command) {
+    float matrix[16], bounds[4];
+    load(matrix, command + COMMAND_MATRIX, sizeof(matrix));
+    load(bounds, command + COMMAND_BOUNDS, sizeof(bounds));
+    if (fabsf(matrix[0] - 1.0f) > 1e-3f || fabsf(matrix[5] - 1.0f) > 1e-3f || fabsf(matrix[1]) > 1e-3f ||
+        fabsf(matrix[4]) > 1e-3f)
+        return;
+    const float reach = fmaxf(fabsf(bounds[1] + matrix[13]), fabsf(bounds[3] + matrix[13]));
+    if (reach < kScreenHalfHeight - 5.0f || fabsf(bounds[2] - bounds[0]) < 2.0f * kScreenHalfWidth - 4.0f) return;
+    for (int key = 0; key < 4; ++key) {
+        float *xy;
+        for (uint32_t i = 0; (xy = polygon_positions(command, key, i)) != NULL; ++i) {
+            float vertices[12], x[6], y[6];
+            load(vertices, xy, sizeof(vertices));
+            for (int j = 0; j < 6; ++j) {
+                x[j] = vertices[j * 2] + matrix[12];
+                y[j] = vertices[j * 2 + 1] + matrix[13];
+            }
+            if (!ultrawide_grow_piece(x, y, 6, growth)) continue;
+            BandRecord *record = band_record(xy);
+            if (record && !memcmp(record->written, vertices, sizeof(vertices))) continue;
+            if (!record && band_record_count == sizeof(band_records) / sizeof(band_records[0])) continue;
+            if (!record) record = &band_records[band_record_count++];
+            for (int j = 0; j < 6; ++j) vertices[j * 2 + 1] = y[j] - matrix[13];
+            memcpy(xy, vertices, sizeof(vertices));
+            record->xy = xy;
+            memcpy(record->written, vertices, sizeof(vertices));
+        }
+    }
+}
+
 static void zoom_map(uint8_t *command) {
     const float factor = ultrawide_map_zoom(widening);
     map_frame = camera_frames + 1;
@@ -843,6 +1024,14 @@ void GUEST_HOOK_ABI ultrawide_part_hook(GuestRegs *regs) {
             frame.playfield = 1;
         }
     }
+    if (narrow()) {
+        const uint64_t map_draw = image_base + installed->worldmap_draw;
+        if (owner >= map_draw && owner < map_draw + WORLDMAP_DRAW_SIZE) frame.route_map = 1;
+        else if (owner == image_base + installed->map_draw_call + 5) frame.town_map = 1;
+        else if (rows_open && layer >= 0 && layer < PASSES_PER_VIEW && ultrawide_is_screen_pass((uint32_t)layer))
+            grow_part(command);
+        return;
+    }
     if (layer >= 0 && layer < PASSES_PER_VIEW) frame.used_passes |= 1ull << layer;
     if (committed.illustration && !committed.route_map && layer > 0 && layer < PASSES_PER_VIEW &&
         ultrawide_is_world_pass((uint32_t)layer) && ultrawide_is_world_pass((uint32_t)layer - 1))
@@ -970,6 +1159,7 @@ static int install_record(const UltrawideRecord *record, uint8_t *image, uint64_
     image_base = (uint64_t)(uintptr_t)image;
     installed = record;
     ultrawide_logic = 1;
+    groups_installed = 0;
     size_t first = 0, used = 0, written = 0;
     int any = 0;
     detail[0] = 0;
@@ -986,6 +1176,7 @@ static int install_record(const UltrawideRecord *record, uint8_t *image, uint64_
         if (status == GUEST_HOOK_OK) {
             used += room;
             any = 1;
+            groups_installed |= 1u << group;
             if (group == 1) world_installed = 1;
             written += (size_t)snprintf(detail + written, detail_size - written, "%s%s hooks installed",
                                         written ? "; " : "", group_names[group]);
@@ -1025,6 +1216,26 @@ void ultrawide_hooks_forget(void) {
     camera_bridge = NULL;
     ultrawide_logic = world_installed = 0;
     widening = 1.0f;
+    groups_installed = 0;
+    ultrawide_hooks_set_growth(1.0f);
+}
+
+int ultrawide_hooks_can_grow(const uint8_t *image, uint64_t size, uint64_t entry, const DcpUltrawideSites *sites) {
+    GuestHook hooks[ULTRAWIDE_HOOK_COUNT];
+    if (sites) {
+        const UltrawideRecord located = ultrawide_record_from_sites(sites, size, entry);
+        for (int group = 0; group < 3; ++group)
+            if (group_precondition(group, image, size, &located)) return 0;
+        ultrawide_record_hooks(&located, hooks);
+        return guest_hooks_verify(image, size, entry, &located.image, hooks, ULTRAWIDE_HOOK_COUNT, NULL) == GUEST_HOOK_OK;
+    }
+    const UltrawideRecord *record = NULL;
+    for (size_t i = 0; !record && i < ULTRAWIDE_RECORD_COUNT; ++i)
+        if (size == ultrawide_records[i].image.size && entry == ultrawide_records[i].image.entry) record = &ultrawide_records[i];
+    if (!record) return 0;
+    ultrawide_record_hooks(record, hooks);
+    return guest_hooks_verify(image, size, entry, &record->image, hooks + ULTRAWIDE_FILL_HOOKS, ULTRAWIDE_WORLD_HOOKS,
+                              NULL) == GUEST_HOOK_OK;
 }
 
 static int install_world(const UltrawideRecord *record, uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs,

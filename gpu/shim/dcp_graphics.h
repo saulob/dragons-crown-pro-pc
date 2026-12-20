@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,9 +64,35 @@ inline const AspectRatio& ParseAspectRatio(std::string_view text) {
     }
     return AspectRatios[0];
 }
+/// aspect_ratio value that follows the display; it names no shape in AspectRatios.
+inline constexpr std::string_view AutoAspectRatioKey = "auto";
+/// The listed shape closest to a display of that size taken in landscape, 16:9 when the size is not positive
+/// (dcp_aspect_closest).
+inline const AspectRatio& ClosestAspectRatio(int width, int height) {
+    if (width < height) std::swap(width, height);
+    if (width <= 0 || height <= 0) return AspectRatios[0];
+    const AspectRatio* best = &AspectRatios[0];
+    double least = 0.0;
+    for (const AspectRatio& aspect : AspectRatios) {
+        const double ratio = double(width) / height / (double(aspect.width) / aspect.height);
+        const double apart = ratio > 1.0 ? ratio : 1.0 / ratio;
+        if (&aspect != &AspectRatios[0] && apart >= least) continue;
+        best = &aspect;
+        least = apart;
+    }
+    return *best;
+}
+/// The shape a saved aspect_ratio selects on a display of that size (dcp_aspect_resolve).
+inline const AspectRatio& ResolveAspectRatio(std::string_view text, int display_width, int display_height) {
+    return text == AutoAspectRatioKey ? ClosestAspectRatio(display_width, display_height) : ParseAspectRatio(text);
+}
 /// The shapes True Ultrawide applies to.
 constexpr bool WiderThanOriginal(const AspectRatio& aspect) {
     return aspect.width * 9 > aspect.height * 16;
+}
+/// The shapes True Aspect Ratio applies to.
+constexpr bool NarrowerThanOriginal(const AspectRatio& aspect) {
+    return aspect.width * 9 < aspect.height * 16;
 }
 /// The window width the launcher saves with an aspect ratio for a window height.
 constexpr int WindowWidthFor(int height, const AspectRatio& aspect) {

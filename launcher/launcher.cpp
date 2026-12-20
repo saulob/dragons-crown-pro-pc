@@ -193,7 +193,9 @@ constexpr char kUpscaleHelp[] =
 constexpr char kSharpenHelp[] =
     "Sharpens the final picture (AMD RCAS). It applies when the window is the size of the render resolution, or "
     "together with FSR 1 in a bigger window.";
-constexpr char kAspectRatioHelp[] = "Sets the game's target rendering format and the Window size choices.";
+constexpr char kAspectRatioHelp[] =
+    "Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.";
+constexpr char kAutomaticAspectName[] = "Automatic (Match Display)";
 constexpr char kRenderResolutionHelp[] =
     "The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. "
     "1440p and above need a powerful graphics card.";
@@ -204,6 +206,11 @@ constexpr char kTrueUltrawideHelp[] =
     "21:9 and 32:9.";
 constexpr char kUnverifiedTrueUltrawideHelp[] =
     "This game build's scene projection is not verified; True Ultrawide is not available for it.";
+constexpr char kTrueAspectRatioHelp[] =
+    "Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+    "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.";
+constexpr char kUnverifiedTrueAspectRatioHelp[] =
+    "This game build's scene projection is not verified; True Aspect Ratio is not available for it.";
 constexpr char kCameraModeHelp[] =
     "Original keeps the game's camera. Stable smooths small camera movements and zoom changes. Follow Player keeps "
     "the camera on your character, also online; with several players on this PC the screen stays shared. Scripted "
@@ -2266,6 +2273,9 @@ private:
 #endif
         std::vector<trg::Option> aspects;
         const bool restricted = RestrictedToNativeResolution(build_);
+        if (!restricted) {
+            aspects.push_back({DCP_ASPECT_AUTO_KEY, kAutomaticAspectName});
+        }
         for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {
             if (!restricted || std::string_view(aspect.key) == kDefaultAspectRatio) {
                 aspects.push_back({aspect.key, aspect.name});
@@ -2278,10 +2288,17 @@ private:
             settings_.SetInt(kWindowWidthKey, WindowSizeOf(height, SavedAspectRatio()).width);
         }
         const bool ultrawide_available = TrueUltrawideAvailable(build_);
-        ImGui::BeginDisabled(!ultrawide_available || !dcp_true_ultrawide_applies(&SavedAspectRatio()));
-        ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
-                  kTrueUltrawideKey, false, "Off", "On");
-        ImGui::EndDisabled();
+        if (dcp_true_aspect_applies(&SavedAspectRatio())) {
+            ImGui::BeginDisabled(!ultrawide_available);
+            ui.Toggle("True Aspect Ratio", ultrawide_available ? kTrueAspectRatioHelp : kUnverifiedTrueAspectRatioHelp,
+                      kTrueAspectRatioKey, AspectRatioIsAutomatic(settings_), "Off", "On");
+            ImGui::EndDisabled();
+        } else if (dcp_true_ultrawide_applies(&SavedAspectRatio())) {
+            ImGui::BeginDisabled(!ultrawide_available);
+            ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
+                      kTrueUltrawideKey, false, "Off", "On");
+            ImGui::EndDisabled();
+        }
         CameraRows(ui);
 #ifndef __ANDROID__ // Android: Vulkan only; the GPU Driver section chooses the driver
         RendererRow(ui);
@@ -2320,8 +2337,21 @@ private:
         ui.Combo("Camera Zoom", kCameraZoomHelp, kCameraZoomKey, "dynamic", zooms);
     }
 
+    // The selected monitor, or on Android the screen the game fills; 0 x 0 when none is known.
+    SDL_Point DisplayShape() const {
+#ifdef __ANDROID__
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        return {int(screen.x), int(screen.y)};
+#else
+        const Display* display = DisplayForSetting(displays_, settings_.GetInt(kMonitorKey, 1));
+        return display ? SDL_Point{display->bounds.w, display->bounds.h} : SDL_Point{0, 0};
+#endif
+    }
+
     const DcpAspectRatio& SavedAspectRatio() const {
-        return dcp_aspect_ratios[dcp_aspect_index(settings_.Get(kAspectRatioKey, kDefaultAspectRatio).c_str())];
+        const SDL_Point display = DisplayShape();
+        return dcp_aspect_ratios[dcp_aspect_resolve(settings_.Get(kAspectRatioKey, kDefaultAspectRatio).c_str(),
+                                                    display.x, display.y)];
     }
 
     void WindowSizeCombo() {
