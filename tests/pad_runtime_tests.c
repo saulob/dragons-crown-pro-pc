@@ -205,7 +205,8 @@ void dcpgpu_comms_wheel_step(const DcpCommsPadIn *in, DcpCommsPadOut *out) {
     memset(out, 0, sizeof(*out));
     out->send = -1;
 }
-int dcpgpu_controller_exit_shortcut(void) { return 0; }
+static int exit_shortcut;
+int dcpgpu_controller_exit_shortcut(void) { return exit_shortcut; }
 int dcpgpu_controller_rumble(void) { return 1; }
 void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
 int dcpgpu_latency_trace_enabled(void) { return 0; }
@@ -419,6 +420,34 @@ static void menu_buttons_and_lists(void) {
     pad->buttons[SDL_GAMEPAD_BUTTON_SOUTH] = false;
     read_player(1);
     dcpgpu_set_nintendo_controls(0);
+}
+
+/* The chords of the port's own menus: the game sees neither, and what is left of one stays hidden until released. */
+static void port_chords_hidden(void) {
+    FakePad *pad = device_of(1);
+    check(pad != NULL, "player 1 has a gamepad for the port's chords");
+    if (!pad) return;
+    memset(pad->buttons, 0, sizeof(pad->buttons));
+    pad->buttons[SDL_GAMEPAD_BUTTON_LEFT_STICK] = pad->buttons[SDL_GAMEPAD_BUTTON_RIGHT_STICK] = true;
+    check(read_player(1).buttons == 0, "the game never sees the Options menu chord");
+    memset(pad->buttons, 0, sizeof(pad->buttons));
+    read_player(1);
+    for (exit_shortcut = 1; exit_shortcut >= 0; --exit_shortcut) {
+        pad->buttons[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = pad->buttons[SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] =
+            pad->buttons[SDL_GAMEPAD_BUTTON_START] = true;
+        const uint32_t all = exit_shortcut ? 0 : BTN_L1 | BTN_R1 | BTN_OPTIONS;
+        for (int reads = 0; reads < 3; ++reads)
+            check(read_player(1).buttons == all, "the Exit Game chord is the game's only with the shortcut off");
+        pad->buttons[SDL_GAMEPAD_BUTTON_START] = false;
+        check(read_player(1).buttons == (exit_shortcut ? 0u : BTN_L1 | BTN_R1), "what is left of a cancelled chord stays hidden");
+        memset(pad->buttons, 0, sizeof(pad->buttons));
+        check(read_player(1).buttons == 0, "the chord is released");
+        pad->buttons[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER] = true;
+        check(read_player(1).buttons == BTN_L1, "the next press reaches the game");
+        memset(pad->buttons, 0, sizeof(pad->buttons));
+        read_player(1);
+    }
+    exit_shortcut = 0;
 }
 
 /* Every button that is not a face button, alone: the setting never reaches it. */
@@ -1514,6 +1543,7 @@ int main(int argc, char **argv) {
     touchscreen_contact_reaches_game();
     seeded_setting();
     menu_buttons_and_lists();
+    port_chords_hidden();
     identical_virtual_pads();
     live_change();
     custom_remapping();

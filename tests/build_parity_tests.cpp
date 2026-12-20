@@ -67,6 +67,7 @@
 #include "text_languages.h"
 #include "ultrawide_hooks.h"
 #include "voice_hooks.h"
+#include "private_temp.h"
 
 namespace fs = std::filesystem;
 using namespace dcp;
@@ -2377,6 +2378,7 @@ void PrintContract(const parity::ContractResult& contract) {
 } // namespace
 
 int main(int argc, char** argv) {
+    const PrivateTemp temp("dcp-build-parity-tests");
     if (argc == 2 && std::string_view(argv[1]) == "voice") {
         TestVoiceImages();
         std::printf("%d checks, %d failed\n", g_checks, g_failures);

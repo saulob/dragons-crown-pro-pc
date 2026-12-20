@@ -1,28 +1,32 @@
 // The desktop-testable parts of the Android GPU path: surface ownership, the waits that give up on a cooperative stop,
-// the bookkeeping of the whole-allocation buffer arenas, the trophy sound without an audio output, the Vulkan driver
+// the bookkeeping of the whole-allocation buffer arenas, the trophy sound over a fake AAudio sink, the Vulkan driver
 // choice and the gamepad mapping.
-#define DCP_TROPHY_AUDIO 0
 
 #include "android_driver_catalog.h"
 #include "android_gpu_record.h"
 #include "dcp_adpf_core.h"
 #include "dcp_background.h"
 #include "dcp_touch_gesture.h"
+#include "dcp_resolution.h"
+#include "game_surface.h"
 #include "game_surface_model.h"
 #include "pad_android_map.h"
+#include "screen_aspect.h"
 #include "vulkan_driver_load.h"
 #include "vulkan_driver_policy.h"
 #include "runtime_wait.h"
-#include "trophies/trophy_sound.h"
+#include "trophies/trophy_sound_android.h"
 #include "video_core/buffer_cache/committed_arenas.h"
 #include "video_core/pipeline_cache_policy.h"
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -38,6 +42,14 @@ static void check(bool ok, const char* name) {
     std::printf("%s  %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) ++g_failures;
 }
+
+struct ANativeWindow {
+    int width, height, references = 0, measured = 0;
+};
+extern "C" void ANativeWindow_acquire(ANativeWindow* window) { ++window->references; }
+extern "C" void ANativeWindow_release(ANativeWindow* window) { --window->references; }
+extern "C" int ANativeWindow_getWidth(ANativeWindow* window) { return ++window->measured, window->width; }
+extern "C" int ANativeWindow_getHeight(ANativeWindow* window) { return window->height; }
 
 static std::atomic<int> g_stop;
 static int stop_requested() { return g_stop.load(); }
@@ -205,12 +217,88 @@ static void wait_cases() {
     pthread_rwlock_unlock(&rwlock);
 }
 
-// This test does not link SDL: the silent player must not call it.
+struct DcpAudioSink {
+    int channels = 0, is_float = 0, ring_ms = 0, flushes = 0;
+    bool open = false;
+    std::vector<float> queued;
+};
+static DcpAudioSink g_sink;
+static bool g_sink_refused, g_sink_paused;
+
+extern "C" DcpAudioSink* dcp_aaudio_open_buffered(int channels, int is_float, int ring_ms, char* error, size_t size) {
+    if (g_sink_refused) {
+        std::snprintf(error, size, "refused");
+        return nullptr;
+    }
+    g_sink = {channels, is_float, ring_ms, 0, true, {}};
+    return &g_sink;
+}
+extern "C" void dcp_aaudio_close(DcpAudioSink* sink) { sink->open = false; }
+extern "C" void dcp_aaudio_flush(DcpAudioSink* sink) {
+    ++sink->flushes;
+    sink->queued.clear();
+}
+extern "C" void dcp_aaudio_put(DcpAudioSink* sink, const void* data, size_t bytes) {
+    if (g_sink_paused) return;
+    const size_t room = size_t(48000) * size_t(sink->ring_ms) / 1000 * size_t(sink->channels);
+    const size_t count = std::min(bytes / sizeof(float), room - sink->queued.size());
+    const float* samples = static_cast<const float*>(data);
+    sink->queued.insert(sink->queued.end(), samples, samples + count);
+}
+extern "C" int dcp_aaudio_playing(DcpAudioSink*) { return g_sink_paused ? 0 : 1; }
+
+static std::vector<uint8_t> wav(uint32_t tag, uint32_t channels, uint32_t rate, uint32_t bits,
+                                const std::vector<uint8_t>& samples) {
+    std::vector<uint8_t> out;
+    const auto text = [&](const char* s) { out.insert(out.end(), s, s + 4); };
+    const auto number = [&](uint32_t v, int bytes) { for (int i = 0; i < bytes; ++i) out.push_back(uint8_t(v >> (8 * i))); };
+    text("RIFF"), number(uint32_t(36 + samples.size()), 4), text("WAVE"), text("fmt "), number(16, 4), number(tag, 2);
+    number(channels, 2), number(rate, 4), number(rate * channels * bits / 8, 4), number(channels * bits / 8, 2);
+    number(bits, 2), text("data"), number(uint32_t(samples.size()), 4);
+    out.insert(out.end(), samples.begin(), samples.end());
+    return out;
+}
+
 static void trophy_sound_cases() {
-    dcp::trophies::notice::SoundPlayer player(false);
-    player.SetCustomFile("missing.wav");
-    check(!player.Play(1.0f), "trophy sound: without an audio output nothing is reported as played");
-    player.Close();
+    using namespace dcp::trophies::notice;
+    const std::vector<float> chime = SynthesizeChime();
+    {
+        SoundPlayer player(false);
+        player.SetCustomFile("missing.wav");
+        check(!player.Play(0.0f) && !g_sink.open, "trophy sound: muted opens no stream");
+        check(player.Play(0.5f) && g_sink.open && g_sink.channels == 1 && g_sink.is_float == 1 &&
+                  g_sink.queued.size() == chime.size() && g_sink.queued[4000] == chime[4000] * 0.5f,
+              "trophy sound: the whole chime plays at the chosen volume without a custom file");
+        check(player.Play(1.0f) && g_sink.queued.size() == chime.size() && g_sink.queued[4000] == chime[4000],
+              "trophy sound: the next trophy replaces the sound still playing");
+        g_sink_paused = true;
+        check(!player.Play(1.0f) && g_sink.queued.empty(), "trophy sound: nothing is reported as played in the background");
+        g_sink_paused = false;
+        player.Close();
+        check(!g_sink.open, "trophy sound: the stream closes with the player");
+        g_sink_refused = true;
+        check(!player.Play(1.0f), "trophy sound: without an audio output nothing is reported as played");
+        g_sink_refused = false;
+        check(!player.Play(1.0f), "trophy sound: a refused stream is not retried for every trophy");
+    }
+    Sound sound;
+    check(DecodeWav(wav(1, 2, 48000, 16, {0x00, 0x40, 0x00, 0xC0, 0x00, 0x20, 0x00, 0x00}), sound) && sound.channels == 2 &&
+              sound.samples == std::vector<float>({0.5f, -0.5f, 0.25f, 0.0f}),
+          "trophy sound: a stereo 16-bit WAV is read");
+    check(DecodeWav(wav(1, 1, 24000, 8, {128, 192}), sound) && sound.samples == std::vector<float>({0.0f, 0.25f, 0.5f, 0.5f}),
+          "trophy sound: another sample rate is converted to the sink's 48 kHz");
+    check(DecodeWav(wav(1, 1, 48000, 24, {0x00, 0x00, 0x40}), sound) && sound.samples == std::vector<float>({0.5f}) &&
+              DecodeWav(wav(3, 1, 48000, 32, {0x00, 0x00, 0x00, 0x3F}), sound) && sound.samples == std::vector<float>({0.5f}),
+          "trophy sound: 24-bit and float WAV files are read");
+    const std::vector<uint8_t> good = wav(1, 1, 48000, 16, {0x00, 0x40});
+    bool survived = true;
+    for (size_t size = 0; size + 2 < good.size(); ++size) {
+        survived &= !DecodeWav(std::vector<uint8_t>(good.begin(), good.begin() + std::ptrdiff_t(size)), sound);
+    }
+    check(survived, "trophy sound: a WAV cut anywhere is refused");
+    check(!DecodeWav(wav(1, 1, 8000, 8, std::vector<uint8_t>(80001, 128)), sound) &&
+              !DecodeWav(wav(1, 1, 48000, 12, {0, 0}), sound) && !DecodeWav(wav(1, 0, 48000, 16, {0, 0}), sound),
+          "trophy sound: more than 10 seconds and unknown formats are refused");
 }
 
 static DcpVulkanDriver::Package driver_package(const char* id, DcpVulkanDriver::Family family, int min_api,
@@ -1975,6 +2063,58 @@ static void turnip_load_order_cases() {
           "load order: a TU_DEBUG that could not be set is reported to the log, and nothing is undone that was not done");
 }
 
+// Automatic over the game's own surface (game_surface.cpp): the same source in every package, with the video core or without.
+static void screen_aspect_cases() {
+    const auto shape = [](const char* key) { return dcp_aspect_index(key); };
+    const auto elapsed = [](const std::function<void()>& work) {
+        const auto started = std::chrono::steady_clock::now();
+        work();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    };
+    constexpr int kLong = 20000;
+    const volatile int going = 0;
+    DcpAndroidGameSettings manual{}, automatic{};
+    automatic.aspect_auto = 1;
+    int missing = -1;
+
+    ANativeWindow unused{2560, 1600};
+    check(dcp_game_surface_set(&unused) == 0, "screen aspect: a surface is published");
+    for (int i = 0; i < DCP_ASPECT_COUNT; ++i) {
+        manual.aspect_ratio = i;
+        check(dcp_android_aspect(&manual, kLong, &going, &missing) == i && missing == 0, "screen aspect: a chosen shape is kept");
+    }
+    check(unused.measured == 0, "screen aspect: a chosen shape never asks the surface");
+    check(dcp_game_surface_set(nullptr) == 0 && unused.references == 0, "screen aspect: the surface is released");
+    manual.aspect_ratio = shape("16:10");
+    check(elapsed([&] { dcp_android_aspect(&manual, kLong, &going, &missing); }) < 5000 && missing == 0,
+          "screen aspect: a chosen shape does not wait without a surface");
+
+    const struct { int width, height; const char* key; } screens[] = {
+        {1920, 1080, "16:9"}, {1080, 1920, "16:9"}, {1920, 1200, "16:10"}, {1200, 1920, "16:10"}, {2048, 1536, "4:3"}, {0, 0, "16:9"},
+    };
+    for (const auto& screen : screens) {
+        ANativeWindow window{screen.width, screen.height};
+        dcp_game_surface_set(&window);
+        const int got = dcp_android_aspect(&automatic, kLong, &going, &missing);
+        check(got == shape(screen.key) && missing == 0 && window.measured > 0, "screen aspect: Automatic takes the surface's shape");
+        dcp_game_surface_set(nullptr);
+    }
+
+    check(dcp_android_aspect(&automatic, 60, &going, &missing) == 0 && missing == 1, "screen aspect: no surface in time is 16:9");
+    const volatile int cancelled = 1;
+    check(elapsed([&] { missing = dcp_android_aspect(&automatic, kLong, &cancelled, &missing) == 0 && missing == 1; }) < 5000 && missing == 1,
+          "screen aspect: a cancelled boot stops waiting");
+    ANativeWindow late{1280, 800};
+    std::thread activity([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        dcp_game_surface_set(&late);
+    });
+    const int waited = dcp_android_aspect(&automatic, kLong, &going, &missing);
+    activity.join();
+    check(waited == shape("16:10") && missing == 0, "screen aspect: a surface that arrives while waiting is used");
+    dcp_game_surface_set(nullptr);
+}
+
 int main() {
     background_cases();
     adpf_cases();
@@ -1996,6 +2136,7 @@ int main() {
     pad_cases();
     virtual_pad_cases();
     surface_cases();
+    screen_aspect_cases();
     arena_cases();
     wait_cases();
     if (g_failures) {

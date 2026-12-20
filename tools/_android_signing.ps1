@@ -91,6 +91,7 @@ function Get-ReleaseSigningError($Settings, [string]$RepositoryRoot) {
     if ($missing.Count) {
         $hint = if ($Settings.HasByteOrderMark) { ' (the user gradle.properties starts with a UTF-8 byte order mark, which Gradle reads as part of the first name; save it without one)' } else { '' }
         $what = if ($missing.Count -eq $script:ReleaseSigningNames.Count) { 'release signing is not configured' } else { 'release signing is only partly configured' }
+        if (-not $hint -and $missing.Count -eq $script:ReleaseSigningNames.Count) { $hint = ' (variables set in another window do not reach this one)' }
         return "$what; missing: $($missing -join ', ')$hint. Set them in $(Get-GradleUserPropertiesPath) or as ORG_GRADLE_PROJECT_<name> environment variables (docs\ANDROID_BUILD.md)"
     }
     $store = $Settings.Values["$($script:ReleaseSigningPrefix)ReleaseStoreFile"]

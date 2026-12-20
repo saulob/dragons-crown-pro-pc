@@ -34,7 +34,7 @@ FEXCore (its libc++ has no `std::atomic_ref`), so the project uses NDK r30 (see
 | compileSdk / targetSdk | 35 / 35 | `android/app/build.gradle` |
 | minSdk | 30 | `memfd_create` and stable scoped storage from API 30 |
 | build-tools | 35.0.0 | `zipalign`, `apksigner` in the verification step |
-| Package version | the project `VERSION` in `CMakeLists.txt` (currently 2.1.0), name suffix `-android-dev` | parsed by `android/app/build.gradle` |
+| Package version | the project `VERSION` in `CMakeLists.txt` (currently 2.2.0), name suffix `-android-dev` | parsed by `android/app/build.gradle` |
 | Application id | `io.github.dragonscrownpropc.dev` (development id) | `android/app/build.gradle` |
 
 No `gradle-wrapper.jar` is committed. `tools/build-android.ps1` runs an installed Gradle 8.9 (on `PATH`, or the
@@ -361,15 +361,17 @@ elapsed time, passed and failed) and end with one report. Their output goes to l
 | Command | What runs |
 | --- | --- |
 | `.\tools\test.ps1` | the current development focus |
-| `.\tools\test.ps1 -Full` | every Windows test, and the Linux ones through WSL |
+| `.\tools\test.ps1 -Full` | every Windows test, the Android script and Java tests, and the Linux ones through WSL |
 | `.\tools\test.ps1 -AndroidTests` | the Android test groups |
 | `.\tools\test.ps1 -AndroidAll` | Android prerequisites and tests, the ARM64 debug, `+FEX` and `+FEX+GPU` builds, the x86-64 debug build, the signed ARM64 release (`-RequireSigned -NoDist`) and the validation of its APK |
 | `.\tools\test.ps1 -All` | the incremental Windows and Linux (WSL) builds, the full tests and the Android validation |
 | `bash tools/build.sh --validate-all` | on Linux: the build, the tests and the Android checks that run there; Android packages are built on Windows only |
 
-`-AndroidAll` and `-All` need no device and copy, install or start nothing. A failed step does not stop the ones that
+Both start with the release signing check, so a missing key is reported before anything is built; the builds that need no
+key still run. `-AndroidAll` and `-All` need no device and copy, install or start nothing. A failed step does not stop the ones that
 do not depend on it; what depends on it is reported as blocked. An APK counts only when the build that just ran wrote
-it. The exit code is 0 when everything passed, 1 for a failure or an interruption and 2 for an incomplete run.
+it. The exit code is 0 when everything passed, 1 for a failure or an interruption and 2 for an incomplete run. `-Full`
+alone exits with 3 and prints `INCOMPLETE:` when nothing failed but a required part did not run.
 
 The file to attach or share is **`build\logs\validation\latest\summary.txt`**. Each run also keeps its own
 `build\logs\validation\run_NNN` folder with `validation.log` (everything), `summary.txt`, `summary.json` and one log per
@@ -420,8 +422,8 @@ Two messages in the log are not errors and are left as they are:
 |---|---|---|
 | Application ID | `io.github.dragonscrownpropc.dev` | `io.github.dragonscrownpropc` |
 | Launcher label | Dragon's Crown Pro PC (Android dev) | Dragon's Crown Pro PC |
-| versionName | `<version>-android-dev` | `<version>` (2.1.0) |
-| versionCode | major × 10000 + minor × 100 + patch (20100) | the same |
+| versionName | `<version>-android-dev` | `<version>` (2.2.0) |
+| versionCode | major × 10000 + minor × 100 + patch (20200) | the same |
 | Signed with | the SDK's local debug keystore | the maintainer's release key, configured outside the repository |
 
 The version comes only from `project(VERSION)` in `CMakeLists.txt`. Debug keeps the development ID through
@@ -464,8 +466,21 @@ public APK of the same version from `dist\`.
 
 ### Configuring the key for this computer
 
-A value set in one PowerShell window (`$env:ORG_GRADLE_PROJECT_...`) is gone when the window closes. To keep it, add
-the four lines to `%USERPROFILE%\.gradle\gradle.properties` yourself:
+A value set in one PowerShell window (`$env:ORG_GRADLE_PROJECT_...`) reaches the builds started from that window only,
+`.\tools\test.ps1 -All` included, and is gone when the window closes. This sets the four values for the current window
+and asks for the password without showing or storing it (a PKCS12 keystore has one password for the store and the key):
+
+```powershell
+& {
+    $secret = [Net.NetworkCredential]::new('', (Read-Host 'Keystore password' -AsSecureString)).Password
+    $env:ORG_GRADLE_PROJECT_dcpReleaseStoreFile = 'D:\keys\dragons-crown-pro-pc-release.p12'
+    $env:ORG_GRADLE_PROJECT_dcpReleaseStorePassword = $secret
+    $env:ORG_GRADLE_PROJECT_dcpReleaseKeyAlias = 'dragons-crown-pro-pc'
+    $env:ORG_GRADLE_PROJECT_dcpReleaseKeyPassword = $secret
+}
+```
+
+To keep the values instead, add the four lines to `%USERPROFILE%\.gradle\gradle.properties` yourself:
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.gradle" | Out-Null

@@ -3,6 +3,7 @@
 // save, inventory, equipment or a path.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -22,6 +23,8 @@ namespace dcp {
 struct DiscoveredSave;
 struct CharacterView;
 enum class IntegrityUnknown; // character_integrity.h
+
+inline constexpr std::chrono::milliseconds kCharacterFileWait{1500};
 
 namespace character_sync {
 

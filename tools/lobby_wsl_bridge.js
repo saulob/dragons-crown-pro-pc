@@ -1,13 +1,14 @@
 // Windows side of the development lobby bridge: lets a Linux test program inside WSL reach the loopback lobby that
 // tools/test.ps1 started, without opening any Windows port. wsl.exe carries the relay's stdin and stdout.
-// Usage: node lobby_wsl_bridge.js --lobby-port N --distro NAME --relay /wsl/path/lobby_wsl_relay.py
+// Usage: node lobby_wsl_bridge.js --lobby-port N --distro NAME --script /wsl/path/lobby_wsl_relay.py
+//        node lobby_wsl_bridge.js --lobby-port N --program PATH --script FILE   (tests: a relay without WSL)
+// With --parent PID it ends with that process, which started it; the relay ends when its stdin closes.
 'use strict';
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 
 const OPEN = 1, DATA = 2, CLOSE = 3;
 const HEADER_SIZE = 9;
-const LIFETIME_MS = 25 * 60 * 1000;
 const READY = /DCP-RELAY-READY port=(\d+)\r?\n/;
 
 function option(name) {
@@ -17,15 +18,27 @@ function option(name) {
 
 const lobbyPort = Number(option('lobby-port'));
 const distro = option('distro');
-const relayPath = option('relay');
-if (!Number.isInteger(lobbyPort) || lobbyPort < 1 || lobbyPort > 65535 || !distro || !relayPath) {
-    console.error('usage: lobby_wsl_bridge.js --lobby-port N --distro NAME --relay PATH');
+const relayPath = option('script');
+const program = option('program');
+if (!Number.isInteger(lobbyPort) || lobbyPort < 1 || lobbyPort > 65535 || !(distro || program) || !relayPath) {
+    console.error('usage: lobby_wsl_bridge.js --lobby-port N --distro NAME --script PATH');
     process.exit(64);
 }
 
-const child = spawn('wsl.exe', ['-d', distro, '--exec', 'python3', '-B', relayPath], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+const [command, parameters] = program ? [program, [relayPath]] : ['wsl.exe', ['-d', distro, '--exec', 'python3', '-B', relayPath]];
+const child = spawn(command, parameters, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
 child.stderr.on('data', (chunk) => process.stderr.write(chunk));
 child.stdin.on('error', () => {});
+child.on('error', (error) => {
+    console.error(`the relay could not start: ${error.message}`);
+    process.exit(1);
+});
+if (option('parent')) {
+    import('../server/lobby/local/parent.js').then(({ exitWithParent }) => exitWithParent(Number(option('parent')), () => {
+        child.kill();
+        process.exit(0);
+    }));
+}
 
 const sockets = new Map();
 let pending = Buffer.alloc(0);
@@ -89,4 +102,4 @@ child.on('exit', (code) => {
 setTimeout(() => {
     child.kill();
     process.exit(2);
-}, LIFETIME_MS).unref();
+}, (option('parent') ? 9 * 60 : 25) * 60 * 1000).unref();

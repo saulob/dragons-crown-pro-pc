@@ -365,6 +365,61 @@ bool WriteWaitingTotals(const std::filesystem::path& user_dir, std::span<const W
     return Replace(file, [&](std::ostream& out) { out << data.dump(); });
 }
 
+struct TotalsFile {
+    std::vector<WaitingTotals> waiting;
+    bool corrupt = false, newer = false;
+};
+
+TotalsFile LoadTotals(const std::filesystem::path& user_dir) {
+    TotalsFile file;
+    std::ifstream in(user_dir / kWaitingFile, std::ios::binary);
+    if (!in) return file;
+    const auto data = net::Json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    if (!data || !data->is_object() || !(*data)["waiting"].is_array()) {
+        file.corrupt = true;
+        return file;
+    }
+    const int64_t version = (*data)["version"].as_int();
+    if (version != 1) {
+        (version > 1 ? file.newer : file.corrupt) = true;
+        return file;
+    }
+    for (const net::Json& stored : (*data)["waiting"].items()) {
+        WaitingTotals entry;
+        entry.adventure = stored["adventure"].as_string();
+        entry.title_id = stored["title"].as_string();
+        entry.save_dir = stored["save"].as_string();
+        entry.native = stored["identity"].as_string();
+        entry.klass = int(stored["class"].as_int(-1));
+        const auto& totals = stored["totals"].items();
+        for (size_t i = 0; i < kMetricCount && i < totals.size(); ++i)
+            if (!totals[i].is_null()) entry.totals[i] = totals[i].as_int();
+        entry.eligible = stored["eligible"].as_bool();
+        entry.campaign = character_sync::ReadCampaign(stored["campaign"]);
+        const Record record{entry.native, entry.klass, entry.totals};
+        if (IsId(entry.adventure) && IsId(entry.native) && ValidResults(std::span(&record, 1))) file.waiting.push_back(std::move(entry));
+    }
+    return file;
+}
+
+// The totals of a file this process may rewrite: nullopt when it is of a newer version or cannot be set aside.
+std::optional<std::vector<WaitingTotals>> UsableTotals(const std::filesystem::path& user_dir) {
+    TotalsFile file = LoadTotals(user_dir);
+    if (file.newer || (file.corrupt && !SetDamagedFileAside(user_dir / kWaitingFile, "Combat Statistics"))) return std::nullopt;
+    return std::move(file.waiting);
+}
+
+bool RemoveWaitingTotals(const std::filesystem::path& user_dir, std::span<const std::string> adventures) {
+    return WithCharacterFileLock(user_dir / kWaitingFile, [&] {
+        TotalsFile file = LoadTotals(user_dir);
+        if (file.corrupt || file.newer) return false;
+        std::erase_if(file.waiting, [&](const WaitingTotals& entry) {
+            return std::ranges::find(adventures, entry.adventure) != adventures.end();
+        });
+        return WriteWaitingTotals(user_dir, file.waiting);
+    });
+}
+
 struct Owner {
     enum { kNamed, kWaiting, kNobody } state = kNobody;
     std::string id;
@@ -385,44 +440,33 @@ Owner OwnerOf(const CharacterIntegrityReader& reader, const std::string& title_i
 } // namespace
 
 std::vector<WaitingTotals> ReadWaitingTotals(const std::filesystem::path& user_dir) {
-    std::vector<WaitingTotals> waiting;
-    std::ifstream in(user_dir / kWaitingFile, std::ios::binary);
-    if (!in) return waiting;
-    const auto data = net::Json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
-    if (!data || (*data)["version"].as_int() != 1) return waiting;
-    for (const net::Json& stored : (*data)["waiting"].items()) {
-        WaitingTotals entry;
-        entry.adventure = stored["adventure"].as_string();
-        entry.title_id = stored["title"].as_string();
-        entry.save_dir = stored["save"].as_string();
-        entry.native = stored["identity"].as_string();
-        entry.klass = int(stored["class"].as_int(-1));
-        const auto& totals = stored["totals"].items();
-        for (size_t i = 0; i < kMetricCount && i < totals.size(); ++i)
-            if (!totals[i].is_null()) entry.totals[i] = totals[i].as_int();
-        entry.eligible = stored["eligible"].as_bool();
-        entry.campaign = character_sync::ReadCampaign(stored["campaign"]);
-        const Record record{entry.native, entry.klass, entry.totals};
-        if (IsId(entry.adventure) && IsId(entry.native) && ValidResults(std::span(&record, 1))) waiting.push_back(std::move(entry));
-    }
-    return waiting;
+    return LoadTotals(user_dir).waiting;
 }
 
 bool KeepWaitingTotals(const std::filesystem::path& user_dir, WaitingTotals totals) {
     const Record record{totals.native, totals.klass, totals.totals};
     if (!IsId(totals.adventure) || !IsId(totals.native) || !ValidResults(std::span(&record, 1))) return false;
-    const auto saves = DiscoverSaves(user_dir, "");
-    character_sync::CharacterIds(user_dir, saves).NoteSaved(totals.title_id, totals.save_dir, totals.campaign);
-    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir);
-    if (waiting.size() >= kMaxWaiting) return false;
-    waiting.push_back(std::move(totals));
-    return WriteWaitingTotals(user_dir, waiting);
+    return WithCharacterFileLock(user_dir / kWaitingFile, [&] {
+        std::optional<std::vector<WaitingTotals>> waiting = UsableTotals(user_dir);
+        if (!waiting) return false;
+        if (std::ranges::find(*waiting, totals.adventure, &WaitingTotals::adventure) != waiting->end()) return true;
+        if (waiting->size() >= kMaxWaiting) return false;
+        const auto saves = DiscoverSaves(user_dir, "");
+        character_sync::CharacterIds(user_dir, saves).NoteSaved(totals.title_id, totals.save_dir, totals.campaign);
+        waiting->push_back(std::move(totals));
+        return WriteWaitingTotals(user_dir, *waiting);
+    });
 }
 
 std::vector<ResolvedTotals> ResolveWaitingTotals(const std::filesystem::path& user_dir, bool ended) {
     std::vector<ResolvedTotals> resolved;
-    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir), kept;
+    std::vector<WaitingTotals> waiting;
+    WithCharacterFileLock(user_dir / kWaitingFile, [&] {
+        waiting = UsableTotals(user_dir).value_or(std::vector<WaitingTotals>{});
+        return true;
+    });
     if (waiting.empty()) return resolved;
+    std::vector<std::string> dropped;
     const auto saves = DiscoverSaves(user_dir, "");
     CharacterIntegrityReader reader(user_dir, saves);
     if (!reader.Ids().ready()) return resolved;
@@ -431,38 +475,33 @@ std::vector<ResolvedTotals> ResolveWaitingTotals(const std::filesystem::path& us
         if (owner.state == Owner::kNobody) {
             std::printf("Combat Statistics: the totals of adventure %.8s were dropped: %s\n", entry.adventure.c_str(),
                         owner.ambiguous ? "their character cannot be told from others" : "their character was never saved");
+            dropped.push_back(entry.adventure);
             continue;
         }
         const Record record{owner.id, entry.klass, entry.totals};
         IntegrityUnknown why = IntegrityUnknown::kNone;
         const int integrity = owner.state == Owner::kNamed ? reader.Character({entry.title_id, entry.save_dir}, owner.id, &why) : -1;
         if (owner.state == Owner::kWaiting || IsTemporary(why) ||
-            AddLocalRecords(user_dir, std::span(&record, 1), entry.adventure) == Saved::kFailed) {
-            kept.push_back(std::move(entry));
+            AddLocalRecords(user_dir, std::span(&record, 1), entry.adventure) == Saved::kFailed)
             continue;
-        }
         resolved.push_back({entry.adventure, record, entry.eligible && !CharacterIneligibleReason(integrity)});
-        kept.push_back(std::move(entry));
     }
-    if (kept.size() != waiting.size() && !WriteWaitingTotals(user_dir, kept))
+    if (!dropped.empty() && !RemoveWaitingTotals(user_dir, dropped))
         std::puts("Combat Statistics: combat_statistics_waiting.json could not be written");
     return resolved;
 }
 
 bool ForgetWaitingTotals(const std::filesystem::path& user_dir, std::span<const ResolvedTotals> resolved) {
     if (resolved.empty()) return true;
-    std::vector<WaitingTotals> waiting = ReadWaitingTotals(user_dir);
-    std::erase_if(waiting, [&](const WaitingTotals& entry) {
-        return std::ranges::find(resolved, entry.adventure, &ResolvedTotals::adventure) != resolved.end();
-    });
-    return WriteWaitingTotals(user_dir, waiting);
+    std::vector<std::string> adventures;
+    for (const ResolvedTotals& entry : resolved) adventures.push_back(entry.adventure);
+    return RemoveWaitingTotals(user_dir, adventures);
 }
 
 namespace {
 
 constexpr char kWaitingStagesFile[] = "stage_results_waiting.json";
 constexpr uint64_t kWaitingStageMaxAgeMs = 13ull * 24 * 60 * 60 * 1000;
-constexpr int kBadNames = 8;
 
 uint64_t WallClockMs() {
     return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
@@ -555,26 +594,10 @@ StageFile LoadStages(const std::filesystem::path& user_dir) {
     return file;
 }
 
-// A file that cannot be parsed is kept aside, never overwritten.
-bool SetAsideStages(const std::filesystem::path& user_dir) {
-    for (int n = 0; n < kBadNames; ++n) {
-        std::filesystem::path bad = WaitingStagesPath(user_dir);
-        bad += n ? ".bad" + std::to_string(n) : std::string(".bad");
-        std::error_code error;
-        if (std::filesystem::exists(bad, error) || error) continue;
-        std::filesystem::rename(WaitingStagesPath(user_dir), bad, error);
-        if (error) return false;
-        std::printf("Boss Battle Telemetry: stage_results_waiting.json was unreadable and was moved to %s\n",
-                    bad.filename().string().c_str());
-        return true;
-    }
-    return false;
-}
-
 // The entries of a file this process may rewrite: nullopt when it is of a newer version or cannot be set aside.
 std::optional<StageFile> UsableStages(const std::filesystem::path& user_dir, uint64_t now_ms) {
     StageFile file = LoadStages(user_dir);
-    if (file.newer || (file.corrupt && !SetAsideStages(user_dir))) return std::nullopt;
+    if (file.newer || (file.corrupt && !SetDamagedFileAside(WaitingStagesPath(user_dir), "Boss Battle Telemetry"))) return std::nullopt;
     if (file.corrupt) return StageFile{};
     const size_t before = file.waiting.size();
     std::erase_if(file.waiting, [&](const WaitingStage& entry) { return Expired(entry, now_ms); });
@@ -591,21 +614,84 @@ std::vector<WaitingStage> ReadWaitingStages(const std::filesystem::path& user_di
     return LoadStages(user_dir).waiting;
 }
 
-bool KeepWaitingStage(const std::filesystem::path& user_dir, WaitingStage stage, uint64_t now_ms) {
-    if (!IsId(IdOf(stage.result.id)) || !IsId(stage.native)) return false;
+const char* StageRefusalText(StageRefusal why) {
+    switch (why) {
+    case StageRefusal::kNone: return "kept";
+    case StageRefusal::kNotWritten: return "stage_results_waiting.json is busy or could not be written";
+    case StageRefusal::kFull: return "too many results are waiting for a save already";
+    case StageRefusal::kUnusable: return "stage_results_waiting.json is of a newer version or damaged";
+    case StageRefusal::kInvalid: return "the result has no valid identity";
+    }
+    return "unknown";
+}
+
+bool KeepWaitingStage(const std::filesystem::path& user_dir, WaitingStage stage, uint64_t now_ms, StageRefusal* why,
+                      std::chrono::milliseconds wait) {
+    StageRefusal refusal = StageRefusal::kInvalid;
+    const auto refused = [&](StageRefusal reason) {
+        refusal = reason;
+        return false;
+    };
+    const auto done = [&](bool kept) {
+        if (why) *why = kept ? StageRefusal::kNone : refusal;
+        return kept;
+    };
+    if (!IsId(IdOf(stage.result.id)) || !IsId(stage.native)) return done(false);
     if (!now_ms) now_ms = WallClockMs();
     if (!stage.held_ms) stage.held_ms = now_ms;
-    return WithCharacterFileLock(WaitingStagesPath(user_dir), [&] {
+    refusal = StageRefusal::kNotWritten;
+    return done(WithCharacterFileLock(WaitingStagesPath(user_dir), [&] {
         std::optional<StageFile> file = UsableStages(user_dir, now_ms);
-        if (!file) return false;
+        if (!file) return refused(StageRefusal::kUnusable);
         std::vector<WaitingStage>& waiting = file->waiting;
         if (std::ranges::any_of(waiting, [&](const WaitingStage& kept) { return IdOf(kept.result.id) == IdOf(stage.result.id); })) return true;
-        if (waiting.size() >= kMaxWaiting) return false;
+        if (waiting.size() >= kMaxWaiting) return refused(StageRefusal::kFull);
         const auto saves = DiscoverSaves(user_dir, "");
         character_sync::CharacterIds(user_dir, saves).NoteSaved(stage.title_id, stage.save_dir, stage.campaign);
         waiting.push_back(std::move(stage));
         return WriteWaitingStages(user_dir, waiting);
+    }, wait));
+}
+
+bool StageKeeper::Keep(WaitingStage stage, uint64_t now_ms) {
+    StageRefusal why = StageRefusal::kNone;
+    const std::string id(IdOf(stage.result.id)), native = stage.native;
+    if (!stage.held_ms) stage.held_ms = now_ms ? now_ms : WallClockMs();
+    const std::lock_guard hold(mutex_);
+    if (std::ranges::any_of(unwritten_, [&](const WaitingStage& kept) { return IdOf(kept.result.id) == id; })) return true;
+    const bool written = KeepWaitingStage(user_dir_, stage, now_ms, &why, {});
+    if (!written && why == StageRefusal::kNotWritten) {
+        if (unwritten_.size() < kMaxInMemory) {
+            unwritten_.push_back(std::move(stage));
+            std::printf("Boss Battle Telemetry: stage %.8s waits in memory: %s\n", id.c_str(), StageRefusalText(why));
+            return true;
+        }
+        why = StageRefusal::kFull;
+    }
+    if (written) std::printf("Boss Battle Telemetry: stage %.8s waits for the save to name character %.8s\n", id.c_str(), native.c_str());
+    else std::printf("Boss Battle Telemetry: stage %.8s could not wait for the save (%s); it is sent without a character and does not rank\n",
+                     id.c_str(), StageRefusalText(why));
+    return written;
+}
+
+std::vector<BossBattleTelemetryStage> StageKeeper::Retry(bool last, uint64_t now_ms) {
+    const std::lock_guard hold(mutex_);
+    std::vector<BossBattleTelemetryStage> refused;
+    std::erase_if(unwritten_, [&](const WaitingStage& stage) {
+        StageRefusal why = StageRefusal::kNone;
+        if (KeepWaitingStage(user_dir_, stage, now_ms, &why, last ? kCharacterFileWait : std::chrono::milliseconds{})) return true;
+        if (why == StageRefusal::kNotWritten && !last) return false;
+        std::printf("Boss Battle Telemetry: stage %.8s could not wait for the save (%s); it is sent without a character and does not rank\n",
+                    stage.result.id, StageRefusalText(why));
+        refused.push_back(stage.result);
+        return true;
     });
+    return refused;
+}
+
+size_t StageKeeper::in_memory() const {
+    const std::lock_guard hold(mutex_);
+    return unwritten_.size();
 }
 
 ResolvedStages ResolveWaitingStages(const std::filesystem::path& user_dir, const std::string& account, bool ended,

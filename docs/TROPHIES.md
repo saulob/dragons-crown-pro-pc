@@ -58,10 +58,10 @@ takes the mouse, keyboard or controller, or changes focus.
 - **Online and local co-op**: the card is local only. It shows the trophies this PC's game earns, nothing is sent to other
   players, and no protocol, lobby, integrity or cheat rule changes.
 - **Sound**: a short original chime, synthesized by the port (no PlayStation sound is included), played once as the card
-  appears through SDL on the default output device, mixed alongside the game's music and effects. Its volume is separate
-  from the game's. To use your own, put a WAV file named `trophy_sound.wav` next to `dcp.ini` in `user\` (at most 4 MB and
-  10 seconds); anything SDL cannot read falls back to the built-in chime. With the game's audio off (`DCP_AUDIO=none`) or no
-  output device, the card still appears, silently.
+  appears on the default output device (SDL on the PC, AAudio on Android), mixed alongside the game's music and effects.
+  Its volume is separate from the game's. To use your own, put a WAV file named `trophy_sound.wav` next to `dcp.ini` in
+  `user\` (at most 4 MB and 10 seconds); a file that cannot be read falls back to the built-in chime. With the game's
+  audio off (`DCP_AUDIO=none`) or no output device, the card still appears, silently.
 
 ### Settings
 

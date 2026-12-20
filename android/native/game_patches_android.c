@@ -12,6 +12,7 @@
 #include "feature_sites.h"
 #include "gallery_unlock.h"
 #include "game_import.h"
+#include "game_surface.h"
 #include "guest_hook.h"
 #include "item_attack_cap.h"
 #include "kraken_fix.h"
@@ -19,6 +20,7 @@
 #include "native_frames.h"
 #include "runtime.h"
 #include "runtime_cheats.h"
+#include "screen_aspect.h"
 #include "skip_intro.h"
 #include "skip_offers.h"
 #include "startup_save_hook.h"
@@ -43,7 +45,6 @@
 #include "early_story_session.h"
 #include "party_hook.h"
 #include "party_pass_guard.h"
-#include "game_surface.h"
 #include "pass_points.h"
 #include "runtime_integrity.h"
 #include "runtime_online.h"
@@ -109,15 +110,8 @@ const DcpAndroidFeature *dcp_android_features(size_t *count) {
 
 static size_t align16(size_t n) { return (n + 15) & ~(size_t)15; }
 
-/* Automatic: the shape closest to the game's surface, 16:9 when the surface never arrives. */
-static int screen_aspect(void) {
-    int width = 0, height = 0;
-    if (dcp_game_surface_wait(10000, NULL)) dcp_game_surface_size(&width, &height);
-    return dcp_aspect_resolve(DCP_ASPECT_AUTO_KEY, width, height);
-}
-
 void dcp_android_patches_plan(const char *image_dir, const char *app0, const char *settings_file, const char *user_dir,
-                              DcpAndroidPatchPlan *plan) {
+                              const volatile int *cancelled, DcpAndroidPatchPlan *plan) {
     memset(plan, 0, sizeof(*plan));
     snprintf(plan->settings_file, sizeof(plan->settings_file), "%s", settings_file ? settings_file : "");
     snprintf(plan->user_dir, sizeof(plan->user_dir), "%s", user_dir ? user_dir : "");
@@ -140,7 +134,8 @@ void dcp_android_patches_plan(const char *image_dir, const char *app0, const cha
         if (build.resolution_site_count || build.resolution_by_signature) {
             plan->gpu_features |= DCP_GPU_FEATURE_RENDER_RESOLUTION;
             plan->render_resolution = plan->settings.render_resolution;
-            plan->aspect_ratio = plan->settings.aspect_auto ? screen_aspect() : plan->settings.aspect_ratio;
+            plan->aspect_ratio =
+                dcp_android_aspect(&plan->settings, DCP_GAME_SURFACE_WAIT_MS, cancelled, &plan->surface_missing);
         }
     }
     const DcpResolution target =
@@ -395,6 +390,7 @@ static void start_character_highlight(const char *app0, const char *image_dir, i
     char table[4200];
     snprintf(table, sizeof(table), "%s/atlas-signatures.txt", image_dir);
     character_highlight_set_game_call(guest_hook_call);
+    character_highlight_set_look_resolver(dcp_highlight_look);
     if (character_highlight_load_table(table) <= 0 && known_build) {
         char error[256];
         if (dcp_build_atlas_signatures(app0, image_dir, error, sizeof(error))) character_highlight_load_table(table);
@@ -719,6 +715,7 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     runtime_cheats_set_benefit_sink(cheat_benefit);
     runtime_integrity_recover();
     runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+    runtime_set_exit_step(combat_statistics_service_exit);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
 #else
     runtime_cheats_set_use_sink(boss_battle_telemetry_cheat_used);

@@ -36,7 +36,9 @@ int dcpgpu_controller_rumble(void) { return 1; }
 int dcpgpu_nintendo_controls(void) { return nintendo_controls; }
 void dcpgpu_set_nintendo_controls(int enabled) { nintendo_controls = enabled != 0; }
 void dcpgpu_set_controller_rumble(int enabled) { (void)enabled; }
-int dcpgpu_overlay_captures_input(void) { return 0; }
+static int overlay_open, exit_shortcut = 1;
+int dcpgpu_overlay_captures_input(void) { return overlay_open; }
+int dcpgpu_controller_exit_shortcut(void) { return exit_shortcut; }
 int exit_game_filter_accept(int accept_down) { (void)accept_down; return 0; }
 int exit_game_accept_east(void) { return 0; }
 
@@ -311,6 +313,56 @@ int main(void) {
     settle();
     dcpgpu_set_nintendo_controls(0);
     runtime_pad_android_key(21, DCP_AKEY_BUTTON_Y, 0);
+
+    /* As on the desktop, every gamepad reaches the port's menus and no player's game sees what belongs to them. */
+    const int32_t pads[2] = {10, 21}, opened[2] = {handle, second};
+    for (int i = 0; i < 2; ++i) {
+        const int player = i + 1, other = 2 - i;
+        uint32_t held = 0, others = 0;
+        uint8_t x = 0, y = 0;
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_THUMBL, 1);
+        check(read_state(opened[i], &d) == 0 && d.buttons == BTN_L3, "L3 alone reaches the game");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_THUMBR, 1);
+        runtime_pad_android_menu_state(player, &held, &x, &y);
+        runtime_pad_android_menu_state(other, &others, &x, &y);
+        check(held == (BTN_L3 | BTN_R3) && others == 0 && x == 128 && y == 128,
+              "the menus read L3 + R3 of the gamepad that holds them");
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "the game never sees the Options menu chord");
+        overlay_open = 1;
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_THUMBL, 0);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_THUMBR, 0);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_A, 1);
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0 && d.connected == 1, "an open menu keeps every player neutral");
+        overlay_open = 0;
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "the button that closed the menu stays hidden while held");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_A, 0);
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "nothing is held after the release");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_A, 1);
+        check(read_state(opened[i], &d) == 0 && d.buttons == BTN_CROSS, "the next press reaches the game");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_A, 0);
+
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_L1, 1);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_R1, 1);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_START, 1);
+        for (int reads = 0; reads < 3; ++reads)
+            check(read_state(opened[i], &d) == 0 && d.buttons == 0, "the game never sees the Exit Game chord");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_START, 0);
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "what is left of a cancelled chord stays hidden");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_L1, 0);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_R1, 0);
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "the chord is released");
+        exit_shortcut = 0;
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_L1, 1);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_R1, 1);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_START, 1);
+        check(read_state(opened[i], &d) == 0 && d.buttons == (BTN_L1 | BTN_R1 | BTN_OPTIONS),
+              "with the shortcut off the three buttons are the game's");
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_L1, 0);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_R1, 0);
+        runtime_pad_android_key(pads[i], DCP_AKEY_BUTTON_START, 0);
+        exit_shortcut = 1;
+        check(read_state(opened[i], &d) == 0 && d.buttons == 0, "the player ends with nothing held");
+    }
 
     /* ISSUE108-F8C294: the desktop Keyboard Player reserves a player through dcp_pad_owners_reserve. Android never does, so its
      * gamepads keep filling the lowest free player, up to four. */

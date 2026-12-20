@@ -140,7 +140,8 @@ void Check(bool condition, const char* what, int line) {
 // tools/test.ps1 reads these: a group with no line, or a failed one, fails the launcher gate.
 std::vector<std::pair<std::string, int>> g_groups;
 
-void InGroup(const char* name, void (*test)()) {
+template <class Test>
+void InGroup(const char* name, Test test) {
     const int before = g_failures;
     try {
         test();
@@ -5053,9 +5054,27 @@ void TestAutomaticAspectRatio(const fs::path& base) {
         CHECK(dcp_true_aspect_applies(&shape) == (narrow ? 1 : 0) && dcp_true_ultrawide_applies(&shape) == (wide ? 1 : 0));
     }
 
-    // The settings summary names the preference when no run is known.
+    // The settings summary names the preference when no run is known, and True Aspect Ratio as the game applies it.
+    const auto summary = [&] { return SettingsSummary(LauncherSettings(file), &kUs, TextLanguagesOf(&kUs), nullptr); };
     WriteAll(file, "aspect_ratio=auto\n");
-    CHECK(SettingsSummary(LauncherSettings(file), &kUs, TextLanguagesOf(&kUs), nullptr).find("aspect ratio auto") != std::string::npos);
+    CHECK(summary().find("aspect ratio auto") != std::string::npos);
+    CHECK(summary().find("True Aspect Ratio requested on\n") != std::string::npos);
+    WriteAll(file, "aspect_ratio=auto\ntrue_aspect_ratio=0\n");
+    CHECK(summary().find("True Aspect Ratio") == std::string::npos);
+
+    // Reset settings takes the choice back, so Automatic has its own default again; other lines stay.
+    for (const char* choice : {"0", "1"}) {
+        WriteAll(file, std::string("mystery = 7\naspect_ratio=auto\ntrue_aspect_ratio=") + choice + "\n");
+        {
+            LauncherSettings settings(file);
+            settings.ResetToDefaults();
+            CHECK(!TrueAspectRatioSetting(settings) && settings.Save());
+            CHECK(dcp_true_aspect_ratio(path.c_str()) == 0 && dcp_aspect_ratio_for(path.c_str(), nullptr, 1280, 800) == 0);
+            CHECK(ReadAll(file).find("true_aspect_ratio") == std::string::npos && ReadAll(file).find("mystery") != std::string::npos);
+            settings.Set(kAspectRatioKey, DCP_ASPECT_AUTO_KEY);
+            CHECK(TrueAspectRatioSetting(settings) && settings.Save() && dcp_true_aspect_ratio(path.c_str()) == 1);
+        }
+    }
 }
 
 // The Display rows: Automatic is the first Aspect Ratio choice and the separate Match row is gone, with its text.
@@ -16256,8 +16275,8 @@ int main(int argc, char** argv) {
 
     TestSha256AndJson(base);
     TestGameFiles(base);
-    TestFingerprintMatchesProfile();
-    TestBuildIdentities(base);
+    InGroup("build-profiles", TestFingerprintMatchesProfile);
+    InGroup("build-profiles", [&] { TestBuildIdentities(base); });
     TestSettings(base);
     TestPaths();
     TestLogNumbering(base);
@@ -16315,12 +16334,12 @@ int main(int argc, char** argv) {
     TestPinnedBuild(base);
     TestOverlayProgramsSetting(base);
     TestGameProcess();
-    TestAspectRatio(base);
-    TestTrueUltrawide(base);
-    TestTrueAspectRatio(base);
-    TestAutomaticAspectRatio(base);
-    TestTrueAspectRatioRows();
-    TestAutomaticAspectRows();
+    InGroup("true-aspect", [&] { TestAspectRatio(base); });
+    InGroup("true-aspect", [&] { TestTrueUltrawide(base); });
+    InGroup("true-aspect", [&] { TestTrueAspectRatio(base); });
+    InGroup("true-aspect", [&] { TestAutomaticAspectRatio(base); });
+    InGroup("true-aspect", TestTrueAspectRatioRows);
+    InGroup("true-aspect", TestAutomaticAspectRows);
     TestFrameRate(base);
     TestPresentation(base);
     TestRenderer(base);
@@ -16408,13 +16427,13 @@ int main(int argc, char** argv) {
     TestVisualPatchFallback(base);
     TestPtBrManualVisualPatches();
     TestSafeMode(base);
-    TestBuilds(base);
-    TestCusa10209Graphics(base);
-    TestUs101Graphics(base);
-    TestBuildMetadata();
-    TestLayers(base);
-    TestUsBuild();
-    TestEuropeBuild(base);
+    InGroup("build-profiles", [&] { TestBuilds(base); });
+    InGroup("build-profiles", [&] { TestCusa10209Graphics(base); });
+    InGroup("build-profiles", [&] { TestUs101Graphics(base); });
+    InGroup("build-profiles", TestBuildMetadata);
+    InGroup("build-profiles", [&] { TestLayers(base); });
+    InGroup("build-profiles", TestUsBuild);
+    InGroup("build-profiles", [&] { TestEuropeBuild(base); });
     TestLegacyMarker(base);
     TestInstalledGameName(base);
     TestLauncherLocalization();

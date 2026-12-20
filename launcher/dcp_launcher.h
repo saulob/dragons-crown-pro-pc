@@ -132,6 +132,8 @@ int dcp_remote_appearance_start(DcpOverlayReplace replace);
 /* For the appearance hooks and the online session (appearance_hooks.h, appearance_session.h). */
 const AppearanceInstance *dcp_remote_appearance_of(int slot, int klass, int color);
 const AppearanceInstance *dcp_remote_appearance_serial(uint16_t serial);
+/* The atlas a party seat wears, for character_highlight_set_look_resolver. */
+uint32_t dcp_highlight_look(int slot, uint64_t record, int klass, int color, int owner);
 const AppearanceRemoteHolds *dcp_remote_appearance_holds(void);
 void dcp_remote_appearance_set(int slot, const uint8_t *recipe, size_t size);
 void dcp_remote_appearance_clear(int slot);
@@ -192,8 +194,8 @@ int dcp_voice_language(const char *settings_file);
 /* 1 when the settings file asks for True Ultrawide (true_ultrawide; 0 by default, and for a missing or unknown value). */
 int dcp_true_ultrawide(const char *settings_file);
 
-/* 1 when the settings file asks for True Aspect Ratio (true_aspect_ratio; 0 by default, and for a missing or unknown
- * value). */
+/* 1 when the settings file asks for True Aspect Ratio (true_aspect_ratio). Without a saved choice it is 1 only while
+ * Aspect Ratio is Automatic; an unknown value is 0. */
 int dcp_true_aspect_ratio(const char *settings_file);
 
 /* Advanced Camera's camera_mode and camera_zoom (advanced_camera_settings.h); Original and Dynamic when missing or

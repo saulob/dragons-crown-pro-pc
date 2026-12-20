@@ -1,11 +1,13 @@
 // Focused tests of the shared test progress lines (tests/test_progress.h) on an injected clock, so nothing waits.
 // `dcp-test-progress-tests simulate [runner]` prints a sample for a long synthetic run. No window, no game.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <regex>
 #include <set>
@@ -348,17 +350,19 @@ std::vector<std::pair<std::string, bool>> EditorGroupTable() {
 void TestModeGroupCounts() {
     const auto table = EditorGroupTable();
 #ifdef DCP_SOURCE_DIR
-    CHECK(table.size() == 18);
-    // The release gate requires every group the suite has, on Windows and on Linux.
+    // The release gate requires every group the suite has, on Windows and on Linux: its list is the one this suite must match.
     std::ifstream runner(fs::path(DCP_SOURCE_DIR) / "tools" / "test.ps1");
     std::stringstream runner_text;
     runner_text << runner.rdbuf();
     const std::string script = runner_text.str();
     const size_t list = script.find("$requiredEditorGroups = ");
     const std::string required = list == std::string::npos ? std::string() : script.substr(list, script.find("\n\n", list) - list);
-    static const std::regex quoted("'[a-z-]+'");
-    CHECK(size_t(std::distance(std::sregex_iterator(required.begin(), required.end(), quoted), std::sregex_iterator())) == table.size());
-    for (const auto& [name, needs_game] : table) CHECK(required.find("'" + name + "'") != std::string::npos);
+    static const std::regex quoted("'([a-z-]+)'");
+    std::vector<std::string> expected, groups;
+    for (auto it = std::sregex_iterator(required.begin(), required.end(), quoted); it != std::sregex_iterator(); ++it) expected.push_back((*it)[1].str());
+    for (const auto& [name, needs_game] : table) groups.push_back(name);
+    CHECK(!expected.empty() && groups == expected);
+    CHECK(std::set<std::string>(groups.begin(), groups.end()).size() == groups.size());
     size_t quick = 0;
     for (const auto& [name, needs_game] : table) quick += needs_game ? 0 : 1;
     CHECK(quick > 0 && quick < table.size());
@@ -543,28 +547,88 @@ void TestShardJobs() {
     with(saved.c_str());
 }
 
+// The tests each function that builds a group's units has to register, once and nowhere else.
+const std::map<std::string, std::set<std::string>> kUnitTests = {
+    {"TranslationUnits", {"TestCompositionRules", "TestCompositionMatrix"}},
+    {"RealArtUnits", {"TestRealArt", "TestRealCustom"}},
+    {"RealOverlayUnits", {"TestRealCustomOverlay", "TestRealHelmetHiddenOverlay", "TestRemoteLookParity", "TestCustomBaseInvariant"}},
+    {"RealPartsUnits", {"TestFeather", "TestNoHeadgear", "TestFighterHornCoverage", "TestFighterHornBuild", "TestAppearancePrepare", "TestAmazonParts",
+                        "TestSorceressParts", "TestSorceressSplit", "TestFighterParts", "TestFighterHelmetAndHorns", "TestFighterBareHead",
+                        "TestFighterHelmetContexts", "TestDwarfParts", "TestDwarfHeadAndGear", "TestElfParts", "TestEveryPartHides", "TestClassWeapons"}},
+    {"RealPoseUnits", {"TestSorceressPoses", "TestAmazonPoses", "TestDwarfPoses", "TestFighterPoses", "TestElfPoses", "TestElfMaterials",
+                       "TestWizardPoses", "TestWizardParts", "TestPartCacheVersion", "TestLostWeapons"}},
+};
+const std::map<std::string, std::string> kUnitGroups = {
+    {"appearance-translation", "TranslationUnits"}, {"editor-real-art", "RealArtUnits"}, {"editor-real-overlay", "RealOverlayUnits"},
+    {"editor-real-parts", "RealPartsUnits"}, {"editor-real-poses", "RealPoseUnits"},
+};
+
+std::string FunctionBody(const std::string& source, const std::string& signature) {
+    const size_t from = source.find(signature);
+    return from == std::string::npos ? std::string() : source.substr(from, source.find("\n}\n", from) - from);
+}
+
+std::vector<std::string> UnitProblems(const std::string& source) {
+    std::vector<std::string> problems;
+    std::map<std::string, std::string> owner;
+    static const std::regex called("\\bTest[A-Z][A-Za-z]*");
+    static const std::regex unit("(?:add\\(|push_back\\(\\{)\"([a-z-]+)\",");
+    for (const auto& [function, expected] : kUnitTests) {
+        const std::string body = FunctionBody(source, "std::vector<EditorUnit> " + function + "(");
+        std::set<std::string> found;
+        for (auto it = std::sregex_iterator(body.begin(), body.end(), called); it != std::sregex_iterator(); ++it) {
+            const std::string test = it->str();
+            found.insert(test);
+            const auto [first, fresh] = owner.emplace(test, function);
+            if (!fresh) problems.push_back(test + " runs twice: " + first->second + " and " + function);
+            if (!expected.count(test)) problems.push_back(test + " does not belong to " + function);
+        }
+        for (const std::string& test : expected) {
+            if (!found.count(test)) problems.push_back(test + " is missing from " + function);
+        }
+        std::set<std::string> names;
+        for (auto it = std::sregex_iterator(body.begin(), body.end(), unit); it != std::sregex_iterator(); ++it) {
+            if (!names.insert((*it)[1].str()).second) problems.push_back(function + " names two units " + (*it)[1].str());
+        }
+    }
+    const std::string groups = FunctionBody(source, "std::vector<EditorGroup> EditorGroups(");
+    for (const auto& [group, function] : kUnitGroups) {
+        if (!Contains(groups, ("{\"" + group + "\", " + (group == "appearance-translation" ? "false" : "true") + ", " + function + "(base, source)}").c_str())) {
+            problems.push_back(group + " is not built by " + function);
+        }
+    }
+    return problems;
+}
+
+std::string Replaced(std::string text, const std::string& from, const std::string& to) {
+    const size_t at = text.find(from);
+    if (at == std::string::npos) return "";
+    return text.replace(at, from.size(), to);
+}
+
 // Every group keeps its units: what the sequential suite runs is what the processes run.
 void TestEditorUnits() {
     std::ifstream in(fs::path(DCP_SOURCE_DIR) / "tests" / "save_editor_tests.cpp", std::ios::binary);
     std::stringstream text;
     text << in.rdbuf();
     const std::string source = text.str();
-    const auto body = [&](const char* signature) {
-        const size_t from = source.find(signature);
-        return from == std::string::npos ? std::string() : source.substr(from, source.find("\n}\n", from) - from);
+    const std::vector<std::string> problems = UnitProblems(source);
+    for (const std::string& problem : problems) std::printf("  %s\n", problem.c_str());
+    CHECK(problems.empty());
+    const auto found = [](const std::string& changed, const char* problem) {
+        const std::vector<std::string> named = UnitProblems(changed);
+        return !changed.empty() && std::find(named.begin(), named.end(), problem) != named.end();
     };
-    for (const char* test : {"TestAmazonParts", "TestSorceressParts", "TestSorceressSplit", "TestFighterParts", "TestFighterHelmetAndHorns", "TestFighterBareHead",
-                             "TestFighterHelmetContexts", "TestDwarfParts", "TestDwarfHeadAndGear", "TestWizardParts", "TestElfParts", "TestElfMaterials",
-                             "TestClassWeapons", "TestEveryPartHides", "TestFeather", "TestNoHeadgear", "TestFighterHornBuild(", "TestFighterHornCoverage",
-                             "TestAppearancePrepare", "TestPartCacheVersion"}) {
-        CHECK(Contains(body("RealPartsUnits("), test));
-    }
-    for (const char* test : {"TestRealCustomOverlay", "TestRealHelmetHiddenOverlay", "TestRemoteLookParity", "TestCustomBaseInvariant"}) {
-        CHECK(Contains(body("RealOverlayUnits("), test));
-    }
-    for (const char* test : {"TestRealArt", "TestRealCustom"}) CHECK(Contains(body("RealArtUnits("), test));
-    for (const char* test : {"TestCompositionRules", "TestCompositionMatrix", "SupportedBuilds()"}) CHECK(Contains(body("TranslationUnits("), test));
-    CHECK(Contains(body("int RunEditorGroups("), "for (const EditorUnit& unit : group.units)") && Contains(body("int RunSharded("), "for (const EditorUnit& unit : groups[g].units)"));
+    const std::string elf = "    add(\"elf-materials\", 30, kElf, TestElfMaterials);\n", parts = "    add(\"elf\", 40, kElf, TestElfParts);\n";
+    CHECK(found(Replaced(Replaced(source, elf, ""), parts, parts + elf), "TestElfMaterials does not belong to RealPartsUnits"));
+    CHECK(found(Replaced(source, parts, parts + elf), "TestElfMaterials runs twice: RealPartsUnits and RealPoseUnits"));
+    CHECK(found(Replaced(source, elf, ""), "TestElfMaterials is missing from RealPoseUnits"));
+    CHECK(found(Replaced(source, "kElf, TestElfMaterials)", "kElf, TestElfSurfaces)"), "TestElfSurfaces does not belong to RealPoseUnits"));
+    CHECK(found(Replaced(source, "\"dwarf-head\"", "\"dwarf\""), "RealPartsUnits names two units dwarf"));
+    CHECK(found(Replaced(source, "true, RealPoseUnits(", "true, RealPartsUnits("), "editor-real-poses is not built by RealPoseUnits"));
+    CHECK(Contains(FunctionBody(source, "std::vector<EditorUnit> TranslationUnits("), "SupportedBuilds()"));
+    CHECK(Contains(FunctionBody(source, "int RunEditorGroups("), "for (const EditorUnit& unit : group.units)") &&
+          Contains(FunctionBody(source, "int RunSharded("), "for (const EditorUnit& unit : groups[g].units)"));
 }
 
 // What TestShardProcess starts: both streams, a line without an end and an exit code of its own.

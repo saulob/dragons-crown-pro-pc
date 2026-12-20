@@ -4,7 +4,8 @@
 
 # Lane: groups of one lane run one after another; under -Full the lanes run side by side. Timing: measures real time (loopback
 # timeouts, pacing), so it waits for the Character Editor lane. Final: writes what
-# other groups read, so it waits for every lane. Nominal: seconds to expect before there is any history.
+# other groups read, so it waits for every lane. Nominal: seconds to expect before there is any history. A command's Resource
+# names what only one program may use at a time, in any lane.
 function Test-Step([string]$Title, [string]$Exe = '', [string]$Script = '', [switch]$Parity, [switch]$Capture,
                    [switch]$Quiet, [switch]$Lobby, [scriptblock]$Block = $null, [scriptblock]$Command = $null, [string]$Key = '', [string[]]$Arguments = @(),
                    [string[]]$Requires = @(), [string[]]$Forbids = @(), [string]$Lane = 'main', [switch]$Timing, [switch]$Final, $Nominal = $null) {
@@ -135,7 +136,8 @@ function Stop-WslOwned([string]$Owner) {
 # Starts a program with stdout and stderr merged. Its visible lines (with Quiet only result lines and a timing table; the rest
 # is kept in Hidden for a failure report) are written as they arrive, or kept in Shown for a Buffered program.
 # "@@dcp-progress" lines from instrumented suites feed the check count of Group and are not part of Lines.
-function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '', [string]$Group = '', [bool]$Buffered = $false, [int]$Seconds = 0) {
+function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '', [string]$Group = '', [bool]$Buffered = $false, [int]$Seconds = 0, [string]$Resource = '') {
+    if (Test-ResourceBusy $Resource) { throw "$Resource is in use by another step" }
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     if ($WorkingDirectory) { $info.WorkingDirectory = $WorkingDirectory }
@@ -146,7 +148,7 @@ function Start-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = 
     $info.CreateNoWindow = $true
     $info.EnvironmentVariables['DCP_TEST_PROGRESS'] = '1'
     $owner = Set-ChildEnvironment $info $File
-    $job = [pscustomobject]@{ Process = $null; Readers = @(); Pending = @($null, $null); InTable = $false; Quiet = $Quiet; Buffered = $Buffered; Group = $Group
+    $job = [pscustomobject]@{ Process = $null; Readers = @(); Pending = @($null, $null); InTable = $false; Quiet = $Quiet; Buffered = $Buffered; Group = $Group; Resource = $Resource
                               Lines = (New-Object System.Collections.Generic.List[string]); Hidden = (New-Object System.Collections.Generic.List[string])
                               Shown = (New-Object System.Collections.Generic.List[string])
                               Log = $null; Limit = $Seconds; Clock = [Diagnostics.Stopwatch]::StartNew(); TimedOut = $false; StoppedAt = 0.0 }
@@ -236,8 +238,29 @@ function Stop-LiveNative {
     $script:LiveNative.Clear()
 }
 
-function Invoke-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '') {
-    $job = Start-Native $File $Arguments $Quiet $WorkingDirectory $script:Progress.Foreground $false $script:NativeLimit
+# A live program holds its resource; every way it can end takes it out of LiveNative, which is the release.
+function Test-ResourceBusy([string]$Resource) { [bool]($Resource -and @($script:LiveNative.ToArray() | Where-Object { $_.Resource -eq $Resource }).Count) }
+function Get-CommandResource($Command) { if ($Command.PSObject.Properties['Resource']) { "$($Command.Resource)" } else { '' } }
+
+# The main list goes before a lane's next step, so it waits for one holder at most, and that one has a time limit.
+$script:ForegroundResource = ''
+function Wait-Resource([string]$Resource) {
+    if (-not (Test-ResourceBusy $Resource)) { return }
+    $holder = @($script:LiveNative.ToArray() | Where-Object { $_.Resource -eq $Resource })[0].Group
+    Write-Host "    waiting for $Resource, used by $holder"
+    $script:ForegroundResource = $Resource
+    try {
+        while (Test-ResourceBusy $Resource) {
+            Start-Sleep -Milliseconds 50
+            Step-Lanes
+            $null = Update-Progress $script:Progress $script:Clock.Elapsed.TotalSeconds
+        }
+    } finally { $script:ForegroundResource = '' }
+}
+
+function Invoke-Native([string]$File, [string[]]$Arguments = @(), [bool]$Quiet = $false, [string]$WorkingDirectory = '', [string]$Resource = '') {
+    Wait-Resource $Resource
+    $job = Start-Native $File $Arguments $Quiet $WorkingDirectory $script:Progress.Foreground $false $script:NativeLimit $Resource
     while (Read-Native $job) {
         $active = @($job.Pending | Where-Object { $_ })
         $null = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]$active, 500)
@@ -257,6 +280,8 @@ $script:LaneStep = 0.0
 $script:StaleExecutables = @()
 # Groups that could not run for that reason: missing validation, neither a skip nor a failure of their own.
 $script:BlockedGroups = @{}
+# Steps that exited normally but did not report a required group: told apart from a process that failed.
+$script:RequiredGroupFailures = @{}
 
 function Test-Blocked([string[]]$Names) { return [bool]@($Names | Where-Object { $_ -and $script:BlockedGroups.ContainsKey($_) }).Count }
 
@@ -300,7 +325,39 @@ function Get-GroupProblems([string]$Key, [string[]]$Groups, $Lines, $Failed, [ha
         }
         elseif (@($text | Where-Object { $_.StartsWith("$name|FAIL") }).Count) { & $problem 'FAILED' "ran $name and it failed" $true }
         elseif ($Failed -contains $Key) { & $problem 'NOT RUN' "failed without a result for $name" $true }
+        elseif (@($text | Where-Object { $_.Contains($group) }).Count) { & $problem 'CAPTURE' "printed $group inside another line: the group line must start its own line" $true }
         else { & $problem 'MISSING' "passed but did not print $group" $true }
+    }
+}
+
+# Judges the required groups of a whole run: a suite that misses one joins $Failed. Returns every problem found.
+# A step that ran to the end but owes a group: it fails the run without inventing an exit code it never returned.
+function Add-GroupFailure($Failed, [string]$Key, [string]$Reason = 'a required group was not reported') {
+    if (-not $Failed.Contains($Key)) { $Failed.Add($Key) }
+    if (-not $script:RequiredGroupFailures.ContainsKey($Key)) { $script:RequiredGroupFailures[$Key] = $Reason }
+}
+
+# What to say about a failed step: its real exit code, or that the process exited cleanly and a required group is missing.
+function Format-StepFailure([string]$Key, [hashtable]$ExitCodes) {
+    if ($ExitCodes.ContainsKey($Key) -and $ExitCodes[$Key]) { return Format-ExitCode $ExitCodes[$Key] }
+    if ($script:RequiredGroupFailures.ContainsKey($Key)) { return "the process exited 0; $($script:RequiredGroupFailures[$Key])" }
+    return Format-ExitCode ([long]$(if ($ExitCodes.ContainsKey($Key)) { $ExitCodes[$Key] } else { 0 }))
+}
+
+# Steps judged after they ended are failures in the group counts too, so the summary never counts them as passed.
+function Sync-ProgressFailures($R, $Failed) {
+    foreach ($name in @($Failed)) {
+        $group = Get-ProgressGroup $R $name
+        if ($group -and $group.State -eq 'PASS') { $group.State = 'FAIL' }
+    }
+}
+
+function Add-RequiredGroupFailures($Required, [hashtable]$Captured, $Failed, [hashtable]$ExitCodes, [hashtable]$Skipped, [string[]]$Hardware = @()) {
+    foreach ($key in $Required.Keys) {
+        foreach ($problem in @(Get-GroupProblems $key $Required[$key] $Captured[$key] $Failed $Skipped $Hardware)) {
+            if ($problem.Fails) { Add-GroupFailure $Failed $key $problem.Text }
+            $problem
+        }
     }
 }
 
@@ -324,13 +381,16 @@ function New-StepFailure($Test, $ErrorRecord) {
 
 function Get-TestQuiet($Test) { [bool]($Test.Command -or ($Test.Capture -and $Test.Quiet)) }
 
+function New-Lane { [pscustomobject]@{ Job = $null; Test = $null; Waiting = $null; Queue = (New-Object System.Collections.Generic.Queue[object]) } }
+
 function Start-LaneNext($Lane) {
     $Lane.Job = $null
-    while (-not $Lane.Job -and $Lane.Queue.Count) {
-        $Lane.Test = $Lane.Queue.Dequeue()
+    while (-not $Lane.Job -and ($Lane.Waiting -or $Lane.Queue.Count)) {
+        $command = $Lane.Waiting
+        $Lane.Waiting = $null
+        if (-not $command) { $Lane.Test = $Lane.Queue.Dequeue() }
         $name = Get-TestName $Lane.Test
-        Write-Marker "@@dcp-running|$name"
-        try { $command = Get-NativeCommand $Lane.Test } catch {
+        try { if (-not $command) { $command = Get-NativeCommand $Lane.Test; $null = $command.Skip } } catch {
             $failure = New-StepFailure $Lane.Test $_
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
             Complete-Test $Lane.Test $failure
@@ -346,8 +406,11 @@ function Start-LaneNext($Lane) {
             $script:FinishedRuns.Enqueue([pscustomobject]@{ Test = $Lane.Test; Run = $command })
             continue
         }
+        $resource = Get-CommandResource $command
+        if ($resource -and ($resource -eq $script:ForegroundResource -or (Test-ResourceBusy $resource))) { $Lane.Waiting = $command; return }
+        Write-Marker "@@dcp-running|$name"
         Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
-        $Lane.Job = Start-Native $command.File $command.Arguments (Get-TestQuiet $Lane.Test) '' $name $true (Get-TestLimit $Lane.Test)
+        $Lane.Job = Start-Native $command.File $command.Arguments (Get-TestQuiet $Lane.Test) '' $name $true (Get-TestLimit $Lane.Test) $resource
     }
 }
 
@@ -356,6 +419,7 @@ function Step-Lanes {
     if ($now - $script:LaneStep -lt 0.2) { return }
     $script:LaneStep = $now
     foreach ($lane in $script:Lanes.Values) {
+        if ($lane.Waiting) { Start-LaneNext $lane; continue }
         if (-not $lane.Job -or (Read-Native $lane.Job)) { continue }
         $run = Complete-Native $lane.Job
         Complete-Test $lane.Test $run
@@ -375,7 +439,7 @@ function Write-FinishedRuns {
 }
 
 function Wait-Lanes([string[]]$Names) {
-    while (@($Names | Where-Object { $script:Lanes.Contains($_) -and $script:Lanes[$_].Job }).Count) {
+    while (@($Names | Where-Object { $script:Lanes.Contains($_) -and ($script:Lanes[$_].Job -or $script:Lanes[$_].Waiting) }).Count) {
         Start-Sleep -Milliseconds 200
         Step-Lanes
         Write-FinishedRuns
@@ -463,7 +527,7 @@ function Invoke-Test($Test) {
         if ($Test.Block) { $run = & $Test.Block }
         else {
             $command = Get-NativeCommand $Test
-            $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
+            $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) '' (Get-CommandResource $command) }
         }
     } catch { $run = New-StepFailure $Test $_ }
     finally { $script:NativeLimit = 0 }
@@ -489,7 +553,7 @@ function Invoke-TestList($Tests, [bool]$Parallel) {
     }
     $background = @($Tests | Where-Object { $_.Lane -ne 'main' })
     foreach ($test in $background) {
-        if (-not $script:Lanes.Contains($test.Lane)) { $script:Lanes[$test.Lane] = [pscustomobject]@{ Job = $null; Test = $null; Queue = (New-Object System.Collections.Generic.Queue[object]) } }
+        if (-not $script:Lanes.Contains($test.Lane)) { $script:Lanes[$test.Lane] = New-Lane }
         $script:Lanes[$test.Lane].Queue.Enqueue($test)
     }
     if ($background.Count) { Write-Step "In the background: $(@($background | ForEach-Object { Get-TestName $_ }) -join ', ')" }

@@ -70,6 +70,12 @@ export class LocalHost {
     }, Math.max(0, ms - this.now()));
     this.timer.unref?.();
   }
+
+  stopAlarm() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.onAlarm = null;
+  }
 }
 
 // A socket for the lobby: `transport` sends text and closes the real connection.
@@ -111,5 +117,9 @@ export class LocalConn {
 
   close(code, reason) {
     this.transport.close(code, reason);
+  }
+
+  destroy() {
+    this.transport.destroy();
   }
 }

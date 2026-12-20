@@ -14,13 +14,16 @@ typedef struct DcpAudioSink DcpAudioSink;
 
 /* NULL with the AAudio error text in `error` when no stream opens. */
 DcpAudioSink *dcp_aaudio_open(int channels, int is_float, char *error, size_t error_size);
+DcpAudioSink *dcp_aaudio_open_buffered(int channels, int is_float, int ring_ms, char *error, size_t error_size);
+/* Drops what has not played yet. Producer thread only. */
+void dcp_aaudio_flush(DcpAudioSink *sink);
 void dcp_aaudio_close(DcpAudioSink *sink);
 size_t dcp_aaudio_queued(DcpAudioSink *sink);
 /* Drops what does not fit, and everything while the app is in the background. */
 void dcp_aaudio_put(DcpAudioSink *sink, const void *data, size_t bytes);
 /* 1 while the stream plays; queue control only makes sense then. */
 int dcp_aaudio_playing(DcpAudioSink *sink);
-/* From the UI thread: the game screen is in the foreground, and the app holds audio focus. */
+/* From the UI thread: the game or launcher screen is in the foreground, and the app holds audio focus. */
 void dcp_aaudio_set_foreground(int foreground);
 void dcp_aaudio_set_focus(int focus);
 

@@ -77,6 +77,7 @@ typedef struct {
     SDL_Gamepad *gamepad;
     uint8_t connected_count;
     int hold_after_capture;
+    int exit_chord;
 } PadSlot;
 static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
 
@@ -443,6 +444,7 @@ static void sample_host(int slot, PadData *d) {
     SDL_Gamepad *g=slots[slot].gamepad;
     d->connected=slot_connected(slot);
     d->connected_count=slots[slot].connected_count ? slots[slot].connected_count : d->connected;
+    slots[slot].exit_chord=0;
     pointer_owns_touch=0;
     if (slot==0) touchscreen_owns_touch=0;
     if (dcpgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
@@ -471,6 +473,7 @@ static void sample_host(int slot, PadData *d) {
         const bool exit_chord=dcp_exit_chord_down(dcpgpu_controller_exit_shortcut(),SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
                                                   SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START));
         if (exit_chord) slots[slot].hold_after_capture=1;
+        slots[slot].exit_chord=exit_chord;
         for (size_t i=0;i<pad_map.count;++i) {
             const int source=pad_map.entries[i].source;
             if (chord && (source==SDL_GAMEPAD_BUTTON_LEFT_STICK || source==SDL_GAMEPAD_BUTTON_RIGHT_STICK)) continue;
@@ -743,6 +746,7 @@ static void sample(int slot, PadData *d) {
         if (d->buttons) d->buttons=0;
         else s->hold_after_capture=0;
     }
+    s->hold_after_capture|=s->exit_chord;
 }
 
 /* DCP_INPUT_LATENCY_TRACE=1: from the host press the window thread saw to the game's first read of it. */

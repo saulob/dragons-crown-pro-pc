@@ -1,8 +1,8 @@
-# Static launcher gate for tools\test.ps1: source hygiene, the TRG patch chain, compiler warnings and the Windows and
-# Linux syntax-only compiles of the launcher sources. No window, no build output is produced and no game or launcher starts.
-# Prints GROUP|<name>|PASS, FAIL or SKIPPED|<reason> for each group; exits non-zero when one failed.
+# Static launcher gate for tools\test.ps1: source hygiene, the TRG patch chain, compiler warnings and the Windows
+# syntax-only compiles of the launcher sources (tools/test-linux-launcher.sh does the Linux ones). No window, no build output
+# is produced and no game or launcher starts. Prints GROUP|<name>|PASS or FAIL for each group; exits non-zero when one failed.
 [CmdletBinding()]
-param([string]$BuildDir = '', [switch]$SkipLinux)
+param([string]$BuildDir = '')
 
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -20,13 +20,9 @@ function Fail([string]$Group, [string]$What) {
     $script:status[$Group] = 'FAIL'
     Write-Host "FAIL: [$Group] $What" -ForegroundColor Red
 }
-function Skip([string]$Group, [string]$Reason) {
-    if ($script:status[$Group] -eq 'PASS') { $script:status[$Group] = "SKIPPED|$Reason" }
-    Write-Host "SKIPPED: [$Group] $Reason" -ForegroundColor Yellow
-}
 function Get-GitLines([string[]]$Arguments) { @(& git @Arguments 2>$null | ForEach-Object { "$_" }) }
 
-foreach ($group in 'launcher-hygiene', 'launcher-patches', 'launcher-warnings', 'launcher-parity-windows', 'launcher-parity-linux') {
+foreach ($group in 'launcher-hygiene', 'launcher-patches', 'launcher-warnings', 'launcher-parity-windows') {
     Start-Group $group
 }
 
@@ -245,26 +241,6 @@ if (-not $BuildDir -or -not (Test-Path -LiteralPath (Join-Path $BuildDir 'build.
         }
     } finally {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
-# ---------------------------------------------------------------- Linux
-
-$linux = 'launcher-parity-linux'
-if ($SkipLinux) {
-    Skip $linux 'skipped with -SkipLinux'
-} elseif (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-    Skip $linux 'WSL is not installed'
-} else {
-    $distro = Find-LinuxDistro
-    if (-not $distro) {
-        Skip $linux 'the WSL distribution UbuntuBuild is not registered'
-    } else {
-        $wslRoot = (& wsl.exe -d $distro --exec wslpath -u $root | Select-Object -First 1).Trim()
-        $lines = @(& wsl.exe -d $distro --exec bash "$wslRoot/tools/test-linux-launcher.sh" $wslRoot 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-        $lines | ForEach-Object { Write-Host $_ }
-        if ($code -ne 0) { Fail $linux "the Linux syntax check failed ($(Format-ExitCode $code))" }
     }
 }
 

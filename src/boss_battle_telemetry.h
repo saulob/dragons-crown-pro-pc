@@ -161,6 +161,8 @@ void boss_battle_telemetry_attempt_abandon(void);
  * stage-end act, whose `end_kind` decides the outcome. Leaving without that act (title, crash) reports nothing. */
 void boss_battle_telemetry_scene(int act, int round, int end_kind);
 void combat_statistics_service_start(const char *settings_file, const char *user_dir, int online_play);
+/* Before the process ends: what no thread has written yet, the cheats first (runtime_set_exit_step). */
+void combat_statistics_service_exit(void);
 void combat_statistics_cheat_used(void);
 int combat_statistics_party_integrity(void);
 /* A character integrity mark was written: the next combat_statistics_party_integrity reads the file again. */

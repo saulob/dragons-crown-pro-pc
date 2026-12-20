@@ -12,6 +12,7 @@
 
 #include "common/serdes.h"
 #include "video_core/pipeline_cache_policy.h"
+#include "private_temp.h"
 
 namespace {
 
@@ -429,6 +430,7 @@ void TestInterruptedWrite() {
 } // namespace
 
 int main() {
+    const PrivateTemp temp("dcp-pipeline-cache-tests");
     TestFirstAndSecondRun();
     TestStoreIdentity();
     TestDriverDependentData();

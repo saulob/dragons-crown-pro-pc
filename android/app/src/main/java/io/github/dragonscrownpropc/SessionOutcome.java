@@ -124,6 +124,11 @@ final class SessionOutcome {
         }
     }
 
+    /** Only a run the player left normally loses its log, and only with Detailed logging off. */
+    static boolean discardsLog(Exit exit, boolean leftNormally, boolean detailed) {
+        return !detailed && leftNormally && !failed(exit, true);
+    }
+
     /** The block appended to the session log; {@code seconds} is the session's length, negative when unknown. */
     static String format(String session, Exit exit, boolean leftNormally, String gameResult, long seconds) {
         StringBuilder out = new StringBuilder();

@@ -10,7 +10,8 @@ extern "C" {
 
 /* The cheat-benefit sink (runtime_cheats_set_benefit_sink): marks, in the campaign save last mounted outside the Boss
  * Battle copy, only what gained (runtime_cheats.h), each scope once per save. Nothing is marked while isolated or before a
- * campaign save was mounted. runtime_integrity_cheat_used is the party form. */
+ * campaign save was mounted. It never reads or writes a file: the mark counts at once in every integrity this process reads
+ * and a thread of its own writes it. runtime_integrity_cheat_used is the party form. */
 void runtime_integrity_cheat_benefit(int benefit, uint64_t unit_or_owner);
 void runtime_integrity_cheat_used(void);
 /* runtime_savedata_set_campaign_written: the game wrote that campaign save, so its waiting cheats go to the characters that
@@ -20,7 +21,14 @@ void runtime_integrity_campaign_written(const char *title, const char *dir);
 void runtime_integrity_recover(void);
 /* Another campaign began: what the one before it did not save is settled without it. */
 void runtime_integrity_campaign_changed(void);
-/* Called around a written campaign save: `before` its cheats are settled, and after. */
+/* Does what the writer thread has to do next on the calling thread, after whatever another thread is writing. */
+void runtime_integrity_flush(void);
+/* Before the process ends: the same, with a last try of the marks that failed. */
+void runtime_integrity_finish(void);
+/* Cheats the store does not hold yet: while there is one, no waiting result may be published. */
+int runtime_integrity_unwritten(void);
+/* Called around a written campaign save: `before` its cheats are settled, and after. `after` is also called once the
+ * cheats of a campaign that ended are settled, on the thread that settled them. */
 void runtime_integrity_set_save_observers(void (*before)(void), void (*after)(void));
 
 /* integrity_flags for the lobby hello: the mounted campaign save's, or every save of the title before one is mounted;

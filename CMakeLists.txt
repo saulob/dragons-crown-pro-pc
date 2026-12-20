@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dragons_crown_pro_pc VERSION 2.1.0 LANGUAGES C CXX)
+project(dragons_crown_pro_pc VERSION 2.2.0 LANGUAGES C CXX)
 set(DCP_PORT_VERSION "${PROJECT_VERSION}")
 
 # The experimental Android package (android/) builds only its native library from this tree.
@@ -432,8 +432,10 @@ target_include_directories(dcp-vulkan-smoke-model-tests PRIVATE android/native)
 target_compile_options(dcp-vulkan-smoke-model-tests PRIVATE -Wall -Wextra -Werror)
 
 # Android game-surface ownership, cancellable guest waits and committed buffer arenas (header only).
-add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp)
-target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4 gpu/shim launcher)
+add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp
+    android/native/game_surface.cpp android/native/screen_aspect.c launcher/resolution.c)
+target_include_directories(dcp-android-host-model-tests PRIVATE tests/android/host android/native src gpu/shadps4 gpu/shim
+    launcher)
 target_compile_definitions(dcp-android-host-model-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-android-host-model-tests PRIVATE -Wall -Wextra -Werror)
 set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

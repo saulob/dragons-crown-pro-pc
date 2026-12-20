@@ -2957,7 +2957,7 @@ void FrozenTimerTest() {
         CHECK(ai_cooking_summary(1)->placed == placed_frozen);
         g_model = nullptr;
     }
-    // Held, released and held again.
+    // Held, then released.
     {
         const FrozenRun repeated = RunFrozen(300, 5, 1, 3000, 1200);
         CHECK(repeated.placed >= 1 && repeated.frames_left_after < 300);

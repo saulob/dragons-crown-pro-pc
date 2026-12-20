@@ -1,5 +1,6 @@
 #include "appearance_runtime.h"
 
+#include "appearance_hooks.h"
 #include "character_highlight.h"
 
 #include <algorithm>
@@ -749,6 +750,12 @@ extern "C" const AppearanceInstance* dcp_remote_appearance_of(int slot, int klas
 extern "C" const AppearanceInstance* dcp_remote_appearance_serial(uint16_t serial) {
     const dcp::RemoteLooks* looks = g_looks.load(std::memory_order_acquire);
     return looks ? looks->BySerial(serial) : nullptr;
+}
+
+extern "C" uint32_t dcp_highlight_look(int slot, uint64_t record, int klass, int color, int owner) {
+    if (owner == 1) return dcp_remote_appearance_of(slot, klass, color) ? CHARACTER_HIGHLIGHT_REMOTE_CUSTOM : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
+    const AppearanceInstance* instance = appearance_instance_of_record(record, klass, color);
+    return instance && instance->entry[0] ? character_highlight_custom_key(instance->entry) : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
 }
 
 namespace {

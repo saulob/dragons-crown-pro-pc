@@ -833,11 +833,6 @@ static const char *command_line(int argc, char **argv) {
     return line;
 #endif
 }
-static uint32_t highlight_look(int slot, uint64_t record, int klass, int color, int owner) {
-    if (owner==1) return dcp_remote_appearance_of(slot,klass,color) ? CHARACTER_HIGHLIGHT_REMOTE_CUSTOM : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
-    const AppearanceInstance *instance=appearance_instance_of_record(record,klass,color);
-    return instance && instance->entry[0] ? character_highlight_custom_key(instance->entry) : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
-}
 #ifdef _WIN32
 #define LAUNCHER_RENDERER_NAMES "auto|software|direct3d11"
 #else
@@ -1054,7 +1049,7 @@ int main(int argc, char **argv) {
     {
         char atlas_table[4200];
         snprintf(atlas_table,sizeof(atlas_table),"%s/atlas-signatures.txt",paths.image_dir);
-        character_highlight_set_look_resolver(highlight_look);
+        character_highlight_set_look_resolver(dcp_highlight_look);
         if (character_highlight_load_table(atlas_table)<=0 && known_build && !check_imports) {
             char error[256];
             if (dcp_build_atlas_signatures(app0,paths.image_dir,error,sizeof(error))) character_highlight_load_table(atlas_table);
@@ -1068,6 +1063,7 @@ int main(int argc, char **argv) {
     runtime_cheats_set_benefit_sink(cheat_benefit);
     runtime_integrity_recover();
     runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+    runtime_set_exit_step(combat_statistics_service_exit);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
                          dcp_saved_movement_speed(settings_file), dcp_saved_damage_taken(settings_file),

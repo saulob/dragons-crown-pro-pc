@@ -54,6 +54,8 @@ void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, Ru
 // dcp_gpu_list.cpp
 int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, size_t advice_size);
 int dcp_vulkan_profile_blocks(void);
+// runtime.c
+void runtime_exit_step(void);
 // runtime_log.c
 void runtime_log_flush(void);
 void runtime_log_mark_clean_exit(void);
@@ -268,6 +270,7 @@ static void StartWindow(const std::string& title, s32 width, s32 height) {
         dcp_startup_phase("runtime window closed");
         dcp_startup_exit_report();
         LOG_INFO(Frontend, "Window closed by user");
+        runtime_exit_step();
         runtime_log_mark_clean_exit();
         runtime_log_finalize();
         runtime_log_flush();

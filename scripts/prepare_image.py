@@ -242,7 +242,7 @@ def build(game, out, module_names):
         imports=len(names), native_bindings=len(bindings), unresolved=len(unresolved),
         imports_by_library=dict(libraries.most_common()),
         unresolved_by_library=dict(collections.Counter(n.split('#')[1] for n in unresolved).most_common()),
-        unresolved_imports=unresolved, import_list=names)
+        unresolved_imports=unresolved, import_list=names))
     (out / 'image.json').write_text(json.dumps(report, indent=2) + '\n')
     return report
 

@@ -24,6 +24,8 @@
 #include <typeinfo>
 #include <vector>
 
+#include <unistd.h>
+
 #include "boss_battle_telemetry_sender.h"
 #include "boss_trace.h"
 #include "appearance_custom.h"
@@ -38,6 +40,7 @@
 #include "character_integrity.h"
 #include "combat_records.h"
 #include "incident_report.h"
+#include "private_temp.h"
 
 // tests/cxx_exception_capture.cpp
 bool CaptureThrownTypeName(void (*thrower)(), char* out, size_t size);
@@ -3673,8 +3676,12 @@ void TestRecoveredResultsRank(const fs::path& root, const char* url) {
     sender->Step();
     CHECK(sender->pending() == 0 && network.StagesCleared() == 1);
 
-    // A lost local file says the first character is clean; what the lobby was told before stays.
+    // A lost local file is read from the last marks. Without them too the first character reads clean, and what the lobby
+    // was told before stays.
     fs::remove(CharacterIntegrityStorePath(game.user));
+    CHECK(game.Shown(0)[0] == int(kCheat));
+    fs::remove(CharacterIntegrityStorePath(game.user));
+    fs::remove(CharacterIntegrityStore(CharacterIntegrityStorePath(game.user)).WitnessPath());
     CHECK(game.Shown(0)[0] == 0 && send(ids[0], 70, 0x903) == "rejected/integrity" && !network.Recorded().contains(ids[0]));
 
     if (!*url) return;
@@ -3930,6 +3937,124 @@ void TestRestoredFileDoesNotRecoverAgain(const fs::path& root) {
     CHECK(!old_reader.Parse(as_older) && old_reader.problem() == IntegrityUnknown::kStoreUnreadable);
 }
 
+// A file of this version put back, a lost file and a write that fails: the last marks and the file stay in step.
+void TestLastMarksOutliveTheFile(const fs::path& root) {
+    SlotGame game = HistoricalGame(root / "last_marks", kUsa, 3);
+    const fs::path store = CharacterIntegrityStorePath(game.user), witness = WitnessOf(game);
+    CHECK(Recover(game) == 1);
+    const std::vector<uint8_t> recovered = ReadFile(store);
+    CHECK(recovered[4] == 5);
+    MarkCharacter(game, 2, kCheat);
+    MarkCharacter(game, 3, kEditor);
+    const std::vector<int> now{int(kCheat), 0, int(kCheat), int(kEditor)}, unknown(4, -1);
+    const std::vector<uint8_t> current = ReadFile(store);
+    const std::string second = game.Ids(0)[1];
+    CHECK(current != recovered && ReadFile(witness) == current && game.Shown(0) == now);
+    for (const bool lost : {false, true}) {
+        for (const bool game_first : {false, true}) {
+            if (lost) fs::remove(store);
+            else WriteFile(store, recovered);
+            if (game_first) CHECK(Recover(game) == 1);
+            AgreeEverywhere(game, now, {0});
+            CHECK(Recover(game) == 1 && ReadFile(store) == current && ReadFile(witness) == current);
+        }
+    }
+    CHECK(!fs::exists(KeptStore(game, 5)));
+
+    // Damage is never read as clean, whichever of the two files is left.
+    const std::vector<uint8_t> junk{'j', 'u', 'n', 'k'};
+    WriteFile(store, junk);
+    CHECK(game.Shown(0) == unknown && Recover(game) == 0 && ReadFile(store) == junk && ReadFile(witness) == current);
+    fs::remove(store);
+    WriteFile(witness, junk);
+    CHECK(game.Shown(0) == unknown && WhyUnknown(game, second) == IntegrityUnknown::kStoreUnreadable);
+    CHECK(Recover(game) == 0 && !fs::exists(store) && ReadFile(witness) == junk);
+    std::vector<uint8_t> future = current;
+    future[4] = 6;
+    WriteFile(store, current);
+    WriteFile(witness, future);
+    CHECK(WhyUnknown(game, second) == IntegrityUnknown::kNewerVersion);
+    CHECK(Recover(game) == 0 && ReadFile(store) == current && ReadFile(witness) == future);
+    WriteFile(witness, current);
+    CHECK(game.Shown(0) == now);
+
+    // A mark whose file could not be replaced leaves no trace in the last marks.
+    for (const bool had_witness : {true, false}) {
+        CharacterIntegrityStore failing(store);
+        CHECK(failing.Load());
+        failing.MarkScope(kUsa, second, kEditor);
+        if (!had_witness) fs::remove(witness);
+        fs::remove(store);
+        fs::create_directory(store);
+        CHECK(!failing.Save() && !failing.error().empty());
+        CHECK(had_witness ? ReadFile(witness) == current : !fs::exists(witness));
+        fs::remove(store);
+        WriteFile(store, current);
+        CHECK(game.Shown(0) == now);
+    }
+
+    // Ambiguous cheats that come and go move the file between versions 2 and 5 without using up the backup names.
+    SlotGame busy = SavedGame(root / "last_marks_names");
+    busy.Cheat(0, 0);
+    const fs::path file = CharacterIntegrityStorePath(busy.user);
+    for (int turn = 10; turn < 30; ++turn) {
+        const SaveKey other{"CUSA10454", "SAVEDATA" + std::to_string(turn)};
+        for (const bool waiting : {true, false}) {
+            CharacterIntegrityStore marks(file);
+            CHECK(marks.Load() && marks.version() == (waiting ? 2u : 5u));
+            if (waiting) marks.MarkScope(other, kSharedScope, kCheat | kIntegrityUnresolved | kIntegrityAwaitingSave);
+            else marks.UnmarkScope(other, kSharedScope, kIntegrityUnresolved | kIntegrityAwaitingSave);
+            CHECK(marks.Save());
+        }
+    }
+    CHECK(fs::exists(KeptStore(busy, 2)) && !fs::exists(KeptStore(busy, 2, 1)));
+    CHECK(busy.Shown(0) == kOneCheaterShown);
+}
+
+// RELEASE-2.2.0-FINAL-CLOSURE-F8D3C6: the cheats of a campaign that was never saved are in online_integrity_pending.json
+// alone. One that cannot be read here is never replaced, and nobody reads as clean beside it; a damaged one is kept aside.
+void TestWaitingCheatsAreSafe(const fs::path& root) {
+    SlotGame game = SavedGame(root / "waiting_cheats");
+    LiveGame live(game);
+    CHECK(live.Load(0));
+    live.Create(4, CharacterClass::kAmazon, "HELD", 0);
+    live.Play({4});
+    live.Cheat(4);
+    const fs::path file = PendingIntegrityPath(game.user), store = CharacterIntegrityStorePath(game.user);
+    const std::vector<uint8_t> held = ReadFile(file), marks = ReadFile(store);
+    const std::string first = game.Ids(0)[0], user = game.user.string(), future = R"({"version":2,"saves":{}})";
+    CHECK(live.Waits() && game.Shown(0) == kFourClean);
+    const auto refused = [&](IntegrityUnknown why) {
+        CHECK(live.Mark(live.Native(4), kCheat) == 0 && Recover(game) == 0);
+        CHECK(dcp_character_integrity_settle(user.c_str(), "CUSA10454", "SAVEDATA00") == 0 && ReadFile(store) == marks);
+        CHECK_DETAIL(game.Shown(0) == std::vector<int>(4, -1) && WhyUnknown(game, first) == why, IntegrityUnknownText(WhyUnknown(game, first)));
+    };
+    const std::vector<uint8_t> newer(future.begin(), future.end());
+    WriteFile(file, newer);
+    refused(IntegrityUnknown::kNewerVersion);
+    CHECK(ReadFile(file) == newer && fs::remove(file));
+    MakeUnreadable(file);
+    refused(IntegrityUnknown::kReadFailure);
+    CHECK(fs::remove(file));
+    WriteFile(file, held);
+    live.Save(0);
+    CHECK(!live.Waits() && game.Shown(0) == (std::vector<int>{0, 0, 0, 0, int(kCheat)}));
+
+    live.Create(5, CharacterClass::kWizard, "NEXT", 0);
+    live.Play({5});
+    const std::vector<uint8_t> broken{'{', '"', 'v'};
+    std::vector<fs::path> aside;
+    for (int n = 0; n < 8; ++n) aside.push_back(file.string() + ".bad" + (n ? std::to_string(n) : std::string()));
+    WriteFile(file, broken);
+    for (const fs::path& name : aside) WriteFile(name, newer);
+    CHECK(live.Mark(live.Native(5), kCheat) == 0 && ReadFile(file) == broken);
+    for (const fs::path& name : aside) CHECK(ReadFile(name) == newer && fs::remove(name));
+    live.Cheat(5);
+    CHECK(live.Waits() && ReadFile(aside[0]) == broken);
+    live.Save(0);
+    CHECK(game.Shown(0) == (std::vector<int>{0, 0, 0, 0, int(kCheat), int(kCheat)}));
+}
+
 uint64_t WallClockNow() {
     return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
 }
@@ -4016,6 +4141,64 @@ void TestWaitingStagesAreSafe(const fs::path& root) {
     constexpr uint64_t kDay = 24ull * 3600 * 1000;
     CHECK(combat::ResolveWaitingStages(game.user, "1001", true, 1000 + 12 * kDay).named.size() == 64 && waiting().size() == 64);
     CHECK(combat::ResolveWaitingStages(game.user, "1001", true, 1000 + 14 * kDay).empty() && !fs::exists(file));
+}
+
+// The totals that wait for a save follow the same file rules as the stage results.
+void TestWaitingTotalsAreSafe(const fs::path& root) {
+    SlotGame game = SavedGame(root / "waiting_totals");
+    LiveGame live(game);
+    CHECK(live.Load(0));
+    live.Create(4, CharacterClass::kAmazon, "TOTL", 0);
+    live.Play({4});
+    const std::string native = live.Native(4);
+    const character_sync::Campaign campaign = character_sync::LiveCampaign().value();
+    const fs::path file = game.user / "combat_statistics_waiting.json";
+    const auto entry = [&](int number) {
+        combat::WaitingTotals totals;
+        totals.adventure = AdventureId(number);
+        totals.title_id = game.key.title_id;
+        totals.save_dir = game.key.save_dir;
+        totals.native = native;
+        totals.klass = int(CharacterClass::kAmazon);
+        combat::At(totals.totals, combat::Metric::kTotalDamage) = 10;
+        totals.eligible = true;
+        totals.campaign = campaign;
+        return totals;
+    };
+    const auto waiting = [&] { return combat::ReadWaitingTotals(game.user).size(); };
+
+    CHECK(combat::KeepWaitingTotals(game.user, entry(0x3001)) && combat::KeepWaitingTotals(game.user, entry(0x3001)) && waiting() == 1);
+    const std::vector<uint8_t> broken{'{', '"', 'v', 'e', 'r'};
+    WriteFile(file, broken);
+    CHECK(combat::KeepWaitingTotals(game.user, entry(0x3002)) && waiting() == 1);
+    CHECK(ReadFile(fs::path(file.string() + ".bad")) == broken);
+    WriteFile(file, broken);
+    CHECK(combat::ResolveWaitingTotals(game.user, true).empty() && !fs::exists(file) && ReadFile(fs::path(file.string() + ".bad1")) == broken);
+
+    const std::string text = R"({"version":2,"waiting":[]})";
+    const std::vector<uint8_t> newer(text.begin(), text.end());
+    WriteFile(file, newer);
+    const combat::ResolvedTotals handed{AdventureId(0x3003), {}, true};
+    CHECK(!combat::KeepWaitingTotals(game.user, entry(0x3003)) && combat::ResolveWaitingTotals(game.user, true).empty());
+    CHECK(!combat::ForgetWaitingTotals(game.user, std::span(&handed, 1)) && ReadFile(file) == newer);
+    fs::remove(file);
+
+    // Two processes at once: neither loses what the other keeps.
+    std::atomic<int> written{0};
+    std::vector<std::thread> writers;
+    for (int writer = 0; writer < 2; ++writer)
+        writers.emplace_back([&, writer] {
+            for (int n = 0; n < 6; ++n)
+                for (int attempt = 0; attempt < 20; ++attempt)
+                    if (combat::KeepWaitingTotals(game.user, entry(0x3100 + writer * 16 + n))) {
+                        ++written;
+                        break;
+                    }
+        });
+    for (std::thread& writer : writers) writer.join();
+    CHECK(written == 12 && waiting() == 12);
+    for (int n = 0; n < 52; ++n) CHECK(combat::KeepWaitingTotals(game.user, entry(0x3200 + n)));
+    CHECK(!combat::KeepWaitingTotals(game.user, entry(0x3300)) && waiting() == 64);
 }
 
 // The result of a campaign that was left unsaved is never given to the character a later campaign saves.
@@ -4160,6 +4343,192 @@ void TestStageIdsAreComparedByContent(const fs::path& root, const char* url) {
     }
 }
 
+// What `work` prints, through a file under `folder`; failed checks go to stderr.
+std::string Printed(const fs::path& folder, const std::function<void()>& work) {
+    const fs::path log = folder / "printed.txt";
+    std::fflush(stdout);
+    const int saved = ::dup(1);
+    if (saved < 0 || !std::freopen(log.string().c_str(), "w", stdout)) return {};
+    work();
+    std::fflush(stdout);
+    ::dup2(saved, 1);
+    ::close(saved);
+    const std::vector<uint8_t> text = ReadFile(log);
+    return std::string(text.begin(), text.end());
+}
+
+// RELEASE-2.2.0-VALIDATION-FAILURES-D8C4F9: the running game asks for a character no save holds yet. Only its waiting cheats
+// know it, so each state of their file gives its own answer, and asking writes nothing and waits for no lock.
+void TestLiveCharacterAsksItsWaitingCheats(const fs::path& root) {
+    SlotGame game = SavedGame(root / "live_waiting");
+    LiveGame live(game);
+    CHECK(live.Load(0));
+    live.Create(4, CharacterClass::kAmazon, "LIVE", 0);
+    live.Play({4});
+    const std::string native = live.Native(4);
+    const fs::path file = PendingIntegrityPath(game.user), store = CharacterIntegrityStorePath(game.user);
+    const std::vector<uint8_t> marks = ReadFile(store);
+    const auto asked = [&](int expected, IntegrityUnknown why) {
+        int integrity = 0;
+        const std::string text = Printed(root, [&] { integrity = game.Runtime(native); });
+        const bool told = text.find(IntegrityUnknownText(why)) != std::string::npos;
+        CHECK_DETAIL(integrity == expected && told == (why != IntegrityUnknown::kNone), std::to_string(integrity) + " " + text);
+    };
+    CHECK(!live.Waits());
+    asked(-1, IntegrityUnknown::kNone);
+    live.Cheat(4);
+    const std::vector<uint8_t> held = ReadFile(file);
+    asked(int(kCheat), IntegrityUnknown::kNone);
+    CHECK(WithCharacterFileLock(store, [&] {
+        asked(int(kCheat), IntegrityUnknown::kNone);
+        return true;
+    }));
+    const struct { const char* text; IntegrityUnknown why; } states[] = {
+        {R"({"version":1,"saves":{}})", IntegrityUnknown::kNone},
+        {R"({"version":2,"saves":{}})", IntegrityUnknown::kNewerVersion},
+        {R"({"version":1,"sav)", IntegrityUnknown::kStoreUnreadable},
+        {"", IntegrityUnknown::kStoreUnreadable},
+    };
+    for (const auto& state : states) {
+        const std::string_view text = state.text;
+        const std::vector<uint8_t> bytes(text.begin(), text.end());
+        WriteFile(file, bytes);
+        // Told once per reason: the two damaged files are the same one to the log.
+        if (text.empty()) CHECK(game.Runtime(native) == -1);
+        else asked(-1, state.why);
+        CHECK(ReadFile(file) == bytes && !fs::exists(file.string() + ".bad"));
+    }
+    CHECK(fs::remove(file));
+    MakeUnreadable(file);
+    asked(-1, IntegrityUnknown::kReadFailure);
+    CHECK(fs::remove(file));
+    WriteFile(file, held);
+    asked(int(kCheat), IntegrityUnknown::kNone);
+    CHECK(ReadFile(file) == held && ReadFile(store) == marks);
+    live.Save(0);
+    asked(int(kCheat), IntegrityUnknown::kNone);
+    CHECK(!live.Waits());
+}
+
+// RELEASE-2.2.0-FINAL-CLOSURE-F8D3C6: a stage whose character is not saved yet waits for the save. A busy or failing file
+// only delays it; what can never wait is sent once, unranked, with the reason in the log, and touches no other result.
+void TestStageThatCannotWait(const fs::path& root, const char* url) {
+    using boss_telemetry::Consent;
+    using combat::StageRefusal;
+    SlotGame game = SavedGame(root / (*url ? "stage_refused_worker" : "stage_refused_model"));
+    TowerNetwork network;
+    network.url = url;
+    network.user = game.user;
+    network.identity = net::load_identity(game.user);
+    CHECK(network.identity.ok());
+    LiveGame live(game);
+    CHECK(live.Load(0));
+    live.Create(4, CharacterClass::kAmazon, "WAIT", 0);
+    live.Play({4});
+    const std::string native = live.Native(4), account = network.Account();
+    const character_sync::Campaign campaign = character_sync::LiveCampaign().value();
+    const fs::path file = game.user / "stage_results_waiting.json", blocked = game.user / "stage_results_waiting.tmp";
+    const auto entry = [&](const BossBattleTelemetryStage& stage, const std::string& owner) {
+        return combat::WaitingStage{owner, game.key.title_id, game.key.save_dir, native, campaign, stage, 0};
+    };
+    const auto waiting = [&] {
+        std::set<std::string> ids;
+        for (const combat::WaitingStage& kept : combat::ReadWaitingStages(game.user)) ids.insert(kept.result.id);
+        return ids;
+    };
+    const auto block_writes = [&] { fs::create_directories(blocked / "in the way"); };
+
+    const Consent consent{false, true};
+    uint64_t now = 100000;
+    auto keeper = std::make_unique<combat::StageKeeper>(game.user);
+    boss_telemetry::Queue queue(game.user / boss_telemetry::kQueueFile, network.identity.account);
+    queue.Load(now, consent);
+    boss_telemetry::Sender sender(
+        std::move(queue), [&](const std::vector<net::Json>& events) { return network.Send(events); }, "2.2.0", [&] { return now; }, consent);
+    sender.SetStageHold([&](const BossBattleTelemetryStage& stage) { return keeper->Keep(entry(stage, account)); });
+    const auto finish = [&](int number) { return Printed(game.user, [&] { sender.StageFinished(HeldStage(number)); }); };
+    const auto told = [](const std::string& log, StageRefusal why) {
+        return log.find(combat::StageRefusalText(why)) != std::string::npos && log.find("does not rank") != std::string::npos;
+    };
+
+    // Another process is writing the file, then the folder refuses the write: both stay in memory and are kept later.
+    CHECK(WithCharacterFileLock(file, [&] {
+        const std::string log = finish(0x1801) + finish(0x1801);
+        CHECK_DETAIL(log.find(combat::StageRefusalText(StageRefusal::kNotWritten)) != std::string::npos && !told(log, StageRefusal::kNotWritten), log);
+        CHECK(keeper->Retry(false).empty() && keeper->in_memory() == 1);
+        return true;
+    }));
+    CHECK(waiting().empty() && sender.Settle() && sender.pending() == 0);
+    CHECK(keeper->Retry(false).empty() && keeper->in_memory() == 0 && waiting() == std::set<std::string>{AdventureId(0x1801)});
+    block_writes();
+    finish(0x1802);
+    CHECK(keeper->Retry(false).empty() && keeper->in_memory() == 1 && waiting() == std::set<std::string>{AdventureId(0x1801)});
+    fs::remove_all(blocked);
+    CHECK(keeper->Retry(false).empty() && keeper->in_memory() == 0 && sender.Settle() && sender.pending() == 0);
+    const std::set<std::string> kept{AdventureId(0x1801), AdventureId(0x1802)};
+    CHECK(waiting() == kept);
+
+    // Refused for good, one reason after the other. The file is left as it was and the result is sent without a credit.
+    const std::vector<uint8_t> two = ReadFile(file);
+    const std::string future = R"({"version":2,"waiting":[]})";
+    const std::vector<uint8_t> newer(future.begin(), future.end()), broken{'{', '"', 'v'};
+    std::vector<fs::path> aside;
+    for (int n = 0; n < 8; ++n) aside.push_back(file.string() + ".bad" + (n ? std::to_string(n) : std::string()));
+    const auto refused = [&](int number, StageRefusal why) {
+        const std::vector<uint8_t> before = ReadFile(file);
+        const std::string log = finish(number);
+        CHECK_DETAIL(told(log, why), "  expected: " + std::string(combat::StageRefusalText(why)) + "; printed: " + log);
+        CHECK(keeper->in_memory() == 0 && sender.Settle() && sender.pending() == 1 && ReadFile(file) == before);
+        sender.Step();
+        CHECK(sender.pending() == 0);
+    };
+    WriteFile(file, newer);
+    refused(0x1803, StageRefusal::kUnusable);
+    for (const fs::path& name : aside) WriteFile(name, broken);
+    WriteFile(file, broken);
+    refused(0x1804, StageRefusal::kUnusable);
+    for (const fs::path& name : aside) CHECK(ReadFile(name) == broken && fs::remove(name));
+    WriteFile(file, two);
+    for (int n = 0; n < 62; ++n) CHECK(combat::KeepWaitingStage(game.user, entry(HeldStage(0x1900 + n), "other")));
+    CHECK(waiting().size() == 64);
+    refused(0x1805, StageRefusal::kFull);
+    StageRefusal why = StageRefusal::kNone;
+    BossBattleTelemetryStage unnamed = HeldStage(0);
+    unnamed.id[0] = 0;
+    CHECK(!combat::KeepWaitingStage(game.user, entry(unnamed, account), 0, &why) && why == StageRefusal::kInvalid);
+    CHECK(network.StagesCleared() == 0);
+
+    // The game ends while the folder still refuses the write: what is in memory is queued as it is, and nothing is sent
+    // twice. One the file takes at the last moment waits for the next process.
+    WriteFile(file, two);
+    block_writes();
+    finish(0x1806);
+    Printed(game.user, [&] {
+        for (const BossBattleTelemetryStage& stage : keeper->Retry(true)) sender.PublishStage(stage);
+    });
+    CHECK(keeper->in_memory() == 0 && keeper->Retry(true).empty() && sender.Settle() && sender.pending() == 1);
+    finish(0x1807);
+    fs::remove_all(blocked);
+    CHECK(keeper->Retry(true).empty() && keeper->in_memory() == 0);
+    keeper = std::make_unique<combat::StageKeeper>(game.user);
+    sender.Step();
+    CHECK(sender.pending() == 0 && network.StagesCleared() == 0);
+
+    // The save names the character: the three that waited are credited once each.
+    live.Save(0);
+    live.Restart();
+    const combat::ResolvedStages stages = combat::ResolveWaitingStages(game.user, account, true);
+    CHECK(stages.unnamed.empty() && stages.named.size() == 3);
+    for (int turn = 0; turn < 2; ++turn) {
+        for (const BossBattleTelemetryStage& stage : stages.named) sender.PublishStage(stage);
+        sender.Step();
+        now += boss_telemetry::kRetryMaxMs + 1;
+    }
+    CHECK(sender.pending() == 0 && combat::ForgetWaitingStages(game.user, stages) && !fs::exists(file));
+    const int64_t cleared = network.StagesCleared();
+    CHECK_DETAIL(cleared == 3, "  Stages Cleared expected 3, received " + std::to_string(cleared));
+}
+
 // LEGACY-INTEGRITY-MIGRATION-SAFETY-C9F3A7: what the lobby holds about a character is never lowered by the local file.
 void TestRestoredMarksStayOnTheLobby(const fs::path& root, const char* url) {
     using boss_telemetry::Consent;
@@ -4200,8 +4569,8 @@ void TestRestoredMarksStayOnTheLobby(const fs::path& root, const char* url) {
 }
 
 int main() {
+    const PrivateTemp temp("dcp-character-integrity-tests");
     const fs::path root = fs::temp_directory_path() / "dcp_character_integrity_tests";
-    fs::remove_all(root);
     fs::create_directories(root);
     struct Group {
         const char* name;
@@ -4270,16 +4639,22 @@ int main() {
              TestStorageFailureKeepsWaitingResults(r);
              TestInterruptedMigrationCompletes(r);
              TestRestoredFileDoesNotRecoverAgain(r);
+             TestLastMarksOutliveTheFile(r);
+             TestWaitingCheatsAreSafe(r);
+             TestLiveCharacterAsksItsWaitingCheats(r);
              TestWaitingStagesAreSafe(r);
+             TestWaitingTotalsAreSafe(r);
              TestWaitingStageNeverMovesToAnotherCharacter(r);
              TestStageDeliverySurvivesFailures(r, "");
              TestStageIdsAreComparedByContent(r, "");
+             TestStageThatCannotWait(r, "");
              TestRestoredMarksStayOnTheLobby(r, "");
          }},
         {"integrity-tower-worker", [](const fs::path& r) { TestTowerOfMirages(r, std::getenv("DCP_TEST_LOBBY")); }, true},
         {"integrity-migration-safety-worker", [](const fs::path& r) {
              TestStageDeliverySurvivesFailures(r, std::getenv("DCP_TEST_LOBBY"));
              TestStageIdsAreComparedByContent(r, std::getenv("DCP_TEST_LOBBY"));
+             TestStageThatCannotWait(r, std::getenv("DCP_TEST_LOBBY"));
              TestRestoredMarksStayOnTheLobby(r, std::getenv("DCP_TEST_LOBBY"));
          }, true},
         {"integrity-legacy-recovery-worker", [](const fs::path& r) { TestRecoveredResultsRank(r, std::getenv("DCP_TEST_LOBBY")); }, true},
@@ -4293,8 +4668,6 @@ int main() {
         group.run(root);
         std::printf("GROUP|%s|%s\n", group.name, g_failures == before ? "PASS" : "FAIL");
     }
-    std::error_code ec;
-    fs::remove_all(root, ec);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

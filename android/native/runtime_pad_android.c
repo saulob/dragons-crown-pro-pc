@@ -5,6 +5,7 @@
  * never stops at a reconnect prompt. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "dcp_exit_shortcut.h"
 #include "dcp_pad_face.h"
 #include "dcp_pad_owner.h"
 #include "dcpgpu.h"
@@ -389,36 +390,44 @@ static void apply_comms_wheel(PadData *d) {
 #endif
 
 static void game_read(int slot, PadData *out) {
-    static int hold_after_capture;
+    static int hold_after_capture[MAX_PADS];
     fill_state(slot, out, 1);
+    const uint32_t own = runtime_pad_android_gamepad_buttons(slot + 1);
+    const int exit_chord = dcp_exit_chord_down(dcpgpu_controller_exit_shortcut(), (own & BTN_L1) != 0,
+                                               (own & BTN_R1) != 0, (own & BTN_OPTIONS) != 0);
+    const uint32_t menu_chord = BTN_L3 | BTN_R3;
     __atomic_add_fetch(&pad_reads, 1, __ATOMIC_RELAXED);
-    if (slot != 0) return;
     pthread_mutex_lock(&lock);
-    /* As src/runtime_pad.c: the Options menu, the cheat menu and the port's dialogs hold the game's input neutral, and
-     * what is still held when they close (the Cross that accepted) stays hidden until released. The port-owned Exit
-     * Game row takes player 1's accept the same way. */
+    /* As src/runtime_pad.c: the Options menu, the cheat menu and the port's dialogs hold every player's input neutral,
+     * and what is still held when they close (the Cross that accepted) stays hidden until released. The port-owned Exit
+     * Game row takes player 1's accept the same way, and the game never sees the Options menu or Exit Game chords. */
     if (dcpgpu_overlay_captures_input()) {
         neutral(out);
-        hold_after_capture = 1;
-    } else if (exit_game_filter_accept((out->buttons & (exit_game_accept_east() ? BTN_CIRCLE : BTN_CROSS)) != 0)) {
+        hold_after_capture[slot] = 1;
+    } else if (slot == 0 &&
+               exit_game_filter_accept((out->buttons & (exit_game_accept_east() ? BTN_CIRCLE : BTN_CROSS)) != 0)) {
         neutral(out);
-        hold_after_capture = 1;
+        hold_after_capture[slot] = 1;
     } else {
-        apply_network_shortcut(out);
+        if ((out->buttons & menu_chord) == menu_chord) out->buttons &= ~menu_chord;
+        if (slot == 0) {
+            apply_network_shortcut(out);
 #ifdef DCP_ANDROID_GPU
-        apply_comms_wheel(out);
+            apply_comms_wheel(out);
 #endif
-        if (hold_after_capture) {
-            if (out->buttons) out->buttons = 0;
-            else hold_after_capture = 0;
+        }
+        if (exit_chord) hold_after_capture[slot] = 1;
+        if (hold_after_capture[slot]) {
+            if (out->buttons || exit_chord) out->buttons = 0;
+            else hold_after_capture[slot] = 0;
         }
     }
     pthread_mutex_unlock(&lock);
 }
 
-void runtime_pad_android_menu_state(uint32_t *buttons, uint8_t *left_x, uint8_t *left_y) {
+void runtime_pad_android_menu_state(int player, uint32_t *buttons, uint8_t *left_x, uint8_t *left_y) {
     PadData d;
-    fill_state(0, &d, 0);
+    fill_state(player >= 1 && player <= MAX_PADS ? player - 1 : 0, &d, 0);
     *buttons = d.buttons;
     *left_x = d.left_x;
     *left_y = d.left_y;

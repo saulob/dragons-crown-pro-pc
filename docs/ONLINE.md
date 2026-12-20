@@ -703,7 +703,7 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
   so it never ranks and a previously ranked balance leaves the board. It is the account's current balance as last synced:
   spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented. The lobby keeps
   one Gold Held record per account, and its cheat and Editor flags only grow, as a character's do: a later snapshot that
-  reports the balance clean or unknown (a lost or reset `online_integrity.dat`) never takes them back, and a snapshot
+  reports the balance clean or unknown (every local integrity file lost or reset) never takes them back, and a snapshot
   without gold hides a flagged record without forgetting its flags. Unknown with no flags recorded becomes clean on a
   later clean report. These flags hold back the Gold Held record only, never the account's characters.
 - *Body.* `leaderboards.characters`: `format` 2, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
@@ -929,11 +929,19 @@ once per id, per account (another account's results wait for it) and per campaig
 campaign the save does not name it in. When no character can be told anymore it is sent with unknown integrity and does not
 rank; results older than 13 days are dropped; with sharing or Leaderboard Participation off the file is discarded. The file
 is written atomically under a lock; an unreadable file is moved to `stage_results_waiting.json.bad` (`.bad1`, ...) and a
-newer one is left alone. A result leaves the file only after the delivery queue holds it on disk. A game killed in the middle of
+newer one is left alone. `combat_statistics_waiting.json` follows the same file rules. A result leaves the file only after the delivery queue holds it on disk. A game killed in the middle of
 a stage loses that stage's totals of a character that was never saved. Characters an unresolved mark of this version covers,
 and their copies, stay
 Unknown: the mark does not say which of them gained, so none is proven clean, and none is counted as a cheat. When the game identity names several characters of the save
 that are not confirmed copies of one, only those characters are marked unresolved and read unknown; the save keeps the cheat.
+
+*When marks are written.* The gameplay code that detects a cheat only records it in memory, where it counts at once in every
+integrity this process reads; a thread of its own writes it to `online_integrity.dat`. While a mark is not in the file yet
+no character snapshot is sent and no waiting result is resolved, so nothing goes out as Clean in between. A write that
+fails is tried again, and once more when the game saves and when the process ends in an orderly way. A stage result that
+`stage_results_waiting.json` cannot take because the file is busy or could not be written stays in memory, at most 16, and
+is tried again; one that can never be kept is sent without a character, does not rank, and the log says why. A crash or a
+killed process loses only what was recorded in the last moments before it.
 
 *Recovery of earlier marks.* Up to version 2.1.0 a cheat whose character was not known was kept on the whole save, or on
 every character it held, although at most one of them used it. Those files (versions 1 to 4) are recovered once, the first
@@ -942,7 +950,7 @@ eligible again and reads Clean Character from then on. This is a product decisio
 the technical history stays: the character and the save keep a recovered flag (`kIntegrityRecovered`), the save keeps the
 cheat for Gold Held, and an older file (versions 1 to 4) is copied to `online_integrity.dat.v<version>.bak` before the new
 one replaces it: the copy is written atomically, never replaces another file (a different earlier copy makes
-`.v<version>.1.bak`, up to `.7`), and when it cannot be made the file is not replaced: no new mark could be written
+`.v<version>.1.bak`, up to `.7`; a file this version itself wrote needs only its first copy), and when it cannot be made the file is not replaced: no new mark could be written
 either, so every character reads Unknown until it can, and results waiting for their character keep waiting. The file version decides, never the bits alone, since this version records the same bits for a cheat it cannot
 attribute now. Not recovered: a proven cheat or Editor mark, a cheat still waiting for the save, a cheat one of the
 characters sharing a game identity received, marks whose character ledger was lost, a damaged or newer file, and any flag
@@ -951,13 +959,15 @@ what is read and written by the next reader. A new cheat or Editor change marks 
 ranks what a recovered character does from its next snapshot on. Results the lobby received while the character was unknown
 stay unranked: it keeps only their id and a count.
 
-Every write of `online_integrity.dat` also writes `online_integrity.dat.last` first, the marks as last written. An older
-file put back by a restore, a manual copy of a backup or an old `.bak` is read together with it: marks the older file lacks
-are added back and the file is rewritten, so a character that got a cheat or Editor mark after the recovery is not
-recovered a second time, and a later ambiguous cheat keeps the character unknown. It cannot help when every local copy is
-gone, when the old file comes back together with an old `.last`, or when `.last` is damaged (it is then ignored); in
-those cases only the lobby still remembers the mark, and it never lowers one. A `.last` that exists but cannot be read
-reads every character as unknown. It never resurrects a missing or damaged main file and is not read for a version 5 file.
+Every write of `online_integrity.dat` also writes `online_integrity.dat.last` first, the marks as last written; when the
+main file then cannot be written, the previous `.last` is put back. The main file is always read together with it, whatever
+its version. Marks that an older file put back by a restore, a manual copy of a backup or an old `.bak` lacks are added
+back and the file is rewritten, so a character that got a cheat or Editor mark after the recovery is not recovered a second
+time, and a later ambiguous cheat keeps the character unknown. A missing main file is read from `.last` the same way. A
+damaged main file stays damaged: every character reads unknown. A `.last` that cannot be read, or that a newer version
+wrote, also reads every character as unknown, and so does a damaged one without its main file; next to a good main file a
+damaged `.last` is ignored. It cannot help when every local copy is gone, when the old file comes back together with an old
+`.last`, or when `.last` is damaged; in those cases only the lobby still remembers the mark, and it never lowers one.
 
 An unknown character says why in the launcher: undetermined history, an identity awaiting the next save, an integrity file
 that is damaged, one that could not be read now, or one written by a newer version. The game log, and the session facts of a bug report, carry

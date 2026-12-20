@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -19,7 +20,7 @@ import java.util.regex.Pattern;
 
 /**
  * Numbered session logs (logs/dcp_android_NNN.log): one per launcher start and one per game run, so a game's log holds
- * that run only. Bounded by count and total size. Plain java.io only, so the logic is testable on a desktop JDK.
+ * that run only. Bounded by count and total size. Plain Java only, so the logic is testable on a desktop JDK.
  */
 final class DiagnosticLog {
     static final String PREFIX = "dcp_android_";
@@ -29,6 +30,8 @@ final class DiagnosticLog {
     static final String SESSION = "session";
     static final String LAUNCHER_SESSION = "launcher session";
     static final String GAME_SESSION = "game session";
+    /** The launcher's Detailed logging in dcp.ini; off, a session that ended normally leaves no log, as on the desktop. */
+    static final String DETAILED_KEY = "detailed_logging";
     private static final int MAX_NUMBER = 99999;
     private static final int HEAD_BYTES = 64 * 1024;
     private static final int TAIL_BYTES = 16 * 1024;
@@ -106,6 +109,27 @@ final class DiagnosticLog {
     static void writeGameHeader(File log, String build, String launcherLog, long startedAt) throws IOException {
         append(log, SESSION, GAME_SESSION + " " + log.getName() + ", build " + build + ", launcher log " + launcherLog
                 + ", started at " + startedAt + " ms");
+    }
+
+    /** On, the default, for anything but an explicit off. */
+    static boolean detailed(String ini) {
+        String value = AndroidText.value(ini, DETAILED_KEY);
+        return !value.equals("0") && !value.equals("false");
+    }
+
+    /** From `game`/user/dcp.ini; on without one. */
+    static boolean detailed(File game) {
+        try {
+            return detailed(new String(Files.readAllBytes(new File(new File(game, "user"), "dcp.ini").toPath()),
+                    StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Deletes one session log of {@code dir}; any other path is left alone. */
+    static boolean discard(File dir, File log) {
+        return number(log.getName()) > 0 && dir.equals(log.getParentFile()) && log.isFile() && log.delete();
     }
 
     static String head(File log) {

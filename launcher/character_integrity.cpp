@@ -44,7 +44,7 @@ constexpr size_t kScopeChars = 32;
 constexpr size_t kTitleChars = 15;
 constexpr size_t kDirChars = 31;
 constexpr int kMarkAttempts = 3;
-constexpr auto kLockWait = std::chrono::milliseconds(1500);
+constexpr auto kLockWait = kCharacterFileWait;
 constexpr int kBackupNames = 8;
 
 void Put32(std::vector<uint8_t>& out, uint32_t value) {
@@ -94,7 +94,7 @@ std::optional<std::vector<uint8_t>> ReadAll(const std::filesystem::path& path, b
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        readable = false;
+        readable = !std::filesystem::exists(path, ec) && !ec;
         return std::nullopt;
     }
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -134,11 +134,11 @@ bool WriteAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& 
 // replaces marks the writer did not read. The OS releases it when a process dies; the lock file itself is never removed.
 class WriteLock {
 public:
-    explicit WriteLock(const std::filesystem::path& store) {
+    explicit WriteLock(const std::filesystem::path& store, std::chrono::milliseconds wait = kLockWait) {
         std::error_code ec;
         std::filesystem::create_directories(store.parent_path(), ec);
         const std::filesystem::path path = store.string() + ".lock";
-        const auto give_up = std::chrono::steady_clock::now() + kLockWait;
+        const auto give_up = std::chrono::steady_clock::now() + wait;
 #ifdef _WIN32
         handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -194,9 +194,24 @@ private:
 
 } // namespace
 
-bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work) {
-    const WriteLock lock(file);
+bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work, std::chrono::milliseconds wait) {
+    const WriteLock lock(file, wait);
     return lock.held() && work();
+}
+
+bool SetDamagedFileAside(const std::filesystem::path& file, const char* feature) {
+    constexpr int kBadNames = 8;
+    for (int n = 0; n < kBadNames; ++n) {
+        std::filesystem::path bad = file;
+        bad += n ? ".bad" + std::to_string(n) : std::string(".bad");
+        std::error_code error;
+        if (std::filesystem::exists(bad, error) || error) continue;
+        std::filesystem::rename(file, bad, error);
+        if (error) return false;
+        std::printf("%s: %s was unreadable and was moved to %s\n", feature, file.filename().string().c_str(), bad.filename().string().c_str());
+        return true;
+    }
+    return false;
 }
 
 bool ValidSaveKey(const SaveKey& key) {
@@ -482,13 +497,12 @@ bool CharacterIntegrityStore::Load() {
         error_ = "the online integrity file cannot be read";
         return false;
     }
-    return !bytes || (Parse(*bytes) && MergeWitness());
+    return (!bytes || Parse(*bytes)) && MergeWitness(bytes);
 }
 
-// Marks only grow: whatever the last write held and this file lacks is added back, so an older file put back after a
-// character got a proven mark cannot recover that character again.
-bool CharacterIntegrityStore::MergeWitness() {
-    if (version_ >= kCurrentVersion) return true;
+// Marks only grow: whatever the last write held and this file lacks is added back, so an older file put back, or a lost
+// one, never makes a marked character clean.
+bool CharacterIntegrityStore::MergeWitness(const std::optional<std::vector<uint8_t>>& stored) {
     bool readable = true;
     const std::optional<std::vector<uint8_t>> bytes = ReadAll(WitnessPath(), readable);
     if (!readable) {
@@ -496,10 +510,17 @@ bool CharacterIntegrityStore::MergeWitness() {
         error_ = "the last written online integrity marks cannot be read";
         return false;
     }
-    if (!bytes) return true;
+    if (!bytes || bytes == stored) return true;
     CharacterIntegrityStore witness(WitnessPath());
     if (!witness.Read(*bytes, false)) {
-        std::printf("Character integrity: the last written marks are ignored: %s\n", witness.error().c_str());
+        if (!stored || witness.problem_ == IntegrityUnknown::kNewerVersion) {
+            problem_ = witness.problem_;
+            error_ = "the last written online integrity marks cannot be used: " + witness.error_;
+            return false;
+        }
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            std::printf("Character integrity: the last written marks are ignored: %s\n", witness.error_.c_str());
         return true;
     }
     int added = 0;
@@ -516,7 +537,7 @@ bool CharacterIntegrityStore::MergeWitness() {
         }
     }
     if (added == 0) return true;
-    if (migration_.from == 0) migration_.from = version_;
+    if (migration_.from == 0) migration_.from = version_ ? version_ : witness.version_;
     migration_.restored += added;
     return true;
 }
@@ -529,11 +550,13 @@ bool CharacterIntegrityStore::KeepOriginal() const {
         return false;
     }
     if (!original) return true;
+    const bool written_here = ReadAll(WitnessPath(), readable) == original;
     for (int n = 0; n < kBackupNames; ++n) {
         std::filesystem::path backup = path_;
         backup += ".v" + std::to_string(version_) + (n ? "." + std::to_string(n) : std::string()) + ".bak";
         const std::optional<std::vector<uint8_t>> kept = ReadAll(backup, readable);
-        if (kept && *kept == *original) return true;
+        // This build moves between versions 2 and 5 as marks come and go; only the first of its own files needs a copy.
+        if (kept && (*kept == *original || written_here)) return true;
         if (kept || !readable) continue;
         std::string why;
         if (WriteAtomic(backup, *original, why)) return true;
@@ -548,14 +571,29 @@ bool CharacterIntegrityStore::Save() const {
     if (!error_.empty()) return false;
     const std::vector<uint8_t> bytes = Serialize();
     const uint32_t written = SerializedVersion();
-    const bool upgrade = version_ != 0 && (migrated() || written > version_);
+    const bool upgrade = version_ != 0 && version_ < kCurrentVersion && (migrated() || written > version_);
     if (upgrade && !KeepOriginal()) return false;
+    const std::filesystem::path witness = WitnessPath();
+    bool readable = true;
+    const std::optional<std::vector<uint8_t>> last = ReadAll(witness, readable);
     std::string why;
-    if (!WriteAtomic(WitnessPath(), bytes, why) || !WriteAtomic(path_, bytes, why)) {
+    if (!WriteAtomic(witness, bytes, why)) {
         error_ = std::move(why);
         return false;
     }
-    if (migrated()) {
+    if (!WriteAtomic(path_, bytes, why)) {
+        // Left ahead of the file, the last marks would later add ones that were never recorded.
+        std::string ignored;
+        std::error_code ec;
+        if (last) WriteAtomic(witness, *last, ignored);
+        else if (readable) std::filesystem::remove(witness, ec);
+        error_ = std::move(why);
+        return false;
+    }
+    if (migrated() && !migration_.containers && written == migration_.from) {
+        std::printf("Character integrity: %d mark(s) the file had lost were restored from the last write\n", migration_.restored);
+        migration_ = {};
+    } else if (migrated()) {
         std::printf("Character integrity: store migrated from version %u to %u: %d character(s) and %d save(s) with only an old "
                     "unattributed cheat are eligible again, %d proven mark(s) kept, %d mark(s) restored from the last write\n",
                     migration_.from, written, migration_.recovered, migration_.containers, migration_.proven, migration_.restored);
@@ -651,10 +689,8 @@ bool KeepMarksOfLostLineage(const std::filesystem::path& user_dir) {
                 keys.push_back(mark.save);
         return keys;
     };
-    bool readable = true;
-    const std::optional<std::vector<uint8_t>> bytes = ReadAll(store.path(), readable);
-    if (!readable) return false;
-    if (!bytes || !store.Parse(*bytes) || orphaned().empty()) return true;
+    if (!store.Load()) return store.problem() != IntegrityUnknown::kReadFailure;
+    if (orphaned().empty()) return true;
     const WriteLock lock(store.path());
     if (!lock.held() || !store.Load()) return false;
     for (const SaveKey& key : orphaned()) store.MarkScope(key, kSharedScope, kIntegrityUnresolved);
@@ -859,12 +895,25 @@ using PendingMap = std::map<std::string, PendingCheats>;
 
 std::string PendingName(const SaveKey& key) { return key.title_id + '/' + key.save_dir; }
 
-PendingMap ReadPending(const std::filesystem::path& user_dir) {
-    PendingMap pending;
+struct PendingFile {
+    PendingMap saves;
+    IntegrityUnknown problem = IntegrityUnknown::kNone; // kStoreUnreadable: damaged
+    bool hidden() const { return problem == IntegrityUnknown::kReadFailure || problem == IntegrityUnknown::kNewerVersion; }
+};
+
+PendingFile ReadPending(const std::filesystem::path& user_dir) {
+    PendingFile file;
+    PendingMap& pending = file.saves;
     bool readable = true;
     const auto bytes = ReadAll(PendingIntegrityPath(user_dir), readable);
-    const auto data = bytes && readable ? Json::parse(std::string(bytes->begin(), bytes->end())) : std::nullopt;
-    if (!data || (*data)["version"].as_int() != 1) return pending;
+    if (!readable) file.problem = IntegrityUnknown::kReadFailure;
+    if (!readable || !bytes) return file;
+    const auto data = Json::parse(std::string(bytes->begin(), bytes->end()));
+    const int64_t version = data && data->is_object() ? (*data)["version"].as_int() : 0;
+    if (version != 1) {
+        file.problem = version > 1 ? IntegrityUnknown::kNewerVersion : IntegrityUnknown::kStoreUnreadable;
+        return file;
+    }
     for (const auto& [name, stored] : (*data)["saves"].members()) {
         PendingCheats cheats;
         for (const Json& c : stored["characters"].items())
@@ -882,7 +931,17 @@ PendingMap ReadPending(const std::filesystem::path& user_dir) {
                                       uint32_t(w["bits"].as_int()) & kIntegrityScopedBits});
         pending.emplace(name, std::move(cheats));
     }
-    return pending;
+    return file;
+}
+
+// The cheats of a file its caller, which holds the lock, may rewrite. nullopt when it holds some that cannot be read here.
+std::optional<PendingMap> UsablePending(const std::filesystem::path& user_dir) {
+    PendingFile file = ReadPending(user_dir);
+    if (file.problem == IntegrityUnknown::kStoreUnreadable && !SetDamagedFileAside(PendingIntegrityPath(user_dir), "Character integrity"))
+        return std::nullopt;
+    if (!file.hidden()) return std::move(file.saves);
+    std::printf("Character integrity: online_integrity_pending.json is left as it is: %s\n", IntegrityUnknownText(file.problem));
+    return std::nullopt;
 }
 
 bool WritePending(const std::filesystem::path& user_dir, const PendingMap& pending) {
@@ -978,15 +1037,16 @@ std::vector<std::string> ChangedSince(const SavedState& before, const SavedState
 void KeepPending(const std::filesystem::path& user_dir, const SaveKey& key, const SavedState& before, bool shared,
                  std::vector<NamedCheat> named) {
     const bool kept = WithCharacterFileLock(CharacterIntegrityStorePath(user_dir), [&] {
-        PendingMap pending = ReadPending(user_dir);
-        PendingCheats& cheats = pending[PendingName(key)];
+        std::optional<PendingMap> pending = UsablePending(user_dir);
+        if (!pending) return false;
+        PendingCheats& cheats = (*pending)[PendingName(key)];
         if (!cheats.compares()) cheats.before = before;
         cheats.shared |= shared;
         for (NamedCheat& cheat : named) {
             if (std::ranges::find(cheats.named, cheat.native, &NamedCheat::native) == cheats.named.end())
                 cheats.named.push_back(std::move(cheat));
         }
-        return WritePending(user_dir, pending);
+        return WritePending(user_dir, *pending);
     });
     if (!kept) std::puts("Character integrity: the state before a cheat could not be kept; the next save settles it without that");
 }
@@ -1049,8 +1109,9 @@ void SettleWaiting(CharacterIntegrityStore& store, const SaveKey& key, std::vect
 // as recorded.
 bool KeepWaiting(const std::filesystem::path& user_dir, const SaveKey& key, std::vector<WaitingCheat> cheats) {
     return WithCharacterFileLock(CharacterIntegrityStorePath(user_dir), [&] {
-        PendingMap pending = ReadPending(user_dir);
-        std::vector<WaitingCheat>& waiting = pending[PendingName(key)].waiting;
+        std::optional<PendingMap> pending = UsablePending(user_dir);
+        if (!pending) return false;
+        std::vector<WaitingCheat>& waiting = (*pending)[PendingName(key)].waiting;
         for (WaitingCheat& cheat : cheats) {
             const auto known = std::ranges::find_if(waiting, [&](const WaitingCheat& other) {
                 return other.scope == cheat.scope && other.campaign.generation == cheat.campaign.generation;
@@ -1063,7 +1124,7 @@ bool KeepWaiting(const std::filesystem::path& user_dir, const SaveKey& key, std:
             known->campaign.data_slot = cheat.campaign.data_slot;
             known->campaign.playthrough = std::move(cheat.campaign.playthrough);
         }
-        return WritePending(user_dir, pending);
+        return WritePending(user_dir, *pending);
     });
 }
 
@@ -1114,7 +1175,8 @@ bool SettlePending(const std::filesystem::path& user_dir, const SaveKey& key, bo
     // The lineage is read after every save: a New Game is recognised while it is young.
     const auto saves = DiscoverSaves(user_dir, "");
     const character_sync::CharacterIds ids(user_dir, saves);
-    if (!waits && !ReadPending(user_dir).contains(PendingName(key))) return true;
+    const PendingFile kept_cheats = ReadPending(user_dir);
+    if (!waits && kept_cheats.problem == IntegrityUnknown::kNone && !kept_cheats.saves.contains(PendingName(key))) return true;
     const std::optional<std::vector<std::string>> candidates = UnresolvedCandidates(saves, ids, key);
     if (!candidates) {
         std::printf("Character integrity: the unattributed cheat in %s/%s waits: the save or its character ids cannot be read\n",
@@ -1125,10 +1187,10 @@ bool SettlePending(const std::filesystem::path& user_dir, const SaveKey& key, bo
     std::optional<size_t> narrowed;
     bool compared = false;
     const bool settled = WithCharacterFileLock(store.path(), [&] {
-        if (!store.Load()) return false;
-        PendingMap pending = ReadPending(user_dir);
-        const auto it = pending.find(PendingName(key));
-        PendingCheats* kept = it == pending.end() ? nullptr : &it->second;
+        std::optional<PendingMap> pending = UsablePending(user_dir);
+        if (!pending || !store.Load()) return false;
+        const auto it = pending->find(PendingName(key));
+        PendingCheats* kept = it == pending->end() ? nullptr : &it->second;
         PendingCheats* cheats = kept && kept->compares() ? kept : nullptr;
         const std::vector<std::string> changed = cheats && now ? ChangedSince(cheats->before, *now, ids) : *candidates;
         const std::vector<uint8_t> stored = store.Serialize();
@@ -1150,8 +1212,8 @@ bool SettlePending(const std::filesystem::path& user_dir, const SaveKey& key, bo
         if (store.Serialize() != stored && !store.Save()) return false;
         if (!kept) return true;
         kept->shared = kept->shared && (store.ScopeFlags(key, kSharedScope) & kIntegrityAwaitingSave);
-        if (!kept->compares() && kept->waiting.empty()) pending.erase(it);
-        return WritePending(user_dir, pending);
+        if (!kept->compares() && kept->waiting.empty()) pending->erase(it);
+        return WritePending(user_dir, *pending);
     });
     if (settled && narrowed) LogNarrowed(key, *narrowed, compared);
     return settled;
@@ -1171,22 +1233,29 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
     if (!overrides.Load()) return fail("character_overrides.dat: " + overrides.error());
     CharacterIntegrityStore store(CharacterIntegrityStorePath(user_dir));
     // The lineage file has its own lock, taken before this one as every other caller does.
-    const auto waiting_cheats = [&] {
-        std::vector<std::pair<SaveKey, WaitingCheat>> cheats;
-        for (const auto& [name, pending] : ReadPending(user_dir)) {
+    std::vector<std::pair<SaveKey, WaitingCheat>> waiting_cheats;
+    const auto read_waiting = [&] {
+        waiting_cheats.clear();
+        const PendingFile kept = ReadPending(user_dir);
+        for (const auto& [name, pending] : kept.saves) {
             const size_t slash = name.find('/');
             if (slash == std::string::npos || name.substr(0, slash) != title_id) continue;
             for (const WaitingCheat& cheat : pending.waiting)
-                cheats.emplace_back(SaveKey{name.substr(0, slash), name.substr(slash + 1)}, cheat);
+                waiting_cheats.emplace_back(SaveKey{name.substr(0, slash), name.substr(slash + 1)}, cheat);
         }
-        return cheats;
+        return kept.hidden() ? kept.problem : IntegrityUnknown::kNone;
     };
+    constexpr char kPendingUnusable[] = "online_integrity_pending.json cannot be used";
+    if (const IntegrityUnknown problem = read_waiting(); problem != IntegrityUnknown::kNone) return fail(kPendingUnusable, problem);
     const bool narrowable = store.Load() && (!NarrowableUnresolved(store, title_id).empty() ||
-                                             !LooseIdentityMarks(store, title_id).empty() || !waiting_cheats().empty());
+                                             !LooseIdentityMarks(store, title_id).empty() || !waiting_cheats.empty());
     const std::optional<character_sync::CharacterIds> ids = overrides.entries().empty() && !narrowable ? std::nullopt
         : std::optional<character_sync::CharacterIds>(std::in_place, user_dir, saves);
-    const WriteLock lock(store.path());
+    // Reading needs no lock, as every write replaces the file whole, and the game's threads read here: they never wait.
+    const WriteLock lock(store.path(), std::chrono::milliseconds::zero());
     for (int attempt = 0; attempt < kMarkAttempts; ++attempt) {
+        // Before the store: a cheat settled in between is then in both, never in neither.
+        if (const IntegrityUnknown problem = read_waiting(); problem != IntegrityUnknown::kNone) return fail(kPendingUnusable, problem);
         if (!store.Load()) return fail("online_integrity.dat: " + store.error(), store.problem());
         bool changed = store.migrated();
         for (const DiscoveredSave& save : saves) {
@@ -1223,14 +1292,14 @@ std::optional<CharacterIntegrityStore> LoadCharacterIntegrity(const std::filesys
         // A save the game wrote but has not settled yet already shows its cheats.
         if (ids && ids->ready()) {
             const std::vector<uint8_t> stored = store.Serialize();
-            for (const auto& [key, cheat] : waiting_cheats()) PlaceWaiting(store, key, cheat, *ids);
+            for (const auto& [key, cheat] : waiting_cheats) PlaceWaiting(store, key, cheat, *ids);
             changed |= store.Serialize() != stored;
         }
         // Without the lock the recorded evidence is still read, and written by the next caller that gets it.
         if (changed && lock.held() && !store.Save()) continue;
         // Only in this copy: where the cheat went is decided once its campaign is over.
         if (ids && ids->ready()) {
-            for (const auto& [key, cheat] : waiting_cheats()) {
+            for (const auto& [key, cheat] : waiting_cheats) {
                 std::vector<std::string> possible;
                 if (PlaceWaiting(store, key, cheat, *ids, &possible) != Placed::kUncertain || cheat.scope == kSharedScope) continue;
                 for (const std::string& id : possible) store.MarkScope(key, id, kOneOfThese);
@@ -1676,6 +1745,22 @@ extern "C" int dcp_character_integrity_mark_in(const char* user_dir, const char*
     });
 }
 
+extern "C" int dcp_character_integrity_same(const char* user_dir, const char* title_id, const char* save_dir, const char* scope,
+                                            const char* character) {
+    if (!user_dir || !title_id || !save_dir || !scope || !character) return -1;
+    return CBoundary(__func__, -1, [&] {
+        const auto saves = dcp::DiscoverSaves(user_dir, "");
+        const dcp::character_sync::CharacterIds ids(user_dir, saves);
+        if (!ids.ready()) return -1;
+        bool ambiguous = false;
+        const std::string marked = ids.ResolveCanonical(title_id, save_dir, scope, &ambiguous);
+        const std::string wanted = ids.ResolveCanonical(title_id, save_dir, character);
+        if (!ambiguous) return !marked.empty() && marked == wanted ? 1 : 0;
+        const auto twins = ids.Candidates(title_id, save_dir, scope);
+        return wanted.empty() || std::ranges::find(twins, wanted) != twins.end() ? -1 : 0;
+    });
+}
+
 extern "C" int dcp_character_integrity_settle(const char* user_dir, const char* title_id, const char* save_dir) {
     if (!user_dir || !title_id || !save_dir) return 0;
     return CBoundary(__func__, 0, [&] { return dcp::SettlePending(user_dir, dcp::SaveKey{title_id, save_dir}, false) ? 1 : 0; });
@@ -1697,7 +1782,10 @@ extern "C" int dcp_character_integrity_recover(const char* user_dir) {
         std::set<dcp::SaveKey> waiting;
         for (const dcp::ScopedMark& mark : store.scoped())
             if (mark.flags & dcp::kIntegrityAwaitingSave) waiting.insert(mark.save);
-        for (const auto& [name, cheats] : dcp::ReadPending(user_dir)) {
+        const dcp::PendingFile kept = dcp::ReadPending(user_dir);
+        if (kept.problem != dcp::IntegrityUnknown::kNone)
+            settled = dcp::WithCharacterFileLock(store.path(), [&] { return dcp::UsablePending(user_dir).has_value(); }) && settled;
+        for (const auto& [name, cheats] : kept.saves) {
             const size_t slash = name.find('/');
             if (slash != std::string::npos) waiting.insert({name.substr(0, slash), name.substr(slash + 1)});
         }
@@ -1728,9 +1816,13 @@ extern "C" int dcp_character_integrity(const char* user_dir, const char* title_i
         if (!campaign || !dcp::NativeScope(character)) return read(character);
         const auto at = reader.Ids().Locate(title_id, save_dir, *campaign, character);
         if (at.certain()) return read(at.characters.front());
-        const dcp::PendingMap pending = dcp::ReadPending(user_dir);
-        const auto held = pending.find(dcp::PendingName(key));
-        if (held == pending.end()) return -1;
+        const dcp::PendingFile kept = dcp::ReadPending(user_dir);
+        if (kept.problem != dcp::IntegrityUnknown::kNone) {
+            LogUnknown(character, kept.problem);
+            return -1;
+        }
+        const auto held = kept.saves.find(dcp::PendingName(key));
+        if (held == kept.saves.end()) return -1;
         for (const dcp::WaitingCheat& cheat : held->second.waiting)
             if (cheat.scope == character && cheat.campaign.generation == campaign->generation && (cheat.bits & dcp::kIntegrityKnownBits))
                 return int(cheat.bits & dcp::kIntegrityKnownBits);

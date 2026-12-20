@@ -105,6 +105,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private String gameBeforeTools;
     private boolean restartAfterTools;
     private String log = "";
+    /** A game of this launcher session did not end normally; the launcher's log is kept with the game's. */
+    private boolean gameFailed;
     private boolean ready;
     private boolean running;
     private boolean keyboardShown;
@@ -387,10 +389,18 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
                     .putExtra(GameActivity.EXTRA_LOG, gameLog.isEmpty() ? log : gameLog)
                     .putExtra(GameActivity.EXTRA_GAME, gamePath()), REQUEST_GAME);
         } else if (result == 0) {
+            discardLauncherLog();
             finish();
         } else {
             show(AndroidText.of(gamePath()).t("The launcher could not start; the session log has the reason."));
         }
+    }
+
+    private void discardLauncherLog() {
+        if (log.isEmpty() || gameFailed || DiagnosticLog.detailed(new File(gamePath()))) return;
+        File session = new File(log);
+        log = "";
+        DiagnosticLog.discard(logDir(), session);
     }
 
     /** Each game run gets its own session log, so a crash report holds that run only. Empty when none was made. */
@@ -436,6 +446,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         boolean clean = data != null && data.getBooleanExtra(GameActivity.EXTRA_CLEAN, false);
         String ended = "game ended: " + (text != null ? text : "without a result (its process ended)");
         NativeWorkerService.mark(log, ended);
+        if (!clean) gameFailed = true;
         // Kept in preferences: the system may have recreated this process while the game ran.
         SharedPreferences preferences = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
         String gameLog = preferences.getString(GAME_LOG, "");
@@ -472,6 +483,9 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         settleDriver(new DriverHealth.Ending(pid, !clean, SessionOutcome.killed(exit), endingText(gameResult, exit)));
         if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, clean, gameResult, seconds))) {
             queueReport(game, started, exit, clean, gameResult, seconds, display);
+            if (SessionOutcome.discardsLog(exit, clean, DiagnosticLog.detailed(new File(gamePath())))
+                    && DiagnosticLog.discard(logDir(), game))
+                NativeWorkerService.mark(log, "game session log " + game.getName() + " discarded (Detailed logging is off)");
             sendReports();
         }
         LogCopies.all(this);
@@ -1027,8 +1041,15 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (ready) NativeBridge.nativeAudioForeground(true);
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
+        if (ready) NativeBridge.nativeAudioForeground(false);
         copyLogsInBackground();
     }
 

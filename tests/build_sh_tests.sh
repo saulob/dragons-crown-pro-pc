@@ -138,6 +138,32 @@ run_case idle 'stop_editor'
 check test "$(rc idle)" = 0
 check test ! -s "$work/idle.err"
 
+# The manifest tests: exit 0 is not enough, the group line must start a line of the output (Python 3.8 once printed it
+# behind an unfinished unittest line, and the Linux gate then looked as if it had never reported the group).
+{
+    echo 'cc=cc cxx=c++ root=/nowhere'
+    awk '/^run_manifest_tests\(\) \{/ { on = 1 } on { print } on && /^\}$/ { exit }' "$script"
+} > "$work/manifest.sh"
+check grep -q '^run_manifest_tests()' "$work/manifest.sh"
+manifest_case() {
+    local name=$1 body=$2
+    printf '#!/usr/bin/env bash\n%s\n' "$body" > "$work/python-$name"
+    chmod +x "$work/python-$name"
+    printf 'set -euo pipefail\n. %q\nDCP_RECOMPLAUNCHER_PYTHON=%q run_manifest_tests\n' "$work/manifest.sh" "$work/python-$name" > "$work/$name.sh"
+    timeout 30 bash "$work/$name.sh" > "$work/$name.out" 2> "$work/$name.err"
+    echo $? > "$work/$name.rc"
+}
+manifest_case m-ok 'echo "test_a ... ok" >&2; echo "GROUP|recomplauncher-manifest|PASS|tests=10"'
+check test "$(rc m-ok)" = 0
+manifest_case m-none 'echo OK >&2'
+check test "$(rc m-none)" = 1
+check contains "$work/m-none.out" 'exited 0 without printing GROUP|recomplauncher-manifest|PASS'
+manifest_case m-glued 'printf "test_x ... "; echo "GROUP|recomplauncher-manifest|PASS|tests=10"'
+check test "$(rc m-glued)" = 1
+manifest_case m-failed 'echo "GROUP|recomplauncher-manifest|FAIL|tests=10"; exit 1'
+check test "$(rc m-failed)" = 1
+check lacks "$work/m-failed.out" 'exited 0 without printing'
+
 if ((failures)); then
     echo "build.sh test-run function tests: $checks checks, $failures failed"
     exit 1

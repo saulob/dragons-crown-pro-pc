@@ -50,9 +50,10 @@ or moves your dish. If you take something a companion had planned, it chooses ag
 
 ## Leaderboards and results
 
-Food a companion served counts as assistance. After a camp where a companion served a dish, Combat Statistics and Boss
-Battle results of that session are marked as assisted and stay off the competitive boards. The feature only runs
-offline, so nothing from such a camp is part of Online Play or the Leaderboards.
+Food a companion served counts as assistance. Once a companion has served a dish at a camp, the Combat Statistics
+adventure and the Boss Battle attempt in progress are marked as assisted and stay off the competitive boards. The
+characters themselves get no permanent mark, so what they play afterwards can rank. With the option on but no dish
+served, nothing is marked. The feature only runs offline.
 
 ## Stop Cooking Timer
 

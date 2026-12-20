@@ -1,5 +1,34 @@
 #!/usr/bin/env bash
-# The CMake build tree of the Linux scripts: where it is and which toolchain it belongs to. Sourced, never run.
+# The toolchain of the Linux scripts and their CMake build tree: where it is and which toolchain it belongs to. Sourced,
+# never run.
+
+linux_compiler_works() { # compiler language standard
+    command -v -- "$1" > /dev/null && echo 'int main() { return 0; }' | "$1" "-std=$3" -x "$2" -fsyntax-only - > /dev/null 2>&1
+}
+
+# Sets and exports CC and CXX for C11 and C++20. A compiler the caller names (CC, CXX, or CMake's CMAKE_C_COMPILER and
+# CMAKE_CXX_COMPILER) is used or refused, never replaced; otherwise the first pair that works, clang first like build.sh.
+linux_find_compilers() {
+    local cc=${CC:-${CMAKE_C_COMPILER:-}} cxx=${CXX:-${CMAKE_CXX_COMPILER:-}} pair pairs=(clang:clang++ gcc:g++)
+    if [[ $cxx == *clang++* ]]; then
+        pairs=("${cxx/clang++/clang}:$cxx" "${pairs[@]}")
+    elif [[ $cxx == *g++* ]]; then
+        pairs=("${cxx/g++/gcc}:$cxx" "${pairs[@]}")
+    elif [[ $cc == *clang* ]]; then
+        pairs=("$cc:${cc/clang/clang++}" "${pairs[@]}")
+    elif [[ $cc == *gcc* ]]; then
+        pairs=("$cc:${cc/gcc/g++}" "${pairs[@]}")
+    fi
+    for pair in "${pairs[@]}"; do
+        if linux_compiler_works "${cc:-${pair%%:*}}" c c11 && linux_compiler_works "${cxx:-${pair#*:}}" c++ c++20; then
+            export CC="${cc:-${pair%%:*}}" CXX="${cxx:-${pair#*:}}"
+            return 0
+        fi
+    done
+    echo "ERROR: no C11 and C++20 compiler here: tried CC=${cc:-clang, gcc} and CXX=${cxx:-clang++, g++}." \
+        'Set CC and CXX to installed ones (docs/LINUX.md names the build environment).' >&2
+    return 1
+}
 
 # Inside ub-run a checkout builds in the work folder, so no other distribution shares its tree. The release mirror is
 # that work folder and keeps build/cmake/linux. launcher/paths.cpp recognises build/cmake/<name>/bin.

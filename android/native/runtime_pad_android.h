@@ -26,8 +26,8 @@ void runtime_pad_android_virtual_enabled(int enabled);
  * installed build supports it; otherwise the touchscreen is a PS4 touchpad. */
 void runtime_pad_android_direct_touch(int enabled);
 void runtime_pad_android_release(void);
-/* Player 1's buttons (PS4 bits) and left stick from every source, for the port's own menus; never taken by the game. */
-void runtime_pad_android_menu_state(uint32_t *buttons, uint8_t *left_x, uint8_t *left_y);
+/* Player 1-4's buttons (PS4 bits) and left stick from every source, for the port's own menus; never taken by the game. */
+void runtime_pad_android_menu_state(int player, uint32_t *buttons, uint8_t *left_x, uint8_t *left_y);
 /* Opens the Comms Wheel at player 1's next pad read, as its controller shortcut would (Android's game menu). */
 void runtime_pad_android_comms_open(void);
 /* PS4 bits held on player 1-4's own gamepad alone (0 without one): the controller Exit Game chord's input. */

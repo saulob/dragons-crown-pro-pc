@@ -324,6 +324,7 @@ function Invoke-ValidationStep([string]$Name, [string]$Group, [string]$File, [st
             $unsigned = [uint32]($code -band 0xFFFFFFFFL)
             $status = if ($code -eq 0) { 'passed' } elseif ($unsigned -ge [uint32]3221225472 -or $unsigned -eq [uint32]2147483651) { 'crashed' } else { 'failed' }
             $detail = Format-ExitCode $code
+            $step.Code = $code
         }
         $job.Process.Dispose()
         $v.Job = $null
@@ -379,6 +380,12 @@ function Format-ValidationTime([double]$Seconds) {
     return '{0:00}:{1:00}' -f $span.Minutes, $span.Seconds
 }
 
+# tools\test.ps1 ends with 3 and an INCOMPLETE line when nothing failed but a required part did not run: never a pass.
+function Get-IncompleteVerdict($Step, [string]$Status) {
+    if ($Status -ne 'failed' -or $Step.Code -ne 3) { return }
+    if ((Read-ValidationText $Step.Log) -match '(?m)^INCOMPLETE: ') { return @{ Status = 'incomplete'; Detail = 'required validation did not run; the reasons are at the end of its log' } }
+}
+
 # What is counted: every test result, and a step unless its own results already tell how it went.
 function Get-ValidationUnits {
     $all = $script:Validation.Results
@@ -401,7 +408,7 @@ function Get-ValidationTotals {
     return [ordered]@{
         passed = (Get-ValidationCount $units 'passed'); failed = (Get-ValidationCount $units 'failed')
         crashed = (Get-ValidationCount $units 'crashed'); timedOut = (Get-ValidationCount $units 'timeout')
-        skipped = (Get-ValidationCount $units 'skipped', 'not run'); blocked = (Get-ValidationCount $units 'blocked')
+        skipped = (Get-ValidationCount $units 'skipped', 'not run', 'incomplete'); blocked = (Get-ValidationCount $units 'blocked')
         stepsPassed = (Get-ValidationCount $steps 'passed'); stepsCompleted = $steps.Count; stepsPlanned = $v.Plan.Count
         groups = $groups.Count; groupsPassed = (Get-ValidationCount $groups 'passed')
     }
@@ -478,6 +485,23 @@ function Get-ValidationSource([string]$Name) {
     return ''
 }
 
+# One compile error fails every build and suite that contains the file: each place in the source once, with who reported it.
+function Get-ValidationCompileErrors($Results) {
+    $root = [regex]::Escape((Split-Path -Leaf $script:ValidationRepo))
+    $found = [ordered]@{}
+    foreach ($step in $Results) {
+        foreach ($failure in $step.Failures) {
+            $match = [regex]::Match($failure.Text, '((?:[A-Za-z]:)?[^\s:]+\.[A-Za-z]+):(\d+):\d+: (?:fatal )?error: (.+)$')
+            if (-not $match.Success) { continue }
+            $file = $match.Groups[1].Value -replace '\\', '/' -replace "^.*/$root/", ''
+            $key = "${file}:$($match.Groups[2].Value)"
+            if (-not $found.Contains($key)) { $found[$key] = [pscustomobject]@{ Place = $key; Message = $match.Groups[3].Value; Results = New-Object System.Collections.Generic.List[string] } }
+            if (-not $found[$key].Results.Contains($step.Name)) { $found[$key].Results.Add($step.Name) }
+        }
+    }
+    return @($found.Values)
+}
+
 function Get-ValidationErrorText($Step, [int]$Shown) {
     if ($Step.Failures.Count) {
         "  Errors: $(($Step.Failures | Measure-Object -Property Count -Sum).Sum) line(s)"
@@ -516,7 +540,7 @@ function Get-ValidationReport([string]$State, [int]$Shown = 100) {
         foreach ($result in $inGroup) {
             if ($collapse -and $result.Parent -and $result.Status -eq 'passed') { continue }
             $word = @{ passed = 'PASS'; failed = 'FAIL'; crashed = 'CRASH'; timeout = 'TIMEOUT'; blocked = 'BLOCKED'
-                       skipped = 'SKIPPED'; 'not run' = 'NOT RUN'; interrupted = 'INTERRUPTED' }[$result.Status]
+                       skipped = 'SKIPPED'; 'not run' = 'NOT RUN'; incomplete = 'INCOMPLETE'; interrupted = 'INTERRUPTED' }[$result.Status]
             $note = if ($result.Status -ne 'passed' -and $result.Detail) { " - $($result.Detail)" } else { '' }
             "  $(if ($result.Parent) { '  ' })$($result.Name): $word ($(Format-ValidationTime $result.Seconds))$note"
             foreach ($line in $result.Info) { "      $line" }
@@ -534,6 +558,12 @@ function Get-ValidationReport([string]$State, [int]$Shown = 100) {
     if ($totals.groups) { "Test groups: $($totals.groupsPassed) passed of $($totals.groups)" }
     'Passed: {0} | Failed: {1} | Crashed: {2} | Timed out: {3} | Skipped: {4} | Blocked: {5}' -f $totals.passed, $totals.failed,
         $totals.crashed, $totals.timedOut, $totals.skipped, $totals.blocked
+    $compile = @(Get-ValidationCompileErrors $v.Results)
+    if ($compile.Count) {
+        $unbuilt = @($units | Where-Object { $_.Status -eq 'blocked' -and $_.Detail -match 'did not build$' }).Count
+        "Distinct compile errors: $($compile.Count)$(if ($unbuilt) { "; $unbuilt blocked results only wait for a build without them" })"
+        foreach ($place in $compile) { "  $($place.Place): $($place.Message)"; "      in $($place.Results -join ', ')" }
+    }
     $done = @($v.Results | Where-Object { -not $_.Parent } | ForEach-Object { $_.Name })
     $pending = @($v.Plan | Where-Object { $done -notcontains $_ })
     if ($pending.Count -and $State -ne 'RUNNING') { "Never started: $($pending -join ', ')" }
@@ -574,6 +604,7 @@ function Write-ValidationFiles([string]$State) {
         title = $v.Title; command = $v.Command; commit = $v.Commit; result = $State; plan = @($v.Plan)
         seconds = [Math]::Round($v.Clock.Elapsed.TotalSeconds, 1); log = (Join-Path $v.Directory 'validation.log')
         totals = (Get-ValidationTotals)
+        compileErrors = @(Get-ValidationCompileErrors $v.Results | ForEach-Object { [ordered]@{ place = $_.Place; message = $_.Message; results = @($_.Results) } })
         steps = @($v.Results | ForEach-Object {
             [ordered]@{ name = $_.Name; stage = $_.Group; parent = $_.Parent; status = $_.Status; exitCode = $_.Code; seconds = $_.Seconds
                         detail = $_.Detail; info = @($_.Info); log = $_.Log; failures = @($_.Failures) } })
@@ -603,7 +634,7 @@ function Complete-Validation([switch]$Interrupted) {
     $done = @($v.Results | Where-Object { -not $_.Parent } | ForEach-Object { $_.Name })
     $state = if ($Interrupted) { 'INTERRUPTED' }
              elseif (Get-ValidationCount $units $script:ValidationBad) { 'FAILED' }
-             elseif (@($v.Plan | Where-Object { $done -notcontains $_ }).Count -or (Get-ValidationCount $units 'not run')) { 'INCOMPLETE' }
+             elseif (@($v.Plan | Where-Object { $done -notcontains $_ }).Count -or (Get-ValidationCount $units 'not run', 'incomplete')) { 'INCOMPLETE' }
              else { 'PASSED' }
     $v.Closed = $true
     Write-ValidationProgress -Force

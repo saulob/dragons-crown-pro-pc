@@ -19,7 +19,7 @@ $work = Join-Path $temp ('dcp-validation-tests-' + [guid]::NewGuid().ToString('N
 New-Item -ItemType Directory -Path $work | Out-Null
 $shell = (Get-Process -Id $PID).Path
 $previous = @{}
-foreach ($name in 'DCP_PROGRESS', 'GRADLE_USER_HOME', 'DCP_FAKE_PASSWORD', 'DCP_VALIDATION_CHILD', 'DCP_VALIDATION_SUITES', 'DCP_FAKE_BREAK', 'DCP_FAKE_NO_DEVICE') {
+foreach ($name in 'DCP_PROGRESS', 'GRADLE_USER_HOME', 'DCP_FAKE_PASSWORD', 'DCP_VALIDATION_CHILD', 'DCP_VALIDATION_SUITES', 'DCP_FAKE_BREAK', 'DCP_FAKE_TESTS', 'DCP_FAKE_NO_DEVICE') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 # The run that started this suite must not steer the simulated ones.
@@ -76,6 +76,43 @@ try {
     Check (-not $text.Contains('hello from one') -and -not $text.Contains([string][char]27)) 'the terminal gets no step output and no ANSI codes when redirected'
     $json = (Read-Text (Join-Path $logs 'latest\summary.json')) | ConvertFrom-Json
     Check ($json.result -eq 'PASSED' -and @($json.steps).Count -eq 2) 'summary.json lists the steps'
+
+    # One compile error in several builds (run_087 of 2026-12-20): one cause, named once with every result it stopped.
+    $leaf = Split-Path -Leaf $script:ValidationRepo
+    Start-Capture
+    Start-Validation 'Synthetic cause' 'test.ps1 -Synthetic' @('win', 'lin', 'apk', 'other') $false $logs
+    $null = Invoke-Synthetic 'win' "'S:/code/$leaf/launcher/a.cpp:18:31: error: no viable conversion from ''A'' (aka ''x'')'; exit 1"
+    $null = Invoke-Synthetic 'lin' "'/mnt/s/code/$leaf/launcher/a.cpp:18:31: error: no viable conversion from ''A'' (aka ''y'')'; exit 1" 120 'LINUX'
+    $null = Invoke-Synthetic 'apk' "'C/C++: S:/code/$leaf/launcher/a.cpp:18:31: error: no viable conversion'; 'S:/code/$leaf/native/b.c:5:9: error: undeclared'; exit 1" 120 'ANDROID'
+    Add-ValidationSkip 'other' 'WINDOWS' 'blocked' 'blocked: other did not build'
+    $null = Complete-Validation
+    $null = Stop-Capture
+    $summary = Read-Text (Join-Path $logs 'latest\summary.txt')
+    Check ($summary.Contains('Distinct compile errors: 2; 1 blocked results only wait for a build without them')) 'the same place in the source is one cause'
+    Check ($summary.Contains("  launcher/a.cpp:18: no viable conversion from 'A'") -and $summary.Contains('      in win, lin, apk') -and $summary.Contains('  native/b.c:5: undeclared')) 'a cause names the results it stopped'
+    Check ($summary.Contains('Passed: 0 | Failed: 3 | Crashed: 0 | Timed out: 0 | Skipped: 0 | Blocked: 1')) 'and every result still counts as it ended'
+    $json = (Read-Text (Join-Path $logs 'latest\summary.json')) | ConvertFrom-Json
+    Check (@($json.compileErrors).Count -eq 2 -and @($json.compileErrors[0].results).Count -eq 3) 'summary.json has the causes'
+
+    # Signing values set only in this window reach a build the validator starts, and stay out of its log.
+    $signing = [ordered]@{ ReleaseStoreFile = 'D:/fictitious/key.jks'; ReleaseStorePassword = 'fictitious-store-1'; ReleaseKeyAlias = 'fictitious'; ReleaseKeyPassword = 'fictitious-key-2' }
+    $tools = Join-Path $script:ValidationRepo 'tools'
+    try {
+        foreach ($name in $signing.Keys) { Set-Item "env:ORG_GRADLE_PROJECT_dcp$name" $signing[$name] }
+        Start-Capture
+        Start-Validation 'Synthetic signing' 'test.ps1 -Synthetic' @('signing') $false $logs
+        $step = Invoke-Synthetic 'signing' @"
+. '$tools\_android_signing.ps1'
+`$found = Get-ReleaseSigningSettings ''
+"names=`$(`$found.Values.Count) sources=`$(@(`$found.Sources.Values | Select-Object -Unique) -join ',')"
+"values `$(`$found.Values.Values -join ' ')"
+"@
+        $null = Complete-Validation
+        $null = Stop-Capture
+    } finally { foreach ($name in $signing.Keys) { Remove-Item "env:ORG_GRADLE_PROJECT_dcp$name" -ErrorAction SilentlyContinue } }
+    $log = Read-Text $step.Log
+    Check ($step.Status -eq 'passed' -and $log.Contains('names=4 sources=environment')) "a validated build resolves the four signing values: $log"
+    Check (-not $log.Contains('fictitious-store-1') -and -not $log.Contains('fictitious-key-2')) 'and the passwords are masked'
 
     # Independent failures, a crash, a timeout, a blocked step and large output.
     Start-Capture
@@ -399,6 +436,7 @@ function Invoke-AndroidDeviceDeploy($options) {
 `$id = `$args[0]
 `$rest = @(`$args | Select-Object -Skip 1)
 Add-Content -LiteralPath '$callLog' -Value "`$id `$(`$rest -join ' ')"
+if (`$id -eq 'tests' -and `$env:DCP_FAKE_TESTS) { '@@dcp-plan|1'; '@@dcp-result|windows|passed|1|synthetic tests|x|'; `$env:DCP_FAKE_TESTS; exit 3 }
 if (`$id -eq 'tests') { '@@dcp-plan|1'; '@@dcp-result|windows|passed|1|Android synthetic tests|x|'; exit 0 }
 if (`$id -ne 'android-build' -or `$rest -contains '-Check') { "ran `$id"; exit 0 }
 `$abi = if (`$rest -contains 'x86_64') { 'x86_64' } else { 'arm64-v8a' }
@@ -451,6 +489,15 @@ exit 0
     $all = Invoke-Orchestration $true ''
     Check ($all.Results['Windows build'] -eq 'passed' -and $all.Results['Linux build (WSL)'] -eq 'skipped' -and $all.Results['ARM64 Debug'] -eq 'passed' -and
         @($all.Calls | Where-Object { $_ -match '^tests -Full' }).Count -eq 1 -and -not $all.Results.ContainsKey('Android tests')) '-All runs Windows, the full tests and the Android builds once'
+    Check ($all.Code -eq 0 -and $all.Order[0] -eq 'Release signing') 'a whole run with nothing missing passes, and asked for the signing key before it built anything'
+    $env:DCP_FAKE_TESTS = 'INCOMPLETE: nothing failed, but part of the required validation did not run:'
+    $partial = Invoke-Orchestration $true ''
+    Check ($partial.Code -eq 2 -and $partial.Summary.StartsWith('DRAGON VALIDATION INCOMPLETE') -and $partial.Summary.Contains('Full tests (Windows and Linux): INCOMPLETE') -and
+        $partial.Results['ARM64 Debug'] -eq 'passed') 'tests that did not all run leave the whole run INCOMPLETE, never passed or failed'
+    $env:DCP_FAKE_TESTS = 'an assertion aborted the script'
+    $aborted = Invoke-Orchestration $true ''
+    Check ($aborted.Code -eq 1 -and $aborted.Results['Full tests (Windows and Linux)'] -eq 'failed') 'exit code 3 without its INCOMPLETE line is a failure'
+    $env:DCP_FAKE_TESTS = ''
     $real = Get-ProjectStepCommand (New-ProjectValidationContext $work $true $true) 'tests' @('-Full')
     Check ((($real.Arguments | Select-Object -Skip 4) -join ' ') -match 'tools.test\.ps1 -Full -StrictRegional -SkipLinux$') 'the official test script gets the run''s options'
     $noLinux = Invoke-Orchestration $true '' $false

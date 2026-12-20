@@ -525,14 +525,14 @@ static int performance_hints_requested(const char *settings_file) {
 /* The video core starts once per process, before imports are resolved: its GNM and VideoOut functions are then
  * ordinary host imports behind guest veneers. A Vulkan device it cannot use ends the process with the reason. */
 static int start_video_core(const DcpActiveGame *active, const char *user_dir, uint32_t sdk_version, uint32_t features,
-                            Out *o) {
+                            int surface_wait_ms, Out *o) {
     static int started = 0;
     if (started) {
         say(o, "STOP: the video core already ran in this process; return to the launcher and boot again\n");
         return -1;
     }
     set_milestone("video core", "waiting for the game surface");
-    if (!dcp_game_surface_wait(10000, &g_cancel_flag)) {
+    if (!dcp_game_surface_wait(surface_wait_ms, &g_cancel_flag)) {
         say(o, "STOP: no game surface (Boot game must run in the game screen)\n");
         return -1;
     }
@@ -723,6 +723,7 @@ static void *cancel_after_save(void *arg) {
     dcp_log("game boot: save shutdown: waited %llu ms, open save writes=%d, %s",
             (unsigned long long)(mono_ms() - started), runtime_file_save_writes(),
             still_busy ? "save still busy; stopping anyway (the next mount restores the previous save)" : "no save in progress");
+    runtime_exit_step();
     g_cancel_flag = 1;
     record_stop_common(STOP_CANCELLED,
                        __atomic_load_n(&g_exit_game, __ATOMIC_ACQUIRE) ? "Exit Game chosen on the title screen"
@@ -816,7 +817,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     char settings_file[4300];
     snprintf(settings_file, sizeof(settings_file), "%s/dcp.ini", user_dir);
     static DcpAndroidPatchPlan plan;
-    dcp_android_patches_plan(active.image_dir, active.app0, settings_file, user_dir, &plan);
+    dcp_android_patches_plan(active.image_dir, active.app0, settings_file, user_dir, &g_cancel_flag, &plan);
     say(o, "game build: %s%s\n", plan.known_build ? plan.build_key : "unknown",
         plan.known_build ? "" : " (no desktop profile: the shared patches stay off)");
 
@@ -931,7 +932,8 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     {
         uint64_t sdk = 0;
         if (b.procparam && b.procparam + 24 <= b.size) memcpy(&sdk, image + b.procparam + 16, sizeof(sdk));
-        if (start_video_core(&active, user_dir, (uint32_t)sdk, plan.gpu_features, o) != 0) goto cleanup;
+        const int surface_wait_ms = plan.surface_missing ? 0 : DCP_GAME_SURFACE_WAIT_MS;
+        if (start_video_core(&active, user_dir, (uint32_t)sdk, plan.gpu_features, surface_wait_ms, o) != 0) goto cleanup;
     }
 #endif
     set_milestone("resolving imports and relocations", "binding HLE veneers and native modules");
@@ -1224,6 +1226,10 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
                " rdx=0x%" PRIx64 " rcx=0x%" PRIx64 "\n",
             g_boot.fault_rsp, g_boot.fault_rbp, g_boot.fault_rax, g_boot.fault_rdi, g_boot.fault_rsi, g_boot.fault_rdx,
             g_boot.fault_rcx);
+#ifdef DCP_ANDROID_GPU
+        char game_context[192];
+        if (runtime_kraken_crash_context(game_context, sizeof(game_context))) say(o, "Crash context: %s\n", game_context);
+#endif
         break;
     }
     case STOP_GUEST_EXIT:

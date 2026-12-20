@@ -25,6 +25,7 @@ static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
 static RuntimeStopHandler stop_handler;
+static void (*_Atomic exit_step)(void);
 static const volatile int *cancel_flag;
 #ifdef __ANDROID__
 typedef struct {
@@ -41,6 +42,11 @@ int runtime_stop(const char *reason, int code) {
     if (!stop_handler) return 0;
     stop_handler(reason ? reason : "runtime stop", code);
     return guest_cpu_return_now(0);
+}
+void runtime_set_exit_step(void (*step)(void)) { atomic_store(&exit_step, step); }
+void runtime_exit_step(void) {
+    void (*step)(void) = atomic_load(&exit_step);
+    if (step) step();
 }
 void runtime_set_cancel_flag(const volatile int *flag) { cancel_flag = flag; }
 int runtime_is_cancelled(void) { return cancel_flag && *cancel_flag != 0; }
@@ -218,6 +224,7 @@ static ABI void guest_libc_exit(int status) {
     dcp_startup_phase("guest exit requested");
     printf("Runtime: guest requested exit(%d)\n", status);
     runtime_finalize(NULL);
+    runtime_exit_step();
     runtime_report();
     if (status == 0) runtime_log_mark_clean_exit();
     if (runtime_stop("guest requested exit", status)) return;

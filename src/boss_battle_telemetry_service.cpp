@@ -95,6 +95,8 @@ struct CharacterUpdate {
 
 // What the lobby has not accepted yet; nullopt when it is up to date or a save cannot be read now.
 std::optional<CharacterUpdate> PendingCharacters(const std::filesystem::path& dir, const std::string& account, bool* complete) {
+    *complete = false;
+    if (runtime_integrity_unwritten()) return std::nullopt;
     const character_sync::Snapshot snapshot = character_sync::ReadSnapshot(dir);
     *complete = snapshot.complete;
     if (!snapshot.complete || snapshot.characters.empty()) return std::nullopt;
@@ -242,14 +244,19 @@ extern "C" unsigned runtime_savedata_campaign(char* title, size_t title_size, ch
 extern "C" const char* runtime_file_user_dir(void);
 namespace {
 
-// Reading an integrity scans the saves and locks online_integrity.dat, too slow for the game thread's checkpoints and the
-// lobby pump: values are kept until a mark is written, another save is mounted, or kIntegrityTtlMs pass (the launcher
-// marks from another process).
+// Reading an integrity scans the saves, too slow for the game thread's checkpoints and the lobby pump: values are kept until
+// a cheat is used, the game saves, another save is mounted, or the files change (the launcher marks from another process),
+// looked at every kIntegrityTtlMs. One that could not be told is read again then.
 constexpr int64_t kIntegrityTtlMs = 30000;
+std::string FilesStamp() {
+    const char* user = runtime_file_user_dir();
+    return user ? character_sync::SavesStamp(PathFromUtf8(user)) : std::string();
+}
 struct IntegrityCache {
     std::mutex mutex;
     unsigned save = 0, marks = 0;
     int64_t expires = 0;
+    std::string files;
     std::map<std::string, int> flags;
 };
 IntegrityCache g_integrity_cache;
@@ -263,9 +270,12 @@ int Integrity(const std::string& id) {
     {
         std::lock_guard<std::mutex> hold(cache.mutex);
         if (cache.save != save || cache.marks != marks || now >= cache.expires) {
-            cache.flags.clear();
+            std::string files = FilesStamp();
+            if (cache.save != save || cache.marks != marks || cache.files != files) cache.flags.clear();
+            std::erase_if(cache.flags, [](const auto& known) { return known.second < 0; });
             cache.save = save;
             cache.marks = marks;
+            cache.files = std::move(files);
             cache.expires = now + kIntegrityTtlMs;
         }
         if (const auto known = cache.flags.find(id); known != cache.flags.end()) return known->second;
@@ -284,6 +294,7 @@ character_sync::RuntimeIdentity ResolveCombatIdentity(const std::string& native)
     static std::mutex mutex;
     static unsigned save = 0, epoch = 0;
     static int64_t expires = 0;
+    static std::string files;
     static std::map<std::string, character_sync::RuntimeIdentity> known;
     static std::set<std::string> reported;
     const unsigned mounted = runtime_savedata_campaign_marker(), current = g_identity_epoch.load();
@@ -291,8 +302,12 @@ character_sync::RuntimeIdentity ResolveCombatIdentity(const std::string& native)
     if (character_sync::LiveGeneration().empty()) return {};
     {
         std::lock_guard<std::mutex> hold(mutex);
-        if (save != mounted || epoch != current || now >= expires)
-            known.clear(), save = mounted, epoch = current, expires = now + kIntegrityTtlMs;
+        if (save != mounted || epoch != current || now >= expires) {
+            std::string seen = FilesStamp();
+            if (save != mounted || epoch != current || files != seen) known.clear();
+            std::erase_if(known, [](const auto& entry) { return entry.second.id.empty(); });
+            save = mounted, epoch = current, files = std::move(seen), expires = now + kIntegrityTtlMs;
+        }
         if (const auto found = known.find(native); found != known.end()) return found->second;
     }
     char title[16], dir[33];
@@ -572,10 +587,12 @@ void ResolveWaitingCombat(bool ended) {
 
 std::weak_ptr<boss_telemetry::Sender> g_stage_sender;
 std::string g_stage_account;
+std::unique_ptr<combat::StageKeeper> g_stage_keeper;
 
 void ResolveWaitingStages(bool ended) {
     const std::shared_ptr<boss_telemetry::Sender> sender = g_stage_sender.lock();
     if (!sender) return;
+    for (const BossBattleTelemetryStage& stage : g_stage_keeper->Retry(false)) sender->PublishStage(stage);
     const combat::ResolvedStages resolved = combat::ResolveWaitingStages(g_stage_dir, g_stage_account, ended);
     for (const BossBattleTelemetryStage& stage : resolved.named) {
         std::printf("Boss Battle Telemetry: stage %.8s belongs to a saved character now (integrity %s)\n", stage.id,
@@ -833,7 +850,7 @@ void CampaignSaving() {
     if (!boss_battle_session_active() && boss_battle_campaign_live(&slot)) character_sync::MoveLiveCampaign(slot);
 }
 
-// On the game's save thread: the totals are resolved on the game thread, which alone writes the records.
+// On the thread that settled the cheats: the totals are resolved on the game thread, which alone writes the records.
 void CampaignSaved() {
     g_identity_epoch.fetch_add(1);
     g_integrity_marks.fetch_add(1, std::memory_order_relaxed);
@@ -853,7 +870,10 @@ void FollowCampaign() {
         g_integrity_marks.fetch_add(1, std::memory_order_relaxed);
     }
     if (const uint32_t seconds = character_sync::LivePlayTime(); seconds) g_campaign_seconds.store(seconds, std::memory_order_relaxed);
-    if (g_campaign_saved.exchange(false) || began) {
+    // After another campaign began, once its cheats are settled too (CampaignSaved). A cheat the store does not hold yet
+    // would not be seen by what is resolved from the files.
+    if (g_campaign_saved.load() && !runtime_integrity_unwritten()) {
+        g_campaign_saved.store(false);
         ResolveWaitingCombat(false);
         ResolveWaitingStages(false);
     }
@@ -955,7 +975,8 @@ int LocalCharacterIntegrity() {
     return id ? ResultIntegrity(Integrity(*id), -1) : ResultIntegrity(std::nullopt, Integrity(""));
 }
 
-// A stage ended by a character the save does not name yet waits for it. A cheat during the stage already decides it.
+// A stage whose character's integrity cannot be told, as the save does not name it yet or the files cannot be read now, waits
+// for the next save. A cheat during the stage already decides it.
 bool HoldStage(const BossBattleTelemetryStage& stage) {
     if (stage.save_integrity >= 0 || stage.attempt_flags) return false;
     const uint64_t seats = g_party_seats.load(std::memory_order_relaxed);
@@ -963,13 +984,12 @@ bool HoldStage(const BossBattleTelemetryStage& stage) {
     const auto native = seats && party::ValidSlot(slot) ? SeatCharacter(seats, slot) : std::nullopt;
     auto campaign = character_sync::LiveCampaign();
     char title[16], dir[33];
-    if (!native || !campaign || !ResolveCombatIdentity(*native).id.empty() ||
-        !runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir)))
+    if (!native || !campaign || !runtime_savedata_campaign(title, sizeof(title), dir, sizeof(dir))) {
+        std::printf("Boss Battle Telemetry: stage %.8s has no known character; it is sent without one and does not rank\n", stage.id);
         return false;
+    }
     if (const uint32_t seconds = g_campaign_seconds.load(std::memory_order_relaxed)) campaign->play_time = seconds;
-    if (!combat::KeepWaitingStage(g_stage_dir, {g_stage_account, title, dir, *native, std::move(*campaign), stage, 0})) return false;
-    std::printf("Boss Battle Telemetry: stage %.8s waits for the save to name character %.8s\n", stage.id, native->c_str());
-    return true;
+    return g_stage_keeper->Keep({g_stage_account, title, dir, *native, std::move(*campaign), stage, 0});
 }
 
 void RecoverInterruptedAdventure() {
@@ -1139,6 +1159,16 @@ extern "C" int combat_statistics_party_integrity() {
     return flags;
 }
 
+// The stages still in memory cannot wait for another save: they are queued as they are.
+extern "C" void combat_statistics_service_exit() {
+    runtime_integrity_finish();
+    const std::shared_ptr<boss_telemetry::Sender> sender = g_stage_sender.lock();
+    if (!sender || !g_stage_keeper) return;
+    const std::vector<BossBattleTelemetryStage> refused = g_stage_keeper->Retry(true);
+    for (const BossBattleTelemetryStage& stage : refused) sender->PublishStage(stage);
+    if (!refused.empty()) sender->Settle();
+}
+
 extern "C" void boss_battle_telemetry_service_start(const char* settings_file, const char* user_dir, int share, int publish) {
     const std::filesystem::path dir = PathFromUtf8(user_dir && *user_dir ? user_dir : "user");
     const std::filesystem::path file = dir / boss_telemetry::kQueueFile;
@@ -1182,6 +1212,7 @@ extern "C" void boss_battle_telemetry_service_start(const char* settings_file, c
     if (publish) {
         g_stage_dir = dir;
         g_stage_account = std::to_string(identity.account);
+        g_stage_keeper = std::make_unique<combat::StageKeeper>(dir);
         g_stage_sender = sender;
         sender->SetStageHold(HoldStage);
         ResolveWaitingStages(true);

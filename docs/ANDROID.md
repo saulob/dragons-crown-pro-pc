@@ -1,6 +1,6 @@
 # Android (ARM64)
 
-Status: **experimental, first released in v2.0.0; 2.1.0 adds the bundled GPU drivers.** The Android port runs the game's own x86-64 code on ARM64 through
+Status: **experimental, first released in v2.0.0; 2.1.0 added the bundled GPU drivers.** The Android port runs the game's own x86-64 code on ARM64 through
 FEXCore (an embedded CPU translator), with the same PS4 runtime replacement, Vulkan video core, launcher, settings,
 saves and online client as the Windows and Linux builds. It is not a general emulator and does not emulate a PS4.
 
@@ -25,7 +25,7 @@ What is true of the current source, and what is not:
   compatibility and [troubleshooting](ANDROID_VULKAN.md#troubleshooting).
 - Desktop-only rows (window modes, Keyboard Player, Controller Assignment, OpenGL and Direct3D 11, overlay programs and the desktop
   updater) are not shown on Android.
-- The public APK is `io.github.dragonscrownpropc` ("Dragon's Crown Pro PC", versionCode 20100), signed with the
+- The public APK is `io.github.dragonscrownpropc` ("Dragon's Crown Pro PC", versionCode 20200), signed with the
   maintainer's release key; development builds are `io.github.dragonscrownpropc.dev` and keep their own data. Updating
   over an earlier install needs the same key ([ANDROID_BUILD.md](ANDROID_BUILD.md#release-identity-and-signing)).
 

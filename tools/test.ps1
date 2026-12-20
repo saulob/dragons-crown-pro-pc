@@ -23,9 +23,12 @@
   Prints every build and test line in the terminal. Without it the terminal shows one progress area and a report; the
   complete output is under build\logs\validation (latest\summary.txt, latest\validation.log).
 .PARAMETER Full
-  Runs the complete release and parity test matrix across all registered suites (for CODE REVIEW FINAL). Without -Full or a
+  Runs the complete release and parity test matrix across all registered suites (for CODE REVIEW FINAL), with every group the
+  focused selectors require on Windows and on Linux. Exit code 3 (INCOMPLETE) means that nothing failed but a required part
+  did not run; it is never a pass. Without -Full or a
   specific focused switch, tools\test.ps1 runs only the current default development focus. The Character Editor release
-  groups and the Linux groups run beside the other Windows groups.
+  groups and the Linux groups run beside the other Windows groups. The Linux scripts all use one UbuntuBuild build
+  (dcp/test), so they take turns.
 .PARAMETER FullSequential
   The same groups as -Full, strictly one after another and with the Character Editor groups in one process: the diagnostic
   fallback when a failure could come from groups running side by side.
@@ -260,8 +263,8 @@
   separators and row spacing, sidebar in English and Portuguese, page navigation, DCP-RFWKVY renderer, shared source) as GROUP|launcher-*|PASS or
   FAIL. tests\launcher_gate_tests.ps1 adds the static groups: source hygiene (with git diff --check), the TRG patch chain
   applied to a scratch clone of the pinned revision and compared with the checkout the tests read, a syntax-only compile of
-  the launcher sources with the build's own warning flags (zero warnings), and the portable sources compiled with g++ in
-  WSL. A group that prints nothing is a FAIL; only a missing WSL reports SKIPPED. The checks are geometric and structural: no
+  the launcher sources with the build's own warning flags (zero warnings); the step "Linux launcher syntax" compiles the
+  portable ones in WSL. A group that prints nothing is a FAIL; only a missing WSL reports SKIPPED. The checks are geometric and structural: no
   window, no screenshots, no pixel comparison. How the launcher looks stays a manual check.
 
   Public endpoint: dcp-online-hle-tests also runs the game's endpoint report against that lobby acting as a public one, which
@@ -296,7 +299,7 @@ if ($AndroidAll -or $All) {
     exit (Invoke-ProjectValidation $context ([bool]$All) $showVerbose)
 }
 if (-not ($env:DCP_VALIDATION_CHILD -or $env:CI -or $showVerbose)) {
-    exit (Invoke-CompactScript $PSCommandPath $PSBoundParameters 'Tests' 'Tests' 'WINDOWS' 'tests.log')
+    exit (Invoke-CompactScript $PSCommandPath $PSBoundParameters 'Tests' 'Tests' 'WINDOWS' 'tests.log' -Judge ${function:Get-IncompleteVerdict})
 }
 # Only this run reports to the validation run: a test that starts its own test runner does not.
 if ($env:DCP_VALIDATION_SUITES) {
@@ -349,7 +352,7 @@ function Get-Node {
     return $node.Source
 }
 
-$requiredEditorGroups = 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-wizard-hood', 'editor-looks',
+$requiredEditorGroups = 'editor-save-crc', 'editor-save-parse', 'editor-save-write', 'editor-isolation', 'editor-apply-discard', 'editor-identity', 'editor-appearance-store', 'editor-wizard-hood', 'editor-looks',
                         'editor-art', 'editor-localization', 'editor-ui-model', 'appearance-translation', 'editor-real-save', 'editor-real-art', 'editor-real-hooks',
                         'editor-real-overlay', 'editor-real-parts', 'editor-real-poses'
 
@@ -473,7 +476,8 @@ function Show-EditorValidation($Windows, $Linux, [string]$LinuxReason, [bool]$Wi
     $parity
 }
 
-# Loopback only: the repository's development lobby, in memory, on a free port. Ready means its HTTP health answer came back.
+# Loopback only: the repository's development lobby, in memory, on a free port, ended with this script. Ready means its HTTP
+# health answer came back with its own process id.
 function Start-DevLobby([string]$Name = 'lobby') {
     $node = Get-Node
     if (-not $node) { return [pscustomobject]@{ Url = ''; Process = $null; Skip = 'Node.js 22.13 or later was not found'; Error = ''; Files = @() } }
@@ -485,7 +489,7 @@ function Start-DevLobby([string]$Name = 'lobby') {
     $files = @("$stem.out", "$stem.err")
     $server = Join-Path $script:RepoRoot 'server\lobby\local\server.js'
     $process = Start-Process -FilePath $node -WindowStyle Hidden -PassThru -RedirectStandardOutput $files[0] -RedirectStandardError $files[1] `
-        -ArgumentList @('--no-warnings', "`"$server`"", '--host', '127.0.0.1', '--port', $port, '--db', ':memory:', '--test-observed-address')
+        -ArgumentList @('--no-warnings', "`"$server`"", '--host', '127.0.0.1', '--port', $port, '--db', ':memory:', '--test-observed-address', '--exit-with-parent', $PID)
     $url = "ws://127.0.0.1:$port/"
     $lobby = [pscustomobject]@{ Url = ''; Process = $process; Skip = ''; Error = ''; Files = $files }
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -496,7 +500,7 @@ function Start-DevLobby([string]$Name = 'lobby') {
         }
         try {
             $health = (Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json
-            if ("$($health.service)" -like 'dcp-lobby*') {
+            if ("$($health.service)" -like 'dcp-lobby*' -and $health.pid -eq $process.Id) {
                 $lobby.Url = $url
                 return $lobby
             }
@@ -519,7 +523,7 @@ function Start-LinuxLobbyBridge($Lobby) {
     $bridge.Files = @("$stem.out", "$stem.err")
     $script = Join-Path $script:RepoRoot 'tools\lobby_wsl_bridge.js'
     $bridge.Process = Start-Process -FilePath $node -WindowStyle Hidden -PassThru -RedirectStandardOutput $bridge.Files[0] -RedirectStandardError $bridge.Files[1] `
-        -ArgumentList @('--no-warnings', "`"$script`"", '--lobby-port', $lobbyPort, '--distro', $target.Distro, '--relay', "$($target.Root)/tools/lobby_wsl_relay.py")
+        -ArgumentList @('--no-warnings', "`"$script`"", '--lobby-port', $lobbyPort, '--distro', $target.Distro, '--script', "$($target.Root)/tools/lobby_wsl_relay.py", '--parent', $PID)
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while ([DateTime]::UtcNow -lt $deadline) {
         $ready = @(Get-Content -LiteralPath $bridge.Files[0] -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^READY port=(\d+)$' } | Select-Object -First 1
@@ -551,6 +555,7 @@ function Invoke-WorkerTests([string[]]$Suites = @('*')) {
 # The distribution and the repository's path in it, looked up once per run.
 $script:LinuxTarget = $null
 $script:LinuxLobbyUrl = ''
+$script:MissingImages = @()
 function Get-LinuxTarget {
     if ($script:LinuxTarget) { return $script:LinuxTarget }
     $target = [pscustomobject]@{ Distro = ''; Root = ''; Skip = '' }
@@ -565,18 +570,22 @@ function Get-LinuxTarget {
     return $target
 }
 
+# ub-run refuses a second build of one project and configuration, and every Linux test script enters as dcp/test.
+$script:LinuxTestBuild = 'the UbuntuBuild dcp/test build'
+
 function Get-LinuxScriptCommand([string]$Script, [string[]]$Options = @()) {
     $target = Get-LinuxTarget
     if ($target.Skip) { return Skipped $target.Skip }
-    [pscustomobject]@{ Skip = ''; File = 'wsl.exe'; Arguments = @('-d', $target.Distro, '--exec', 'bash', "$($target.Root)/tools/$Script", $target.Root) + $Options }
+    [pscustomobject]@{ Skip = ''; File = 'wsl.exe'; Arguments = @('-d', $target.Distro, '--exec', 'bash', "$($target.Root)/tools/$Script", $target.Root) + $Options; Resource = $script:LinuxTestBuild }
 }
 
 function Get-LinuxBuildCommand([string]$Option) {
     $target = Get-LinuxTarget
     if ($target.Skip) { return Skipped $target.Skip }
     $jobs = $(if ($FullSequential) { 'DCP_TEST_JOBS=1 ' } else { '' }) + $(if ($StrictRegional) { 'DCP_STRICT_REGIONAL=1 ' } else { '' }) +
-        $(if ($Option -eq '--character-integrity' -and $script:LinuxLobbyUrl) { "DCP_TEST_LOBBY=$($script:LinuxLobbyUrl) " } else { '' })
-    [pscustomobject]@{ Skip = ''; File = 'wsl.exe'
+        $(if ($Option -in '--character-integrity', '--test-only' -and $script:LinuxLobbyUrl) { "DCP_INTEGRITY_LOBBY=$($script:LinuxLobbyUrl) " } else { '' }) +
+        $(if ($Full -and -not $script:MissingImages) { 'DCP_REQUIRE_IMAGES=1 ' } else { '' })
+    [pscustomobject]@{ Skip = ''; File = 'wsl.exe'; Resource = $script:LinuxTestBuild
                        Arguments = @('-d', $target.Distro, '--exec', 'bash', '-c', "cd '$($target.Root)' && ${jobs}DCP_VALIDATION_CHILD=1 DCP_TEST_PROGRESS=1 bash tools/build.sh $Option 2>&1") }
 }
 
@@ -591,12 +600,15 @@ if ($RecompLauncher) {
     & (Join-Path $buildDir 'bin\dcp-update-tests.exe')
     if ($LASTEXITCODE -ne 0) { Stop-Tool 'Updater tests failed' }
     $python = if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }
-    & $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')
+    if (-not (Get-Command $python -ErrorAction SilentlyContinue)) { Stop-Tool "Manifest tests need Python ($python was not found)" }
+    $manifestLines = @(& $python -B (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py') 2>&1 | ForEach-Object { Write-Host "$_"; "$_" })
     if ($LASTEXITCODE -ne 0) { Stop-Tool 'Manifest tests failed' }
+    $manifestGroup = Test-RequiredGroup $manifestLines 'GROUP|recomplauncher-manifest|PASS'
+    if (-not $manifestGroup.Ok) { Stop-Tool "Manifest tests: $($manifestGroup.Message)" }
     $linux = Get-LinuxBuildCommand '--recomplauncher'
     if ($linux.Skip) {
-        Write-Host "Linux RecompLauncher tests skipped ($($linux.Skip))" -ForegroundColor Yellow
-        exit 0
+        Write-Host "INCOMPLETE: Linux RecompLauncher tests did not run ($($linux.Skip))" -ForegroundColor Yellow
+        exit 3
     }
     & $linux.File @($linux.Arguments)
     if ($LASTEXITCODE -ne 0) { Stop-Tool 'Linux RecompLauncher tests failed (WSL: tools/build.sh --recomplauncher)' }
@@ -649,6 +661,20 @@ function Invoke-ExecutableIdentityParity {
     if (-not $py) { return Skipped 'python is not installed' }
     $r = Invoke-Native $py.Source @((Join-Path $script:RepoRoot 'tests\executable_identity_parity_tests.py')) $true $script:RepoRoot
     @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+}
+
+# PASS needs every test: the script prints its GROUP line only when none was skipped.
+function Invoke-ManifestTests {
+    $py = Get-Command $(if ($env:DCP_RECOMPLAUNCHER_PYTHON) { $env:DCP_RECOMPLAUNCHER_PYTHON } else { 'python' }) -ErrorAction SilentlyContinue
+    if (-not $py) { return Skipped 'python is not installed' }
+    $r = Invoke-Native $py.Source @('-B', (Join-Path $script:RepoRoot 'tests\recomplauncher_manifest_tests.py')) $true $script:RepoRoot
+    @{ Code = $r.Code; Lines = @($r.Lines) + @($r.Hidden); Hidden = @(); Skip = '' }
+}
+
+# The research images the cooking and aspect ratio suites check real executables with: what is missing here.
+function Get-MissingImages {
+    $folder = Join-Path $script:RepoRoot 'build\research\archaeology\img'
+    return @('us100', 'ru101', 'jp100', 'jp102', 'jp103', 'hk100' | ForEach-Object { "$_.img" } | Where-Object { -not (Test-Path -LiteralPath (Join-Path $folder $_) -PathType Leaf) })
 }
 
 function Invoke-CookingRecipeTables {
@@ -840,14 +866,17 @@ $requiredSuites = 'dcp-build-parity-tests', 'dcp-boss-battle-tests', 'dcp-boss-b
 $supportedBuilds = 'CUSA10454 1.00 USA', 'CUSA10454 1.01 USA', 'CUSA07001 1.00 Japan', 'CUSA07001 1.02 Japan', 'CUSA07001 1.03 Japan',
                    'CUSA10209 1.00 Asia/Hong Kong', 'CUSA10209 1.02 Asia/Hong Kong', 'CUSA10487 1.03 Europe'
 
+$linuxLauncherSyntax = Test-Step 'Linux launcher syntax (WSL: syntax-only compile of the portable launcher sources, startup logic run; skipped without WSL)' `
+    -Command { Get-LinuxScriptCommand 'test-linux-launcher.sh' } -Key 'Linux launcher syntax (WSL)' -Lane 'linux' -Nominal 60
 $tests = @(
     (Test-Step 'Windows memory tests (sparse backing, commitment, aliases, release)' 'dcp-memory-windows-tests'),
     (Test-Step 'launcher tests (profiles, install, update archives, languages, prompts, settings, and the launcher UI groups: icons, licenses, header art, DPI layout, scrollbar gutter, separators, sidebar, navigation, renderer, Online page)' 'dcp-launcher-tests' -Parity -Capture),
     (Test-Step 'launcher startup without Vulkan (G8K2W: renderer fallback, recovery option, Vulkan probe scenarios, graphics card list; issue #109: interrupted renderer start)' 'dcp-launcher-startup-tests'),
-    (Test-Step 'launcher static gate (source hygiene, TRG patch chain, compiler warnings, Windows and Linux syntax-only compiles)' -Script 'tests\launcher_gate_tests.ps1' -Capture `
-        -Arguments (@('-BuildDir', $buildDir) + @(if ($SkipLinux) { '-SkipLinux' }))),
+    (Test-Step 'launcher static gate (source hygiene, TRG patch chain, compiler warnings, Windows syntax-only compiles)' -Script 'tests\launcher_gate_tests.ps1' -Capture `
+        -Arguments @('-BuildDir', $buildDir)),
     (Test-Step 'PT-BR localization checks (ptbr.py selftest, validate, parity)' -Block { Invoke-PtBrLocalizationChecks } -Capture -Key 'PT-BR localization checks'),
     (Test-Step 'PT-BR manual visual checks (visual_assets.py validate --manuals-only, manual_repairs.py check)' -Block { Invoke-PtBrManualVisualChecks } -Capture -Key 'PT-BR manual visual checks'),
+    (Test-Step 'RecompLauncher manifest tests (official schema, settings, saves, package layout, the published updaters on both manifests)' -Block { Invoke-ManifestTests } -Capture -Key 'RecompLauncher manifest tests'),
     (Test-Step 'unsupported-build diagnostics tests (direct package analysis, one-shot report, loader validators, edge cases)' 'dcp-build-diagnostics-tests' -Parity),
     (Test-Step 'canonical executable identity tests (SELF/ELF equivalence, mutations, security, installer, cache, headless CLI)' 'dcp-executable-identity-tests' -Parity),
     (Test-Step 'canonical executable identity Python parity (scripts/ps4_module.py fingerprints, profile table)' -Block { Invoke-ExecutableIdentityParity } -Capture -Key 'Executable identity Python parity'),
@@ -990,6 +1019,7 @@ $tests = @(
     (Test-Step 'online tests (JSON, identity, STUN, peer transport, relay fallback, mixed rooms, failure paths, Connection test; binary WebSocket against a loopback lobby)' 'dcp-net-tests' -Capture -Quiet -Lobby -Timing),
     (Test-Step 'online build tests (every supported build''s online imports, structural relay parity, one lobby game, cheat lock)' 'dcp-online-builds-tests' -Parity -Capture -Quiet -Lobby),
     (Test-Step 'Worker tests (node --test: lobby protocol, relay routing, limits, cleanup, compatibility)' -Block { Invoke-WorkerTests } -Key 'Worker tests (node --test)'),
+    $linuxLauncherSyntax,
     (Test-Step 'Linux network tests (WSL: POSIX WebSocket, the same net tests; skipped without WSL)' -Command { Get-LinuxScriptCommand 'test-linux-net.sh' } `
         -Key 'Linux network tests (WSL)' -Lane 'linux' -Nominal 180),
     (Test-Step 'Linux gate (WSL: tools/build.sh --test-only, headless tests; skipped without WSL)' -Command { Get-LinuxBuildCommand '--test-only' } `
@@ -1041,7 +1071,8 @@ $defaultFocusGroups = [ordered]@{
     'dcp-online-hle-tests' = @('GROUP|appearance|PASS')
     'Android package validator tests' = @('PASS  Android launcher: the project icons are the official artwork, embedded like the page icons and never fetched')
 }
-$useDefaultFocus = -not ($Full -or $BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $CharacterHighlight -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $Cooking -or $AspectRatio -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix)
+function Test-SelectorGiven { return [bool]($BossBattleOnline -or $BossBattleTelemetry -or $Leaderboards -or $EarlyStorySession -or $LauncherRenderer -or $HeadlessCli -or $LauncherLobby -or $DriverPage -or $CharacterHighlight -or $GameInstall -or $EditorTranslation -or $EditorRelease -or $SavePage -or $AppearanceStore -or $AppearancePoses -or $CharacterIntegrity -or $InventoryEditor -or $GamescopePacing -or $NativeHighRefreshRate -or $VulkanCompatibility -or $TouchscreenMode -or $KeyboardPlayer -or $BuildParity -or $AiCooking -or $Cooking -or $AspectRatio -or $VoiceLanguage -or $StartupBoots -or $AndroidTests -or $FullValidationFix) }
+$useDefaultFocus = -not ($Full -or (Test-SelectorGiven))
 $voiceLanguageSuites = @('dcp-voice-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests', 'dcp-build-diagnostics-tests')
 $bossBattleOnlineSuites = 'dcp-boss-battle-visitor-lifecycle-tests', 'dcp-boss-battle-handoff-tests', 'dcp-boss-battle-early-story-handoff-tests', 'dcp-boss-battle-online-tests', 'dcp-boss-battle-tests',
                           'dcp-boss-battle-menu-tests', 'dcp-early-story-tests', 'dcp-feature-sites-tests', 'dcp-build-parity-tests'
@@ -1056,7 +1087,7 @@ $driverPageSuites = @('dcp-launcher-tests')
 $characterHighlightSuites = @('dcp-character-highlight-tests')
 $fullValidationFixSuites = @('dcp-character-integrity-tests', 'dcp-incident-tests')
 $fullValidationFixTests = @('dcp-character-integrity-tests', 'dcp-incident-tests', 'tests\launcher_gate_tests.ps1', 'tests\angle_dependency_tests.ps1',
-                            'tests\test_runner_tests.ps1', 'validation report tests')
+                            'Linux launcher syntax (WSL)', 'tests\test_runner_tests.ps1', 'validation report tests')
 $startupBootsBuildTargets = @('dragons_crown_pro')
 $gameInstallBuildTargets = @('dcp-game-install-tests', 'dcp-executable-identity-tests', 'launcher/CMakeFiles/dcp_launcher.dir/launcher.cpp.obj')
 $editorTranslationSuites = @('dcp-save-editor-tests')
@@ -1096,7 +1127,7 @@ $characterIntegrityGroups = @('dcp-65hd6c', 'dcp-n22gtm', 'dcp-5c97ny', 'slot-di
 # The groups the other suites of the selector must print, on Windows and on Linux: a group that is missing fails the run.
 $characterIntegritySuiteGroups = [ordered]@{
     'dcp-cheats-tests' = @('GROUP|online-integrity-cheat-use|PASS', 'GROUP|online-integrity-cheat-benefits|PASS')
-    'dcp-savedata-tests' = @('GROUP|runtime-integrity-benefits|PASS')
+    'dcp-savedata-tests' = @('GROUP|runtime-integrity-benefits|PASS', 'GROUP|runtime-integrity-threads|PASS')
     'dcp-cooking-timer-tests' = @('GROUP|cooking-timer-integrity|PASS', 'GROUP|cooking-timer|PASS')
     'dcp-save-editor-tests crc' = @('GROUP|editor-save-crc|PASS')
 }
@@ -1132,6 +1163,26 @@ $buildParityGroups = [ordered]@{
     'dcp-inventory-editor-tests localization' = 'GROUP|inventory-localization|PASS'
     'dcp-save-editor-tests localization' = 'GROUP|editor-localization|PASS'
     'build parity production compile' = 'GROUP|build-parity-compile|PASS'
+}
+# What -Full requires on Windows and in the Linux gate, over the selectors' own lists: a group that is missing fails the run.
+function Get-FullGroups([bool]$WindowsLobby, [bool]$LinuxLobby) {
+    $integrity = @($characterIntegrityGroups + 'hello' | ForEach-Object { "GROUP|integrity-$_|PASS" })
+    $worker = @($characterIntegrityLobbyGroups | ForEach-Object { "GROUP|integrity-$_|PASS" })
+    $windows = [ordered]@{ 'dcp-character-integrity-tests' = $integrity }
+    foreach ($table in $characterIntegritySuiteGroups, $vulkanCompatibilityGroups) {
+        foreach ($key in $table.Keys) { if ($key -notlike '* crc') { $windows[$key] = $table[$key] } }
+    }
+    $windows['dcp-true-aspect-tests'] = @($aspectRatioGroups | ForEach-Object { "GROUP|true-aspect-$_|PASS" })
+    $windows['dcp-save-page-tests'] = $savePageGroups
+    $windows['dcp-inventory-editor-tests'] = @('GROUP|inventory-localization|PASS')
+    $windows['dcp-launcher-tests'] = @('GROUP|launcher-build-profiles|PASS', 'GROUP|launcher-online-page|PASS', 'GROUP|launcher-true-aspect|PASS')
+    $windows['dcp-build-parity-tests'] = @('GROUP|parity-contract|PASS')
+    $windows['RecompLauncher manifest tests'] = @('GROUP|recomplauncher-manifest|PASS')
+    $linux = @($windows.Values | ForEach-Object { $_ })
+    if ($WindowsLobby) { $windows['dcp-character-integrity-tests'] = $integrity + $worker }
+    $windows['production compile'] = @('GROUP|release-compile|PASS')
+    $windows['Linux gate (WSL)'] = $linux + @(if ($LinuxLobby) { $worker })
+    return $windows
 }
 if ($VoiceLanguage) {
     $tests = @(
@@ -1182,8 +1233,7 @@ if ($VoiceLanguage) {
     $tests = @(
         (Test-Step 'headless command interface (dcp-launcher-tests headless: --install, --check-game, skipped-launcher patches)' 'dcp-launcher-tests' -Capture `
             -Key 'dcp-launcher-tests headless' -Arguments @('headless')),
-        (Test-Step 'Linux launcher syntax (WSL: g++ -fsyntax-only on the portable launcher sources; skipped without WSL)' -Command { Get-LinuxScriptCommand 'test-linux-launcher.sh' } `
-            -Key 'Linux launcher syntax (WSL)' -Nominal 30)
+        $linuxLauncherSyntax
     )
     $requiredSuites = $headlessCliSuites
 } elseif ($LauncherLobby) {
@@ -1420,6 +1470,15 @@ if ($VoiceLanguage) {
     $requiredSuites = $androidTestSuites
 } elseif ($Full) {
     Sync-GpuDependencies
+    $script:MissingImages = @(Get-MissingImages)
+    $fullGroups = Get-FullGroups $true $true
+    foreach ($test in $tests) {
+        if ($fullGroups.Contains((Get-TestName $test))) { $test.Capture = $true }
+        if ($test.Exe -in 'dcp-ai-cooking-tests', 'dcp-cooking-timer-tests', 'dcp-true-aspect-tests' -and -not $script:MissingImages) { $test.Arguments = @('--require-images') }
+    }
+    $tests = @($tests | Where-Object { $_.Key -ne 'touchscreen production compile' }) + @(
+        Test-Step 'production sources of every focused selector (object compile with the build flags, zero warnings, nothing linked)' -Script 'tests\touchscreen_compile_tests.ps1' -Capture `
+            -Key 'production compile' -Arguments @('-BuildDir', $buildDir, '-Group', 'release') -Nominal 240)
 } else {
     $tests = @(
         ($tests | Where-Object { $defaultFocusSuites -contains $_.Exe -and -not $_.Key })
@@ -1485,6 +1544,8 @@ $linuxBridge = $null
 $lobbyProblem = ''
 $lobbySkip = ''
 $linuxLobbySkip = ''
+$groupProblems = $null
+$fullTail = $Full -and -not (Test-SelectorGiven)
 $finishedRun = $false
 $mode = if ($FullSequential) { 'full-sequential' } elseif ($Full) { 'full' } elseif ($useDefaultFocus) { 'default' } else { @($PSBoundParameters.Keys | Where-Object { $_ -notin 'SkipLinux', 'Verbose' -and $PSBoundParameters[$_] })[0] }
 $parallel = $Full -and -not $FullSequential
@@ -1522,7 +1583,7 @@ try {
             $lobbySkip = $lobby.Skip
             Write-Host "SKIPPED: the lobby-backed tests need a development lobby ($lobbySkip)." -ForegroundColor Yellow
         }
-        if ($CharacterIntegrity -and $lobby.Url) {
+        if (($CharacterIntegrity -or $Full) -and -not $SkipLinux -and $lobby.Url) {
             $linuxLobby = Start-DevLobby 'lobby-linux'
             if ($linuxLobby.Url) { $linuxBridge = Start-LinuxLobbyBridge $linuxLobby }
             else { $linuxBridge = [pscustomobject]@{ Url = ''; Process = $null; Files = @(); Skip = $linuxLobby.Skip; Error = $linuxLobby.Error } }
@@ -1530,8 +1591,7 @@ try {
                 $script:LinuxLobbyUrl = $linuxBridge.Url
                 Write-Host "Linux tests reach their own development lobby through the WSL bridge at $($linuxBridge.Url) (pid $($linuxBridge.Process.Id))."
             } elseif ($linuxBridge.Error) {
-                $lobbyProblem = $linuxBridge.Error
-                Write-Host "FAILED: $lobbyProblem" -ForegroundColor Red
+                Write-Host "FAILED: $($linuxBridge.Error)" -ForegroundColor Red
                 $failed.Add('Linux development lobby bridge')
             } else {
                 $linuxLobbySkip = $linuxBridge.Skip
@@ -1541,6 +1601,10 @@ try {
     }
     Invoke-TestList $tests $parallel
     $finishedRun = $true
+    if ($fullTail) {
+        $groupProblems = @(Add-RequiredGroupFailures (Get-FullGroups (-not $lobbySkip) (-not $linuxLobbySkip -and -not $lobbySkip)) $captured $failed $exitCodes $skipped $vulkanCompatibilityGroups['dcp-vulkan-compat-gpu-tests'])
+        Sync-ProgressFailures $script:Progress $failed
+    }
 } finally {
     Stop-LiveNative
     if ($null -ne $previousJobs) { $env:DCP_TEST_JOBS = $previousJobs } else { Remove-Item Env:\DCP_TEST_JOBS -ErrorAction SilentlyContinue }
@@ -1696,7 +1760,7 @@ if ($SavePage) {
             $verdict = Test-RequiredGroup $captured[$key] $group
             if (-not $verdict.Ok) {
                 Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
-                if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+                if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
             }
         }
     }
@@ -1715,7 +1779,7 @@ if ($AppearanceStore) {
         $verdict = Test-RequiredGroup $captured[$key] $appearanceStoreGroups[$key]
         if (-not $verdict.Ok) {
             Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     Write-Host ''
@@ -1734,7 +1798,7 @@ if ($AppearancePoses) {
             $verdict = Test-RequiredGroup $captured[$key] $group
             if (-not $verdict.Ok) {
                 Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
-                if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+                if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
             }
         }
     }
@@ -1766,7 +1830,7 @@ if ($CharacterIntegrity) {
     foreach ($key in $required.Keys) {
         foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped)) {
             Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
-            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if ($problem.Fails) { Add-GroupFailure $failed $key $problem.Text }
         }
     }
     $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
@@ -1806,7 +1870,7 @@ if ($TouchscreenMode) {
     foreach ($key in $touchscreenGroups.Keys) {
         if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($touchscreenGroups[$key]) })) {
             Write-Host "FAIL: $key did not print $($touchscreenGroups[$key])" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     Write-Host ''
@@ -1841,7 +1905,7 @@ if ($KeyboardPlayer) {
         $line = $group[1]
         if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($line) })) {
             Write-Host "FAIL: $key did not print $line" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     Write-Host ''
@@ -1856,7 +1920,7 @@ if ($BuildParity) {
     foreach ($key in $buildParityGroups.Keys) {
         if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($buildParityGroups[$key]) })) {
             Write-Host "FAIL: $key did not print $($buildParityGroups[$key])" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     Write-Host ''
@@ -1887,7 +1951,7 @@ if ($AiCooking) {
     foreach ($key in $aiCookingGroups.Keys) {
         if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($aiCookingGroups[$key]) })) {
             Write-Host "FAIL: $key did not print $($aiCookingGroups[$key])" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     $cookingLines = @($captured['dcp-ai-cooking-tests'])
@@ -1934,7 +1998,7 @@ if ($Cooking) {
     foreach ($key in $cookingGroups.Keys) {
         if (-not (@($captured[$key]) | Where-Object { "$_".StartsWith($cookingGroups[$key]) })) {
             Write-Host "FAIL: $key did not print $($cookingGroups[$key])" -ForegroundColor Red
-            if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
         }
     }
     Write-Host ''
@@ -1977,7 +2041,7 @@ if ($AspectRatio) {
     foreach ($key in $required.Keys) {
         foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped)) {
             Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
-            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if ($problem.Fails) { Add-GroupFailure $failed $key $problem.Text }
         }
     }
     $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
@@ -2036,7 +2100,7 @@ if ($VulkanCompatibility) {
     foreach ($key in $required.Keys) {
         foreach ($problem in @(Get-GroupProblems $key $required[$key] $captured[$key] $failed $skipped $hardware)) {
             Write-Host $problem.Text -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' })
-            if ($problem.Fails -and -not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+            if ($problem.Fails) { Add-GroupFailure $failed $key $problem.Text }
         }
     }
     $blockedNames = @($tests | ForEach-Object { Get-TestName $_ } | Where-Object { Test-Blocked $_ })
@@ -2107,7 +2171,7 @@ if ($useDefaultFocus) {
             $verdict = Test-RequiredGroup $captured[$key] $group
             if (-not $verdict.Ok) {
                 Write-Host "FAIL: $key $($verdict.Message)" -ForegroundColor Red
-                if (-not $failed.Contains($key)) { $failed.Add($key); $exitCodes[$key] = 1 }
+                if (-not $failed.Contains($key)) { Add-GroupFailure $failed $key }
             }
         }
     }
@@ -2117,7 +2181,7 @@ if ($useDefaultFocus) {
     foreach ($test in $tests) {
         $name = Get-TestName $test
         if ($name -like 'Linux *') { continue }
-        $status = if (Test-Blocked $name) { "BLOCKED ($($skipped[$name]))" } elseif ($skipped.ContainsKey($name)) { "SKIPPED ($($skipped[$name]))" } elseif ($failed.Contains($name)) { "FAIL ($(Format-ExitCode $exitCodes[$name]))" } else { 'PASS' }
+        $status = if (Test-Blocked $name) { "BLOCKED ($($skipped[$name]))" } elseif ($skipped.ContainsKey($name)) { "SKIPPED ($($skipped[$name]))" } elseif ($failed.Contains($name)) { "FAIL ($(Format-StepFailure $name $exitCodes))" } else { 'PASS' }
         $color = if ($skipped.ContainsKey($name)) { 'Yellow' } elseif ($failed.Contains($name)) { 'Red' } else { 'Green' }
         Write-Host ("  Windows {0}: {1}" -f $name, $status) -ForegroundColor $color
     }
@@ -2126,7 +2190,7 @@ if ($useDefaultFocus) {
     if ($linuxFocus -and $skipped.ContainsKey($linuxFocus)) {
         Write-Host "  ${linuxFocus}: SKIPPED ($($skipped[$linuxFocus]))" -ForegroundColor Yellow
     } elseif ($linuxFocus -and $failed.Contains($linuxFocus)) {
-        Write-Host "  ${linuxFocus}: FAIL ($(Format-ExitCode $exitCodes[$linuxFocus]))" -ForegroundColor Red
+        Write-Host "  ${linuxFocus}: FAIL ($(Format-StepFailure $linuxFocus $exitCodes))" -ForegroundColor Red
     } elseif ($linuxFocus) {
         Write-Host "  ${linuxFocus}: PASS" -ForegroundColor Green
     }
@@ -2137,6 +2201,20 @@ if ($useDefaultFocus) {
     Write-Host "Focused tests ($defaultFocusName) passed." -ForegroundColor Green
     exit 0
 }
+$gpuGroups = $vulkanCompatibilityGroups['dcp-vulkan-compat-gpu-tests']
+Write-Host ''
+Write-Host 'Required groups (every focused selector, Windows and Linux):' -ForegroundColor Cyan
+$fullGroups = Get-FullGroups (-not $lobbySkip) (-not $linuxLobbySkip -and -not $lobbySkip)
+if ($null -eq $groupProblems) { $groupProblems = @(Add-RequiredGroupFailures $fullGroups $captured $failed $exitCodes $skipped $gpuGroups) }
+foreach ($problem in $groupProblems) { Write-Host "  $($problem.Text)" -ForegroundColor $(if ($problem.Fails) { 'Red' } else { 'Yellow' }) }
+if (-not $groupProblems.Count) { Write-Host "  PASS ($(@($fullGroups.Values | ForEach-Object { $_ }).Count) groups)" -ForegroundColor Green }
+$incomplete = New-Object System.Collections.Generic.List[string]
+foreach ($name in $skipped.Keys) { if (-not (Test-Blocked $name)) { $incomplete.Add("$name did not run ($($skipped[$name]))") } }
+if ($lobbySkip) { $incomplete.Add("the tests against the Worker did not run ($lobbySkip)") }
+elseif ($linuxLobbySkip) { $incomplete.Add("the Tower of Mirages against the Worker did not run on Linux ($linuxLobbySkip)") }
+if ($script:MissingImages) { $incomplete.Add("real executables not checked, no research image: $($script:MissingImages -join ', ')") }
+if (@($captured['dcp-vulkan-compat-gpu-tests'] | Where-Object { "$_".Trim() -eq 'GROUP|vertex-input-gpu|SKIPPED' }).Count) { $incomplete.Add('the GPU scenes were not drawn on Windows: no usable Vulkan device') }
+
 $parityOutput = @($captured['dcp-build-parity-tests'])
 # Verdicts whose data never existed: they keep the run from passing without being counted as regressions.
 $blockedChecks = New-Object System.Collections.Generic.List[string]
@@ -2342,7 +2420,7 @@ $linuxWebSocket = if ($linuxState -eq 'SKIPPED') { "SKIPPED ($($skipped[$linuxNa
 $linuxGateSummary = switch ($linuxGateState) {
     'PASS' { 'PASS (tools/build.sh --test exited 0)' }
     'SKIPPED' { "SKIPPED ($($skipped[$linuxGateName]))" }
-    'FAIL' { "FAIL ($(Format-ExitCode $exitCodes[$linuxGateName]))" }
+    'FAIL' { "FAIL ($(Format-StepFailure $linuxGateName $exitCodes))" }
     default { 'NOT RUN' }
 }
 $runtimeRows = @($buildRows | Where-Object { $_[4] -eq 'runtime=PASS' })
@@ -2416,7 +2494,8 @@ $launcherCore = 'dcp-launcher-tests'
 $launcherGate = 'tests\launcher_gate_tests.ps1'
 $launcherState = @{}
 $launcherReason = @{}
-foreach ($line in @($captured[$launcherCore]) + @($captured[$launcherGate])) {
+$launcherLinux = 'Linux launcher syntax (WSL)'
+foreach ($line in @($captured[$launcherCore]) + @($captured[$launcherGate]) + @($captured[$launcherLinux])) {
     $parts = "$line".Split('|')
     if ($parts.Count -ge 3 -and $parts[0] -eq 'GROUP') {
         $launcherState[$parts[1]] = $parts[2]
@@ -2424,18 +2503,19 @@ foreach ($line in @($captured[$launcherCore]) + @($captured[$launcherGate])) {
     }
 }
 $failedRows = New-Object System.Collections.Generic.List[string]
-$launcherGateGroups = 'launcher-patches', 'launcher-warnings', 'launcher-hygiene', 'launcher-parity-windows', 'launcher-parity-linux'
+$launcherGateGroups = 'launcher-patches', 'launcher-warnings', 'launcher-hygiene', 'launcher-parity-windows'
+if ($skipped.ContainsKey($launcherLinux)) { $launcherState['launcher-parity-linux'] = 'SKIPPED'; $launcherReason['launcher-parity-linux'] = $skipped[$launcherLinux] }
 # A group that printed nothing is a failure, never "not run": the executable crashed or lost the group.
 function Get-LauncherRow([string[]]$Groups) {
     $states = @()
     $reasons = @()
     foreach ($group in $Groups) {
-        $owner = if ($launcherGateGroups -contains $group) { $launcherGate } else { $launcherCore }
+        $owner = if ($group -eq 'launcher-parity-linux') { $launcherLinux } elseif ($launcherGateGroups -contains $group) { $launcherGate } else { $launcherCore }
         if (-not $launcherState.ContainsKey($group) -and (Test-Blocked $owner)) {
             $states += 'BLOCKED'
         } elseif (-not $launcherState.ContainsKey($group)) {
             $states += 'FAIL'
-            $code = if ($exitCodes.ContainsKey($owner)) { ", $(Format-ExitCode $exitCodes[$owner])" } else { '' }
+            $code = if ($exitCodes.ContainsKey($owner) -or $script:RequiredGroupFailures.ContainsKey($owner)) { ", $(Format-StepFailure $owner $exitCodes)" } else { '' }
             $reasons += "$group reported nothing from $owner$code"
         } else {
             $states += $launcherState[$group]
@@ -2449,7 +2529,7 @@ function Get-LauncherRow([string[]]$Groups) {
 }
 $coreChecks = @($captured[$launcherCore] | Where-Object { $_ -match '^\d+ checks, \d+ failed$' }) | Select-Object -First 1
 $coreRow = if (Test-Blocked $launcherCore) { 'BLOCKED (the launcher tests did not build)' }
-           elseif ($failed.Contains($launcherCore)) { "FAIL ($(Format-ExitCode $exitCodes[$launcherCore]))" }
+           elseif ($failed.Contains($launcherCore)) { "FAIL ($(Format-StepFailure $launcherCore $exitCodes))" }
            elseif (-not $coreChecks) { 'FAIL (the launcher test executable printed no result)' }
            else { "PASS ($coreChecks)" }
 $launcherSummary = [ordered]@{
@@ -2482,7 +2562,7 @@ foreach ($entry in $launcherSummary.GetEnumerator()) {
     if ($entry.Value -like 'BLOCKED*') { $blockedChecks.Add("launcher: $($entry.Key)") }
     if ($entry.Value -like 'FAIL*') {
         $row = "launcher: $($entry.Key)"
-        Add-FailedRow $failed $failedRows $row @($launcherCore, $launcherGate)
+        Add-FailedRow $failed $failedRows $row @($launcherCore, $launcherGate, $launcherLinux)
     }
 }
 Write-Host ''
@@ -2493,6 +2573,11 @@ if ($failed.Count -gt 0 -or $blockedChecks.Count -gt 0 -or $script:BlockedGroups
     Write-Host ('FAILED: ' + ($failed -join ', ')) -ForegroundColor Red
     if ($failedRows.Count -gt 0) { Write-Host ('  Failed rows inside those suites: ' + ($failedRows -join ', ')) -ForegroundColor Red }
     exit 1
+}
+if ($incomplete.Count -gt 0) {
+    Write-Host 'INCOMPLETE: nothing failed, but part of the required validation did not run:' -ForegroundColor Yellow
+    foreach ($reason in $incomplete) { Write-Host "  - $reason" -ForegroundColor Yellow }
+    exit 3
 }
 Write-Host 'All tests passed. Every supported build passes the automated parity contract.' -ForegroundColor Green
 exit 0

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -111,7 +112,8 @@ struct WaitingTotals {
     bool eligible = false; // the adventure may rank
     character_sync::Campaign campaign;
 };
-// Also notes which DATA slots the container holds now. false when it could not be written.
+// Also notes which DATA slots the container holds now. false when the file cannot be used or is full. Keeping the same
+// adventure again changes nothing. An unreadable file is moved to .bad[n]; one of a newer version is left alone.
 bool KeepWaitingTotals(const std::filesystem::path& user_dir, WaitingTotals totals);
 std::vector<WaitingTotals> ReadWaitingTotals(const std::filesystem::path& user_dir);
 struct ResolvedTotals {
@@ -132,9 +134,29 @@ struct WaitingStage {
     BossBattleTelemetryStage result{};
     uint64_t held_ms = 0; // wall clock when it was kept; results older than 13 days are dropped
 };
-// false when the file cannot be used or is full: the caller sends the stage at once, unranked. Keeping the same id again
-// changes nothing. `now_ms` is the wall clock; 0 reads it.
-bool KeepWaitingStage(const std::filesystem::path& user_dir, WaitingStage stage, uint64_t now_ms = 0);
+enum class StageRefusal { kNone, kNotWritten, kFull, kUnusable, kInvalid };
+const char* StageRefusalText(StageRefusal why);
+// false when the file cannot be used or is full, with the reason in `why`. Keeping the same id again changes nothing.
+// `now_ms` is the wall clock; 0 reads it. `wait` is how long a busy file is waited for.
+bool KeepWaitingStage(const std::filesystem::path& user_dir, WaitingStage stage, uint64_t now_ms = 0, StageRefusal* why = nullptr,
+                      std::chrono::milliseconds wait = kCharacterFileWait);
+// The stages of the game process that wait for a save. One the file cannot take for now (busy, or not written) stays in
+// memory and is tried again; one it never takes is refused, and the caller sends it at once, unranked.
+class StageKeeper {
+public:
+    explicit StageKeeper(std::filesystem::path user_dir) : user_dir_(std::move(user_dir)) {}
+    bool Keep(WaitingStage stage, uint64_t now_ms = 0);
+    // Tries the stages in memory again. Returns the ones refused for good; with `last`, which alone waits for a busy file,
+    // every one the file did not take.
+    std::vector<BossBattleTelemetryStage> Retry(bool last, uint64_t now_ms = 0);
+    size_t in_memory() const;
+
+private:
+    static constexpr size_t kMaxInMemory = 16;
+    std::filesystem::path user_dir_;
+    mutable std::mutex mutex_;
+    std::vector<WaitingStage> unwritten_;
+};
 std::vector<WaitingStage> ReadWaitingStages(const std::filesystem::path& user_dir);
 struct ResolvedStages {
     std::vector<BossBattleTelemetryStage> named;   // save_integrity is the character's own

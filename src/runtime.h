@@ -24,6 +24,9 @@ typedef void (*RuntimeGuestFaultHandler)(const char *thread_name, uint32_t trap,
                                          uint64_t rsp, uint64_t rbp, uint64_t rax, uint64_t rdi);
 void runtime_set_stop_handler(RuntimeStopHandler handler);
 int runtime_stop(const char *reason, int code);
+/* What has to reach the disk before the process ends: every orderly exit runs it, a crash does not. */
+void runtime_set_exit_step(void (*step)(void));
+void runtime_exit_step(void);
 void runtime_set_cancel_flag(const volatile int *flag);
 int runtime_is_cancelled(void);
 void runtime_start(uint64_t capabilities);

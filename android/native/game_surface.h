@@ -26,6 +26,7 @@ void dcp_game_surface_unbind(void);
 int dcp_game_surface_hidden(void);
 /* The published window's size in pixels; both 0 without a window. */
 void dcp_game_surface_size(int *width, int *height);
+enum { DCP_GAME_SURFACE_WAIT_MS = 10000 }; /* what a boot allows its game screen */
 /* 1 once a window is published, 0 after timeout_ms or when *cancelled becomes non-zero. */
 int dcp_game_surface_wait(int timeout_ms, const volatile int *cancelled);
 

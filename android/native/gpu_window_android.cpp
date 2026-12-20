@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The video core's window on Android: the surface of GameActivity, published through game_surface.h. It takes the
 // place of gpu/shim/window.cpp; the swapchain, presenter and VideoOut are the desktop ones. Its thread feeds the
-// desktop overlay (Options, cheat menu, dialogs) the SDL events window.cpp would: player 1's buttons as gamepad events,
+// desktop overlay (Options, cheat menu, dialogs) the SDL events window.cpp would: each player's buttons as gamepad events,
 // the activity's touches and menu keys.
 #include <SDL3/SDL_events.h>
 
@@ -30,7 +30,7 @@
 
 namespace {
 
-constexpr SDL_JoystickID kPlayer1 = 1;
+constexpr int kPlayers = 4;
 
 struct ButtonMap {
     uint32_t bit;
@@ -80,44 +80,49 @@ int16_t Axis(uint8_t value) {
     return static_cast<int16_t>(std::clamp((int(value) - 128) * 256, -32768, 32767));
 }
 
-void Send(SDL_EventType type, SDL_GamepadButton button) {
+void Send(int player, SDL_EventType type, SDL_GamepadButton button) {
     SDL_Event event{};
     event.type = type;
-    event.gbutton.which = kPlayer1;
+    event.gbutton.which = static_cast<SDL_JoystickID>(player);
     event.gbutton.button = static_cast<Uint8>(button);
     event.gbutton.down = type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
     DcpOverlay::HandleEvent(event);
 }
 
-void SendAxis(SDL_GamepadAxis axis, uint8_t value) {
+void SendAxis(int player, SDL_GamepadAxis axis, uint8_t value) {
     SDL_Event event{};
     event.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
-    event.gaxis.which = kPlayer1;
+    event.gaxis.which = static_cast<SDL_JoystickID>(player);
     event.gaxis.axis = static_cast<Uint8>(axis);
     event.gaxis.value = Axis(value);
     DcpOverlay::HandleEvent(event);
 }
 
-// Window thread. Player 1 as one gamepad: what changed since the last poll becomes button and left-stick events, as
-// SDL reports a controller on the desktop; the Character Highlight chord is window.cpp's, for player 1's seat.
-void PollPlayer1() {
-    static uint32_t last_buttons;
-    static uint8_t last_x = 128, last_y = 128;
+struct PolledPad {
     uint32_t buttons = 0;
     uint8_t x = 128, y = 128;
-    runtime_pad_android_menu_state(&buttons, &x, &y);
+};
+
+// Window thread. Each player as one gamepad: what changed since the last poll becomes button and left-stick events, as
+// SDL reports a controller on the desktop; the Character Highlight chord is window.cpp's, for that player's seat.
+void PollPlayer(int player) {
+    static PolledPad polled[kPlayers];
+    auto& [last_buttons, last_x, last_y] = polled[player - 1];
+    uint32_t buttons = 0;
+    uint8_t x = 128, y = 128;
+    runtime_pad_android_menu_state(player, &buttons, &x, &y);
     for (const ButtonMap& map : kButtons) {
         const bool down = (buttons & map.bit) != 0;
         if (down != ((last_buttons & map.bit) != 0))
-            Send(down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP, map.button);
+            Send(player, down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP, map.button);
     }
-    if (x != last_x) SendAxis(SDL_GAMEPAD_AXIS_LEFTX, x);
-    if (y != last_y) SendAxis(SDL_GAMEPAD_AXIS_LEFTY, y);
+    if (x != last_x) SendAxis(player, SDL_GAMEPAD_AXIS_LEFTX, x);
+    if (y != last_y) SendAxis(player, SDL_GAMEPAD_AXIS_LEFTY, y);
     const int chord = DcpSettings::Get().character_highlight_chord;
     if (chord >= 0 && chord < dcp::highlight::kChordOff && !DcpOverlay::CapturesInput()) {
         const auto& pair = dcp::highlight::kChords[static_cast<size_t>(chord)];
         const uint32_t mask = BitOf(pair.first) | BitOf(pair.second);
-        if ((buttons & mask) == mask && (last_buttons & mask) != mask) character_highlight_toggle_pad(0);
+        if ((buttons & mask) == mask && (last_buttons & mask) != mask) character_highlight_toggle_pad(player - 1);
     }
     last_buttons = buttons;
     last_x = x;
@@ -145,7 +150,7 @@ void PollExitChord() {
     }
     const uint64_t now_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    for (int player = 1; player <= 4; ++player) {
+    for (int player = 1; player <= kPlayers; ++player) {
         const uint32_t buttons = runtime_pad_android_gamepad_buttons(player);
         uint32_t held_ms = 0;
         switch (dcp_exit_chord_update(&exit_chord, static_cast<uint32_t>(player), 1, (buttons & BTN_L1) != 0,
@@ -205,7 +210,7 @@ bool WindowSDL::PollEvents() {
         events.swap(ui_events);
     }
     for (const SDL_Event& event : events) DcpOverlay::HandleEvent(event);
-    PollPlayer1();
+    for (int player = 1; player <= kPlayers; ++player) PollPlayer(player);
     PollExitChord();
     // A close request stops the boot after any save, as the game screen's own stop does; the desktop ends the process.
     if (close_requested.load() && dcp_game_boot_request_exit()) dcp_log("game surface: close requested (Exit Game)");

@@ -23,6 +23,7 @@
 #include "localization/ui_text.h"
 #include "runtime_cheats.h"
 #include "runtime_online_page.h"
+#include "private_temp.h"
 
 namespace fs = std::filesystem;
 
@@ -1937,6 +1938,7 @@ void TestNoBuildIdentity() {
 } // namespace
 
 int main() {
+    const PrivateTemp temp("dcp-options-menu-tests");
     TestChord();
     TestToggleAndMutualExclusion();
     TestCloseGate();

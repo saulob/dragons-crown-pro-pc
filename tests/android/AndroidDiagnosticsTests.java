@@ -52,6 +52,7 @@ public final class AndroidDiagnosticsTests {
         sizeCap(new File(scratch, "size"));
         sessionHeaders(new File(scratch, "headers"));
         sessionOutcomes();
+        detailedLogging(new File(scratch, "detailed"));
         tombstones();
         appendAndExport(new File(scratch, "export"));
         logCopies(new File(scratch, "copy"));
@@ -943,6 +944,37 @@ public final class AndroidDiagnosticsTests {
         exit.reason = reason;
         exit.status = status;
         return exit;
+    }
+
+    private static void detailedLogging(File dir) throws IOException {
+        File game = new File(dir, "game"), logs = new File(dir, "logs");
+        check(new File(game, "user").mkdirs(), "isolated game folder created");
+        File ini = new File(new File(game, "user"), "dcp.ini");
+        check(DiagnosticLog.detailed(game), "no settings file: Detailed logging is on");
+        for (String text : new String[] {"vsync = 0\n", "detailed_logging = 1\n", "detailed_logging = garbage\r\n"}) {
+            Files.write(ini.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(DiagnosticLog.detailed(game), "on for " + text.trim());
+        }
+        Files.write(ini.toPath(), "vsync = 1\r\ndetailed_logging = 0\r\n".getBytes(StandardCharsets.UTF_8));
+        boolean off = DiagnosticLog.detailed(game);
+        check(!off, "the launcher's Off is read");
+
+        SessionOutcome.Exit killed = exit(SessionOutcome.REASON_SIGNALED, 9);
+        check(SessionOutcome.discardsLog(killed, true, off) && SessionOutcome.discardsLog(null, true, off),
+                "a normal exit discards its log");
+        check(!SessionOutcome.discardsLog(killed, true, true), "a normal exit keeps its log with Detailed logging on");
+        check(!SessionOutcome.discardsLog(exit(SessionOutcome.REASON_CRASH_NATIVE, 11), true, off), "a crash keeps its log");
+        check(!SessionOutcome.discardsLog(exit(SessionOutcome.REASON_ANR, 0), true, off), "a freeze keeps its log");
+        check(!SessionOutcome.discardsLog(exit(SessionOutcome.REASON_USER_REQUESTED, 0), false, off)
+                && !SessionOutcome.discardsLog(null, false, off), "an abnormal end keeps its log");
+
+        File log = DiagnosticLog.openSession(logs), other = DiagnosticLog.openSession(logs);
+        File note = new File(logs, "keep-me.txt"), outside = new File(dir, "dcp_android_001.log");
+        Files.write(note.toPath(), new byte[] {1});
+        Files.write(outside.toPath(), new byte[] {1});
+        check(DiagnosticLog.discard(logs, log) && !log.exists(), "the session's log is removed");
+        check(!DiagnosticLog.discard(logs, note) && !DiagnosticLog.discard(logs, outside) && note.isFile()
+                && outside.isFile() && other.isFile(), "no other file is removed");
     }
 
     private static void sessionOutcomes() {

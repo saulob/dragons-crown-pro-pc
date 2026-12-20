@@ -116,6 +116,75 @@ test('a claimed observed address only exists on a development server started for
   }
 });
 
+// A client that has said hello and answers nothing more: only the test ends its side.
+async function silentClient(port, account) {
+  const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  const received = () => Buffer.concat(chunks).toString('latin1');
+  const chunks = [];
+  const until = (text) => new Promise((resolve) => {
+    const look = () => received().includes(text) && resolve();
+    socket.on('data', look);
+    look();
+  });
+  socket.on('data', (data) => chunks.push(data));
+  socket.on('error', () => {});
+  await new Promise((resolve) => socket.once('connect', resolve));
+  socket.write(['GET / HTTP/1.1', `Host: 127.0.0.1:${port}`, 'Upgrade: websocket', 'Connection: Upgrade',
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13', '', ''].join('\r\n'));
+  await until('101 Switching Protocols');
+  const hello = Buffer.from(JSON.stringify({ op: 'hello', seq: 1, proto: 1, game: 'G', account, secret: 'ab'.repeat(32), name: 'Silent' }));
+  const header = Buffer.alloc(8);
+  header[0] = 0x81;
+  header[1] = 0x80 | 126;
+  header.writeUInt16BE(hello.length, 2);
+  socket.write(Buffer.concat([header, hello]));
+  await until('"code":"ok"');
+  return { socket, until };
+}
+
+function recordedEnd(running) {
+  const order = [];
+  const closed = running.lobby.closed.bind(running.lobby);
+  running.lobby.closed = (conn) => {
+    closed(conn);
+    order.push('socket');
+  };
+  const close = running.host.sql.close;
+  running.host.sql.close = () => {
+    close();
+    order.push('database');
+  };
+  return order;
+}
+
+test('the development server closes its database after the last socket reported its end', async () => {
+  const running = await startLobbyServer({ port: 0 });
+  const order = recordedEnd(running);
+  const clients = [await silentClient(running.port, '5151'), await silentClient(running.port, '5252')];
+  const stopped = running.close();
+  assert.equal(running.close(), stopped);
+  await Promise.all(clients.map((client) => client.until('server stopping')));
+  assert.deepEqual(order, []);
+  clients[0].socket.end();
+  clients[1].socket.end();
+  await stopped;
+  assert.deepEqual(order, ['socket', 'socket', 'database']);
+  await assert.rejects(fetch(`http://127.0.0.1:${running.port}/`));
+});
+
+test('a client that never ends its side does not keep the development server open, nor does an alarm outlive it', async () => {
+  const running = await startLobbyServer({ port: 0 });
+  const order = recordedEnd(running);
+  const client = await silentClient(running.port, '5353');
+  running.host.setAlarm(Date.now() + 60_000);
+  assert.ok(running.host.timer);
+  await running.close();
+  assert.deepEqual(order, ['socket', 'database']);
+  running.host.setAlarm(Date.now());
+  assert.equal(running.host.timer, null);
+  client.socket.destroy();
+});
+
 test('the development server refuses unmasked frames and non-upgrade requests', async () => {
   const raw = connect(server.port, '127.0.0.1');
   await new Promise((resolve) => raw.once('connect', resolve));

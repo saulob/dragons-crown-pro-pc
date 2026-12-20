@@ -15,7 +15,7 @@ OPEN, DATA, CLOSE = 1, 2, 3
 HEADER = struct.Struct(">BII")
 MAX_PAYLOAD = 1 << 20
 MAX_CONNECTIONS = 16
-LIFETIME_SECONDS = 25 * 60
+LIFETIME_SECONDS = 9 * 60 * 60
 
 
 def write_all(data):

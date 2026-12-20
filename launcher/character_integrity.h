@@ -21,7 +21,11 @@
 
 namespace dcp {
 
-bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work);
+// false without running `work` when another process or thread keeps the lock for longer than `wait`.
+bool WithCharacterFileLock(const std::filesystem::path& file, const std::function<bool()>& work,
+                           std::chrono::milliseconds wait = kCharacterFileWait);
+// Moves a damaged file to <file>.bad[n], so writing a new one loses nothing. false when it could not be moved.
+bool SetDamagedFileAside(const std::filesystem::path& file, const char* feature);
 
 inline constexpr uint32_t kIntegrityCheatUsed = 1u << 0;
 inline constexpr uint32_t kIntegrityInventoryEditorUsed = 1u << 1;
@@ -92,8 +96,8 @@ struct ScopedMark {
 // makes it version 5, read as unknown by older builds. Reading a file of versions 1 to 4 recovers the characters an
 // unattributed cheat named without proof. A write that upgrades such a file first keeps it as
 // online_integrity.dat.v<version>.bak (.v<version>.<n>.bak when that name holds another file) and fails without touching
-// the file when it cannot. Every write also leaves online_integrity.dat.last, the marks as last written: a file of an
-// older version put back by hand, or by a restore, gets those marks added back so it cannot recover a character twice.
+// the file when it cannot. Every write also leaves online_integrity.dat.last, the marks as last written: an older file put
+// back by hand, or a missing one, gets those marks added back. A damaged or newer main file stays unknown.
 class CharacterIntegrityStore {
 public:
     explicit CharacterIntegrityStore(std::filesystem::path path) : path_(std::move(path)) {}
@@ -106,7 +110,7 @@ public:
     IntegrityUnknown problem() const { return problem_; }
     // The version of the file that was read; 0 without one.
     uint32_t version() const { return version_; }
-    // The file read was an older one whose recovery or restored marks are not written yet.
+    // What was read has a recovery or restored marks that are not written yet.
     bool migrated() const { return migration_.from != 0; }
 
     // Every cheat and Editor bit of the container, whatever its scope: the account's hello.
@@ -143,7 +147,7 @@ private:
     };
     static Migration RecoverHistory(uint32_t version, std::vector<ScopedMark>& marks);
     bool Read(std::span<const uint8_t> bytes, bool recover);
-    bool MergeWitness();
+    bool MergeWitness(const std::optional<std::vector<uint8_t>>& stored);
     bool KeepOriginal() const;
     uint32_t SerializedVersion() const;
     uint32_t SaveWideFlags(const SaveKey& key) const;
@@ -282,6 +286,10 @@ extern "C" int dcp_live_campaign(char* generation, size_t size);
 // waits for the save that does, so a New Game never marks the character it replaces.
 extern "C" int dcp_character_integrity_mark_in(const char* user_dir, const char* title_id, const char* save_dir,
                                                const char* generation, const char* const* scopes, int count, unsigned bits);
+// 1 when `scope`, a mark's game identity, is `character` (native or published id) in this container, 0 when it is not, -1
+// when it can be it or that cannot be told.
+extern "C" int dcp_character_integrity_same(const char* user_dir, const char* title_id, const char* save_dir, const char* scope,
+                                            const char* character);
 // After the game wrote this container's save: gives its waiting cheats to the characters that changed since they were
 // used, or to all of them when the state before is not known; the cheats of a campaign go to what it just saved. 0 when
 // that failed.

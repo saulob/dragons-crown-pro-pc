@@ -76,7 +76,9 @@ closes, and on a cancelled touch.
 The touch overlay's game menu has an Options button that opens the desktop Options overlay; Back closes it. It also
 has Comms Wheel (enabled in an online room; the virtual right stick picks a message, Cross sends it, Circle cancels) and
 Exit Game (after any save in progress, as the title row). On gamepads the desktop shortcuts apply: the Comms Wheel's
-controller shortcut on player 1 and the exit shortcut (L1 + R1 + Options held for two seconds) on any player.
+controller shortcut on player 1, and the exit shortcut (L1 + R1 + Options held for two seconds), L3 + R3 for Options and
+the Character Highlight shortcut on any player. While a menu of the port is open the game sees no input from any player,
+and it never sees the L3 + R3 and exit shortcut chords.
 Triangle (Y on an Xbox-style pad) opens the Network Menu where the desktop's shortcut does (Hydeland with Early Story
 Online on, the Boss Battle prompt), on the virtual controller and on gamepads alike; START and MENU keep the game's
 own actions.

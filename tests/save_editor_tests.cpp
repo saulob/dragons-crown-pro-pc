@@ -45,6 +45,7 @@
 #include "appearance_store_fixture.h"
 #include "build_scan.h"
 #include "character_art.h"
+#include "character_highlight.h"
 #include "cpk_fixture.h"
 #include "cpk_patch.h"
 #include "dcp_launcher.h"
@@ -65,6 +66,7 @@
 #include "test_shards.h"
 #include "trg/layout.h"
 #include "wizard_hood.h"
+#include "private_temp.h"
 
 namespace fs = std::filesystem;
 using namespace dcp;
@@ -2624,6 +2626,13 @@ void TestAppearanceHandlers() {
     CHECK(UnitAtlas(vivian, native) == first);           // the same character gets the same instance again
     CHECK(UnitAtlas(zora, native) == native);            // same class and preset, no look: native
     CHECK(UnitAtlas(other_slot, native) == native);      // another DATA slot's character
+    const auto highlighted = [](const FakeCharacter& character, int owner) {
+        return dcp_highlight_look(0, FakeCharacter::Address(character.record), 1, 3, owner);
+    };
+    CHECK(highlighted(vivian, 0) == character_highlight_custom_key(served[0].entry) &&
+          highlighted(nicky, 0) == character_highlight_custom_key(served[1].entry) && highlighted(vivian, 0) != highlighted(nicky, 0));
+    CHECK(highlighted(zora, 0) == CHARACTER_HIGHLIGHT_NATIVE_LOOK && highlighted(other_slot, 0) == CHARACTER_HIGHLIGHT_NATIVE_LOOK);
+    CHECK(highlighted(vivian, 1) == CHARACTER_HIGHLIGHT_NATIVE_LOOK); // another player's seat never wears a local look
     CHECK(appearance_instance_of_record(FakeCharacter::Address(vivian.record), 1, 2) == nullptr); // preset changed in game
     FakeCharacter changed = vivian;
     changed.record[APPEARANCE_RECORD_COLOR] = 2;
@@ -5340,6 +5349,8 @@ void TestAmazonParts(CharacterArt& art, CpkArchive& cpk) {
             return false;
         };
         size_t arm_pixels = 0, white_left = 0;
+        std::map<uint32_t, size_t> white_by_piece;
+        std::string white_at;
         for (size_t p = 0; p < no_gear.layer.size(); ++p) {
             if (!r.Visible(no_gear, p) || no_gear.texture[p] != 0) continue;
             const uint32_t id = r.IdAt(no_gear, p);
@@ -5354,8 +5365,19 @@ void TestAmazonParts(CharacterArt& art, CpkArchive& cpk) {
                 white &= Luma(t[0], t[1], t[2]) >= 150.0f && (std::fabs(red) + std::fabs(blue)) * 100.0f <= 22.0f;
             }
             white_left += white;
+            if (white) {
+                ++white_by_piece[id];
+                if (white_at.size() < 120) white_at += " (" + std::to_string(p % size_t(no_gear.width)) + "," + std::to_string(p / size_t(no_gear.width)) + ")";
+            }
         }
-        CHECK(arm_pixels > 200 && white_left == 0);
+        CHECK(arm_pixels > 200);
+        CHECK(white_left == 0);
+        if (arm_pixels <= 200 || white_left) {
+            std::string white_pieces;
+            for (const auto& [piece, n] : white_by_piece) white_pieces += " piece " + std::to_string(piece) + ": " + std::to_string(n) + ";";
+            std::printf("  Amazon colour %d, armor hidden: arm_pixels %zu (needs > 200), white_left %zu (needs 0);%s at%s\n", color, arm_pixels,
+                        white_left, white_pieces.c_str(), white_at.c_str());
+        }
         // Skin hidden takes the skin only: the tattoo and the eye painted on it stay while they are shown.
         const SpriteImage no_skin = *art.CustomPreview(klass, color, Hidden(color, {"skin"}));
         const PieceDamage skin_gone = Damage(r, native, no_skin, part_pixels(skin));
@@ -11075,7 +11097,8 @@ testprogress::State UnitState(const EditorGroup& group, bool data, int failures)
     return failures ? testprogress::State::kFail : group.needs_game && !data ? testprogress::State::kNoData : testprogress::State::kPass;
 }
 
-fs::path HistoryPath(const std::string& mode) { return fs::temp_directory_path() / "dcp_test_progress" / ("save-editor-" + mode + ".txt"); }
+fs::path g_history_folder = fs::temp_directory_path(); // kept between runs
+fs::path HistoryPath(const std::string& mode) { return g_history_folder / "dcp_test_progress" / ("save-editor-" + mode + ".txt"); }
 
 // Runs the named groups (all when `selected` is empty) and prints one GROUP line each; returns the failures.
 int RunEditorGroups(const fs::path& base, const fs::path& source, const std::set<std::string>& selected, const std::string& mode) {
@@ -11334,10 +11357,10 @@ int main(int argc, char** argv) {
         fs::create_directories(base);
         return RunEditorUnit(base, source, argv[2]);
     }
+    const PrivateTemp temp("dcp-save-editor-tests");
     const int jobs = testshards::JobsFromEnvironment();
     const bool sharded = mode == "release" && jobs > 1;
     const fs::path base = fs::temp_directory_path() / (sharded ? "dcp_save_editor_shards" : "dcp_save_editor_tests");
-    fs::remove_all(base);
     fs::create_directories(base);
     g_region_store = base / "region_store";
     g_synthetic_only = argc > 2 && std::strcmp(argv[2], "synthetic") == 0;
@@ -11365,7 +11388,6 @@ int main(int argc, char** argv) {
         for (const EditorGroup& group : EditorGroups(base, source)) {
             for (const EditorUnit& unit : group.units) std::printf("%s/%s\n", group.name.c_str(), unit.name.c_str());
         }
-        fs::remove_all(base);
         return 0;
     } else if (mode != "all") {
         std::printf("usage: dcp-save-editor-tests [all | release | quick | crc | localization | appearance-store | wizard-hood | appearance-poses | appearance-translation [synthetic] | units]\n"
@@ -11374,8 +11396,6 @@ int main(int argc, char** argv) {
     }
     if (sharded) RunSharded(argv[0], base, source, mode, jobs);
     else RunEditorGroups(base, source, selected, mode);
-    std::error_code cleanup;
-    fs::remove_all(base, cleanup);
     std::printf("%d checks, %d failed\n", g_checks.load(), g_failures);
     return g_failures ? 1 : 0;
 }

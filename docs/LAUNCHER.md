@@ -1570,8 +1570,9 @@ settings file.
 **Detailed logging** (About, Diagnostics) is on by default and keeps that log after every session. Turned off, a run
 still writes its log while it runs, but a normal exit discards it, so normal sessions do not accumulate files. A crash
 or abnormal exit keeps the log. Crash diagnostics are never discarded, and neither is a crash's `.dmp`, which keeps its log's
-number for good and is never part of a release package or an update. **Open logs folder** opens the folder that holds
-these logs, creating it first when it does not exist yet.
+number for good and is never part of a release package or an update. On Android it is the same: a run that fails, or is
+closed by the system, keeps its log, and a launcher session closed normally discards its own. **Open logs folder** opens
+the folder that holds these logs, creating it first when it does not exist yet.
 
 ## Diagnostics
 
@@ -1600,7 +1601,7 @@ pixel by pixel. Its "Launcher UI" summary has one row per group:
 | Leaderboards page | `dcp-launcher-tests` group `launcher-leaderboards`, `dcp-leaderboard-tests` | every tab (Characters included) at 100/150/225% and three window sizes with no horizontal overflow, Online play off, Participation off and on without a link, one local read per visit, nothing confirmed or enabled by itself; boards, filters, versions per tab and board, answers, request queue and timeout, trophy collection body, character snapshots from synthetic saves (identity, clean copy, Gold Held, unknown and edited saves, an unreadable save), the five integrity states |
 | TRG patch chain | `tests\launcher_gate_tests.ps1` | the series applies to the pinned revision in a scratch clone, and equals the checkout the tests read |
 | Compiler warnings | `tests\launcher_gate_tests.ps1` | the launcher sources and `launcher_tests.cpp`, syntax-only with the build's own `-Wall -Wextra`: zero warnings |
-| Windows/Linux parity | `TestSharedLauncherSource`, the same script, `tools/test-linux-launcher.sh` | shared sources free of Windows-only code; the portable ones compile with g++ in WSL (skipped only without WSL) |
+| Windows/Linux parity | `TestSharedLauncherSource`, `tests\launcher_gate_tests.ps1`, `tools/test-linux-launcher.sh` | shared sources free of Windows-only code; the portable ones compile in WSL with the compiler `CC`/`CXX` name, or the one installed there (skipped only without WSL) |
 | Source hygiene | `tests\launcher_gate_tests.ps1` | no temporary debug markers, local paths, CR line endings, scratch files, stray assets, test images, removed icon code or UI diagnostics; `git diff --check` |
 
 A group that prints nothing, or an executable that exits early, is a FAIL with its exit code.

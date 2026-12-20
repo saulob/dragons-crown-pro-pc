@@ -16,7 +16,10 @@ function Check([bool]$condition, [string]$what) {
 }
 
 # What the runner prints is kept, and part of what is checked.
-function Write-Host($Object = '', $ForegroundColor = $null, [switch]$NoNewline) { $script:output.Add("$Object") }
+function Write-Host($Object = '', $ForegroundColor = $null, [switch]$NoNewline) {
+    $script:output.Add("$Object")
+    if ("$Object" -like '    waiting for *') { [IO.File]::WriteAllText((Join-Path $work 'main-waits.mark'), 'x') }
+}
 function Write-Step([string]$Text) { $script:output.Add("==> $Text") }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "dcp-test-runner-$PID"
@@ -150,6 +153,59 @@ try {
     $output.Clear()
     Write-RunReport $false
     Check (@($output | Where-Object { $_ -like 'Timing history: the file was not readable*' }).Count -eq 1 -and $output -contains 'Run interrupted before the last group finished.') 'a damaged history and an interrupted run are named, not fatal'
+    # One exclusive resource in two lanes and the main list: never two holders, whatever way the holder ends.
+    function New-Exclusive([string]$Key, [string]$Code, [string]$Lane = 'main', $Nominal = $null) {
+        $step = New-Synthetic $Key $Code $Lane -Nominal $Nominal
+        $inner = $step.Command
+        $step.Command = { $command = & $inner; $command | Add-Member -NotePropertyName Resource -NotePropertyValue 'the one build'; $command }.GetNewClosure()
+        return $step
+    }
+    $hold = "`$s = Enter 'build'; "
+    $leave = "; Leave `$s 'build'"
+    $tests = @(
+        (New-Exclusive 'r1' "$hold Mark 'r1-holds'; Await 'free-ran'; Await 'm1-ran'; Await 'main-waits'$leave" 'linux'),
+        (New-Exclusive 'r2' "if (-not (Seen 'r3-ran')) { throw 'a lane went before the main list' }; $hold 'r2'$leave" 'linux'),
+        (New-Exclusive 'other' "$hold 'other'$leave" 'editor'),
+        (New-Synthetic 'free' "Await 'r1-holds'; Mark 'free-ran'" 'headless'),
+        (New-Synthetic 'm1' "Await 'r1-holds'; Mark 'm1-ran'"),
+        (New-Exclusive 'r3' "$hold Mark 'r3-ran'$leave")
+    )
+    Start-Run $tests $true
+    Check ($failed.Count -eq 0) "steps that share a resource take turns, the others overlap (failed: $($failed -join ', '); $($output -join ' / '))"
+    Check (@($output -like '    waiting for the one build, used by *').Count -eq 1) 'a main step that waits says for what and for whom'
+    Check ($script:LiveNative.Count -eq 0 -and -not (Test-ResourceBusy 'the one build')) 'nothing holds the resource after the run'
+
+    # The same steps without the resource do meet, so the run above proves the coordination and not a lucky order.
+    $tests = @((New-Synthetic 'x1' "$hold Mark 'x1-holds'; Await 'x2-tried'$leave" 'linux'),
+               (New-Synthetic 'x2' "Await 'x1-holds'; try { $hold Leave `$s 'build' } finally { Mark 'x2-tried' }"))
+    Start-Run $tests $true
+    Check (($failed -join ' ') -eq 'x2') "without the resource two holders meet ($($failed -join ' '))"
+
+    # A holder that fails, cannot start, or runs out of time releases it for the next one.
+    $realLimit = ${function:Get-TestLimit}
+    function Get-TestLimit($Test) { if ((Get-TestName $Test) -eq 'stuck') { 3 } else { 120 } }
+    $missing = Test-Step 'synthetic gone' -Key 'gone' -Lane 'linux' -Command { [pscustomobject]@{ Skip = ''; File = (Join-Path $work 'no-such-program.exe'); Arguments = @(); Resource = 'the one build' } }
+    $tests = @(
+        (New-Exclusive 'fails' 'exit 3' 'linux'), $missing,
+        (New-Exclusive 'stuck' "Mark 'stuck-runs'; [Threading.Thread]::Sleep(600000)" 'linux'),
+        (New-Exclusive 'last' "'ran'" 'linux'),
+        (New-Synthetic 'reached' "Await 'stuck-runs'"),
+        (New-Exclusive 'main-last' "'ran'")
+    )
+    Start-Run $tests $true
+    Check ((@($failed | Sort-Object) -join ' ') -eq 'fails gone stuck') "only the broken holders fail ($($failed -join ' '))"
+    Check ((State 'last') -eq 'PASS' -and (State 'main-last') -eq 'PASS' -and $captured['stuck'] -match 'TIMEOUT') 'the steps after a timeout get the resource'
+    ${function:Get-TestLimit} = $realLimit
+
+    # An interrupted run: the holder is stopped and the resource is free; a second holder was refused, not started.
+    $job = Start-Native $shell @('-NoProfile', '-NonInteractive', '-Command', '[Threading.Thread]::Sleep(600000)') $true '' 'holder' $true 0 'the one build'
+    $refused = ''
+    try { $null = Start-Native $shell @('-NoProfile', '-Command', '1') $true '' 'second' $true 0 'the one build' } catch { $refused = $_.Exception.Message }
+    Check ($refused -eq 'the one build is in use by another step' -and $script:LiveNative.Count -eq 1) "two holders are never started: $refused"
+    Check (-not (Test-ResourceBusy '') -and -not (Test-ResourceBusy 'another build')) 'other resources and none at all stay free'
+    Stop-LiveNative
+    Check (-not (Test-ResourceBusy 'the one build') -and $job.Process.WaitForExit(20000)) 'an interruption releases the resource'
+
     # A step whose command cannot be built, or has no Skip property, fails that step alone: counted, named, never skipped.
     $tests = @(
         (Test-Step 'synthetic throws' -Command { throw 'preparation exploded' } -Key 'throws'),
@@ -280,17 +336,114 @@ try {
     Check ($problems.Count -eq 1 -and $problems[0].State -eq 'MISSING' -and $problems[0].Fails) 'a hardware group that prints nothing still fails the run'
     $problems = @(Get-GroupProblems 'suite' $two @('GROUP|a|PASS', 'GROUP|b|FAIL') @('suite') @{} @('GROUP|b|PASS'))
     Check ($problems.Count -eq 1 -and $problems[0].State -eq 'FAILED' -and $problems[0].Fails) 'a hardware group that failed still fails the run'
+
+    # A whole run: the suite that passed without a required group joins the failures once; a skipped one stays a skip.
+    $runFailed = New-Object System.Collections.Generic.List[string]
+    $runFailed.Add('failed-suite')
+    $runCodes = @{ 'failed-suite' = 5 }
+    $required = [ordered]@{ silent = $two; whole = $two; 'failed-suite' = $two; absent = $two; gpu = $two }
+    $lines = @{ silent = @('GROUP|a|PASS'); whole = $two; 'failed-suite' = @('GROUP|a|FAIL'); gpu = $noDevice }
+    $problems = @(Add-RequiredGroupFailures $required $lines $runFailed $runCodes @{ absent = 'no WSL' } @('GROUP|b|PASS'))
+    Check (($runFailed -join ',') -eq 'failed-suite,silent' -and -not $runCodes.ContainsKey('silent') -and $runCodes['failed-suite'] -eq 5) "a suite missing a required group fails the run: $($runFailed -join ',')"
+    Check ((@($problems | ForEach-Object { $_.State }) -join ',') -eq 'MISSING,FAILED,NOT RUN,UNAVAILABLE,UNAVAILABLE') "every state is told apart: $(@($problems | ForEach-Object { $_.State }) -join ',')"
+
+    # The Linux gate of 2026-12-20: the manifest tests passed, but Python 3.8 printed their GROUP line behind an unfinished
+    # unittest line, so the gate looked as if it had never reported it.
+    $marker = 'GROUP|recomplauncher-manifest|PASS'
+    $noFailures = New-Object System.Collections.Generic.List[string]
+    function Get-Problems([string[]]$Lines, $Failed = $noFailures) { @(Get-GroupProblems 'gate' @($marker) $Lines $Failed @{}) }
+    Check (@(Get-Problems @('ok', "$marker|tests=10")).Count -eq 0) 'the marker on its own line is accepted'
+    $problem = @(Get-Problems @('test_a ... ok', 'OK'))
+    Check ($problem.Count -eq 1 -and $problem[0].State -eq 'MISSING' -and $problem[0].Fails) 'a marker that was never printed is MISSING'
+    $problem = @(Get-Problems @('GROUP|recomplauncher-manifest|FAIL|tests=10'))
+    Check ($problem.Count -eq 1 -and $problem[0].State -eq 'FAILED' -and $problem[0].Fails) 'a marker printed with FAIL is FAILED'
+    $problem = @(Get-Problems @("test_synthetic_package (__main__.RecompLauncherTests) ... $marker|tests=10", 'ok'))
+    Check ($problem.Count -eq 1 -and $problem[0].State -eq 'CAPTURE' -and $problem[0].Fails -and $problem[0].Text -like '*start its own line*') 'a marker behind another line is a capture error, not a missing group'
+    $broken = New-Object System.Collections.Generic.List[string]
+    $broken.Add('gate')
+    $problem = @(Get-Problems @('Traceback') $broken)
+    Check ($problem.Count -eq 1 -and $problem[0].State -eq 'NOT RUN') 'a process that failed before the marker is NOT RUN'
+
+    # Zero from the process stays zero: the missing group is told apart from an exit code the process never returned.
+    $judged = New-Object System.Collections.Generic.List[string]
+    $codes = @{}
+    $script:RequiredGroupFailures = @{}
+    $null = Add-RequiredGroupFailures ([ordered]@{ gate = @($marker) }) @{ gate = @('OK') } $judged $codes @{}
+    Check ($judged -contains 'gate' -and -not $codes.ContainsKey('gate')) 'a missing group fails the step without an exit code'
+    Check ((Format-StepFailure 'gate' $codes) -like 'the process exited 0; MISSING:*') "and says so: $(Format-StepFailure 'gate' $codes)"
+    $codes['real'] = 3
+    Check ((Format-StepFailure 'real' $codes) -eq 'exit code 3, 0x00000003') 'a real exit code is reported as it is'
+
+    # The summary counts what the run finally judged: 3 groups, one of them missing its marker after it exited 0.
+    $names = 'one', 'gate', 'two'
+    $reporter = New-ProgressReporter @($names | ForEach-Object { New-ProgressGroup $_ }) 0 $false { param([string]$Text, [bool]$NoNewline) } 3600
+    foreach ($name in $names) { Start-ProgressGroup $reporter $name 1; Complete-ProgressGroup $reporter 'PASS' 2 $null $name }
+    $counts = { (@(Format-TimingReport $reporter 3) | Where-Object { $_ -like 'Groups: *' }) -replace '^Groups: ', '' }
+    Check ((& $counts) -eq '3 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED') 'before the required groups are judged all three passed'
+    Sync-ProgressFailures $reporter $judged
+    $final = (Get-RunCounts $names $judged @{}).Text
+    Check ((& $counts) -eq '2 PASS, 1 FAIL, 0 SKIPPED, 0 BLOCKED' -and (& $counts) -eq $final) "the intermediate and the final count agree: $(& $counts) / $final"
+
+    # Two lanes print the marker at the same time: each capture keeps its own, whole, on a line of its own.
+    $emit = "[Console]::Out.WriteLine('start'); [Console]::Out.WriteLine('GROUP|recomplauncher-manifest|PASS|tests=10')"
+    $tests = @(
+        (New-Synthetic 'lane-a' "Mark 'a-runs'; Await 'b-runs'; $emit" 'linux'),
+        (New-Synthetic 'lane-b' "Mark 'b-runs'; Await 'a-runs'; $emit" 'editor'),
+        (New-Synthetic 'lane-main' "Await 'a-runs'; Await 'b-runs'; $emit")
+    )
+    Start-Run $tests $true
+    $parallelProblems = @(Add-RequiredGroupFailures ([ordered]@{ 'lane-a' = @($marker); 'lane-b' = @($marker); 'lane-main' = @($marker) }) $captured $failed $exitCodes $skipped)
+    Check ($failed.Count -eq 0 -and $parallelProblems.Count -eq 0) "parallel captures keep their markers ($($failed -join ', ') / $(@($parallelProblems | ForEach-Object { $_.Text }) -join '; '))"
+    $merged = "[Console]::Out.Write('test_x ... '); [Console]::Out.WriteLine('GROUP|recomplauncher-manifest|PASS|tests=10')"
+    Start-Run @((New-Synthetic 'lane-merged' $merged 'linux')) $true
+    $problem = @(Add-RequiredGroupFailures ([ordered]@{ 'lane-merged' = @($marker) }) $captured $failed $exitCodes $skipped)
+    Check ($problem.Count -eq 1 -and $problem[0].State -eq 'CAPTURE' -and $failed -contains 'lane-merged') 'a marker glued to another line fails the run as a capture error'
 } finally {
     Stop-LiveNative
     $script:StaleExecutables = @()
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# Windows and Linux judge the manifest tests the same way, in the selector, in -Full and in the Linux gate.
+$python = Get-Content -Raw -LiteralPath (Join-Path $realRoot 'tests\recomplauncher_manifest_tests.py')
+Check ($python -match 'sys\.stderr\.flush\(\)\s+print\(f"GROUP\|recomplauncher-manifest') 'the manifest tests flush the unittest output before the marker, so it starts its own line'
+$buildSh = Get-Content -Raw -LiteralPath (Join-Path $realRoot 'tools\build.sh')
+Check ($buildSh -match "(?s)run_manifest_tests\(\) \{.*?grep -q '\^GROUP\|recomplauncher-manifest\|PASS'.*?\n\}") 'build.sh fails a manifest run that exited 0 without the marker'
+Check ($buildSh -match "(?s)run_recomplauncher_tests\(\) \{.*?run_manifest_tests" -and $buildSh -match "run_test 'RecompLauncher manifest tests' run_manifest_tests") 'the same function runs in --recomplauncher and in --test-only'
+
 # -AspectRatio judges its required groups through the shared helper (run of 2026-12-20: blocked suites were also reported as missing).
 $selector = Get-Content -Raw -LiteralPath (Join-Path $realRoot 'tools\test.ps1')
 $start = $selector.IndexOf('if ($AspectRatio) {' + "`n" + '    $linuxKey')
 $aspectBlock = if ($start -ge 0) { $selector.Substring($start, [Math]::Min(2600, $selector.Length - $start)) } else { '' }
 Check ($aspectBlock -match 'Get-GroupProblems \$key' -and $aspectBlock -match "Failed.Add\('test build'\)|\.Add\('test build'\)" -and $aspectBlock -notmatch 'did not print') 'the aspect ratio selector reports required groups through Get-GroupProblems and the test build verdict'
+
+# -Full requires the groups of every focused selector on both platforms: cut out of test.ps1 and run on its own tables.
+$tables = $selector.IndexOf('$aspectRatioGroups = @(')
+$tablesEnd = $selector.IndexOf("if (`$VoiceLanguage) {`n    `$tests = @(")
+Check ($tables -gt 0 -and $tablesEnd -gt $tables) 'the required group tables of test.ps1 are where this test reads them'
+function Get-RealFullGroups([bool]$WindowsLobby, [bool]$LinuxLobby) {
+    $Full = $true
+    . ([scriptblock]::Create($selector.Substring($tables, $tablesEnd - $tables)))
+    return Get-FullGroups $WindowsLobby $LinuxLobby
+}
+$fullGroups = Get-RealFullGroups $true $true
+$linuxGroups = @($fullGroups['Linux gate (WSL)'])
+$windowsGroups = @($fullGroups.Keys | Where-Object { $_ -ne 'Linux gate (WSL)' } | ForEach-Object { $fullGroups[$_] })
+Check (-not @($windowsGroups + $linuxGroups | Where-Object { $_ -notmatch '^GROUP\|[a-z0-9-]+\|PASS$' }).Count) 'every entry is one GROUP line'
+Check ((@($windowsGroups | Where-Object { $linuxGroups -notcontains $_ }) -join ',') -eq 'GROUP|release-compile|PASS') 'the Linux gate owes every group Windows owes, but the compile check that its own build replaces'
+foreach ($group in 'integrity-migration-safety-c9f3a7', 'integrity-tower-worker', 'runtime-integrity-threads', 'online-integrity-cheat-benefits', 'cooking-timer', 'true-aspect-executables',
+    'vertex-input-sequences', 'vertex-input-gpu', 'vertex-input-report', 'vulkan-compat-gpu-vulkan11-extensions', 'launcher-true-aspect', 'launcher-build-profiles', 'parity-contract',
+    'recomplauncher-manifest', 'save-page-ps3-v38-import') {
+    Check ($linuxGroups -contains "GROUP|$group|PASS" -and $windowsGroups -contains "GROUP|$group|PASS") "-Full requires $group on both platforms"
+}
+Check (@((Get-RealFullGroups $false $false).Values | ForEach-Object { $_ } | Where-Object { $_ -match 'worker' }).Count -eq 0) 'without a lobby the Worker groups are reported as not run, not as failures'
+foreach ($table in [regex]::Matches($selector, '(?m)^\$(\w+Groups) = (?:\[ordered\])?@')) {
+    $name = $table.Groups[1].Value
+    if ($name -in 'requiredEditorGroups', 'defaultFocusGroups', 'appearanceStoreGroups', 'appearancePosesGroups', 'buildParityGroups') { continue }
+    $body = $selector.Substring($tables, $tablesEnd - $tables)
+    $body = $body.Substring($body.IndexOf('function Get-FullGroups'))
+    Check ($body.Contains("`$$name")) "a selector's table $name also counts in -Full"
+}
 
 # The full run of 2026-12-14: 146 suites, three failed, and the TRG patch chain row inside the launcher gate.
 $suites = New-Object System.Collections.Generic.List[string]

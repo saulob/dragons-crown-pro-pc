@@ -351,6 +351,7 @@ struct SharedPieces {
     std::string_view dark = {}; // takes the texels too dark to tell; without it they follow the texels around them
     std::span<const std::string_view> parts = {}; // the only parts the pieces paint; all the materials' when empty
     std::string_view keeps = {}; // a part whose texels, found by its mark, stay its own
+    std::string_view holds_pale = {}; // a dyed part keeps the pale highlights it enclosed: no material tells them from skin
     uint16_t regions = kAnyRegion; // only the texels in these colour regions
     Zone zone = {};                // only this part of each piece, where parts of one material are told apart by place
     bool round = false;            // the zone is the oval in its box
@@ -420,8 +421,10 @@ constexpr std::string_view kSkinArmorHair[] = {"skin", "armor", "hair"};
 constexpr SharedPieces kAmazonShared[] = {
     {.pieces = kAmazonTorsos, .materials = kAmazonMaterials, .island = 64, .parts = kSkinAndBikini, .keeps = "tattoo"},
     {.pieces = kAmazonArmored, .materials = kAmazonMaterials, .island = 64, .dark = "armor", .parts = kArmorOnly},
-    {.pieces = kAmazonSkins, .materials = kAmazonMaterials, .island = 64, .dark = "skin", .parts = kSkinOnly, .keeps = "tattoo"},
-    {.pieces = kAmazonDressed, .materials = kAmazonMaterials, .island = 64, .parts = kSkinAndArmor, .keeps = "tattoo"},
+    {.pieces = kAmazonSkins, .materials = kAmazonMaterials, .island = 64, .dark = "skin", .parts = kSkinOnly, .keeps = "tattoo",
+     .holds_pale = "armor"},
+    {.pieces = kAmazonDressed, .materials = kAmazonMaterials, .island = 64, .parts = kSkinAndArmor, .keeps = "tattoo",
+     .holds_pale = "armor"},
     {.pieces = kAmazonBodies, .materials = kAmazonMaterials, .island = 64, .parts = kSkinArmorHair},
 };
 // Dwarf piece ids of every pose of the in-game model, sorted from the atlas by what each piece draws. Helmet, wrist and
@@ -2189,6 +2192,17 @@ bool InOval(const Zone& box, float u, float v) {
     return dx * dx + dy * dy <= 1.0f;
 }
 
+// A highlight left white by every preset: bright, with hardly any hue in any of them.
+bool PaleHighlight(const SurfaceTexels* presets, int x, int y) {
+    if (!presets || presets->presets.empty()) return false;
+    for (const TexelReader& preset : presets->presets) {
+        const std::array<uint8_t, 4> t = preset(x, y);
+        const auto [red, blue] = TexelChroma(t);
+        if (!t[3] || Luma(t[0], t[1], t[2]) < kPaleLuma || (std::fabs(red) + std::fabs(blue)) * 100.0f > kPaleChroma) return false;
+    }
+    return true;
+}
+
 // On pieces several parts paint, each texel goes to the part whose material it is painted with. A texel too dark or
 // faint to tell, or nearly alone among texels of another part, goes to the part around it.
 void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, const SurfaceTexels* presets, RegionMap& map) {
@@ -2234,6 +2248,8 @@ void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, 
         const auto painted = [&](std::string_view key) {
             return shared.parts.empty() || std::find(shared.parts.begin(), shared.parts.end(), key) != shared.parts.end();
         };
+        const CustomPart* pale_holder = shared.holds_pale.empty() ? nullptr : FindCustomPart(klass, shared.holds_pale);
+        const uint16_t pale_bit = pale_holder ? PieceBitOf(klass, *pale_holder) : 0;
         std::vector<uint16_t> owners;
         for (const Material& material : shared.materials) {
             const CustomPart* part = painted(material.part) ? FindCustomPart(klass, material.part) : nullptr;
@@ -2308,7 +2324,9 @@ void ClaimSharedPieces(CharacterClass klass, const Mbs& model, uint8_t texture, 
             for (const size_t at : island) owner[at] = uint16_t(1u << size_t(most - around.begin()));
         }
         for (const size_t at : candidates) {
-            if (owner[at]) map.pieces[at] = uint16_t(owner[at] & ~kByRegion);
+            if (!owner[at]) continue;
+            const bool held = pale_bit && (map.pieces[at] & pale_bit) && PaleHighlight(presets, int(at % size_t(map.width)), int(at / size_t(map.width)));
+            if (!held) map.pieces[at] = uint16_t(owner[at] & ~kByRegion);
         }
         for (const size_t at : heads) {
             if (map.pieces[at]) map.pieces[at] |= kBakedPiece;
@@ -2400,17 +2418,6 @@ void ClaimRidges(CharacterClass klass, const SurfaceTexels* presets, RegionMap& 
             if (level[at] == 2) map.pieces[at] = bit;
         }
     }
-}
-
-// A highlight left white by every preset: bright, with hardly any hue in any of them.
-bool PaleHighlight(const SurfaceTexels* presets, int x, int y) {
-    if (!presets || presets->presets.empty()) return false;
-    for (const TexelReader& preset : presets->presets) {
-        const std::array<uint8_t, 4> t = preset(x, y);
-        const auto [red, blue] = TexelChroma(t);
-        if (!t[3] || Luma(t[0], t[1], t[2]) < kPaleLuma || (std::fabs(red) + std::fabs(blue)) * 100.0f > kPaleChroma) return false;
-    }
-    return true;
 }
 
 // A patch every preset paints alike that only the part and the transparency around the figure border: the black

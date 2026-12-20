@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -155,8 +156,30 @@ def validate(instance, schema, root, path='$'):
     return errors
 
 
-def run(*args, cwd=ROOT):
-    return subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
+def run(*args, cwd=ROOT, env=None):
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace")
+
+
+def toolchain_folders():
+    """Where tools/_common.ps1 finds the project's CLANG64 toolchain. Linux has it in PATH."""
+    if os.name != "nt":
+        return []
+    return [Path(root) / "clang64/bin" for root in (os.environ.get("MSYS2_ROOT"), "C:/msys64", "D:/msys64") if root]
+
+
+def find_compiler(variable, program, environ=os.environ, folders=None):
+    """CC or CXX, then the project's toolchain, then PATH. A missing compiler fails the tests that need one."""
+    chosen = environ.get(variable)
+    if chosen:
+        candidates = [shutil.which(chosen, path=environ.get("PATH"))]
+    else:
+        candidates = [shutil.which(program, path=str(folder)) for folder in (toolchain_folders() if folders is None else folders)]
+        candidates.append(shutil.which(program, path=environ.get("PATH")))
+    for path in candidates:
+        if path:
+            return path
+    raise FileNotFoundError(f"{variable}={chosen} is not a program" if chosen else
+                            f"no {program}: install the project's toolchain (tools/setup.ps1) or set {variable}")
 
 
 def git(*args):
@@ -244,6 +267,30 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertEqual(self.manifest["saves"], ["{data}/user/savedata"])
         self.assertIn('#define CAMPAIGN_SAVES "savedata"', (ROOT / "src/runtime_savedata.c").read_text(encoding="utf-8"))
 
+    def test_compiler_choice(self):
+        with scratch_directory() as scratch:
+            suffix = ".exe" if os.name == "nt" else ""
+            programs = {}
+            for folder in ("chosen", "build", "path"):
+                (scratch / folder).mkdir()
+                programs[folder] = scratch / folder / f"clang{suffix}"
+                programs[folder].write_bytes(b"")
+                programs[folder].chmod(0o755)
+
+            def choose(environ, *folders):
+                return find_compiler("CC", "clang", environ, folders)
+
+            path, build = str(programs["path"].parent), str(programs["build"].parent)
+            same = lambda a, b: self.assertEqual(os.path.normcase(a), os.path.normcase(str(b)))
+            same(choose({"CC": str(programs["chosen"]), "PATH": path}, build), programs["chosen"])
+            same(choose({"PATH": path}, build), programs["build"])
+            same(choose({"PATH": ""}, build), programs["build"])
+            same(choose({"PATH": path}), programs["path"])
+            same(choose({"PATH": path}, str(scratch / "gone")), programs["path"])
+            for environ in ({"PATH": str(scratch)}, {"PATH": path, "CC": str(scratch / "gone" / "clang")}):
+                with self.assertRaises(FileNotFoundError):
+                    choose(environ)
+
     def test_published_windows_updater(self):
         sources = UPDATER_SOURCES
         paths = [f"launcher/updater/{source}" for source in sources]
@@ -271,7 +318,10 @@ class RecompLauncherTests(unittest.TestCase):
         wrapper = NEXT_WRAPPER if accepts_manifest else WRAPPER
         launcher = ROOT / "launcher"
         miniz = launcher / "updater/third_party/miniz/miniz.c"
-        c = run(os.environ.get("CC", "clang"), "-w", "-c", str(miniz), "-o", "miniz.o", cwd=scratch)
+        cc, cxx = find_compiler("CC", "clang"), find_compiler("CXX", "clang++")
+        # The compilers and the probe load their own DLLs from the toolchain's folder.
+        env = {**os.environ, "PATH": os.pathsep.join((str(Path(cxx).parent), os.environ.get("PATH", "")))}
+        c = run(cc, "-w", "-c", str(miniz), "-o", "miniz.o", cwd=scratch, env=env)
         self.assertEqual(c.returncode, 0, c.stderr)
         probe_source = r'''
 #include "updater/install_transaction.h"
@@ -323,8 +373,8 @@ int main() {
             .replace("@ZIP@", "opted-in" if accepts_manifest else "bridge"), encoding="utf-8")
         binary = scratch / ("probe.exe" if os.name == "nt" else "probe")
         libraries = ["-lshell32"] if os.name == "nt" else []
-        cpp = run(os.environ.get("CXX", "clang++"), "-std=c++20", "-Wall", "-Wextra", "-I", str(launcher),
-                  "probe.cpp", *sources, "miniz.o", *libraries, "-o", binary.name, cwd=scratch)
+        cpp = run(cxx, "-std=c++20", "-Wall", "-Wextra", "-I", str(launcher),
+                  "probe.cpp", *sources, "miniz.o", *libraries, "-o", binary.name, cwd=scratch, env=env)
         self.assertEqual(cpp.returncode, 0, cpp.stderr)
         self.assertNotIn("warning:", cpp.stderr)
         for name in ("bridge", "opted-in"):
@@ -342,7 +392,7 @@ int main() {
             file = installed / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(content)
-        probe = run(str(binary), cwd=scratch)
+        probe = run(str(binary), cwd=scratch, env=env)
         self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
         self.assertEqual((installed / "dragons_crown_pro.exe").read_bytes(), b"new application")
         self.assertEqual((installed / "trg-updater.exe").read_bytes(), b"new updater")
@@ -385,13 +435,12 @@ int main() {
     def test_published_v161_updater_accepts_manifest(self):
         paths = [f"launcher/updater/{source}" for source in UPDATER_SOURCES_161]
         published = [git("show", f"v1.6.1:{path}") for path in paths]
-        normalize = lambda data: b"\n".join(data.splitlines())
-        self.assertEqual([normalize((ROOT / path).read_bytes()) for path in paths],
-                         [normalize(item) for item in published])
-        with scratch_directory() as scratch:
-            for source, contents in zip(UPDATER_SOURCES_161, published):
-                (scratch / source).write_bytes(contents)
-            self.run_updater_probe(scratch, accepts_manifest=True)
+        current = [(ROOT / path).read_bytes() for path in paths]
+        for name, sources in (("v1.6.1", published), ("this tree", current)):
+            with self.subTest(updater=name), scratch_directory() as scratch:
+                for source, contents in zip(UPDATER_SOURCES_161, sources):
+                    (scratch / source).write_bytes(contents)
+                self.run_updater_probe(scratch, accepts_manifest=True)
 
     def test_synthetic_package(self):
         with scratch_directory() as scratch:
@@ -463,4 +512,9 @@ int main() {
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    result = unittest.main(verbosity=2, exit=False).result
+    passed = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
+    if len(sys.argv) == 1:
+        sys.stderr.flush()
+        print(f"GROUP|recomplauncher-manifest|{'PASS' if passed else 'FAIL'}|tests={result.testsRun}", flush=True)
+    sys.exit(0 if passed else 1)

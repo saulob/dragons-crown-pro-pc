@@ -136,6 +136,10 @@ static void on_error(AAudioStream *stream, void *user, aaudio_result_t error) {
 }
 
 DcpAudioSink *dcp_aaudio_open(int channels, int is_float, char *error, size_t error_size) {
+    return dcp_aaudio_open_buffered(channels, is_float, RING_MS, error, error_size);
+}
+
+DcpAudioSink *dcp_aaudio_open_buffered(int channels, int is_float, int ring_ms, char *error, size_t error_size) {
     if (channels < 1 || channels > 2) {
         snprintf(error, error_size, "%d channels (the AAudio sink takes mono or stereo)", channels);
         return NULL;
@@ -161,7 +165,7 @@ DcpAudioSink *dcp_aaudio_open(int channels, int is_float, char *error, size_t er
     s->is_float = is_float;
     s->frame_bytes = channels * (is_float ? 4 : 2);
     aaudio_result_t r = AAUDIO_ERROR_NO_MEMORY;
-    if (audio_ring_init(&s->ring, (size_t)SAMPLE_RATE * RING_MS / 1000 * (size_t)s->frame_bytes)) {
+    if (audio_ring_init(&s->ring, (size_t)SAMPLE_RATE * (size_t)ring_ms / 1000 * (size_t)s->frame_bytes)) {
         snprintf(error, error_size, "no memory for the audio ring");
     } else {
         r = open_stream(s, error, error_size);
@@ -186,6 +190,10 @@ size_t dcp_aaudio_queued(DcpAudioSink *s) { return s ? audio_ring_queued(&s->rin
 void dcp_aaudio_put(DcpAudioSink *s, const void *data, size_t bytes) {
     if (!s || !atomic_load(&s->playing)) return;
     audio_ring_put(&s->ring, data, bytes);
+}
+
+void dcp_aaudio_flush(DcpAudioSink *s) {
+    if (s) audio_ring_clear(&s->ring);
 }
 
 int dcp_aaudio_playing(DcpAudioSink *s) { return s && atomic_load(&s->playing); }

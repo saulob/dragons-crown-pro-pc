@@ -26,6 +26,7 @@ add_library(dcp_android SHARED
     game_boot.c
     game_loader_check.c
     game_surface.cpp
+    screen_aspect.c
     install_benchmark.cpp
     install_session.cpp
     runtime_android.c

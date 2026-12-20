@@ -50,6 +50,7 @@ typedef struct {
     /* Render resolution and aspect ratio (dcp_render_target), applied when the build has the render size sites;
      * otherwise native 1920x1080 at 16:9 as the desktop launcher restricts such builds. */
     int render_width, render_height, render_pro_memory, render_resolution, aspect_ratio;
+    int surface_missing; /* Automatic already waited for the game's surface in vain */
     size_t region_offset[DCP_PATCH_REGIONS], region_bytes[DCP_PATCH_REGIONS];
     size_t stub_bytes;     /* hook stub area the image mapping must reserve after the image */
     uint32_t gpu_features; /* DCP_GPU_FEATURE_* known before the video core starts */
@@ -59,9 +60,9 @@ typedef struct {
 } DcpAndroidPatchPlan;
 
 /* Identifies the build, reads the settings and configures online play (runtime_online_configure) as the desktop
- * loader does before the imports are bound; never touches the image. */
+ * loader does before the imports are bound; never touches the image. A non-zero *cancelled ends its wait for the screen. */
 void dcp_android_patches_plan(const char *image_dir, const char *app0, const char *settings_file, const char *user_dir,
-                              DcpAndroidPatchPlan *plan);
+                              const volatile int *cancelled, DcpAndroidPatchPlan *plan);
 /* The desktop loader's runtime_online_check_imports over the boot tables, before binding: an online import the game
  * binds that does not resolve keeps online play off. */
 void dcp_android_check_online_imports(const BootTables *tables);

@@ -1,7 +1,8 @@
 # tools\build-android.ps1's package rules without a build: system libraries, packaged libraries, the strict rejection of
 # everything else, the API-level stub check, the build fingerprint, which earlier outputs may be removed, the MSYS2
 # packages and shell environment of the OpenSSL build, its cache and pinned version (in the empty scratch directory given
-# as the only argument). The shell preflight and the small video core fixture run only with the pinned NDK.
+# as the only argument). The shell preflight, the syntax check of the C sources and the small video core fixture run only with
+# the pinned NDK.
 param([Parameter(Mandatory = $true)][string]$Scratch)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -134,6 +135,28 @@ $withoutOne = @($listed | Where-Object { $_ -ne 'exit_game_hook_install_located'
 Test-Case (@($desktopCalls | Where-Object { $withoutOne -notcontains $_ }).Count -eq 1) 'Android parity: a desktop installer dropped from the table is detected'
 $noReason = @($entries | Where-Object { $_.Status -ne 'SHARED' -and $_.Reason -notmatch '\S' } | ForEach-Object { $_.Installer })
 Test-Case ($noReason.Count -eq 0) "Android parity: every feature Android lacks says why $($noReason -join ', ')"
+# The callbacks, observers and settings the desktop loader hands to shared features: a hook that is installed but never
+# given its callback does half its work without saying so.
+$withoutComments = { param($text) [regex]::Replace($text, '(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', ' ') }
+$wiringPattern = '\b([a-z][a-z0-9_]*_(?:set|configure|observe|register|bind|wire)(?:_[a-z0-9_]+)?)\s*\('
+$androidCode = & $withoutComments ((Get-ChildItem -LiteralPath (Join-Path $root 'android\native') -File |
+            Where-Object { $_.Extension -in '.c', '.cpp' } | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n")
+$desktopWiring = @([regex]::Matches((& $withoutComments $loader), $wiringPattern) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$desktopWiringOnly = [ordered]@{
+    character_highlight_set_forward = 'feeds Discord presence'
+    dcpgpu_set_fatal_stop = 'the desktop log and minidump; the Android boot reports its own stops'
+    runtime_log_set_detailed = 'the desktop log file; LauncherActivity keeps or discards the Android logs'
+    runtime_log_set_fatal_reporter = 'Windows minidumps'
+    runtime_pad_set_nintendo_controls = 'runtime_pad_android.c reads dcpgpu_nintendo_controls'
+    skip_intro_observe_title = 'headless desktop boots'
+}
+$androidWiring = @([regex]::Matches($androidCode, $wiringPattern) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$unwired = @($desktopWiring | Where-Object { $androidWiring -notcontains $_ -and -not $desktopWiringOnly.Contains($_) })
+$staleWiring = @($desktopWiringOnly.Keys | Where-Object { $desktopWiring -notcontains $_ -or $androidWiring -contains $_ })
+Test-Case ($desktopWiring.Count -ge 40 -and $unwired.Count -eq 0) "Android parity: every callback the desktop loader registers is registered on Android or has a reason $($unwired -join ', ')"
+Test-Case ($staleWiring.Count -eq 0) "Android parity: every callback listed as desktop-only still is $($staleWiring -join ', ')"
+$withoutResolver = @($androidWiring | Where-Object { $_ -ne 'character_highlight_set_look_resolver' })
+Test-Case (@($desktopWiring | Where-Object { $withoutResolver -notcontains $_ -and -not $desktopWiringOnly.Contains($_) }).Count -eq 1) 'Android parity: a callback the Android boot stops registering is detected'
 $androidLists = (Get-Content -LiteralPath (Join-Path $root 'android\native\CMakeLists.txt') -Raw) + $android
 $sharedSources = @('src', 'launcher' | ForEach-Object {
         $folder = $_
@@ -183,6 +206,11 @@ Test-Case ($patchesBody.Contains('runtime_online_configure(settings_file, user_d
 Test-Case ($patchesBody.Contains('runtime_cheats_set_benefit_sink(cheat_benefit)') -and $patchesBody.Contains('runtime_online_set_integrity_source(combat_statistics_party_integrity')) 'Android online: cheat restrictions and Save Integrity use the desktop sinks'
 # Controller Rumble: scePadSetVibration reaches the gamepad's vibrators, as SDL_RumbleGamepad on the desktop.
 $padText = Get-Content -LiteralPath (Join-Path $root 'android\native\runtime_pad_android.c') -Raw
+$soundHeader = Get-Content -LiteralPath (Join-Path $root 'src\trophies\trophy_sound.h') -Raw
+$launcherActivity = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\LauncherActivity.java') -Raw
+Test-Case ([regex]::IsMatch($soundHeader, '#ifdef __ANDROID__\s+#include "trophies/trophy_sound_android.h"') -and
+    $launcherActivity.Contains('NativeBridge.nativeAudioForeground(false)')) 'Android parity: the trophy chime plays through AAudio and pauses with the launcher'
+Test-Case ([regex]::IsMatch($bootText, '(?s)case STOP_GUEST_FAULT:.*?runtime_kraken_crash_context\(.*?case STOP_GUEST_EXIT:')) 'Android parity: a guest fault reports the Kraken context as the desktop does'
 $rumbleJava = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\PadRumble.java') -Raw
 $gameActivity = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\java\io\github\dragonscrownpropc\GameActivity.java') -Raw
 Test-Case ($padText.Contains('{"scePadSetVibration", pad_vibration}') -and $padText.Contains('dcpgpu_controller_rumble() ?') -and
@@ -248,7 +276,8 @@ Test-Case ($bootSource.Contains('guest_hooks_set_guest_call_xmm(guest_call_xmm)'
 
 # Link closure of the package without the video core (no -Gpu, always so for x86_64): nothing its sources use may be
 # defined only by the sources gpu.cmake adds. A static reading of both source lists and their preprocessor blocks.
-function Get-ActiveSource([string]$Text, [hashtable]$Macros) {
+function Get-ActiveSource([string]$Text, [hashtable]$Macros, [switch]$KeepIncludes) {
+    if ($KeepIncludes) { $Text = $Text -replace '(?m)^(\s*#\s*include\s*)"([^"\r\n]+)"', '$1<$2>' }
     $code = [regex]::Replace($Text, '(?s)/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|''(?:\\.|[^''\\\n])*''', ' ')
     $active = New-Object System.Text.StringBuilder
     $blocks = New-Object System.Collections.Generic.Stack[object]
@@ -277,7 +306,7 @@ function Get-ActiveSource([string]$Text, [hashtable]$Macros) {
             $on = $block.Outer -and $block.Known -ne $true
         } elseif ($line -match '^\s*#\s*endif\b') {
             $on = $blocks.Pop().Outer
-        } elseif ($on -and $line -notmatch '^\s*#') { [void]$active.AppendLine($line) }
+        } elseif ($on -and ($line -notmatch '^\s*#' -or ($KeepIncludes -and $line -match '^\s*#\s*(include|define)\b'))) { [void]$active.AppendLine($line) }
     }
     return $active.ToString()
 }
@@ -342,6 +371,81 @@ foreach ($use in @(@('src/runtime.c', 'runtime_online_resolve'), @('android/nati
 }
 Test-Case ((Read-NativeSource 'src/runtime.c' @{ __ANDROID__ = $false; DCP_ANDROID_GPU = $false }) -match '\bruntime_online_resolve\(') 'Android link: the desktop loader still resolves online imports'
 Test-Case ($nativeCmakeText.Contains('-Wl,--no-undefined')) 'Android link: undefined symbols stay a link error'
+
+# Compile closure of each configuration: a function a C source calls is declared by a header it includes there. Reads the
+# sources, so it needs no NDK; the compile below checks the same with the compiler.
+$script:HeaderNames = @{}
+$script:HeaderIncludes = @{}
+function Read-Header([string]$Path, [hashtable]$Macros, [string]$Key) {
+    $id = "$Key|$Path"
+    if ($script:HeaderNames.ContainsKey($id)) { return $id }
+    $code = Get-ActiveSource (Get-Content -LiteralPath $Path -Raw) $Macros -KeepIncludes
+    $names = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($m in [regex]::Matches($code, '\b([a-z][a-z0-9]*_[a-z0-9_]+)\s*\(')) { [void]$names.Add($m.Groups[1].Value) }
+    $script:HeaderNames[$id] = $names
+    $script:HeaderIncludes[$id] = @(Get-IncludedHeaders $code $Path)
+    return $id
+}
+function Get-IncludedHeaders([string]$Code, [string]$From) {
+    foreach ($m in [regex]::Matches($Code, '(?m)^\s*#\s*include\s*<([^>]+)>')) {
+        foreach ($folder in @(Split-Path -Parent $From) + $script:NativeIncludes) {
+            $path = Join-Path $folder $m.Groups[1].Value
+            if (Test-Path -LiteralPath $path -PathType Leaf) { (Resolve-Path -LiteralPath $path).ProviderPath; break }
+        }
+    }
+}
+function Get-UndeclaredCalls([string]$Path, [hashtable]$Macros, [string]$Key, $Declared) {
+    $code = Get-ActiveSource (Get-Content -LiteralPath $Path -Raw) $Macros -KeepIncludes
+    $visible = New-Object System.Collections.Generic.HashSet[string]
+    $seen = New-Object System.Collections.Generic.HashSet[string]
+    $queue = New-Object System.Collections.Generic.Queue[string]
+    foreach ($header in Get-IncludedHeaders $code $Path) { $queue.Enqueue($header) }
+    while ($queue.Count) {
+        $header = $queue.Dequeue()
+        if (-not $seen.Add($header)) { continue }
+        $id = Read-Header $header $Macros $Key
+        $visible.UnionWith($script:HeaderNames[$id])
+        foreach ($next in $script:HeaderIncludes[$id]) { $queue.Enqueue($next) }
+    }
+    foreach ($pattern in '(?m)^[A-Za-z_][\w \t\*]*?\b([a-z][a-z0-9]*_[a-z0-9_]+)\s*\([^;{}]*\)\s*[;{]', '\(\s*\*\s*([a-z]\w*)\s*\)\s*\(',
+        '(?m)^\s*#\s*define\s+([a-z]\w*)\(', '(?m)^static\b[^;(){}=]*?\b([a-z]\w*)\s*[=;\[]') {
+        foreach ($m in [regex]::Matches($code, $pattern)) { [void]$visible.Add($m.Groups[1].Value) }
+    }
+    $gaps = @{}
+    foreach ($m in [regex]::Matches($code, '(?<![\w.>])([a-z][a-z0-9]*_[a-z0-9_]+)\s*\(')) {
+        $name = $m.Groups[1].Value
+        if ($Declared.Contains($name) -and -not $visible.Contains($name)) { $gaps[$name] = $true }
+    }
+    @($gaps.Keys | Sort-Object)
+}
+$script:NativeIncludes = @('android\native', 'src', 'launcher', 'gpu\shim', 'gpu') | ForEach-Object { Join-Path $root $_ }
+$declaredAnywhere = New-Object System.Collections.Generic.HashSet[string]
+foreach ($m in [regex]::Matches($headerText, '(?m)^[A-Za-z_][\w \t\*]*?\b([a-z][a-z0-9]*_[a-z0-9_]+)\s*\([^;{}]*\)\s*[;{]')) { [void]$declaredAnywhere.Add($m.Groups[1].Value) }
+
+$fixtureFolder = Join-Path $Scratch 'compile-closure'
+New-Item -ItemType Directory -Path $fixtureFolder | Out-Null
+[IO.File]::WriteAllText((Join-Path $fixtureFolder 'screen.h'), "int screen_wait(int ms);`n")
+[IO.File]::WriteAllText((Join-Path $fixtureFolder 'outer.h'), "#include `"screen.h`"`n")
+$fixtureDeclared = New-Object System.Collections.Generic.HashSet[string]
+[void]$fixtureDeclared.Add('screen_wait')
+foreach ($case in @(
+        @{ Name = 'guarded'; Text = "#ifdef DCP_ANDROID_GPU`n#include `"screen.h`"`n#endif`nint boot_plan(void) { return screen_wait(1); }`n"; Cpu = 'screen_wait'; Video = '' }
+        @{ Name = 'both'; Text = "#include `"outer.h`"`nint boot_plan(void) { return screen_wait(1); }`n"; Cpu = ''; Video = '' }
+        @{ Name = 'call-guarded'; Text = "#ifdef DCP_ANDROID_GPU`n#include `"screen.h`"`nint boot_plan(void) { return screen_wait(1); }`n#endif`n"; Cpu = ''; Video = '' })) {
+    $fixture = Join-Path $fixtureFolder "$($case.Name).c"
+    [IO.File]::WriteAllText($fixture, $case.Text)
+    $cpu = @(Get-UndeclaredCalls $fixture $cpuMacros 'cpu' $fixtureDeclared) -join ','
+    $video = @(Get-UndeclaredCalls $fixture $videoMacros 'video' $fixtureDeclared) -join ','
+    Test-Case ($cpu -eq $case.Cpu -and $video -eq $case.Video) "Android compile closure: fixture $($case.Name) (without the video core '$cpu', with it '$video')"
+}
+$cSources = @($basePaths | Where-Object { $_ -like '*.c' })
+$undeclared = @(foreach ($path in $cSources) {
+        $text = Get-Content -LiteralPath (Join-Path $root $path) -Raw
+        foreach ($name in Get-UndeclaredCalls (Join-Path $root $path) $cpuMacros 'cpu' $declaredAnywhere) { "$path without the video core: $name" }
+        if ($text -notmatch 'DCP_ANDROID_GPU') { continue }
+        foreach ($name in Get-UndeclaredCalls (Join-Path $root $path) $videoMacros 'video' $declaredAnywhere) { "$path with the video core: $name" }
+    })
+Test-Case ($cSources.Count -ge 50 -and $cSources -contains 'android/native/screen_aspect.c' -and $undeclared.Count -eq 0) "Android compile closure: every call of $($cSources.Count) C sources is declared in each configuration $($undeclared -join '; ')"
 
 # What the validator looks for in the library, per configuration: a source compiled in that configuration must hold it.
 function Get-MarkerGaps([string[]]$Paths, [string[]]$Markers) {
@@ -1181,6 +1285,29 @@ Test-Case ($null -eq (Test-OpensslVersion (New-VersionFile 'VERSION-ok.dat' '7')
 Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-old.dat' '6') '3.5.7')) 'openssl: another release is rejected'
 Test-Case ($null -ne (Test-OpensslVersion (New-VersionFile 'VERSION-pre.dat' '7' 'alpha1') '3.5.7')) 'openssl: a pre-release is rejected'
 Test-Case ($null -ne (Test-OpensslVersion (Join-Path $Scratch 'absent.dat') '3.5.7')) 'openssl: a tree without VERSION.dat is rejected'
+
+# The C sources of each package configuration through the NDK's own compiler: nothing is written and nothing is linked.
+$ndkClang = if ($ndk) { Get-ChildItem -Path (Join-Path $ndk 'toolchains\llvm\prebuilt\*\bin\clang.exe') -ErrorAction SilentlyContinue | Select-Object -First 1 }
+function Get-SyntaxArguments([string]$Target, [bool]$Gpu) {
+    $fonts = (Join-Path $root 'third_party\fonts') -replace '\\', '/'
+    @("--target=$Target-linux-android30", '-std=gnu11', '-fsyntax-only', '-fPIC', '-Wall', '-Wextra', '-DANDROID', '-DDCP_NO_SDL=1', '-DDCP_AUDIO_AAUDIO=1',
+        "-DDCP_NOTO_SANS_PATH=`"$fonts/NotoSans-Regular.ttf`"", "-DDCP_NOTO_SANS_TC_PATH=`"$fonts/NotoSansTC-Regular.otf`"", "-DDCP_NOTO_SANS_KR_PATH=`"$fonts/NotoSansKR-Regular.otf`"") +
+    @($(if ($Gpu) { '-DDCP_ANDROID_GPU=1' })) + @(@('third_party\freetype\include', 'third_party\trg-launcher\include') + $script:NativeIncludes |
+        ForEach-Object { if ([IO.Path]::IsPathRooted($_)) { "-I$_" } else { "-I$(Join-Path $root $_)" } })
+}
+if (-not $ndkClang -or -not (Test-Path -LiteralPath (Join-Path $root 'third_party\freetype\include\ft2build.h'))) {
+    Write-Output 'SKIP  C sources per configuration: the pinned NDK and third_party\freetype are needed'
+} else {
+    $variantSources = @($cSources | Where-Object { $_ -like 'android/*' -or (Get-Content -LiteralPath (Join-Path $root $_) -Raw) -match 'DCP_ANDROID_GPU|__x86_64__|__aarch64__' })
+    foreach ($variant in @(@{ Name = 'ARM64 without the video core'; Target = 'aarch64'; Gpu = $false; Sources = $cSources },
+            @{ Name = 'ARM64 with the video core'; Target = 'aarch64'; Gpu = $true; Sources = $variantSources },
+            @{ Name = 'x86_64 without the video core'; Target = 'x86_64'; Gpu = $false; Sources = $variantSources })) {
+        $files = @($variant.Sources | ForEach-Object { Join-Path $root $_ })
+        $run = Invoke-BoundedProcess $ndkClang.FullName (@(Get-SyntaxArguments $variant.Target $variant.Gpu) + $files) 120
+        $told = @($run.Lines | Where-Object { $_ -match '(warning|error):' } | Select-Object -First 5)
+        Test-Case (-not $run.TimedOut -and $run.ExitCode -eq 0 -and $told.Count -eq 0) "Android C sources, $($variant.Name): $($files.Count) compile without a warning $($told -join '; ')"
+    }
+}
 
 # The identity must survive optimization, gc-sections and strip: a small fixture built like the release library.
 Test-Case ($dcpgpuSource -match 'dcpgpu_init\(const DcpGpuConfig\* config\) \{\s*std::printf\("GPU: %s\\n", kVideoCoreCapabilityIdentity\);' -and $dcpgpuSource -notmatch 'identity_anchor') 'video core capability: dcpgpu_init uses the identity, no write-only anchor the optimizer can drop'

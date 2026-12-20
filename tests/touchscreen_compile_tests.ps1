@@ -1,8 +1,9 @@
 # Compiles the production sources of Touchscreen Mode (or of another -Group) into throwaway
-# objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. Prints
+# objects with the build's own commands: zero warnings, nothing linked, the build directory untouched. The release
+# group is every source of the other groups, once. Prints
 # GROUP|<group>-compile|PASS or FAIL.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity', 'vulkan-renderer', 'aspect-ratio')][string]$Group = 'touchscreen')
+param([Parameter(Mandatory)][string]$BuildDir, [ValidateSet('touchscreen', 'launcher-language', 'build-parity', 'ai-cooking', 'character-integrity', 'vulkan-renderer', 'aspect-ratio', 'release')][string]$Group = 'touchscreen')
 
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tools\_common.ps1')
@@ -97,6 +98,10 @@ if ($Group -eq 'ai-cooking') { $units = $cookingUnits }
 if ($Group -eq 'character-integrity') { $units = $integrityUnits }
 if ($Group -eq 'vulkan-renderer') { $units = $rendererUnits }
 if ($Group -eq 'aspect-ratio') { $units = $aspectUnits }
+if ($Group -eq 'release') {
+    $units = @($units + $languageUnits + $parityUnits + $cookingUnits + $integrityUnits + $rendererUnits + $aspectUnits |
+            Group-Object { "$($_.Source)|$($_.Target)" } | ForEach-Object { $_.Group[0] })
+}
 
 $failures = 0
 $json = (& ninja -C $BuildDir -t compdb 2>$null | Out-String)

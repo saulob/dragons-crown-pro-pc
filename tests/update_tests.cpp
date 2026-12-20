@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,17 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 #include "updater/github_release.h"
 #include "updater/install_transaction.h"
@@ -39,6 +51,17 @@ int g_checks = 0;
       ++g_failures;                                                 \
       std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); \
     }                                                               \
+  } while (0)
+
+#define CHECK_OUTCOME(job, expected, reason)                                                            \
+  do {                                                                                                  \
+    ++g_checks;                                                                                         \
+    const InstallOutcome outcome_ = InstallFiles(job, {}, false);                                       \
+    if (outcome_.status != (expected) || outcome_.error.find(reason) == std::string::npos) {            \
+      ++g_failures;                                                                                     \
+      std::printf("  FAIL %s:%d  expected status %d with \"%s\", got status %d: \"%s\"\n", __FILE__,    \
+                  __LINE__, int(expected), reason, int(outcome_.status), outcome_.error.c_str());       \
+    }                                                                                                   \
   } while (0)
 
 class TempDir {
@@ -610,7 +633,9 @@ void TestPaths() {
   CHECK(IsProtectedRelativePath("screenshots/a.png"));
   CHECK(IsProtectedRelativePath("dcp.ini"));
   CHECK(IsProtectedRelativePath("keys.json"));
-  CHECK(IsProtectedRelativePath("CUSA10454/eboot.bin"));
+  for (const char* title : {"CUSA10454", "CUSA07001", "CUSA10209", "CUSA10487"}) {
+    CHECK(IsProtectedRelativePath(std::string(title) + "/readme.txt"));
+  }
   CHECK(IsProtectedRelativePath("sce_sys/param.sfo"));
   CHECK(IsProtectedRelativePath("DLC/a.bin"));
   CHECK(IsProtectedRelativePath("game.pkg"));
@@ -621,6 +646,184 @@ void TestPaths() {
   CHECK(!IsProtectedRelativePath("rexruntime.dll"));
   CHECK(!IsProtectedRelativePath("assets/launcher/header-art.png"));
   CHECK(!IsProtectedRelativePath("licenses/THIRD-PARTY-LICENSES.txt"));
+}
+
+#if defined(_WIN32)
+bool SetReparsePoint(const std::filesystem::path& path, const void* buffer, size_t size) {
+  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  DWORD returned = 0;
+  const BOOL ok = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, const_cast<void*>(buffer), static_cast<DWORD>(size),
+                                  nullptr, 0, &returned, nullptr);
+  CloseHandle(handle);
+  return ok != 0;
+}
+
+// A tag without the name surrogate bit, as the cloud providers' own.
+bool TagAsCloud(const std::filesystem::path& path) {
+  REPARSE_GUID_DATA_BUFFER cloud{};
+  cloud.ReparseTag = 0x00000142;
+  cloud.ReparseGuid = {0x5f1c2a70, 0x93d4, 0x4c1e, {0x8a, 0x6b, 0x21, 0x0d, 0x7e, 0x55, 0x90, 0x3c}};
+  return SetReparsePoint(path, &cloud, REPARSE_GUID_DATA_BUFFER_HEADER_SIZE) &&
+         (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+#endif
+
+// A folder link: a junction on Windows, which needs no privilege, and a symbolic link on Linux.
+bool LinkFolder(const std::filesystem::path& target, const std::filesystem::path& link) {
+  std::error_code ec;
+  std::filesystem::create_directories(link.parent_path(), ec);
+#if defined(_WIN32)
+  if (!std::filesystem::create_directory(link, ec)) {
+    return false;
+  }
+  const std::wstring name = L"\\??\\" + target.wstring();
+  const USHORT bytes = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  std::vector<unsigned char> junction(8 + 8 + bytes + 4, 0);
+  const DWORD mount_point = IO_REPARSE_TAG_MOUNT_POINT;
+  const USHORT fields[] = {static_cast<USHORT>(junction.size() - 8), 0, 0, bytes, static_cast<USHORT>(bytes + 2), 0};
+  std::memcpy(junction.data(), &mount_point, sizeof(mount_point));
+  std::memcpy(junction.data() + 4, fields, sizeof(fields));
+  std::memcpy(junction.data() + 16, name.data(), bytes);
+  return SetReparsePoint(link, junction.data(), junction.size());
+#else
+  std::filesystem::create_directory_symlink(target, link, ec);
+  return !ec;
+#endif
+}
+
+// Removes the link alone, never what it points to.
+bool RemoveFolderLink(const std::filesystem::path& link) {
+#if defined(_WIN32)
+  return RemoveDirectoryW(link.c_str()) != 0;
+#else
+  return std::filesystem::remove(link);
+#endif
+}
+
+// A cloud folder's reparse points are ordinary files and folders; a link is never followed.
+void TestLinksAndCloudFolders() {
+  std::printf("links and cloud folders\n");
+  TempDir dir;
+  const std::filesystem::path install = dir.path / "install";
+  const std::filesystem::path outside = dir.path / "outside";
+  std::filesystem::create_directories(install / "assets");
+  std::filesystem::create_directories(outside);
+  WriteFile(install / "plain.txt", "plain");
+  CHECK(IsRegularFile(install / "plain.txt") && !HasReparseAncestor(install / "assets/a.png", install));
+#if defined(_WIN32)
+  const std::filesystem::path folder = install / "cloud";
+  const std::filesystem::path file = install / "cloud.txt";
+  std::filesystem::create_directories(folder);
+  WriteFile(file, "cloud");
+  CHECK(TagAsCloud(folder) && TagAsCloud(file));
+  CHECK(IsRegularFile(file));
+  CHECK(!HasReparseAncestor(folder / "a.png", install) && !HasReparseAncestor(folder / "a.png", folder));
+  CHECK(RemoveDirectoryW(folder.c_str()) != 0 && DeleteFileW(file.c_str()) != 0);
+#endif
+  const std::filesystem::path link = install / "link";
+  CHECK(LinkFolder(outside, link));
+  CHECK(HasReparseAncestor(link / "a.png", install));
+#if defined(_WIN32)
+  CHECK(HasReparseAncestor(link / "a.png", link));
+#endif
+  CHECK(RemoveFolderLink(link));
+  CHECK(std::filesystem::is_directory(outside));
+}
+
+// Whole installs over links: nothing is written through one, wherever it is, and a refused update changes nothing.
+void TestInstallNeverFollowsLinks() {
+  std::printf("installs over links\n");
+  const std::pair<const char*, const char*> player_files[] = {
+      {"CUSA10454/eboot.bin", "usa"}, {"CUSA07001/eboot.bin", "japan"}, {"CUSA10209/eboot.bin", "asia"},
+      {"CUSA10487/eboot.bin", "europe"}, {"user/dcp.ini", "settings"}, {"user/savedata/1/CUSA10454/SAVE0.DAT", "save"},
+      {"user/online_integrity.dat", "marks"}, {"user/drivers/turnip.zip", "driver"}, {"game/prepared/image.json", "image"}};
+  const auto stage = [](UpdateJob& job, const std::string& nested) {
+    WriteFile(job.staging_dir / "dragons_crown_pro.exe", "new launcher");
+    WriteFile(job.staging_dir / nested, "new nested");
+    WriteFile(job.manifest_file, "dragons_crown_pro.exe\n" + nested + "\n");
+  };
+  const auto unchanged = [&](const std::filesystem::path& install) {
+    for (const auto& [name, content] : player_files) {
+      CHECK(ReadFile(install / name) == content);
+    }
+  };
+  struct Case {
+    const char* link;
+    const char* file;
+  };
+  for (const Case& each : {Case{"assets", "assets/a.png"}, Case{"assets/one/two", "assets/one/two/three/a.png"}}) {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    const std::filesystem::path outside = temp.path / "outside";
+    WriteFile(outside / "a.png", "somebody else's");
+    WriteFile(install / "dragons_crown_pro.exe", "old launcher");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    CHECK(LinkFolder(outside, install / each.link));
+    stage(job, each.file);
+    CHECK(InstallFiles(job, {}, false).status == InstallStatus::kInvalidJob);
+    CHECK(ReadFile(install / "dragons_crown_pro.exe") == "old launcher");
+    CHECK(ReadFile(outside / "a.png") == "somebody else's" && !std::filesystem::exists(outside / "three"));
+    unchanged(install);
+    CHECK(RemoveFolderLink(install / each.link));
+  }
+#if !defined(_WIN32)
+  // A link to a file outside the installation is refused before anything is backed up; a link that stays inside it
+  // reaches the backup, which refuses it. Neither writes through the link.
+  for (const bool inside : {false, true}) {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    const std::filesystem::path linked = inside ? install / "real notes.txt" : temp.path / "outside.txt";
+    WriteFile(linked, "somebody else's");
+    WriteFile(install / "dragons_crown_pro.exe", "old launcher");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    std::filesystem::create_symlink(linked, install / "notes.txt");
+    stage(job, "notes.txt");
+    if (inside) {
+      CHECK_OUTCOME(job, InstallStatus::kBackupFailed, "unexpected file at notes.txt");
+    } else {
+      CHECK_OUTCOME(job, InstallStatus::kInvalidJob, "points outside the installation");
+    }
+    CHECK(ReadFile(install / "dragons_crown_pro.exe") == "old launcher" && ReadFile(linked) == "somebody else's");
+    unchanged(install);
+  }
+#endif
+  // A backup that cannot be written stops the update before any installed file is touched.
+  {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    WriteFile(install / "dragons_crown_pro.exe", "old launcher");
+    WriteFile(install / "assets/a.png", "old art");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    WriteFile(job.backup_dir / "assets", "a file where the backup needs a folder");
+    stage(job, "assets/a.png");
+    CHECK_OUTCOME(job, InstallStatus::kBackupFailed, "Cannot create the update backup folder");
+    CHECK(ReadFile(install / "dragons_crown_pro.exe") == "old launcher" && ReadFile(install / "assets/a.png") == "old art");
+    unchanged(install);
+  }
+  // The player's own redirected parent folder is not the update's business, and folders the release adds are created.
+  {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path real = MakeJob(job, temp.path / "real", "");
+    for (const auto& [name, content] : player_files) WriteFile(real / name, content);
+    WriteFile(real / "dragons_crown_pro.exe", "old launcher");
+    const std::filesystem::path alias = temp.path / "alias";
+    CHECK(LinkFolder(real.parent_path(), alias));
+    job.install_dir = alias / real.filename();
+    job.restart_executable = job.install_dir / "dragons_crown_pro.exe";
+    stage(job, "assets/new/deep/a.png");
+    CHECK(InstallFiles(job, {}, false).status == InstallStatus::kSuccess);
+    CHECK(ReadFile(real / "dragons_crown_pro.exe") == "new launcher" && ReadFile(real / "assets/new/deep/a.png") == "new nested");
+    unchanged(real);
+    CHECK(RemoveFolderLink(alias));
+  }
 }
 
 }  // namespace
@@ -642,6 +845,8 @@ int main() {
   TestPackagingNames();
   TestUrlPolicy();
   TestPaths();
+  TestLinksAndCloudFolders();
+  TestInstallNeverFollowsLinks();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

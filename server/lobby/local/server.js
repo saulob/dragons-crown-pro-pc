@@ -2,7 +2,7 @@
 // Development lobby: the Worker's lobby (src/lobby.js) over node:http and node:sqlite, without Cloudflare.
 //   node server/lobby/local/server.js [--host 127.0.0.1] [--port 8790] [--db <file>|:memory:] [--verbose]
 //                                     [--seed-friends <identity.ini> --seed-friends <identity.ini>] [--test-observed-address]
-//                                     [--clean-online-required]
+//                                     [--clean-online-required] [--exit-with-parent <pid>]
 // Clients use ws://<host>:<port>/. Loopback clients are exempt from the per-address limits. With a --db file, accounts,
 // friend codes and friends survive restarts; rooms never do. With --test-observed-address a loopback client may connect to
 // /?observed=<address> and be treated as coming from it, which is how the tests stand in for a public network.
@@ -15,7 +15,10 @@ import { INCIDENT } from '../src/incidents.js';
 import { Lobby, PROTOCOL } from '../src/lobby.js';
 import { STATS_PATH, statsHandler } from '../src/stats.js';
 import { LocalConn, LocalHost, sqliteStore } from './host.js';
+import { exitWithParent } from './parent.js';
 import { upgrade } from './ws.js';
+
+const CLOSE_WAIT_MS = 1000;
 
 // What a log line may show of a client message: never the secret.
 function describe(text) {
@@ -74,10 +77,17 @@ export function startLobbyServer({ host: address = '127.0.0.1', port = 8790, db 
     }
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.end(JSON.stringify({ service: 'dcp-lobby (local)', proto: PROTOCOL, sockets: host.conns.size }));
+    res.end(JSON.stringify({ service: 'dcp-lobby (local)', proto: PROTOCOL, pid: process.pid, sockets: host.conns.size }));
   });
 
+  let stopping = null;
+  let drained = () => {};
+
   server.on('upgrade', (req, socket) => {
+    if (stopping) {
+      socket.destroy();
+      return;
+    }
     const remote = req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? '';
     const observed = testObservedAddress && remote === '127.0.0.1' ? new URL(req.url, 'ws://lobby').searchParams.get('observed') : null;
     const ip = observed ?? remote;
@@ -102,8 +112,12 @@ export function startLobbyServer({ host: address = '127.0.0.1', port = 8790, db 
       },
       onClose() {
         if (!conn) return;
-        lobby.closed(conn);
-        host.conns.delete(conn);
+        try {
+          lobby.closed(conn);
+        } finally {
+          host.conns.delete(conn);
+          if (!host.conns.size) drained();
+        }
         log(`socket ${first.cid} closed (${host.conns.size} open)`);
       },
     });
@@ -122,20 +136,30 @@ export function startLobbyServer({ host: address = '127.0.0.1', port = 8790, db 
     log(`socket ${first.cid} from ${ip} (${host.conns.size} open)`);
   });
 
+  // Every socket reports its end to the lobby, which writes it down: the database goes last.
+  async function stop() {
+    host.stopAlarm();
+    const refused = new Promise((done) => server.close(done));
+    if (host.conns.size) {
+      const gone = new Promise((done) => { drained = done; });
+      const late = setTimeout(() => host.conns.forEach((conn) => conn.destroy()), CLOSE_WAIT_MS);
+      for (const conn of host.conns) conn.close(1001, 'server stopping');
+      server.closeAllConnections();
+      await gone;
+      clearTimeout(late);
+    }
+    server.closeAllConnections();
+    await refused;
+    host.sql.close();
+  }
+
   return new Promise((resolve) => {
     server.listen(port, address, () => {
       resolve({
         port: server.address().port,
         lobby,
         host,
-        close: () => new Promise((done) => {
-          for (const conn of host.conns) conn.close(1001, 'server stopping');
-          server.close(() => {
-            host.sql.close();
-            done();
-          });
-          server.closeAllConnections?.();
-        }),
+        close: () => (stopping ??= stop()),
       });
     });
   });
@@ -151,8 +175,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       'seed-friends': { type: 'string', multiple: true, default: [] },
       'test-observed-address': { type: 'boolean', default: false },
       'clean-online-required': { type: 'boolean', default: false },
+      'exit-with-parent': { type: 'string', default: '' },
     },
   });
+  if (values['exit-with-parent']) exitWithParent(Number(values['exit-with-parent']), () => process.exit(0));
   const seeds = values['seed-friends'];
   if (seeds.length !== 0 && seeds.length !== 2) throw new Error('--seed-friends takes two identity files');
   const stamp = () => new Date().toISOString().slice(11, 23);

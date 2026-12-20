@@ -1,4 +1,5 @@
 """Verify Python and C++ canonical executable fingerprint parity and Python script support."""
+import ast
 import hashlib
 from pathlib import Path
 import struct
@@ -118,6 +119,12 @@ def main():
         state = 'actual local binary verified' if build['folder'] in verified else 'no local binary (synthetic fixtures only)'
         canonical = 'recorded' if build['eboot_canonical_sha256'] else 'none (exact SHA-256 only)'
         print(f'  {title_id} {version}: {state}, canonical fallback {canonical}')
+    for script in sorted((ROOT / 'scripts').rglob('*.py')):
+        ast.parse(script.read_bytes(), str(script))
+        checks += 1
+    import prepare_image
+    assert callable(prepare_image.build)
+    checks += 1
     print(f'python executable identity parity: {checks} checks, 0 failed ({len(verified)} local binaries verified)')
     return 0
 

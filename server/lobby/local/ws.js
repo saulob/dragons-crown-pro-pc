@@ -56,6 +56,9 @@ export function upgrade(req, socket, { onText, onBinary = () => {}, onClose, max
       payload.write(reason, 2);
       socket.end(frame(8, payload));
     },
+    destroy() {
+      socket.destroy();
+    },
   };
   const finish = () => {
     if (closed && !socket.destroyed) socket.destroy();

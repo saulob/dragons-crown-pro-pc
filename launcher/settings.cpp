@@ -363,11 +363,18 @@ bool LauncherSettings::Save() {
             changes.emplace(key, value);
         }
     }
-    if (changes.empty() && !legacy_renderer_ && !legacy_nintendo_) {
+    const bool forget_aspect = saved_.contains(kTrueAspectRatioKey) && !pending_.contains(kTrueAspectRatioKey);
+    if (changes.empty() && !legacy_renderer_ && !legacy_nintendo_ && !forget_aspect) {
         return true;
     }
     if (!WriteFile(changes)) {
         return false;
+    }
+    if (forget_aspect) {
+        if (!DropSettingLines(file_, kTrueAspectRatioKey)) {
+            return false;
+        }
+        saved_.erase(kTrueAspectRatioKey);
     }
     for (const auto& [key, value] : changes) {
         saved_[key] = value;
@@ -393,6 +400,8 @@ void LauncherSettings::ResetToDefaults() {
             pending_[std::string(setting.key)] = std::string(setting.default_value);
         }
     }
+    // Its default follows the aspect ratio (TrueAspectRatioSetting), so a stored Off would be a choice.
+    pending_.erase(kTrueAspectRatioKey);
 }
 
 bool LauncherSettings::WriteFile(const Values& changes) {
@@ -831,7 +840,7 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
         line("Render resolution " + settings.Get(kRenderResolutionKey, kNativeResolution) + ", aspect ratio " +
              settings.Get(kAspectRatioKey, kDefaultAspectRatio) + ", True Ultrawide requested " + OnOff(ultrawide));
     }
-    if (settings.GetBool(kTrueAspectRatioKey, false)) {
+    if (TrueAspectRatioSetting(settings)) {
         line(std::string("True Aspect Ratio requested on") +
              (run ? std::string(", ") + (run->true_aspect_effective ? "in effect" : "not in effect") : std::string()));
     }

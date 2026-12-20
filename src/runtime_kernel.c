@@ -201,6 +201,7 @@ static ABI int32_t yield(void) { sched_yield(); return 0; }
 static ABI void hard_exit(int status) {
     dcp_startup_phase("guest exit requested");
     printf("Runtime: guest requested _exit(%d)\n",status);
+    runtime_exit_step();
     runtime_report();
     fflush(stdout);
     if (status == 0) runtime_log_mark_clean_exit();

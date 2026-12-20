@@ -137,7 +137,16 @@ function Invoke-LinuxBuildStep([hashtable]$Context) {
         "cd '$($linux.Root)' && DCP_VALIDATION_CHILD=1 bash tools/build.sh 2>&1") 7200 'linux-build.log'
 }
 
-function Invoke-AndroidSteps([hashtable]$Context, [bool]$WithTests) {
+# Asked before anything is built: only the maintainer can supply the key, and the answer takes a second.
+function Invoke-SigningStep([hashtable]$Context) {
+    return Invoke-ValidationBlock 'Release signing' 'ANDROID' {
+        $checked = & $Context.Signing
+        if ($checked.Error) { throw $checked.Error }
+        "release signing configured ($($checked.Sources)); the keystore holds the pinned certificate"
+    } 'android-signing.log'
+}
+
+function Invoke-AndroidSteps([hashtable]$Context, [bool]$WithTests, $Signing) {
     $command = & $Context.Command 'android-build' @('-Fex', '-Gpu', '-Check')
     # -Check also reports components the build installs itself; only what it cannot install blocks the builds.
     $judge = {
@@ -161,16 +170,10 @@ function Invoke-AndroidSteps([hashtable]$Context, [bool]$WithTests) {
         else { $null = Invoke-AndroidBuildStep $Context $configuration }
     }
 
-    $signing = Invoke-ValidationBlock 'Release signing' 'ANDROID' {
-        $checked = & $Context.Signing
-        if ($checked.Error) { throw $checked.Error }
-        "release signing configured ($($checked.Sources)); the keystore holds the pinned certificate"
-    } 'android-signing.log'
-
     $releaseStarted = [DateTime]::UtcNow
     $built = $null
     if ($blocked) { Add-ValidationSkip $release.Name 'ANDROID' 'blocked' $blocked $release.LogName }
-    elseif ($signing.Status -ne 'passed') { Add-ValidationSkip $release.Name 'ANDROID' 'blocked' "release signing: $($signing.Detail)" $release.LogName }
+    elseif ($Signing.Status -ne 'passed') { Add-ValidationSkip $release.Name 'ANDROID' 'blocked' "release signing: $($Signing.Detail)" $release.LogName }
     else { $built = Invoke-AndroidBuildStep $Context $release }
 
     $final = 'Final APK validation'
@@ -190,9 +193,9 @@ function Invoke-AndroidSteps([hashtable]$Context, [bool]$WithTests) {
 function Get-ProjectValidationPlan([bool]$All) {
     $names = @(Get-AndroidBuildConfigurations | ForEach-Object { $_.Name })
     $android = @('Android prerequisites') + @(if (-not $All) { 'Android tests' }) + $names[0..($names.Count - 2)] +
-        @('Release signing', $names[-1], 'Final APK validation')
-    if (-not $All) { return $android }
-    return @('Windows build', 'Linux build (WSL)', 'Full tests (Windows and Linux)') + $android
+        @($names[-1], 'Final APK validation')
+    if (-not $All) { return @('Release signing') + $android }
+    return @('Release signing', 'Windows build', 'Linux build (WSL)', 'Full tests (Windows and Linux)') + $android
 }
 
 # The validation infrastructure's own suites, each as a captured step of a run: the nesting -AndroidAll gives them.
@@ -225,14 +228,15 @@ function Invoke-ProjectValidation([hashtable]$Context, [bool]$All, [bool]$ShowVe
     $command = "test.ps1 $name$(if ($Context.SkipLinux) { ' -SkipLinux' })"
     Start-Validation $(if ($All) { 'Full validation' } else { 'Android validation' }) $command (Get-ProjectValidationPlan $All) $ShowVerbose $Context.ValidationRoot
     try {
+        $signing = Invoke-SigningStep $Context
         if ($All) {
             $build = & $Context.Command 'windows-build' @()
             $null = Invoke-ValidationStep 'Windows build' 'WINDOWS' $build.File $build.Arguments 14400 'windows-build.log' $null $true
             Invoke-LinuxBuildStep $Context
             $tests = & $Context.Command 'tests' @('-Full')
-            $null = Invoke-ValidationStep 'Full tests (Windows and Linux)' 'WINDOWS' $tests.File $tests.Arguments 28800 'full-tests.log'
+            $null = Invoke-ValidationStep 'Full tests (Windows and Linux)' 'WINDOWS' $tests.File $tests.Arguments 28800 'full-tests.log' ${function:Get-IncompleteVerdict}
         }
-        Invoke-AndroidSteps $Context (-not $All)
+        Invoke-AndroidSteps $Context (-not $All) $signing
         return (Complete-Validation)
     } finally {
         if (-not $script:Validation.Closed) { $null = Complete-Validation -Interrupted }

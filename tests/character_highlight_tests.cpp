@@ -888,13 +888,15 @@ void TestSources() {
     CHECK(Contains(Source("src/runtime_pad.c"), "int runtime_pad_player_of_instance(uint32_t instance) {") &&
           Contains(Source("src/runtime_pad.c"), "dcp_pad_owners_slot_of(&owners,instance)"));
 
-    CHECK(Contains(loader, "character_highlight_set_look_resolver(highlight_look);") &&
-          Contains(loader, "character_highlight_load_table(atlas_table);") &&
+    for (const char* file : {"src/loader.c", "android/native/game_patches_android.c"}) {
+        CHECK(Contains(Source(file), "character_highlight_set_look_resolver(dcp_highlight_look);"));
+    }
+    CHECK(Contains(Source("android/native/gpu_window_android.cpp"), "character_highlight_toggle_pad(player - 1)"));
+    CHECK(Contains(loader, "character_highlight_load_table(atlas_table);") &&
           Contains(loader, "runtime_cheats_set_player_observer(character_highlight_observe_unit);") &&
           Contains(loader, "party_hook_add_unit_listener(character_highlight_observe_local_unit);") &&
           Contains(loader, "party_hook_add_unit_listener(comms_bridge_unit_tick);") &&
           !Contains(loader, "party_hook_set_unit_listener") && !Contains(loader, "highlight_party_unit") &&
-          Contains(loader, "if (owner==1) return dcp_remote_appearance_of(slot,klass,color) ? CHARACTER_HIGHLIGHT_REMOTE_CUSTOM") &&
           !Contains(loader, "online_query") && !Contains(loader, "highlight_online_active") && !Contains(loader, "character_highlight_configure"));
     CHECK(Contains(Source("launcher/appearance_runtime.cpp"), "character_highlight_add_custom_atlas(instance.entry.c_str()"));
     CHECK(Contains(cache, "character_highlight_image_registered(image_id.index") &&
