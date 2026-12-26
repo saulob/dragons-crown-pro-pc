@@ -234,7 +234,7 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertEqual(manifest["repo"], "saulob/dragons-crown-pro-pc")
         self.assertIn("recomplauncher.com/game/dragons-crown-pro-pc", (ROOT / "README.md").read_text(encoding="utf-8"))
         programs = ["dragons_crown_pro.exe", "DragonsCrownProPC-x86_64.AppImage"]
-        self.assertEqual(manifest["start"], {"program": programs, "args": ["--dcp-skip-launcher"]})
+        self.assertEqual(manifest["start"], {"program": programs, "args": ["--dcp-skip-launcher"], "opens": "game"})
         self.assertEqual(manifest["prepare"]["program"], programs)
         self.assertEqual(manifest["prepare"]["args"], ["--dcp-prepare", "--game={input:game}", "--update={input:update}"])
         self.assertEqual(manifest["settings"][0]["choices"][1]["args"], ["--launcher"])
